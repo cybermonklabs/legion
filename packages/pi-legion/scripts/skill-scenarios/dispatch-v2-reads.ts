@@ -573,15 +573,20 @@ function openAsks(read: Read): Json {
   const query = new URLSearchParams(read.query);
   if ((query.get("state") ?? "open") !== "open") throw new Ended(undefined);
   query.delete("state");
+  const oldestFirst = query.get("sort") === "created_at";
+  if (oldestFirst) query.delete("sort");
   const { listed, extra, total } = read.list("/asks/open", query, "asks");
-  return read.page(
-    rows(listed).map((listedAsk) => {
-      const { ask } = read.object(v1At("/asks/{id}", { id: String(listedAsk.id) }));
-      if (!isJson(ask)) throw new Ended(undefined);
-      return askRow(read, { ...ask, last_reply: listedAsk.last_reply });
-    }),
-    { ...picked(extra, ["as_of", "count", "waiting_on_agent", "waiting_on_human"]), total }
-  );
+  const asks = rows(listed).map((listedAsk) => {
+    const { ask } = read.object(v1At("/asks/{id}", { id: String(listedAsk.id) }));
+    if (!isJson(ask)) throw new Ended(undefined);
+    return askRow(read, { ...ask, last_reply: listedAsk.last_reply });
+  });
+  if (oldestFirst)
+    asks.sort((a, b) => Date.parse(String(a.created_at)) - Date.parse(String(b.created_at)));
+  return read.page(asks, {
+    ...picked(extra, ["as_of", "count", "waiting_on_agent", "waiting_on_human"]),
+    total,
+  });
 }
 
 function sessionAnswers(read: Read, template: string): Json {

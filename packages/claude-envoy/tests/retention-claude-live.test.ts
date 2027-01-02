@@ -334,17 +334,6 @@ describe.skipIf(skipped)("over NATS", () => {
             items: [],
           })
         }
-        if (url.pathname === "/api/v1/asks/open") {
-          return Response.json({
-            session_id: session,
-            as_of: new Date().toISOString(),
-            opened_since: false,
-            count: 0,
-            waiting_on_human: 0,
-            waiting_on_agent: 0,
-            asks: [],
-          })
-        }
         return new Response("not found", { status: 404 })
       },
     })

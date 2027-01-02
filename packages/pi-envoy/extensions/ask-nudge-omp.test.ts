@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import * as path from "node:path";
+import { askPage } from "@legion/envoy-client/test/page-answer";
 import {
   type Cleanup,
   isSelfCheck,
@@ -64,16 +65,8 @@ async function runSession(binary: string, disabled?: "environment" | "file"): Pr
       );
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    if (url.pathname === "/api/v1/asks/open") {
-      return Response.json({
-        session_id: url.searchParams.get("author_session"),
-        as_of: new Date().toISOString(),
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      });
+    if (url.pathname === "/api/v2/asks") {
+      return Response.json(askPage([], new Date().toISOString(), url));
     }
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers !== null) {
@@ -189,7 +182,7 @@ for (const [name, disabled] of [
     async () => {
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const requests = await runSession(omp, disabled);
-      const openAsks = requests.filter((request) => request.path === "/api/v1/asks/open");
+      const openAsks = requests.filter((request) => request.path === "/api/v2/asks");
       const messages = requests.filter((request) => request.path === "/anthropic/v1/messages");
       const checks = messages.filter((request) => newestMessage(request.body).includes(SELF_CHECK));
       const reminders = messages.filter((request) =>

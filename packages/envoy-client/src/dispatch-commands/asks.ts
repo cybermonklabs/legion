@@ -1,14 +1,14 @@
 import type {
-  AskRead,
   AskUrgency,
   AskWithTrees,
   CreateAskInput,
   EditAskInput,
-  OpenAsk,
   Suggestions,
 } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix, sleep } from "@legion/contracts";
+import type { AskV2 } from "@legion/contracts/dispatch-api-v2";
 import { textHead } from "../ask-answer";
+import type { AskRead, OpenAsk } from "../ask-reads";
 import {
   type AskOwner,
   type AsOfRead,
@@ -27,7 +27,7 @@ import {
   otherAdviceLines,
   renderAdvice,
 } from "./advice";
-import { leftOutWords } from "./as-of";
+import { leftOutWords, orLeftOut } from "./as-of";
 import {
   compareAsk,
   notComparedLines,
@@ -215,14 +215,14 @@ async function sessionOpenAsks(
   sessionId: string | undefined
 ): Promise<readonly Pick<OpenAsk, "id" | "question">[]> {
   if (!sessionId) throw new Error("host session id is required to read this session's open asks");
-  return (await client.openAsks(sessionId)).asks ?? [];
+  return (await client.openAsks(sessionId)).asks;
 }
 
 function openAskHints(asks: readonly Pick<OpenAsk, "id" | "question">[]): string {
   if (asks.length === 0) return "you have no open asks";
   const hints = asks
     .slice(0, askHintLimit)
-    .map((ask) => `${ask.id.slice(0, 8)} — ${textHead(ask.question)}`);
+    .map((ask) => `${ask.id.slice(0, 8)} — ${textHead(orLeftOut(ask.question, undefined))}`);
   return `your open asks: ${hints.join("; ")}`;
 }
 
@@ -230,7 +230,7 @@ export async function refuseAskOffRef(
   tool: string,
   client: DispatchClient,
   reference: string,
-  ask: AskWithTrees
+  ask: AskV2
 ): Promise<void> {
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return;
@@ -284,7 +284,7 @@ export async function openAsksCommand(
     };
   }
   if (!sessionId) throw new Error("host session id is required for dispatch open-asks");
-  const response = await client.openAsks(sessionId, undefined, reading.cut);
+  const response = await client.openAsks(sessionId, reading.cut);
   return {
     text: formatOpenAsksSummary(response, linkBase, { asOf }),
     details: { ...response },

@@ -7,7 +7,7 @@ export async function nextIssueCommand(context: CommandContext): Promise<Dispatc
   const issues = await client.projectIssues(project, "todo");
   const asks = await client.openAsksForProject(project);
   const waitingOnAsk = new Set<string>();
-  for (const ask of asks.asks ?? []) {
+  for (const ask of asks.asks) {
     const key = ask.owner.issue?.key;
     if (key !== undefined) waitingOnAsk.add(key);
   }

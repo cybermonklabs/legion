@@ -15,6 +15,7 @@ import {
   natsServer,
   useNatsServerDirectory,
 } from "@legion/envoy-client/test/nats-server"
+import { askPage } from "@legion/envoy-client/test/page-answer"
 import {
   deleteRelayCapturingStreams,
   deliveryFor,
@@ -387,16 +388,8 @@ export function referenceRoutes(
           headers: state.asOf === undefined ? {} : { "Dispatch-As-Of": state.asOf },
         })
       }
-      if (url.pathname === "/api/v1/asks/open")
-        return Response.json({
-          session_id: session(),
-          as_of: new Date().toISOString(),
-          opened_since: false,
-          count: 0,
-          waiting_on_human: 0,
-          waiting_on_agent: 0,
-          asks: [],
-        })
+      if (url.pathname === "/api/v2/asks")
+        return Response.json(askPage([], new Date().toISOString(), url))
       const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname)
       if (accept !== null) {
         const id = accept[1] ?? ""

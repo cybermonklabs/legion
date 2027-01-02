@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
+import { askPage } from "@legion/envoy-client/test/page-answer";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
@@ -399,26 +400,20 @@ test(
     const releaseQuery = Promise.withResolvers<void>();
     const model = Promise.withResolvers<void>();
     const releaseModel = Promise.withResolvers<{ replyText: string }>();
+    let openAskReads = 0;
     const session = await bootConsumer("admission-ask-reminder", {
       pendingWork: idleWork,
       setTimeout: (callback) => {
         timers.push(callback);
       },
       dispatch: async (url) => {
-        if (url.pathname !== "/api/v1/asks/open") return undefined;
-        if (url.searchParams.has("since")) {
+        if (url.pathname !== "/api/v2/asks") return undefined;
+        openAskReads += 1;
+        if (openAskReads === 2) {
           query.resolve();
           await releaseQuery.promise;
         }
-        return jsonResponse({
-          session_id: SESSION,
-          as_of: "2027-01-15T08:00:00.000Z",
-          opened_since: false,
-          count: 0,
-          waiting_on_human: 0,
-          waiting_on_agent: 0,
-          asks: [],
-        });
+        return jsonResponse(askPage([], "2027-01-15T08:00:00.000Z"));
       },
       runEphemeralTurn: () => {
         model.resolve();

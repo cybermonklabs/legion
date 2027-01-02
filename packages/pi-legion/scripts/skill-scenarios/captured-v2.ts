@@ -69,6 +69,7 @@ function v1Form(route: string): V1Form {
       };
     case "/asks":
       query.delete("state");
+      if (query.get("sort") === "created_at") query.delete("sort");
       return { routes: [v1At("/asks/open", {}, query)], unnamed: "each ask and its issue" };
     case "/issues/{key}/events":
     case "/artifacts/{id}/events": {

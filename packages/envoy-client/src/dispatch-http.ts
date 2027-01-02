@@ -11,7 +11,6 @@ import type {
   ArtifactText,
   ArtifactVersionText,
   AskMentionResponse,
-  AskRead,
   AskVerdict,
   AskWithTrees,
   CarryCheckResultInput,
@@ -70,7 +69,6 @@ import type {
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
-  OpenAsksResponse,
   PostHistoryRead,
   RecordCheckResultInput,
   RelatedCheckInput,
@@ -143,6 +141,8 @@ import {
   type ArtifactUploadV2,
   type ArtifactV2,
   type AskFollower,
+  type AskThread,
+  type AskV2,
   type AskWriteV2,
   type CheckInReminderRecord,
   type CheckInView,
@@ -202,9 +202,22 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import {
+  everyRow,
+  type ListPage,
+  WHOLE_LIST_PAGE,
+  WholeListUnread,
+} from "@legion/contracts/whole-list";
 import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
+import {
+  type AskListPage,
+  type AskRead,
+  askReadOf,
+  type OpenAsks,
+  openAsksOf,
+  openAsksRead,
+} from "./ask-reads";
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import {
   type IssueNeedsAnswer,
@@ -901,6 +914,12 @@ interface LinkHolder {
     | null;
 }
 
+interface PagedByNext<Row> {
+  readonly items?: readonly Row[] | null;
+  readonly next?: string | null;
+  readonly total?: number;
+}
+
 interface LinksPagedByOffset {
   readonly node: GraphNode;
   readonly items: readonly PlacedLink[] | null;
@@ -932,6 +951,26 @@ export interface IssueRead<Part extends IssuePart = never> {
 
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
+
+const ASKS_PATH = ["api", "v2", "asks"];
+
+function everyRowFrom<Row>(
+  first: ListPage<Row>,
+  readPage: (page: { limit: number; offset: number }) => Promise<ListPage<Row>>,
+  keyOf: (row: Row) => string,
+  keptChanging: string
+): Promise<Row[]> {
+  let unread: ListPage<Row> | undefined = first;
+  return everyRow(
+    async (at) => {
+      const page = unread ?? (await readPage(at));
+      unread = undefined;
+      return page;
+    },
+    keyOf,
+    keptChanging
+  );
+}
 
 type CheckInFields = Pick<
   CheckInView,
@@ -2376,20 +2415,38 @@ export class DispatchClient {
     );
   }
 
-  async openAsks(
-    sessionID: string,
-    since?: string,
-    read: AsOfRead = {}
-  ): Promise<OpenAsksResponse> {
-    return this.#read(
-      ["api", "v1", "asks", "open"],
-      { author_session: sessionID, ...(since === undefined ? {} : { since }) },
-      read
-    );
+  async openAsks(sessionID: string, read: AsOfRead = {}): Promise<OpenAsks> {
+    return this.#openAsks({ author_session: sessionID }, read);
   }
 
-  async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsksResponse> {
-    return this.#read(["api", "v1", "asks", "open"], { project }, read);
+  async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsks> {
+    return this.#openAsks({ project }, read);
+  }
+
+  async #openAsks(
+    of: { readonly author_session: string } | { readonly project: string },
+    read: AsOfRead
+  ): Promise<OpenAsks> {
+    const cut = openAsksRead(read);
+    const ask = (page: object) => this.#read<AskListPage>(ASKS_PATH, page, cut);
+    const asked = { ...of, state: "open", sort: "created_at", limit: WHOLE_LIST_PAGE };
+    const first = await ask(asked);
+    if (first.next !== undefined) {
+      return openAsksOf(await this.#everyRowByNext(ASKS_PATH, first, cut), first.as_of);
+    }
+    let asOf = first.as_of;
+    const asks = await everyRowFrom<AskV2>(
+      first,
+      async ({ offset }) => {
+        if (offset > 0) return ask({ ...asked, offset });
+        const page = await ask(asked);
+        asOf = page.as_of;
+        return page;
+      },
+      (row) => row.id,
+      LIST_KEPT_CHANGING
+    );
+    return openAsksOf(asks, asOf);
   }
 
   async priorities(projects: readonly string[] = []): Promise<PrioritiesV2> {
@@ -3322,7 +3379,13 @@ export class DispatchClient {
   }
 
   async getAsk(id: string, read: AsOfRead = {}): Promise<AskRead> {
-    return this.#read(["api", "v1", "asks", id], undefined, read);
+    return askReadOf(
+      await this.#read<AskV2 & { readonly thread: AskThread }>(
+        ["api", "v2", "asks", id],
+        { include: "thread" },
+        read
+      )
+    );
   }
 
   async followAsk(id: string, sessionId: string, actor: Actor): Promise<AskFollower> {
@@ -3786,7 +3849,8 @@ export class DispatchClient {
     if ("node" in first) return this.#everyLinkByOffset(asked, first);
     const [end, direction] =
       first.to === null ? ([first.from, "out"] as const) : ([first.to, "in"] as const);
-    const links = (await this.#everyHolderByNext(first)).flatMap(({ node, links: held }) =>
+    const holders = await this.#everyRowByNext(LINKS_PATH, first);
+    const links = holders.flatMap(({ node, links: held }) =>
       (held ?? []).map((link): PlacedLink => ({ node, ...link, direction }))
     );
     const newestFirst = (left: PlacedLink, right: PlacedLink) =>
@@ -3796,32 +3860,22 @@ export class DispatchClient {
 
   async #everyLinkByOffset(asked: object, first: LinksPagedByOffset): Promise<NodeLinks> {
     let { node } = first;
-    let unread: LinksPagedByOffset | undefined = first;
-    const placed = await everyRow(
+    const placedFrom = (offset: number, { items, total }: LinksPagedByOffset) => ({
+      items: (items ?? []).map((link, index) => ({ place: offset + index, link })),
+      total,
+    });
+    const placed = await everyRowFrom(
+      placedFrom(0, first),
       async ({ limit, offset }) => {
         const query = { ...asked, limit, offset };
-        const page =
-          unread ?? (await this.#json<LinksPagedByOffset>("GET", LINKS_PATH, undefined, query));
-        unread = undefined;
+        const page = await this.#json<LinksPagedByOffset>("GET", LINKS_PATH, undefined, query);
         ({ node } = page);
-        const items = (page.items ?? []).map((link, index) => ({ place: offset + index, link }));
-        return { items, total: page.total };
+        return placedFrom(offset, page);
       },
       (row) => JSON.stringify(row),
       listMoved(LINKS_PATH)
     );
     return { node, links: placed.map(({ link }) => link) };
-  }
-
-  async #everyHolderByNext(first: HoldersPagedByNext): Promise<LinkHolder[]> {
-    const holders = [...(first.items ?? [])];
-    for (let { next } = first; next; ) {
-      const query = Object.fromEntries(new URL(next, this.#baseUrl).searchParams);
-      const page = await this.#json<HoldersPagedByNext>("GET", LINKS_PATH, undefined, query);
-      holders.push(...(page.items ?? []));
-      next = page.next;
-    }
-    return holders;
   }
 
   #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {
@@ -4025,6 +4079,27 @@ export class DispatchClient {
       );
     }
     return key;
+  }
+
+  async #everyRowByNext<Row>(
+    path: readonly string[],
+    first: PagedByNext<Row>,
+    read: AsOfRead = {}
+  ): Promise<Row[]> {
+    const rows: Row[] = [];
+    for (let page = first; ; ) {
+      const { items, next, total = 0 } = page;
+      if (items === undefined || next === undefined) {
+        throw new WholeListUnread("Dispatch returned an invalid list.");
+      }
+      rows.push(...(items ?? []));
+      if (next === null) {
+        if (rows.length < total) throw new WholeListUnread(LIST_KEPT_CHANGING);
+        return rows;
+      }
+      const query = Object.fromEntries(new URL(next, this.#baseUrl).searchParams);
+      page = await this.#read<PagedByNext<Row>>(path, query, read);
+    }
   }
 
   #wholeList<Row>(

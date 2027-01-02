@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListResponse, asksOf } from "../../test/ask-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -38,7 +39,8 @@ const requests: URLSearchParams[] = [];
 const server = Bun.serve({
   port: 0,
   fetch(request) {
-    const { pathname, searchParams } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname, searchParams } = url;
     if (request.method === "GET" && pathname === "/api/v1/issues") {
       requests.push(searchParams);
       const project = searchParams.get("project");
@@ -61,17 +63,7 @@ const server = Bun.serve({
         scopes: ["person"],
       });
     }
-    if (pathname === "/api/v1/asks/open") {
-      return Response.json({
-        session_id: "ses-1",
-        as_of: AT,
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      });
-    }
+    if (asksOf(url, "author_session") === "ses-1") return askListResponse([], url);
     if (pathname === "/api/v1/inbox") return Response.json([]);
     if (pathname === "/api/v1/me/replies") {
       return Response.json({ rows: [], total: 0, limit: 0, offset: 0, as_of: AT });

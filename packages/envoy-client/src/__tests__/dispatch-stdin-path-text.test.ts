@@ -5,6 +5,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { askReadAnswer } from "../../test/ask-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags, commandName, type ParsedCommand, parseCommand } from "../dispatch-command";
 import { realZodSchemaApi } from "../zod-schema-api";
@@ -500,13 +501,9 @@ const TOKEN = fixtureSecret("dsp");
 const ASK_ID = "11111111-1111-4111-8111-111111111111";
 const ARTIFACT_ID = "22222222-2222-4222-8222-222222222222";
 const lookups: Record<string, unknown> = {
-  [`/api/v1/asks/${ASK_ID}`]: {
+  [`/api/v2/asks/${ASK_ID}`]: askReadAnswer({
     ask: { id: ASK_ID, issue_key: "INFRA-6037", kind: "question" },
-    replies: [],
-    edits: [],
-    answers: [],
-    followers: [],
-  },
+  }),
   "/api/v2/issues/INFRA-6037": {
     key: "INFRA-6037",
     primary_artifact_id: ARTIFACT_ID,

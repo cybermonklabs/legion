@@ -84,6 +84,7 @@ import {
   sessionGrantConfig,
   useNatsServerDirectory,
 } from "@legion/envoy-client/test/nats-server";
+import { askPage } from "@legion/envoy-client/test/page-answer";
 import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario";
 import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
 import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
@@ -2663,6 +2664,9 @@ function stubBroker(label: string) {
   };
 }
 
+const openAsksQuery = (session: string) =>
+  `?author_session=${session}&state=open&sort=created_at&limit=200`;
+
 async function stopAfterDispatchCard(query: string, actor?: DispatchCardActor) {
   const checks: string[] = [];
   const openAskQueries: string[] = [];
@@ -2674,17 +2678,9 @@ async function stopAfterDispatchCard(query: string, actor?: DispatchCardActor) {
       sends += 1;
     },
     dispatch: (url) => {
-      if (url.pathname !== "/api/v1/asks/open") return undefined;
+      if (url.pathname !== "/api/v2/asks") return undefined;
       openAskQueries.push(url.search);
-      return response({
-        session_id: "ses_delivery",
-        as_of: "2026-11-10T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      });
+      return response(askPage([], "2026-11-10T00:00:00Z"));
     },
     idle: () => true,
     sideTurn: (prompt) => {
@@ -2898,10 +2894,7 @@ const ASK_REMINDER_TYPE = "dispatch-ask-reminder";
 async function bootAskNudge(
   envoyExtension: (pi: TestPi) => Promise<void>,
   sessionID: string,
-  snapshot: (since: string | undefined) => {
-    readonly as_of?: string;
-    readonly count?: number;
-    readonly opened_since?: boolean;
+  snapshot: () => {
     readonly asks?: readonly { readonly question: string; readonly age_seconds?: number }[];
   },
   options: {
@@ -2924,6 +2917,7 @@ async function bootAskNudge(
     | { readonly out: PromiseWithResolvers<void>; readonly gate: PromiseWithResolvers<void> }
     | undefined;
   let lastAsOf = "";
+  let arming = false;
   let dispatchCalls = 0;
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = "token";
@@ -2945,43 +2939,34 @@ async function bootAskNudge(
       registrations.push(url.pathname);
       registration.resolve();
     }
-    if (url.pathname !== "/api/v1/asks/open") return responseWithRegistration(input, init, {});
+    if (url.pathname !== "/api/v2/asks") return responseWithRegistration(input, init, {});
     queries.push(url.search);
-    if (url.search.includes("since=")) await options.holdStopQuery?.();
+    if (!arming) await options.holdStopQuery?.();
     else if (armingHold !== undefined) {
       const hold = armingHold;
       armingHold = undefined;
       hold.out.resolve();
       await hold.gate.promise;
     }
-    const open = snapshot(url.searchParams.get("since") ?? undefined);
+    const open = snapshot();
     asOfCalls += 1;
-    lastAsOf = open.as_of ?? `2026-09-13T00:00:0${asOfCalls}Z`;
-    return new Response(
-      JSON.stringify({
-        session_id: sessionID,
-        as_of: lastAsOf,
-        opened_since: open.opened_since ?? false,
-        count: open.count ?? open.asks?.length ?? 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: (open.asks ?? []).map((ask, index) => ({
-          id: `ask-${index}`,
-          ref: `/issues/LEGION-${index}#ask-${index}`,
-          question: ask.question,
-          kind: "question",
-          urgency: "normal",
-          created_at: "2026-09-13T00:00:00Z",
-          age_seconds: ask.age_seconds ?? 0,
-          priority: null,
-          owner: { issue: { key: `LEGION-${index}`, title: "Test" } },
-          human_replied: false,
-          last_reply: null,
-          waiting_on: "human",
-        })),
-      }),
-      { headers: { "Content-Type": "application/json" } }
-    );
+    lastAsOf = `2026-09-13T00:00:0${asOfCalls}Z`;
+    const readAt = Date.parse(lastAsOf);
+    const asks = (open.asks ?? []).map(({ question, age_seconds: age = 0 }, index) => ({
+      id: `ask-${index}`,
+      issue: { key: `LEGION-${index}`, title: "Test", assignee: null },
+      document: null,
+      question,
+      kind: "question",
+      urgency: "med",
+      created_at: new Date(readAt - age * 1_000).toISOString(),
+      priority: null,
+      resolved_priority: null,
+      priority_from: null,
+      last_reply: null,
+      waiting_on: "human",
+    }));
+    return response(askPage(asks, lastAsOf));
   });
   const fixture = createPi();
   const asked: { readonly prompt: string; readonly signal?: AbortSignal }[] = [];
@@ -3057,7 +3042,9 @@ async function bootAskNudge(
       if (awaiting !== undefined) await awaiting;
     },
     userTurn: async (prompt = "finish the task") => {
+      arming = true;
       const injected = await beforeAgentStart({ prompt }, context);
+      arming = false;
       await agentStart({}, context);
       return injected;
     },
@@ -3141,20 +3128,9 @@ describe("envoy OMP extension", () => {
     const requests: string[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      if (url.pathname === "/api/v1/asks/open") {
+      if (url.pathname === "/api/v2/asks") {
         requests.push(url.pathname + url.search);
-        return new Response(
-          JSON.stringify({
-            session_id: "ses_reminder",
-            as_of: "2026-09-13T00:00:00Z",
-            opened_since: false,
-            count: 0,
-            waiting_on_human: 0,
-            waiting_on_agent: 0,
-            asks: [],
-          }),
-          { headers: { "Content-Type": "application/json" } }
-        );
+        return response(askPage([], "2026-09-13T00:00:00Z"));
       }
       return responseWithRegistration(input, init, {});
     });
@@ -3168,7 +3144,7 @@ describe("envoy OMP extension", () => {
 
     const injected = await beforeAgentStart({ prompt: "finish the task" }, context);
     expect(injected).toBeUndefined();
-    expect(requests).toEqual(["/api/v1/asks/open?author_session=ses_reminder"]);
+    expect(requests).toEqual([`/api/v2/asks${openAsksQuery("ses_reminder")}`]);
   });
 
   test("names itself to Dispatch as pi-envoy and its release", async () => {
@@ -3177,17 +3153,9 @@ describe("envoy OMP extension", () => {
     const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
     globalThis.fetch = async (input, init) => {
       const url = new URL(input.toString());
-      if (url.pathname === "/api/v1/asks/open") {
+      if (url.pathname === "/api/v2/asks") {
         sent.push({ path: url.pathname, userAgent: new Headers(init?.headers).get("user-agent") });
-        return Response.json({
-          session_id: "ses_user_agent",
-          as_of: "2026-09-13T00:00:00Z",
-          opened_since: false,
-          count: 0,
-          waiting_on_human: 0,
-          waiting_on_agent: 0,
-          asks: [],
-        });
+        return response(askPage([], "2026-09-13T00:00:00Z"));
       }
       return responseWithRegistration(input, init, {});
     };
@@ -3198,7 +3166,7 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     await fixture.handlers.get("before_agent_start")?.({ prompt: "finish the task" }, context);
 
-    expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `pi-envoy/${packageVersion}` }]);
+    expect(sent).toEqual([{ path: "/api/v2/asks", userAgent: `pi-envoy/${packageVersion}` }]);
   });
 
   test("injects nothing and warns once when the open-ask check is unavailable", async () => {
@@ -3206,7 +3174,7 @@ describe("envoy OMP extension", () => {
     process.env.DISPATCH_TOKEN = "token";
     const notifications: string[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
-      if (new URL(input.toString()).pathname === "/api/v1/asks/open") {
+      if (new URL(input.toString()).pathname === "/api/v2/asks") {
         throw new Error("network offline");
       }
       return responseWithRegistration(input, init, {});
@@ -3239,20 +3207,9 @@ describe("envoy OMP extension", () => {
     let activeSessionID = "ses_availability_a";
     let available = false;
     globalThis.fetch = standInFetch(async (input, init) => {
-      if (new URL(input.toString()).pathname === "/api/v1/asks/open") {
+      if (new URL(input.toString()).pathname === "/api/v2/asks") {
         if (!available) throw new Error("network offline");
-        return new Response(
-          JSON.stringify({
-            session_id: activeSessionID,
-            as_of: "2026-09-13T00:00:00Z",
-            opened_since: false,
-            count: 0,
-            waiting_on_human: 0,
-            waiting_on_agent: 0,
-            asks: [],
-          }),
-          { headers: { "Content-Type": "application/json" } }
-        );
+        return response(askPage([], "2026-09-13T00:00:00Z"));
       }
       return responseWithRegistration(input, init, {});
     });
@@ -3600,10 +3557,10 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(2);
     expect(session.queries).toEqual([
-      "?author_session=ses_nudge_fires",
-      "?author_session=ses_nudge_fires&since=2026-09-13T00%3A00%3A01Z",
-      "?author_session=ses_nudge_fires",
-      "?author_session=ses_nudge_fires&since=2026-09-13T00%3A00%3A03Z",
+      openAsksQuery("ses_nudge_fires"),
+      openAsksQuery("ses_nudge_fires"),
+      openAsksQuery("ses_nudge_fires"),
+      openAsksQuery("ses_nudge_fires"),
     ]);
     expect(session.asked.map((ask) => ask.prompt)).toEqual([
       expect.stringMatching(/^<btw>\n[\s\S]*WAITING or PROCEEDING[\s\S]*\n<\/btw>$/),
@@ -3619,23 +3576,14 @@ describe("envoy OMP extension", () => {
     const run = await stopAfterDispatchCard("human-card-nudge");
     expect(run.armedBeforeCard).toBe(true);
     expect(run.openAskQueries).toEqual([
-      "?author_session=ses_delivery",
-      "?author_session=ses_delivery&since=2026-11-10T00%3A00%3A00Z",
+      openAsksQuery("ses_delivery"),
+      openAsksQuery("ses_delivery"),
     ]);
     expect(run.checks).toEqual([expect.stringContaining("WAITING or PROCEEDING")]);
     expect(run.deliveries).toEqual(["envoy-message", ASK_REMINDER_TYPE]);
   });
 
-  const noOpenAsks = (sessionID: string) =>
-    response({
-      session_id: sessionID,
-      as_of: "2026-11-10T00:00:00Z",
-      opened_since: false,
-      count: 0,
-      waiting_on_human: 0,
-      waiting_on_agent: 0,
-      asks: [],
-    });
+  const noOpenAsks = () => response(askPage([], "2026-11-10T00:00:00Z"));
 
   const personStatusEvent = (key: string): string =>
     JSON.stringify({
@@ -3674,10 +3622,10 @@ describe("envoy OMP extension", () => {
           return { accepted: true, body: messageID === DIRECT_MESSAGE_ID ? firstBody : secondBody };
         },
         dispatch: async (url) => {
-          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          if (url.pathname !== "/api/v2/asks") return undefined;
           readingAsks.resolve();
           await releaseAsks.promise;
-          return noOpenAsks("ses_delivery");
+          return noOpenAsks();
         },
         idle: () => true,
         sideTurn: () => "PROCEEDING",
@@ -4286,13 +4234,13 @@ describe("envoy OMP extension", () => {
           return { accepted: true };
         },
         dispatch: async (url) => {
-          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          if (url.pathname !== "/api/v2/asks") return undefined;
           if (host === "ses_delivery" && !started) {
             started = true;
             readingAsks.resolve();
             await releaseAsks.promise;
           }
-          return noOpenAsks(host);
+          return noOpenAsks();
         },
         hostSessionID: () => host,
         idle: () => true,
@@ -4372,14 +4320,14 @@ describe("envoy OMP extension", () => {
           return { status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" };
         },
         dispatch: async (url) => {
-          const openAsks = url.pathname === "/api/v1/asks/open";
+          const openAsks = url.pathname === "/api/v2/asks";
           const wholeBody = url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
           if (!heldRead && (queued ? openAsks : wholeBody)) {
             heldRead = true;
             reading.resolve();
             await releaseRead.promise;
           }
-          if (openAsks) return noOpenAsks(host);
+          if (openAsks) return noOpenAsks();
           if (wholeBody) return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
           return undefined;
         },
@@ -4507,7 +4455,7 @@ describe("envoy OMP extension", () => {
     let host = "ses_delivery";
     const { agent, context, fixture, replies } = await bootDirectSession(slug, {
       dispatch: async (url) => {
-        if (url.pathname === "/api/v1/asks/open") return noOpenAsks(host);
+        if (url.pathname === "/api/v2/asks") return noOpenAsks();
         if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}`) return undefined;
         reading.resolve();
         await releaseRead.promise;
@@ -4572,13 +4520,13 @@ describe("envoy OMP extension", () => {
           return { accepted: true, body: asideBody, delivery: "aside" };
         },
         dispatch: async (url) => {
-          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          if (url.pathname !== "/api/v2/asks") return undefined;
           if (host === "ses_delivery" && !started) {
             started = true;
             readingAsks.resolve();
             await releaseAsks.promise;
           }
-          return noOpenAsks(host);
+          return noOpenAsks();
         },
         hostSessionID: () => host,
         idle: () => true,
@@ -4681,13 +4629,13 @@ describe("envoy OMP extension", () => {
       dispatch: async (url, init) => {
         const credential = await trade?.(url, init);
         if (credential !== undefined) return credential;
-        if (url.pathname !== "/api/v1/asks/open") return undefined;
+        if (url.pathname !== "/api/v2/asks") return undefined;
         if (hold) {
           hold = false;
           readingAsks.resolve();
           await releaseAsks.promise;
         }
-        return noOpenAsks("ses_delivery");
+        return noOpenAsks();
       },
       idle: () => true,
       sideTurn: () => "PROCEEDING",
@@ -5705,10 +5653,10 @@ describe("envoy OMP extension", () => {
       "human-card-host-moves",
       {
         dispatch: (url) => {
-          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          if (url.pathname !== "/api/v2/asks") return undefined;
           queries.push(url.search);
           if (queries.length === 1) host = "ses_moved";
-          return noOpenAsks(host);
+          return noOpenAsks();
         },
         hostSessionID: () => host,
         idle: () => true,
@@ -5748,9 +5696,9 @@ describe("envoy OMP extension", () => {
     await stop();
 
     expect(queries).toEqual([
-      "?author_session=ses_delivery",
-      "?author_session=ses_delivery",
-      "?author_session=ses_delivery&since=2026-11-10T00%3A00%3A00Z",
+      openAsksQuery("ses_delivery"),
+      openAsksQuery("ses_delivery"),
+      openAsksQuery("ses_delivery"),
     ]);
     expect(checks).toEqual([expect.stringContaining("WAITING or PROCEEDING")]);
     expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([
@@ -5768,14 +5716,13 @@ describe("envoy OMP extension", () => {
       "human-card-supersedes-stop",
       {
         dispatch: async (url) => {
-          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          if (url.pathname !== "/api/v2/asks") return undefined;
           queries.push(url.search);
-          const armingReads = queries.filter((query) => !query.includes("since=")).length;
-          if (!url.search.includes("since=") && armingReads === 2) {
+          if (queries.length === 2) {
             holding.resolve();
             await gate.promise;
           }
-          return noOpenAsks("ses_delivery");
+          return noOpenAsks();
         },
         idle: () => true,
         sideTurn: (prompt) => {
@@ -5821,13 +5768,13 @@ describe("envoy OMP extension", () => {
     const gate = Promise.withResolvers<void>();
     const { agent, context, fixture } = await bootDirectSession("human-card-left-session", {
       dispatch: async (url) => {
-        if (url.pathname !== "/api/v1/asks/open") return undefined;
+        if (url.pathname !== "/api/v2/asks") return undefined;
         queries.push(url.search);
         if (queries.length === 1) {
           holding.resolve();
           await gate.promise;
         }
-        return noOpenAsks(host);
+        return noOpenAsks();
       },
       hostSessionID: () => host,
       idle: () => true,
@@ -5853,9 +5800,9 @@ describe("envoy OMP extension", () => {
     await Promise.all(contextTimers.splice(0));
 
     expect(queries).toEqual([
-      "?author_session=ses_delivery",
-      "?author_session=ses_moved",
-      "?author_session=ses_moved&since=2026-11-10T00%3A00%3A00Z",
+      openAsksQuery("ses_delivery"),
+      openAsksQuery("ses_moved"),
+      openAsksQuery("ses_moved"),
     ]);
     expect(checks).toEqual([expect.stringContaining("WAITING or PROCEEDING")]);
     expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual([ASK_REMINDER_TYPE]);
@@ -5887,7 +5834,7 @@ describe("envoy OMP extension", () => {
 
     await session.userTurn();
     await session.stop();
-    expect(session.queries).toEqual(["?author_session=ses_nudge_after_handler"]);
+    expect(session.queries).toEqual([openAsksQuery("ses_nudge_after_handler")]);
     expect(session.asked).toEqual([]);
 
     await session.runHeldTimers();
@@ -5913,8 +5860,8 @@ describe("envoy OMP extension", () => {
     await typed;
 
     expect(session.queries).toEqual([
-      "?author_session=ses_nudge_turn_before_timer",
-      "?author_session=ses_nudge_turn_before_timer",
+      openAsksQuery("ses_nudge_turn_before_timer"),
+      openAsksQuery("ses_nudge_turn_before_timer"),
     ]);
     expect(session.asked).toEqual([]);
     expect(session.fixture.deliveries).toEqual([]);
@@ -5933,7 +5880,7 @@ describe("envoy OMP extension", () => {
     await session.runStart();
     await session.runHeldTimers();
 
-    expect(session.queries).toEqual(["?author_session=ses_nudge_run_before_timer"]);
+    expect(session.queries).toEqual([openAsksQuery("ses_nudge_run_before_timer")]);
     expect(session.asked).toEqual([]);
   });
 
@@ -5974,9 +5921,9 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.asked).toHaveLength(2);
     expect(session.queries).toEqual([
-      "?author_session=ses_nudge_rearm",
-      "?author_session=ses_nudge_rearm&since=2026-09-13T00%3A00%3A01Z",
-      "?author_session=ses_nudge_rearm&since=2026-09-13T00%3A00%3A02Z",
+      openAsksQuery("ses_nudge_rearm"),
+      openAsksQuery("ses_nudge_rearm"),
+      openAsksQuery("ses_nudge_rearm"),
     ]);
   });
 
@@ -6316,20 +6263,9 @@ describe("envoy OMP extension", () => {
       const queries: string[] = [];
       globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
-        if (url.pathname === "/api/v1/asks/open") {
+        if (url.pathname === "/api/v2/asks") {
           queries.push(url.search);
-          return new Response(
-            JSON.stringify({
-              session_id: "ses_child",
-              as_of: "2026-09-13T00:00:00Z",
-              opened_since: false,
-              count: 0,
-              waiting_on_human: 0,
-              waiting_on_agent: 0,
-              asks: [],
-            }),
-            { headers: { "Content-Type": "application/json" } }
-          );
+          return response(askPage([], "2026-09-13T00:00:00Z"));
         }
         return responseWithRegistration(input, init, {});
       });
@@ -6522,9 +6458,7 @@ describe("envoy OMP extension", () => {
     const dispatch = rowFetch();
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      if (url.pathname === "/api/v1/asks/open" && !url.search.includes("since=")) {
-        await arming.promise;
-      }
+      if (url.pathname === "/api/v2/asks") await arming.promise;
       return dispatch(input, init);
     });
     try {
@@ -7148,8 +7082,8 @@ describe("envoy OMP extension", () => {
 
     expect(session.fixture.deliveries).toHaveLength(1);
     expect(session.queries).toEqual([
-      "?author_session=ses_nudge_race",
-      "?author_session=ses_nudge_race&since=2026-09-13T00%3A00%3A01Z",
+      openAsksQuery("ses_nudge_race"),
+      openAsksQuery("ses_nudge_race"),
     ]);
   });
 

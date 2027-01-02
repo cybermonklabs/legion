@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import * as path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askReadAnswer } from "../../test/ask-answers";
 import { bearerCredential } from "../bearer";
 import { executeDispatchTool } from "../dispatch-execute";
 import {
@@ -157,7 +158,7 @@ async function failed(
 const UPLOAD = "POST /api/v2/issues/DSP-1/artifacts";
 const ROUND_TRIP = "POST /api/v2/markdown-round-trips";
 const ASK = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
-const ASK_READ = `GET /api/v1/asks/${ASK}`;
+const ASK_READ = `GET /api/v2/asks/${ASK}`;
 const FOLLOW = `PUT /api/v2/asks/${ASK}/followers/session-1`;
 const COMMENT = "2f0c7c1e-6f0b-4b8e-9b55-0d4e7f1a2b3c";
 const FOLLOW_THREAD = `PUT /api/v1/comments/${COMMENT}/followers/session-1`;
@@ -192,7 +193,7 @@ describe("Dispatch command outcomes on a real connection", () => {
   const followThread = (url: string) => failed(url, "dispatch_follow", { comment: COMMENT });
   const askRead: Reply = {
     status: 200,
-    json: { ask: { id: ASK, issue_key: "DSP-1" }, replies: [], edits: [], followers: [] },
+    json: askReadAnswer({ ask: { id: ASK, issue_key: "DSP-1" } }),
   };
   const api = (url: string, method: string) =>
     failed(url, "dispatch_api", {

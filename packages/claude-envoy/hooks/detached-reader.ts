@@ -1,7 +1,6 @@
 import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import type { OpenAsksResponse } from "@legion/contracts"
 import { urlForText } from "@legion/contracts/log-text"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
@@ -11,6 +10,7 @@ import {
   isSessionAnswersSnapshot,
   type SessionAnswersSnapshot,
 } from "@legion/envoy-client/session-answers"
+import type { OpenAsks } from "@legion/envoy-client/stale-asks"
 import { z } from "zod"
 
 export const READER_LOCK = "answers-refresh.lock"
@@ -23,7 +23,7 @@ export const DEVICE_LOGIN_READ =
 
 const OpenAsksOutcome = z.union([
   z.object({
-    snapshot: z.custom<OpenAsksResponse>(
+    snapshot: z.custom<OpenAsks>(
       (value) =>
         typeof value === "object" && value !== null && "asks" in value && Array.isArray(value.asks),
     ),
@@ -197,7 +197,7 @@ export async function awaitReader(options: {
 }
 
 export type OpenAsksRead =
-  | { readonly snapshot: OpenAsksResponse; readonly asOf: string | undefined }
+  | { readonly snapshot: OpenAsks; readonly asOf: string | undefined }
   | { readonly reason: string }
 
 export async function readOpenAsks(
@@ -210,7 +210,7 @@ export async function readOpenAsks(
     const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
       deadlineMs: options.deadlineMs,
       userAgent: options.userAgent,
-    }).openAsks(session, undefined, cut)
+    }).openAsks(session, cut)
     return { snapshot, asOf: cut.cut }
   } catch (error) {
     return { reason: messageFor(error) }

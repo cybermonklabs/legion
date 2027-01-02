@@ -129,7 +129,6 @@ export function askBody() {
     waiting_on: "human",
     opened_event_id: 1,
     created_at: AT,
-    updated_at: AT,
   };
 }
 
@@ -155,10 +154,8 @@ export function commentBody() {
     author: actor,
     body: "Looks good.",
     anchor: null,
-    state: "open",
     reply_to: null,
     created_at: AT,
-    updated_at: AT,
   };
 }
 

@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askReadAnswer } from "../../test/ask-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { askSummary } from "../dispatch-commands/render-item";
@@ -43,7 +44,6 @@ function question(fields: Record<string, unknown> = {}): Record<string, unknown>
     answer: null,
     edited_at: null,
     created_at: "2026-12-01T09:00:00Z",
-    updated_at: "2026-12-01T09:00:00Z",
     ...fields,
   };
 }
@@ -55,8 +55,8 @@ const server = Bun.serve({
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
-    if (pathname === `/api/v1/asks/${ASK_ID}` && request.method === "GET") {
-      return Response.json({ ask, replies: [], edits: [], answers: [], followers: [] });
+    if (pathname === `/api/v2/asks/${ASK_ID}` && request.method === "GET") {
+      return Response.json(askReadAnswer({ ask }));
     }
     if (pathname === `/api/v2/asks/${ASK_ID}/state` && request.method === "PUT") {
       if (refusal !== null) {
@@ -160,7 +160,7 @@ describe("dispatch answer", () => {
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      `GET /api/v1/asks/${ASK_ID}`,
+      `GET /api/v2/asks/${ASK_ID}`,
       `PUT /api/v2/asks/${ASK_ID}/state`,
     ]);
     expect(written()).toEqual([
@@ -242,7 +242,7 @@ describe("dispatch answer", () => {
       `read it again with dispatch read --ref dispatch://DSP/artifact/notes-md/ask/${ASK_ID} and answer what it asks now`
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      `GET /api/v1/asks/${ASK_ID}`,
+      `GET /api/v2/asks/${ASK_ID}`,
       "GET /api/v1/artifacts/artifact-notes",
       `PUT /api/v2/asks/${ASK_ID}/state`,
     ]);

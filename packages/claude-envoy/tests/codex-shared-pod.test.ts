@@ -382,6 +382,6 @@ test("the Codex hooks read answers and authored asks as the recorded pod session
   expect(run.refusedSessions).toEqual([])
   expect([...new Set(run.lookups)]).toEqual([
     `/api/v1/agents/${POD_SESSION}/answers`,
-    "/api/v1/asks/open",
+    "/api/v2/asks",
   ])
 })

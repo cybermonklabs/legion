@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { askReadAnswer } from "../../test/ask-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -188,9 +189,9 @@ function dispatch(
             version: { number: 2 },
           })
         );
-      case `GET /api/v1/asks/${BLOCK_ASK}`:
-      case `GET /api/v1/asks/${ROW_ASK}`:
-        return json({ ask: ask(request.slice(-BLOCK_ASK.length)), replies: [], answers: [] });
+      case `GET /api/v2/asks/${BLOCK_ASK}`:
+      case `GET /api/v2/asks/${ROW_ASK}`:
+        return json(askReadAnswer({ ask: ask(request.slice(-BLOCK_ASK.length)) }));
       case `PATCH /api/v2/asks/${BLOCK_ASK}`:
       case `PATCH /api/v2/asks/${ROW_ASK}`:
         return json(routeAnswer("PATCH /api/v2/asks/{id}", ask(request.slice(-BLOCK_ASK.length))));
@@ -267,7 +268,7 @@ const WRITES: ContentWrite[] = [
     command: "edit-ask of an ask held in a document's block",
     tool: "dispatch_edit_ask",
     args: { ask: BLOCK_ASK, question: "Which window, now?" },
-    before: [`GET /api/v1/asks/${BLOCK_ASK}`],
+    before: [`GET /api/v2/asks/${BLOCK_ASK}`],
     read: "GET /api/v1/artifacts/doc-spec/text",
     write: `PATCH /api/v2/asks/${BLOCK_ASK}`,
   },
@@ -448,7 +449,7 @@ describe("a command that writes a document's content names the count of deletes 
     await run("dispatch_edit_ask", { ask: ROW_ASK, question: "Which window, now?" }, fetchImpl);
 
     expect(sent.map((one) => one.request)).toEqual([
-      `GET /api/v1/asks/${ROW_ASK}`,
+      `GET /api/v2/asks/${ROW_ASK}`,
       `PATCH /api/v2/asks/${ROW_ASK}`,
     ]);
     expect(bodyOf(sent, `PATCH /api/v2/asks/${ROW_ASK}`)).not.toHaveProperty("delete_count");
@@ -464,7 +465,7 @@ describe("a command that writes a document's content names the count of deletes 
     );
 
     expect(sent.map((one) => one.request)).toEqual([
-      `GET /api/v1/asks/${BLOCK_ASK}`,
+      `GET /api/v2/asks/${BLOCK_ASK}`,
       "GET /api/v1/artifacts/doc-spec/text",
       `PATCH /api/v2/asks/${BLOCK_ASK}`,
     ]);

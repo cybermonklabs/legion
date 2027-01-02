@@ -1,14 +1,13 @@
 import type {
   Actor,
   ArtifactBlock,
-  AskWithTrees,
   GraphEdge,
   GraphEdgeKind,
   GraphNode,
   GraphReferences,
   IssueCoverage,
 } from "@legion/contracts";
-import type { IssueReadV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import type { AskV2, IssueReadV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import {
@@ -265,11 +264,7 @@ export async function typedBlockOf(
   }
 }
 
-export function askPartNoun(
-  ask: AskWithTrees,
-  node: Pick<GraphNode, "pin">,
-  blockID: string
-): string {
+export function askPartNoun(ask: AskV2, node: Pick<GraphNode, "pin">, blockID: string): string {
   if (ask.answer?.id === blockID) return "Answer";
   if ((ask.options ?? []).some((option) => option.id === blockID)) return "Option";
   const placed =

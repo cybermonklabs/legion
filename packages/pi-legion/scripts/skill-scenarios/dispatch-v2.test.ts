@@ -662,6 +662,8 @@ const openAsks = {
   waiting_on_agent: 0,
   waiting_on_human: 1,
 };
+const laterAsk = { ...ask, id: "ask-3", created_at: "2026-02-01T00:00:00Z" };
+const openAsksOfProject = "/api/v2/asks?project=DEMO&state=open&sort=created_at&limit=200";
 const project = {
   created_at: at,
   gated_steps: [],
@@ -871,6 +873,20 @@ const GAPS: readonly {
       items: [{ id: "ask-1", ref: "dispatch://DEMO-1/ask/ask-1", scope_artifact_id: "art-1" }],
       total: 1,
     },
+  },
+  {
+    read: openAsksOfProject,
+    partial: recording,
+    whole: [
+      ...recording,
+      capturedAnswer("/api/v1/asks/ask-3", { ...askThread, ask: laterAsk }),
+      capturedAnswer("/api/v1/asks/open?project=DEMO", {
+        ...openAsks,
+        asks: [{ ...laterAsk, last_reply: null }, ...openAsks.asks],
+        count: 2,
+      }),
+    ],
+    answer: { count: 2, items: [{ id: "ask-1" }, { id: "ask-3" }], total: 2 },
   },
   {
     read: "/api/v2/projects/DEMO/artifacts?slug=spec-md&issue=none&include_deleted=true",
@@ -1458,6 +1474,7 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     ["/api/v2/issues?ref=https://github.com/acme/widgets/pull/1", "the issue"],
     ["/api/v2/projects/DEMO/artifacts?slug=spec-md&include=text", "the text of each document"],
     ["/api/v2/asks", "each ask and its issue"],
+    [openAsksOfProject, "each ask and its issue"],
     ["/api/v2/artifacts/art-1/asks?include=thread", "the thread of each ask"],
   ] as const)
     expect(() => RebuildCase.shape.dispatchReads.parse([read])).toThrow(

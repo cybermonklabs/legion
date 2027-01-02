@@ -426,43 +426,49 @@ describe("each read command with and without --as-of", () => {
     });
   }
 
-  test("open-asks prints each age at the cut and a person the records cannot give as left out", async () => {
-    const { present, past } = await readBothWays(READ_FORMS.openAsks, {
-      noHistory: [],
-      parts: [],
-      fields: ["the person an ask waits on by its project's default"],
-    });
-    const opened = Date.parse(ASK_OPENED);
-    const rows = (run: Run) => body(run.stdout).filter((line) => line.startsWith("- "));
-    expect(rows(present).map((row) => row.split(" · ").slice(0, 4))).toEqual([
-      [
-        `- ${daysAndHours(opened, Date.parse(CLOCK))}`,
-        "P1",
-        "DSP-1: Native workspace",
-        `asked of ${OWNER}`,
-      ],
-      [
-        `- ${daysAndHours(opened, Date.parse(CLOCK))}`,
-        "P1",
-        "DSP-1: Native workspace",
-        `asked of ${OWNER}`,
-      ],
-    ]);
-    expect(rows(past).map((row) => row.split(" · ").slice(0, 4))).toEqual([
-      [
-        `- ${daysAndHours(opened, Date.parse(CUT))}`,
-        "P1",
-        "DSP-1: Native workspace",
-        `asked of ${OWNER}`,
-      ],
-      [
-        `- ${daysAndHours(opened, Date.parse(CUT))}`,
-        "P1",
-        "DSP-1: Native workspace",
-        `asked of (left out at ${CUT})`,
-      ],
-    ]);
-  });
+  test.each([
+    ["of a session", READ_FORMS.openAsks],
+    ["of a project", READ_FORMS.openAsksOfProject],
+  ])(
+    "open-asks %s prints each age at the cut and a person the records cannot give as left out",
+    async (_of, argv) => {
+      const { present, past } = await readBothWays(argv, {
+        noHistory: [],
+        parts: [],
+        fields: ["the person an ask waits on by its project's default"],
+      });
+      const opened = Date.parse(ASK_OPENED);
+      const rows = (run: Run) => body(run.stdout).filter((line) => line.startsWith("- "));
+      expect(rows(present).map((row) => row.split(" · ").slice(0, 4))).toEqual([
+        [
+          `- ${daysAndHours(opened, Date.parse(CLOCK))}`,
+          "P1",
+          "DSP-1: Native workspace",
+          `asked of ${OWNER}`,
+        ],
+        [
+          `- ${daysAndHours(opened, Date.parse(CLOCK))}`,
+          "P1",
+          "DSP-1: Native workspace",
+          `asked of ${OWNER}`,
+        ],
+      ]);
+      expect(rows(past).map((row) => row.split(" · ").slice(0, 4))).toEqual([
+        [
+          `- ${daysAndHours(opened, Date.parse(CUT))}`,
+          "P1",
+          "DSP-1: Native workspace",
+          `asked of ${OWNER}`,
+        ],
+        [
+          `- ${daysAndHours(opened, Date.parse(CUT))}`,
+          "P1",
+          "DSP-1: Native workspace",
+          `asked of (left out at ${CUT})`,
+        ],
+      ]);
+    }
+  );
 
   test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {

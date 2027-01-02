@@ -389,8 +389,14 @@ function branchFor(raw: Schema, value: unknown, held: OpenApiDocument): Schema |
 }
 
 function laidOver(raw: Schema, members: unknown, held: OpenApiDocument): unknown {
-  if (typeof members !== "object" || members === null || Array.isArray(members)) return members;
+  if (typeof members !== "object" || members === null) return members;
   const parts = objectParts(branchFor(raw, members, held), held);
+  if (Array.isArray(members)) {
+    const items = parts.find((part) => part["items"] !== undefined)?.["items"] as
+      | Schema
+      | undefined;
+    return items === undefined ? members : members.map((member) => laidOver(items, member, held));
+  }
   const out: Record<string, unknown> = Object.assign(
     {},
     ...parts.map((part) => instance({ ...part, type: "object" }, "least", 0, held) as object)

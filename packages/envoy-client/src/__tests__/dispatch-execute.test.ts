@@ -38,6 +38,7 @@ import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { askListResponse, askReadAnswer, asksOf } from "../../test/ask-answers";
 import { asksForLegion, onlyAsked, partsAskedIn, withoutVersions } from "../../test/issue-answers";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
@@ -3812,40 +3813,24 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response({
-        session_id: "session-1",
-        as_of: "2026-09-13T00:00:00Z",
-        opened_since: false,
-        count: 2,
-        waiting_on_human: 1,
-        waiting_on_agent: 1,
-        asks: [
+      return askListResponse(
+        [
           {
             id: "ask-1",
-            ref: "/issues/LEGION-1/asks/ask-1",
+            issue: { key: "LEGION-1", title: "Reminder", assignee: null },
             question: releaseQuestion,
-            kind: "question",
             urgency: "high",
             created_at: "2026-09-13T00:00:00Z",
-            age_seconds: 65,
             priority: 0,
-            owner: { issue: { key: "LEGION-1", title: "Reminder" } },
-            human_replied: false,
-            last_reply: null,
+            resolved_priority: 0,
             waiting_on: "human",
             waiting_on_person: "alice@example.com",
           },
           {
             id: "ask-2",
-            ref: "/projects/OPS/documents/runbook?ask=ask-2",
+            document: { project: "OPS", slug: "runbook", name: "Runbook" },
             question: "Which region?",
-            kind: "question",
-            urgency: "med",
-            created_at: "2026-09-12T22:00:00Z",
-            age_seconds: 7_200,
-            priority: null,
-            owner: { document: { project: "OPS", slug: "runbook", name: "Runbook" } },
-            human_replied: true,
+            created_at: "2026-09-12T22:01:05Z",
             last_reply: {
               author: { kind: "user", id: "alice" },
               created_at: "2026-09-13T00:00:00Z",
@@ -3854,7 +3839,9 @@ describe("executeDispatchTool", () => {
             waiting_on_person: "dana@example.com",
           },
         ],
-      });
+        target,
+        "2026-09-13T00:01:05Z"
+      );
     };
 
     const result = await executeDispatchTool({
@@ -3879,32 +3866,18 @@ describe("executeDispatchTool", () => {
         "Waiting on agent (1):",
         "- 2h · OPS / Runbook · asked of dana@example.com · Which region? · http://dispatch.test/projects/OPS/documents/runbook?ask=ask-2",
       ].join("\n"),
-      details: {
-        session_id: "session-1",
-        as_of: "2026-09-13T00:00:00Z",
-        opened_since: false,
-        count: 2,
-        waiting_on_human: 1,
-        waiting_on_agent: 1,
-        asks: expect.any(Array),
-      },
+      details: { as_of: "2026-09-13T00:01:05Z", count: 2, asks: expect.any(Array) },
     });
-    expect(requests).toEqual(["/api/v1/asks/open?author_session=session-1"]);
+    expect(requests).toEqual([
+      "/api/v2/asks?author_session=session-1&state=open&sort=created_at&limit=200",
+    ]);
     expect(followedAsk(result.details)).toBeNull();
   });
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_open_asks reports its active-owner scope when no asks are open", async () => {
-    const fetchImpl = async (): Promise<Response> =>
-      response({
-        session_id: "session-1",
-        as_of: "2026-09-13T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      });
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> =>
+      askListResponse([], new URL(String(url)), "2026-09-13T00:00:00Z");
 
     await expect(
       executeDispatchTool({
@@ -3916,22 +3889,14 @@ describe("executeDispatchTool", () => {
         config,
         env: {},
         exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as unknown as typeof fetch,
+        fetchImpl: fetchImpl as typeof fetch,
       })
     ).resolves.toEqual({
       text: [
         "There are no unanswered asks for this session.",
         "Scope: active open asks you authored on open issues and project documents.",
       ].join("\n"),
-      details: {
-        session_id: "session-1",
-        as_of: "2026-09-13T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      },
+      details: { as_of: "2026-09-13T00:00:00Z", count: 0, asks: [] },
     });
   });
 
@@ -3940,30 +3905,21 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response({
-        session_id: "",
-        as_of: "2026-09-13T00:00:00Z",
-        opened_since: false,
-        count: 1,
-        waiting_on_human: 1,
-        waiting_on_agent: 0,
-        asks: [
+      return askListResponse(
+        [
           {
             id: "ask-3",
-            ref: "/projects/CORE/documents/runbook?ask=ask-3",
             question: "Which region?",
             kind: "question",
             urgency: "med",
             created_at: "2026-09-12T22:00:00Z",
-            age_seconds: 7_200,
-            priority: null,
-            owner: { document: { project: "CORE", slug: "runbook", name: "Runbook" } },
-            human_replied: false,
-            last_reply: null,
+            document: { project: "CORE", slug: "runbook", name: "Runbook" },
             waiting_on: "human",
           },
         ],
-      });
+        target,
+        "2026-09-13T00:00:00Z"
+      );
     };
 
     const result = await executeDispatchTool({
@@ -3977,7 +3933,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/asks/open?project=CORE"]);
+    expect(requests).toEqual(["/api/v2/asks?project=CORE&state=open&sort=created_at&limit=200"]);
     expect(result.details).toMatchObject({ count: 1 });
   });
 
@@ -3985,31 +3941,18 @@ describe("executeDispatchTool", () => {
   test("dispatch_open_asks with a project says the asks are the project's, whoever authored them", async () => {
     const ask = {
       id: "ask-3",
-      ref: "/projects/CORE/documents/runbook?ask=ask-3",
       question: "Which region?",
       kind: "question",
       urgency: "med",
       created_at: "2026-09-12T22:00:00Z",
-      age_seconds: 7_200,
-      priority: null,
-      owner: { document: { project: "CORE", slug: "runbook", name: "Runbook" } },
-      human_replied: false,
-      last_reply: null,
+      document: { project: "CORE", slug: "runbook", name: "Runbook" },
       waiting_on: "human",
       waiting_on_person: "dana@example.com",
     };
     const texts: string[] = [];
     for (const asks of [[ask], []]) {
-      const fetchImpl = async (): Promise<Response> =>
-        response({
-          session_id: "",
-          as_of: "2026-09-13T00:00:00Z",
-          opened_since: false,
-          count: asks.length,
-          waiting_on_human: asks.length,
-          waiting_on_agent: 0,
-          asks,
-        });
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> =>
+        askListResponse(asks, new URL(String(url)), "2026-09-13T00:00:00Z");
       const result = await executeDispatchTool({
         tool: "dispatch_open_asks",
         args: { project: "CORE" },
@@ -4064,15 +4007,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response({
-        session_id: "session-1",
-        as_of: "2026-09-13T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      });
+      return askListResponse([], target);
     };
     const openAsks = (sessionId: string) =>
       executeDispatchTool({
@@ -4089,7 +4024,9 @@ describe("executeDispatchTool", () => {
 
     await expect(openAsks("\u0085")).rejects.toThrow("host session id is required");
     await openAsks("session-1\u0085");
-    expect(requests).toEqual(["/api/v1/asks/open?author_session=session-1"]);
+    expect(requests).toEqual([
+      "/api/v2/asks?author_session=session-1&state=open&sort=created_at&limit=200",
+    ]);
   });
 
   test("a write's actor carries the host session id trimmed as Go's strings.TrimSpace does", async () => {
@@ -8907,8 +8844,10 @@ describe("executeDispatchTool", () => {
       if (target.pathname === `/api/v1/comments/${commentID}`) {
         return response({ comment: { id: commentID, issue_key: "OTHER-9" }, replies: [] });
       }
-      if (target.pathname === `/api/v1/asks/${askID}`) {
-        return response({ ask: { id: askID, issue_key: "OTHER-9" }, replies: [], answers: [] });
+      if (target.pathname === `/api/v2/asks/${askID}`) {
+        return response(
+          askReadAnswer({ ask: { id: askID, issue_key: "OTHER-9" }, replies: [], answers: [] })
+        );
       }
       if (target.pathname === `/api/v1/messages/${messageID}`) {
         return response({ message: { id: messageID, issue_key: "OTHER-9" }, replies: [] });
@@ -9996,8 +9935,10 @@ describe("executeDispatchTool", () => {
         const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
           const target = new URL(String(url));
           requests.push(target.pathname + target.search);
-          if (target.pathname === `/api/v1/asks/${ask}`) {
-            return response({ ask: { ...askBody, ...overrides }, replies: [], answers: [] });
+          if (target.pathname === `/api/v2/asks/${ask}`) {
+            return response(
+              askReadAnswer({ ask: { ...askBody, ...overrides }, replies: [], answers: [] })
+            );
           }
           if (target.pathname === LINKS_PATH) return linksResponse({ node, edges: [] });
           throw new Error(`unexpected request: ${target.pathname}`);
@@ -10026,7 +9967,7 @@ describe("executeDispatchTool", () => {
         expect((await result).text).toBe(
           [`${noun} ${id} of ask ${ask} (changed in revision 2):`, text, ...sections].join("\n")
         );
-        expect(requests).toContain(`/api/v1/asks/${ask}`);
+        expect(requests).toContain(`/api/v2/asks/${ask}?include=thread`);
       });
 
       // If this test fails because it is brittle, delete it.
@@ -10090,7 +10031,7 @@ describe("executeDispatchTool", () => {
         });
         const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
           const target = new URL(String(url));
-          if (target.pathname === `/api/v1/asks/${ask}`) {
+          if (target.pathname === `/api/v2/asks/${ask}`) {
             return response({ error: "internal server error", code: "INTERNAL" }, 500);
           }
           if (target.pathname === LINKS_PATH) return linksResponse({ node, edges: [] });
@@ -13426,7 +13367,7 @@ describe("executeDispatchTool", () => {
         "- block b-1, a copy of ask dispatch://DSP-42/ask/ask-b-1-source, which is open on DSP-42 spec: answer it there",
         "- block b-3, a copy of ask dispatch://DSP-42/ask/ask-b-3-source, which is open on DSP-42 spec: answer it there",
       ]);
-      expect(requests.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
+      expect(requests.filter((path) => path.startsWith("/api/v2/asks/"))).toEqual([]);
       expect(posts).toEqual([]);
     });
 
@@ -13635,7 +13576,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(requests.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
+      expect(requests.filter((path) => path.startsWith("/api/v2/asks/"))).toEqual([]);
       expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
@@ -18914,58 +18855,60 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042") {
-        return response({
-          ask: {
-            id: "aaaaaaaa-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "author-1" },
-            question: "The service needs a public API. Which approach should we use?",
-            options: [
-              { label: "JSON API", description: "Use the HTTP API." },
-              { label: "MCP API" },
-            ],
-            multiple: false,
-            urgency: "high",
-            anchor: null,
-            state: "answered",
-            answer: {
-              user: "sami",
-              selected: ["JSON"],
-              text: "Ship JSON.",
-              at: "2026-09-09T00:00:00Z",
-            },
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [
-            {
-              id: "comment-1",
+      if (target.pathname === "/api/v2/asks/aaaaaaaa-0000-4000-8000-000000000042") {
+        return response(
+          askReadAnswer({
+            ask: {
+              id: "aaaaaaaa-0000-4000-8000-000000000042",
               issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "JSON, please.",
+              author: { kind: "session", id: "author-1" },
+              question: "The service needs a public API. Which approach should we use?",
+              options: [
+                { label: "JSON API", description: "Use the HTTP API." },
+                { label: "MCP API" },
+              ],
+              multiple: false,
+              urgency: "high",
               anchor: null,
-              reply_to: null,
-              ask_id: "aaaaaaaa-0000-4000-8000-000000000042",
-              resolved: false,
-              suggestion: null,
-              created_at: "2026-09-08T23:59:00Z",
+              state: "answered",
+              answer: {
+                user: "sami",
+                selected: ["JSON"],
+                text: "Ship JSON.",
+                at: "2026-09-09T00:00:00Z",
+              },
+              created_at: "2026-09-09T00:00:00Z",
             },
-          ],
-          answers: [
-            {
-              user: "sami",
-              selected: ["MCP API"],
-              text: null,
-              at: "2026-09-08T23:58:00Z",
-            },
-            {
-              user: "sami",
-              selected: ["JSON"],
-              text: "Ship JSON.",
-              at: "2026-09-09T00:00:00Z",
-            },
-          ],
-        });
+            replies: [
+              {
+                id: "comment-1",
+                issue_key: "DSP-42",
+                author: { kind: "user", id: "sami" },
+                body: "JSON, please.",
+                anchor: null,
+                reply_to: null,
+                ask_id: "aaaaaaaa-0000-4000-8000-000000000042",
+                resolved: false,
+                suggestion: null,
+                created_at: "2026-09-08T23:59:00Z",
+              },
+            ],
+            answers: [
+              {
+                user: "sami",
+                selected: ["MCP API"],
+                text: null,
+                at: "2026-09-08T23:58:00Z",
+              },
+              {
+                user: "sami",
+                selected: ["JSON"],
+                text: "Ship JSON.",
+                at: "2026-09-09T00:00:00Z",
+              },
+            ],
+          })
+        );
       }
       if (target.pathname === LINKS_PATH && target.searchParams.has("to")) {
         return linksResponse({
@@ -19044,7 +18987,7 @@ describe("executeDispatchTool", () => {
     });
     expect(followedAsk(result.details)).toBeNull();
     expect(requests).toEqual([
-      "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042",
+      "/api/v2/asks/aaaaaaaa-0000-4000-8000-000000000042?include=thread",
       "/api/v2/references?to=dispatch%3A%2F%2FDSP-42%2Fask%2Faaaaaaaa-0000-4000-8000-000000000042&limit=200",
       "/api/v2/references?from=dispatch%3A%2F%2FDSP-42%2Fask%2Faaaaaaaa-0000-4000-8000-000000000042&limit=200",
     ]);
@@ -19075,8 +19018,8 @@ describe("executeDispatchTool", () => {
     const readAsk = async (askBody: Record<string, unknown>) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === `/api/v1/asks/${ask}`) {
-          return response({ ask: askBody, replies: [], answers: [] });
+        if (target.pathname === `/api/v2/asks/${ask}`) {
+          return response(askReadAnswer({ ask: askBody, replies: [], answers: [] }));
         }
         if (target.pathname === LINKS_PATH && target.searchParams.has("to")) {
           return linksResponse({
@@ -19412,7 +19355,8 @@ describe("executeDispatchTool", () => {
         fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
           const target = new URL(String(url));
           requests.push({ method: init?.method ?? "GET", pathname: target.pathname });
-          if (target.pathname === `/api/v1/asks/${askID}`) return response(approvalAsk(artifact));
+          if (target.pathname === `/api/v2/asks/${askID}`)
+            return response(askReadAnswer(approvalAsk(artifact)));
           return response({
             id: "comment-3",
             issue_key: "DSP-42",
@@ -19438,7 +19382,7 @@ describe("executeDispatchTool", () => {
     expect(result.details).toMatchObject({ ask_waiting_on: "agent" });
     expect(requests).toEqual([
       { method: "POST", pathname: "/api/v1/issues/DSP-42/comments" },
-      { method: "GET", pathname: `/api/v1/asks/${askID}` },
+      { method: "GET", pathname: `/api/v2/asks/${askID}` },
     ]);
 
     expect((await run({ primary: false, issue: "DSP-42" })).text).toContain(
@@ -19462,47 +19406,49 @@ describe("executeDispatchTool", () => {
       exec: repoExec("owner/repo"),
       fetchImpl: (async (url: RequestInfo | URL) => {
         const target = new URL(String(url));
-        if (target.pathname === `/api/v1/asks/${askID}`) {
-          return response({
-            ask: {
-              id: askID,
-              issue_key: "DSP-42",
-              kind: "approval",
-              question: "Approve spec.md at version 9?",
-              state: "open",
-              waiting_on: "agent",
-              approval: {
-                artifact_id: "artifact-7",
-                name: "spec.md",
-                version: 9,
-                requested_version: 9,
-                documents: [
-                  {
-                    artifact_id: "artifact-7",
-                    name: "spec.md",
-                    requested_version: 9,
-                    version: 9,
-                  },
-                  {
-                    artifact_id: "artifact-8",
-                    name: "verification.md",
-                    requested_version: 16,
-                    version: 17,
-                  },
-                ],
+        if (target.pathname === `/api/v2/asks/${askID}`) {
+          return response(
+            askReadAnswer({
+              ask: {
+                id: askID,
+                issue_key: "DSP-42",
+                kind: "approval",
+                question: "Approve spec.md at version 9?",
+                state: "open",
+                waiting_on: "agent",
+                approval: {
+                  artifact_id: "artifact-7",
+                  name: "spec.md",
+                  version: 9,
+                  requested_version: 9,
+                  documents: [
+                    {
+                      artifact_id: "artifact-7",
+                      name: "spec.md",
+                      requested_version: 9,
+                      version: 9,
+                    },
+                    {
+                      artifact_id: "artifact-8",
+                      name: "verification.md",
+                      requested_version: 16,
+                      version: 17,
+                    },
+                  ],
+                },
+                approval_artifact: {
+                  project: "DSP",
+                  slug: "spec",
+                  name: "spec.md",
+                  primary: true,
+                },
               },
-              approval_artifact: {
-                project: "DSP",
-                slug: "spec",
-                name: "spec.md",
-                primary: true,
-              },
-            },
-            replies: [],
-            edits: [],
-            answers: [],
-            followers: [],
-          });
+              replies: [],
+              edits: [],
+              answers: [],
+              followers: [],
+            })
+          );
         }
         return response({
           id: "comment-5",
@@ -19541,47 +19487,49 @@ describe("executeDispatchTool", () => {
       exec: repoExec("owner/repo"),
       fetchImpl: (async (url: RequestInfo | URL) => {
         const target = new URL(String(url));
-        if (target.pathname === `/api/v1/asks/${askID}`) {
-          return response({
-            ask: {
-              id: askID,
-              issue_key: "DSP-42",
-              kind: "approval",
-              question: "Approve spec.md at version 9?",
-              state: "open",
-              waiting_on: "agent",
-              approval: {
-                artifact_id: "artifact-7",
-                name: "spec.md",
-                version: 9,
-                requested_version: 9,
-                documents: [
-                  {
-                    artifact_id: "artifact-7",
-                    name: "spec.md",
-                    requested_version: 9,
-                    version: 9,
-                  },
-                  {
-                    artifact_id: "artifact-8",
-                    name: "verification.md",
-                    requested_version: 16,
-                    version: 16,
-                  },
-                ],
+        if (target.pathname === `/api/v2/asks/${askID}`) {
+          return response(
+            askReadAnswer({
+              ask: {
+                id: askID,
+                issue_key: "DSP-42",
+                kind: "approval",
+                question: "Approve spec.md at version 9?",
+                state: "open",
+                waiting_on: "agent",
+                approval: {
+                  artifact_id: "artifact-7",
+                  name: "spec.md",
+                  version: 9,
+                  requested_version: 9,
+                  documents: [
+                    {
+                      artifact_id: "artifact-7",
+                      name: "spec.md",
+                      requested_version: 9,
+                      version: 9,
+                    },
+                    {
+                      artifact_id: "artifact-8",
+                      name: "verification.md",
+                      requested_version: 16,
+                      version: 16,
+                    },
+                  ],
+                },
+                approval_artifact: {
+                  project: "DSP",
+                  slug: "spec",
+                  name: "spec.md",
+                  primary: true,
+                },
               },
-              approval_artifact: {
-                project: "DSP",
-                slug: "spec",
-                name: "spec.md",
-                primary: true,
-              },
-            },
-            replies: [],
-            edits: [],
-            answers: [],
-            followers: [],
-          });
+              replies: [],
+              edits: [],
+              answers: [],
+              followers: [],
+            })
+          );
         }
         return response({
           id: "comment-6",
@@ -19854,7 +19802,7 @@ describe("executeDispatchTool", () => {
       "dispatch_follow",
       "PUT",
       [
-        "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+        "/api/v2/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
         "/api/v2/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/followers/session-7",
       ],
     ],
@@ -19862,7 +19810,7 @@ describe("executeDispatchTool", () => {
       "dispatch_unfollow",
       "DELETE",
       [
-        "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+        "/api/v2/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
         "/api/v2/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/followers/session-7",
       ],
     ],
@@ -19878,13 +19826,15 @@ describe("executeDispatchTool", () => {
           pathname,
           body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
         });
-        if (pathname === `/api/v1/asks/${askUuid}`) {
-          return response({
-            ask: { id: askUuid, issue_key: "DSP-42", question: releaseQuestion },
-            replies: [],
-            edits: [],
-            followers: [{ session_id: "session-1", since: "2026-09-14T00:00:00Z" }],
-          });
+        if (pathname === `/api/v2/asks/${askUuid}`) {
+          return response(
+            askReadAnswer({
+              ask: { id: askUuid, issue_key: "DSP-42", question: releaseQuestion },
+              replies: [],
+              edits: [],
+              followers: [{ session_id: "session-1", since: "2026-09-14T00:00:00Z" }],
+            })
+          );
         }
         return method === "PUT"
           ? response({ session_id: "session-7", since: "2026-09-14T00:00:00Z" })
@@ -21537,32 +21487,34 @@ describe("executeDispatchTool", () => {
   test("prints an anchored ask's quote and where its block stands after the question", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042") {
-        return response({
-          ask: {
-            id: "aaaaaaaa-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "author-1" },
-            question: "Which day is meant?",
-            options: [],
-            multiple: false,
-            urgency: "high",
-            anchor: {
-              artifact_id: "artifact-42",
-              block_id: "p-5-2",
-              mark_id: "m-1",
-              version: 1,
-              quote: "Today, Oct 1",
-              orphaned: false,
+      if (target.pathname === "/api/v2/asks/aaaaaaaa-0000-4000-8000-000000000042") {
+        return response(
+          askReadAnswer({
+            ask: {
+              id: "aaaaaaaa-0000-4000-8000-000000000042",
+              issue_key: "DSP-42",
+              author: { kind: "session", id: "author-1" },
+              question: "Which day is meant?",
+              options: [],
+              multiple: false,
+              urgency: "high",
+              anchor: {
+                artifact_id: "artifact-42",
+                block_id: "p-5-2",
+                mark_id: "m-1",
+                version: 1,
+                quote: "Today, Oct 1",
+                orphaned: false,
+              },
+              anchor_block: anchoredCell,
+              state: "open",
+              answer: null,
+              created_at: "2026-09-09T00:00:00Z",
             },
-            anchor_block: anchoredCell,
-            state: "open",
-            answer: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [],
-          answers: [],
-        });
+            replies: [],
+            answers: [],
+          })
+        );
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("ask"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -21603,42 +21555,44 @@ describe("executeDispatchTool", () => {
   test("an ask's deleted reply reads as deleted, and never as an empty body", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000043") {
-        return response({
-          ask: {
-            id: "aaaaaaaa-0000-4000-8000-000000000043",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "author-1" },
-            question: "Which day is meant?",
-            options: [],
-            multiple: false,
-            urgency: "high",
-            state: "open",
-            answer: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [
-            {
-              id: "c-kept",
+      if (target.pathname === "/api/v2/asks/aaaaaaaa-0000-4000-8000-000000000043") {
+        return response(
+          askReadAnswer({
+            ask: {
+              id: "aaaaaaaa-0000-4000-8000-000000000043",
               issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "The first note stands.",
-              ask_id: "aaaaaaaa-0000-4000-8000-000000000043",
-              created_at: "2026-09-09T01:00:00Z",
+              author: { kind: "session", id: "author-1" },
+              question: "Which day is meant?",
+              options: [],
+              multiple: false,
+              urgency: "high",
+              state: "open",
+              answer: null,
+              created_at: "2026-09-09T00:00:00Z",
             },
-            {
-              id: "c-withdrawn",
-              issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "",
-              ask_id: "aaaaaaaa-0000-4000-8000-000000000043",
-              created_at: "2026-09-09T02:00:00Z",
-              deleted_at: "2026-09-09T03:00:00Z",
-              deleted_by: { kind: "user", id: "sami" },
-            },
-          ],
-          answers: [],
-        });
+            replies: [
+              {
+                id: "c-kept",
+                issue_key: "DSP-42",
+                author: { kind: "user", id: "sami" },
+                body: "The first note stands.",
+                ask_id: "aaaaaaaa-0000-4000-8000-000000000043",
+                created_at: "2026-09-09T01:00:00Z",
+              },
+              {
+                id: "c-withdrawn",
+                issue_key: "DSP-42",
+                author: { kind: "user", id: "sami" },
+                body: "",
+                ask_id: "aaaaaaaa-0000-4000-8000-000000000043",
+                created_at: "2026-09-09T02:00:00Z",
+                deleted_at: "2026-09-09T03:00:00Z",
+                deleted_by: { kind: "user", id: "sami" },
+              },
+            ],
+            answers: [],
+          })
+        );
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("ask"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -21691,25 +21645,27 @@ describe("executeDispatchTool", () => {
           replies: [],
         });
       }
-      if (target.pathname === "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042") {
-        return response({
-          ask: {
-            id: "aaaaaaaa-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "author-1" },
-            question: "Which day is meant?",
-            options: [],
-            multiple: false,
-            urgency: "high",
-            anchor,
-            anchor_block_error: "DOC_SCHEMA",
-            state: "open",
-            answer: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [],
-          answers: [],
-        });
+      if (target.pathname === "/api/v2/asks/aaaaaaaa-0000-4000-8000-000000000042") {
+        return response(
+          askReadAnswer({
+            ask: {
+              id: "aaaaaaaa-0000-4000-8000-000000000042",
+              issue_key: "DSP-42",
+              author: { kind: "session", id: "author-1" },
+              question: "Which day is meant?",
+              options: [],
+              multiple: false,
+              urgency: "high",
+              anchor,
+              anchor_block_error: "DOC_SCHEMA",
+              state: "open",
+              answer: null,
+              created_at: "2026-09-09T00:00:00Z",
+            },
+            replies: [],
+            answers: [],
+          })
+        );
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("node"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -21936,41 +21892,43 @@ describe("executeDispatchTool", () => {
   test("an ask reply from a service session names the service account", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/asks/aaaaaaaa-0000-4000-8000-000000000042") {
-        return response({
-          ask: {
-            id: "aaaaaaaa-0000-4000-8000-000000000042",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "author-1" },
-            question: "The service needs a public API. Which approach should we use?",
-            options: [],
-            multiple: false,
-            urgency: "med",
-            anchor: null,
-            state: "open",
-            answer: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [
-            {
-              id: "comment-1",
+      if (target.pathname === "/api/v2/asks/aaaaaaaa-0000-4000-8000-000000000042") {
+        return response(
+          askReadAnswer({
+            ask: {
+              id: "aaaaaaaa-0000-4000-8000-000000000042",
               issue_key: "DSP-42",
-              author: {
-                kind: "session",
-                id: "reviewer-1",
-                service: "system:serviceaccount:legion:legion-worker",
-              },
-              body: "JSON, please.",
+              author: { kind: "session", id: "author-1" },
+              question: "The service needs a public API. Which approach should we use?",
+              options: [],
+              multiple: false,
+              urgency: "med",
               anchor: null,
-              reply_to: null,
-              ask_id: "aaaaaaaa-0000-4000-8000-000000000042",
-              resolved: false,
-              suggestion: null,
-              created_at: "2026-09-08T23:59:00Z",
+              state: "open",
+              answer: null,
+              created_at: "2026-09-09T00:00:00Z",
             },
-          ],
-          answers: [],
-        });
+            replies: [
+              {
+                id: "comment-1",
+                issue_key: "DSP-42",
+                author: {
+                  kind: "session",
+                  id: "reviewer-1",
+                  service: "system:serviceaccount:legion:legion-worker",
+                },
+                body: "JSON, please.",
+                anchor: null,
+                reply_to: null,
+                ask_id: "aaaaaaaa-0000-4000-8000-000000000042",
+                resolved: false,
+                suggestion: null,
+                created_at: "2026-09-08T23:59:00Z",
+              },
+            ],
+            answers: [],
+          })
+        );
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("ask"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -24450,20 +24408,22 @@ describe("executeDispatchTool", () => {
           { id: "9999aaaa-1c2d-4e5f-8a9b-0c1d2e3f4a5b", question: "Other" },
         ]);
       }
-      if (target.pathname === `/api/v1/asks/${full}`) {
-        return response({
-          ask: {
-            id: full,
-            issue_key: "DSP-42",
-            question: releaseQuestion,
-            options: [],
-            state: "open",
-            answer: null,
-          },
-          replies: [],
-          edits: [],
-          answers: [],
-        });
+      if (target.pathname === `/api/v2/asks/${full}`) {
+        return response(
+          askReadAnswer({
+            ask: {
+              id: full,
+              issue_key: "DSP-42",
+              question: releaseQuestion,
+              options: [],
+              state: "open",
+              answer: null,
+            },
+            replies: [],
+            edits: [],
+            answers: [],
+          })
+        );
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("ask"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -24483,7 +24443,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(`Question: ${releaseQuestion}`);
     expect(requested).toEqual([
       "/api/v1/issues/DSP-42/asks",
-      `/api/v1/asks/${full}`,
+      `/api/v2/asks/${full}`,
       LINKS_PATH,
       LINKS_PATH,
     ]);
@@ -24534,16 +24494,25 @@ describe("executeDispatchTool", () => {
           { id: ownAsk, block_id: null, question: "Ship it?" },
         ]);
       }
-      if (target.pathname.startsWith("/api/v1/asks/")) {
-        const id = target.pathname.slice("/api/v1/asks/".length);
+      if (target.pathname.startsWith("/api/v2/asks/")) {
+        const id = target.pathname.slice("/api/v2/asks/".length);
         const question = questions[id];
         if (question === undefined) return response({ code: "NOT_FOUND", error: "not found" }, 404);
-        return response({
-          ask: { id, issue_key: "DSP-42", question, options: [], state: "answered", answer: null },
-          replies: [],
-          edits: [],
-          answers: [],
-        });
+        return response(
+          askReadAnswer({
+            ask: {
+              id,
+              issue_key: "DSP-42",
+              question,
+              options: [],
+              state: "answered",
+              answer: null,
+            },
+            replies: [],
+            edits: [],
+            answers: [],
+          })
+        );
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("ask"));
       if (target.pathname === "/api/v2/issues/DSP-42") {
@@ -24576,8 +24545,8 @@ describe("executeDispatchTool", () => {
       const result = await read(id);
       expect([id, result.text.split("\n")[0]]).toEqual([id, `Question: ${questions[ask]}`]);
       expect([id, result.text.split("\n").includes(`Ask id: ${ask}`)]).toEqual([id, true]);
-      expect(requested.filter((path) => path.startsWith("/api/v1/asks/"))).toContain(
-        `/api/v1/asks/${ask}`
+      expect(requested.filter((path) => path.startsWith("/api/v2/asks/"))).toContain(
+        `/api/v2/asks/${ask}`
       );
     }
     requested.length = 0;
@@ -26122,10 +26091,11 @@ for (const kind of ["ask", "comment"] as const) {
   test(`dispatch_read asks the graph of a project document's ${kind} by the document's slug when the reference holds its name`, async () => {
     const id = "11111111-2222-4333-8444-555555555555";
     const bySlug = `dispatch://CORE/artifact/runbook-md/${kind}/${id}`;
+    const itemPath = kind === "ask" ? `/api/v2/asks/${id}` : `/api/v1/comments/${id}`;
     const item =
       kind === "comment"
         ? { comment: commentRow({ id, issue_key: null, artifact_id: "artifact-1" }), replies: [] }
-        : {
+        : askReadAnswer({
             ask: {
               id,
               issue_key: null,
@@ -26141,7 +26111,7 @@ for (const kind of ["ask", "comment"] as const) {
             },
             replies: [],
             answers: [],
-          };
+          });
     const read = async (document: string) => {
       let documentReads = 0;
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -26155,7 +26125,7 @@ for (const kind of ["ask", "comment"] as const) {
             slug: "runbook-md",
           });
         }
-        if (pathname === `/api/v1/${kind}s/${id}`) return response(item);
+        if (pathname === itemPath) return response(item);
         if (pathname === LINKS_PATH) {
           return (searchParams.get("to") ?? searchParams.get("from")) === bySlug
             ? response(emptyGraph(kind))
@@ -26725,7 +26695,9 @@ test("edits an open ask with the calling session identity", async () => {
       question: revisedPlanQuestion,
       state: "open",
     };
-    return response((init?.method ?? "GET") === "GET" ? { ask, replies: [], answers: [] } : ask);
+    return response(
+      (init?.method ?? "GET") === "GET" ? askReadAnswer({ ask, replies: [], answers: [] }) : ask
+    );
   };
 
   const result = await executeDispatchTool({
@@ -26755,7 +26727,7 @@ test("edits an open ask with the calling session identity", async () => {
   expect(requests).toEqual([
     {
       method: "GET",
-      pathname: "/api/v1/asks/a5c42000-0000-4000-8000-000000000042",
+      pathname: "/api/v2/asks/a5c42000-0000-4000-8000-000000000042",
       body: undefined,
     },
     {
@@ -26872,7 +26844,9 @@ test("editing a document ask reports the document it lives on without claiming a
         question: documentReviewQuestion,
         state: "open",
       };
-      return response((init?.method ?? "GET") === "GET" ? { ask, replies: [], answers: [] } : ask);
+      return response(
+        (init?.method ?? "GET") === "GET" ? askReadAnswer({ ask, replies: [], answers: [] }) : ask
+      );
     }
     if (pathname === "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3") {
       return response({
@@ -26910,7 +26884,7 @@ test("editing a document ask reports the document it lives on without claiming a
     },
   });
   expect(requests).toEqual([
-    "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
+    "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",
   ]);
@@ -26918,35 +26892,11 @@ test("editing a document ask reports the document it lives on without claiming a
 
 const askUUID = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
 
-function openAsksBody(asks: readonly { readonly id: string; readonly question: string }[]) {
-  return {
-    session_id: "session-42",
-    as_of: "2026-09-20T00:00:00Z",
-    opened_since: false,
-    count: asks.length,
-    waiting_on_human: asks.length,
-    waiting_on_agent: 0,
-    asks: asks.map((ask) => ({
-      ...ask,
-      ref: `/issues/DSP-42/asks/${ask.id}`,
-      kind: "question",
-      urgency: "normal",
-      created_at: "2026-09-19T00:00:00Z",
-      age_seconds: 3600,
-      priority: 1,
-      owner: { issue: { key: "DSP-42", title: "Dispatch issue" } },
-      human_replied: false,
-      last_reply: null,
-      waiting_on: "human",
-    })),
-  };
-}
-
 const askWriteTools = [
   {
     tool: "dispatch_edit_ask",
     args: (ask: string) => ({ ask, question: revisedPlanQuestion }),
-    writes: [`GET /api/v1/asks/${askUUID}`, `PATCH /api/v2/asks/${askUUID}`],
+    writes: [`GET /api/v2/asks/${askUUID}`, `PATCH /api/v2/asks/${askUUID}`],
   },
   {
     tool: "dispatch_resolve_ask",
@@ -26956,7 +26906,7 @@ const askWriteTools = [
   {
     tool: "dispatch_follow",
     args: (ask: string) => ({ ask }),
-    writes: [`GET /api/v1/asks/${askUUID}`, `PUT /api/v2/asks/${askUUID}/followers/session-42`],
+    writes: [`GET /api/v2/asks/${askUUID}`, `PUT /api/v2/asks/${askUUID}/followers/session-42`],
   },
   {
     tool: "dispatch_unfollow",
@@ -26965,12 +26915,12 @@ const askWriteTools = [
   },
 ] as const;
 
-function askWriteFetch(requests: string[], openAsks: () => Response): typeof fetch {
+function askWriteFetch(requests: string[], openAsks: (url: URL) => Response): typeof fetch {
   return (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const target = new URL(String(url));
     const method = init?.method ?? "GET";
     requests.push(`${method} ${target.pathname}`);
-    if (target.pathname === "/api/v1/asks/open") return openAsks();
+    if (asksOf(target, "author_session") === "session-42") return openAsks(target);
     if (target.pathname === `/api/v2/asks/${askUUID}/followers/session-42`) {
       return method === "PUT"
         ? response({ session_id: "session-42", since: "2026-09-20T00:00:00Z" })
@@ -26989,7 +26939,7 @@ function askWriteFetch(requests: string[], openAsks: () => Response): typeof fet
           reason: "Superseded.",
         },
       };
-      return response(method === "GET" ? { ask, replies: [], edits: [] } : ask);
+      return response(method === "GET" ? askReadAnswer({ ask, replies: [], edits: [] }) : ask);
     }
     throw new Error(`unexpected request: ${method} ${target.pathname}`);
   }) as typeof fetch;
@@ -27027,8 +26977,8 @@ for (const { tool, args, writes } of askWriteTools) {
   // If this test fails because it is brittle, delete it.
   test(`${tool} refuses a short ask id with the uuid rule and this session's open asks`, async () => {
     const requests: string[] = [];
-    const fetchImpl = askWriteFetch(requests, () =>
-      response(openAsksBody([{ id: askUUID, question: revisedPlanQuestion }]))
+    const fetchImpl = askWriteFetch(requests, (url) =>
+      askListResponse([{ id: askUUID, question: revisedPlanQuestion }], url)
     );
 
     const error = await refusal(executeAskWrite(tool, args("42"), fetchImpl));
@@ -27037,7 +26987,7 @@ for (const { tool, args, writes } of askWriteTools) {
       "ask ids are uuids (a prefix of at least 8 hex characters works); " +
         `your open asks: 7430fab3 — ${revisedPlanQuestion}`,
     ]);
-    expect(requests).toEqual(["GET /api/v1/asks/open"]);
+    expect(requests).toEqual(["GET /api/v2/asks"]);
   });
 
   test(`${tool} refuses a short ask id on the rule alone when its open asks cannot be read`, async () => {
@@ -27056,23 +27006,24 @@ for (const { tool, args, writes } of askWriteTools) {
     expect(error.problems).toEqual([
       "ask ids are uuids (a prefix of at least 8 hex characters works)",
     ]);
-    expect(requests).toEqual(["GET /api/v1/asks/open"]);
+    expect(requests).toEqual(["GET /api/v2/asks"]);
   });
 
   test(`${tool} resolves an 8-character prefix of one open ask to its full uuid`, async () => {
     const requests: string[] = [];
-    const fetchImpl = askWriteFetch(requests, () =>
-      response(
-        openAsksBody([
+    const fetchImpl = askWriteFetch(requests, (url) =>
+      askListResponse(
+        [
           { id: askUUID, question: revisedPlanQuestion },
           { id: "9999aaaa-1c2d-4e5f-8a9b-0c1d2e3f4a5b", question: "A different question" },
-        ])
+        ],
+        url
       )
     );
 
     await executeAskWrite(tool, args("7430fab3"), fetchImpl);
 
-    expect(requests).toEqual(["GET /api/v1/asks/open", ...writes]);
+    expect(requests).toEqual(["GET /api/v2/asks", ...writes]);
   });
 
   test(`${tool} sends a full uuid without reading the open-ask list`, async () => {

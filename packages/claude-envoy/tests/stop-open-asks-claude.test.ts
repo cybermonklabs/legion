@@ -2,9 +2,9 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { STALE_ASK_LEDGER_FILE } from "@legion/envoy-client/stale-asks"
+import { askPage } from "@legion/envoy-client/test/page-answer"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -82,35 +82,21 @@ function carries(request: Seen, text: string): boolean {
   return textsOf(request).some((each) => each.includes(text))
 }
 
-function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
+function openAsk(id: string, ageSeconds: number, asOf: string) {
   return {
     id,
-    ref: `/issues/LEGION-42#ask-${id}`,
+    issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null },
+    document: null,
     question: "Does the stop hook remind on this ask?",
     kind: "decision",
     urgency: "med",
     created_at: new Date(Date.parse(asOf) - ageSeconds * 1000).toISOString(),
-    age_seconds: ageSeconds,
     priority: 1,
     priority_from: null,
     resolved_priority: 1,
-    owner: { issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null } },
-    human_replied: false,
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "alex@example.com",
-  }
-}
-
-function snapshotOf(session: string, asOf: string, asks: readonly OpenAsk[]): OpenAsksResponse {
-  return {
-    session_id: session,
-    as_of: asOf,
-    opened_since: false,
-    count: asks.length,
-    waiting_on_human: asks.filter((ask) => ask.waiting_on === "human").length,
-    waiting_on_agent: asks.filter((ask) => ask.waiting_on === "agent").length,
-    asks: [...asks],
   }
 }
 
@@ -118,7 +104,7 @@ interface Standin {
   base: string
   readonly messages: Seen[]
   readonly openAsks: { readonly index: number; readonly path: string }[]
-  snapshot: OpenAsksResponse
+  snapshot: ReturnType<typeof askPage>
 }
 
 describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => {
@@ -131,7 +117,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     for (const step of cleanup.splice(0).reverse()) await step()
   }, 150_000)
 
-  function serveStandin(session: string, initial: OpenAsksResponse): Standin {
+  function serveStandin(session: string, initial: Standin["snapshot"]): Standin {
     let served = 0
     const standin: Standin = { base: "", messages: [], openAsks: [], snapshot: initial }
     const server = Bun.serve({
@@ -161,7 +147,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
             headers: { "content-type": "text/event-stream" },
           })
         }
-        if (url.pathname === "/api/v1/asks/open") {
+        if (url.pathname === "/api/v2/asks") {
           standin.openAsks.push({ index, path: `${url.pathname}${url.search}` })
           return Response.json(standin.snapshot)
         }
@@ -183,7 +169,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     return standin
   }
 
-  function setUp(initial: (session: string) => OpenAsksResponse) {
+  function setUp(initial: Standin["snapshot"]) {
     const root = makeScratch("run")
     const home = join(root, "home")
     const config = join(root, "claude")
@@ -191,7 +177,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     const state = join(root, "state")
     for (const directory of [home, config, work, state]) mkdirSync(directory, { recursive: true })
     const session = randomUUID()
-    const standin = serveStandin(session, initial(session))
+    const standin = serveStandin(session, initial)
     return {
       session,
       standin,
@@ -233,7 +219,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     const t0 = "2026-12-01T12:00:00.000Z"
     const tBefore = "2026-12-02T11:59:59.000Z"
     const tAgain = "2026-12-02T12:00:00.000Z"
-    const setup = setUp((session) => snapshotOf(session, t0, [openAsk("ask-old", 25 * hour, t0)]))
+    const setup = setUp(askPage([openAsk("ask-old", 25 * hour, t0)], t0))
 
     await runPrint(setup, ["--session-id", setup.session, "Turn one."])
     const run1Turns = setup.standin.messages.filter((request) => carries(request, "Turn one."))
@@ -253,16 +239,16 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
       (read) => read.index > firstContinuation.index,
     )
     expect(stopReadsBetween).toHaveLength(1)
-    expect(stopReadsBetween[0]?.path).toBe(`/api/v1/asks/open?author_session=${setup.session}`)
+    expect(stopReadsBetween[0]?.path).toBe(
+      `/api/v2/asks?author_session=${setup.session}&state=open&sort=created_at&limit=200`,
+    )
     expect(stopReadsAfterContinuation).toEqual([])
     const ledgerFile = join(sessionDirectory(setup.env, setup.session), STALE_ASK_LEDGER_FILE)
     expect(JSON.parse(readFileSync(ledgerFile, "utf8"))).toEqual({
       prompted: { "ask-old": t0 },
     })
 
-    setup.standin.snapshot = snapshotOf(setup.session, tBefore, [
-      openAsk("ask-old", 49 * hour - 1, tBefore),
-    ])
+    setup.standin.snapshot = askPage([openAsk("ask-old", 49 * hour - 1, tBefore)], tBefore)
     const messagesBeforeRun2 = setup.standin.messages.length
     await runPrint(setup, ["--resume", setup.session, "Turn two."])
     const run2Turns = setup.standin.messages
@@ -274,9 +260,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     const run2StopReads = setup.standin.openAsks.filter((read) => read.index > secondTurn.index)
     expect(run2StopReads).toHaveLength(1)
 
-    setup.standin.snapshot = snapshotOf(setup.session, tAgain, [
-      openAsk("ask-old", 49 * hour, tAgain),
-    ])
+    setup.standin.snapshot = askPage([openAsk("ask-old", 49 * hour, tAgain)], tAgain)
     const messagesBeforeRun3 = setup.standin.messages.length
     await runPrint(setup, ["--resume", setup.session, "Turn three."])
     const run3Turns = setup.standin.messages
@@ -297,7 +281,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
 
   test("a young ask earns no continuation", async () => {
     const t0 = "2026-12-01T12:00:00.000Z"
-    const setup = setUp((session) => snapshotOf(session, t0, [openAsk("ask-young", 2 * 3600, t0)]))
+    const setup = setUp(askPage([openAsk("ask-young", 2 * 3600, t0)], t0))
 
     await runPrint(setup, ["--session-id", setup.session, "Young turn."])
     const turns = setup.standin.messages.filter((request) => carries(request, "Young turn."))
@@ -306,6 +290,8 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     if (onlyTurn === undefined) throw new Error("expected Young turn.")
     const stopReads = setup.standin.openAsks.filter((read) => read.index > onlyTurn.index)
     expect(stopReads).toHaveLength(1)
-    expect(stopReads[0]?.path).toBe(`/api/v1/asks/open?author_session=${setup.session}`)
+    expect(stopReads[0]?.path).toBe(
+      `/api/v2/asks?author_session=${setup.session}&state=open&sort=created_at&limit=200`,
+    )
   })
 })

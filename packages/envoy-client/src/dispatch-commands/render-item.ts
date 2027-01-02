@@ -1,8 +1,6 @@
 import type {
   Actor,
   AskOption,
-  AskRead,
-  AskWithTrees,
   BlockPath,
   Comment,
   CommentDelivery,
@@ -12,8 +10,6 @@ import type {
   Message,
   MessageDelivery,
   MessageRead,
-  OpenAsk,
-  OpenAsksResponse,
   PostHistoryRead,
 } from "@legion/contracts";
 import {
@@ -22,8 +18,10 @@ import {
   failedSendText,
   POST_HISTORY_PAGE_LIMIT,
 } from "@legion/contracts";
+import type { AskV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, dispatchWordsText, textHead } from "../ask-answer";
+import type { AskRead, OpenAsk, OpenAsks } from "../ask-reads";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import { ownerTitle } from "../dispatch-owner";
 import { leftOutAt, leftOutWords, orLeftOut } from "./as-of";
@@ -50,8 +48,7 @@ export function askSummary(
     ...postBodyLines(reply, asOf),
   ]);
   const resolutionWords = dispatchWordsText(ask.resolution?.dispatch_words);
-  const question: string | undefined = ask.question;
-  const options: AskWithTrees["options"] | undefined = ask.options;
+  const { options, question } = ask;
   const optionLines =
     options === undefined
       ? [`Options: ${leftOutWords(asOf)}`]
@@ -111,7 +108,7 @@ export function optionText(option: Pick<AskOption, "label" | "description">): st
 }
 
 function askPartEdges(
-  ask: AskWithTrees,
+  ask: AskV2,
   incoming: GraphReferences | string
 ): { at: Map<string, GraphEdge[]>; rest: GraphReferences | string } {
   const ids = new Set(
@@ -157,18 +154,20 @@ export function namedPerson(person: string | undefined): string | undefined {
   return person === undefined || person === "" ? undefined : person;
 }
 
-export function waitsOnPerson(ask: { readonly waiting_on_person?: string }): string | undefined {
+export function waitsOnPerson(ask: {
+  readonly waiting_on_person?: string | undefined;
+}): string | undefined {
   return namedPerson(ask.waiting_on_person);
 }
 
 function openAskLine(ask: OpenAsk, linkBase: string | undefined, asOf: string | undefined): string {
   const priority = priorityText(ask);
   const person = waitsOnPerson(ask) ?? (asOf === undefined ? "nobody" : `(${leftOutAt(asOf)})`);
-  return `- ${openAskAge(ask.age_seconds)} · ${priority === undefined ? "" : `${priority} · `}${ownerTitle(ask.owner)} · asked of ${person} · ${ask.question} · ${linkFor(ask.ref, linkBase)}`;
+  return `- ${openAskAge(ask.age_seconds)} · ${priority === undefined ? "" : `${priority} · `}${ownerTitle(ask.owner)} · asked of ${person} · ${orLeftOut(ask.question, asOf)} · ${linkFor(ask.ref, linkBase)}`;
 }
 
 export function formatOpenAsksSummary(
-  response: OpenAsksResponse,
+  response: OpenAsks,
   linkBase: string | undefined,
   { project, asOf }: { project?: string | undefined; asOf?: string | undefined } = {}
 ): string {
@@ -186,8 +185,8 @@ export function formatOpenAsksSummary(
     ).join("\n");
   }
   const asks = `${response.count} unanswered ${response.count === 1 ? "ask" : "asks"}`;
-  const waitingOnHuman = (response.asks ?? []).filter((ask) => ask.waiting_on === "human");
-  const waitingOnAgent = (response.asks ?? []).filter((ask) => ask.waiting_on === "agent");
+  const waitingOnHuman = response.asks.filter((ask) => ask.waiting_on === "human");
+  const waitingOnAgent = response.asks.filter((ask) => ask.waiting_on === "agent");
   return [
     project === undefined
       ? `${asks} you authored on active issues and project documents.`

@@ -290,8 +290,8 @@ func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	capture.Take("write-answers.json", "v1_reviews", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, "alice"), http.StatusCreated)
 	wantState("own", spec, "approved/person")
-	capture.Take("write-answers.json", "v1_approval_requests_standing", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}), http.StatusOK)
+	capture.Take("write-answers.json", "v2_approval_requests_standing", apitest.SessionRequest(t, handler, http.MethodPost,
+		"/api/v2/artifacts/"+spec+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}), http.StatusOK)
 	wantState("own", spec, "approved/person")
 
 	notes := apitest.UploadDocument(t, handler, owner, "notes.md", apitest.RestoreSpec).Artifact.ID
@@ -317,8 +317,8 @@ func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	wantState("changes_requested", changes, "changes_requested/person")
 
 	awaiting := apitest.UploadDocument(t, handler, owner, "awaiting.md", "# Awaiting\n\nAsk the person.\n").Artifact.ID
-	capture.Take("write-answers.json", "v1_approval_requests_open", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+awaiting+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}), http.StatusCreated)
+	capture.Take("write-answers.json", "v2_approval_requests_open", apitest.SessionRequest(t, handler, http.MethodPost,
+		"/api/v2/artifacts/"+awaiting+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}), http.StatusCreated)
 	wantState("awaiting", awaiting, "awaiting/")
 	draft := apitest.UploadDocument(t, handler, owner, "draft.md", "# Draft\n\nNobody reviewed it.\n").Artifact.ID
 	wantState("draft", draft, "draft/")

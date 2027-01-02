@@ -1,5 +1,6 @@
 import type { ArtifactBlock, AskWithTrees, EditOp, TextAsk } from "@legion/contracts";
 import { askOpenerAttributes, askOpenerLines, askOpeners } from "@legion/contracts";
+import type { AskV2 } from "@legion/contracts/dispatch-api-v2";
 import { commandName } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import {
@@ -98,7 +99,7 @@ export async function refuseOpenDecisionBlocks(
   };
   // kept for one release: release-before-text
   // kept for one release: stored-ask-state
-  const sources = new Map<string, Promise<AskWithTrees>>();
+  const sources = new Map<string, Promise<AskV2>>();
   // kept for one release: release-before-text
   // kept for one release: stored-ask-state
   const withSourceAnswer = async (copy: TextAsk): Promise<TextAsk> => {

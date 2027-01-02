@@ -2,9 +2,9 @@ import { afterEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { STALE_ASK_LEDGER_FILE } from "@legion/envoy-client/stale-asks"
+import { askPage } from "@legion/envoy-client/test/page-answer"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -30,36 +30,22 @@ afterEach(async () => {
   for (const server of servers.splice(0).reverse()) await server.stop(true)
 }, 150_000)
 
-function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
+function openAsk(id: string, ageSeconds: number, asOf: string) {
   const createdAt = new Date(Date.parse(asOf) - ageSeconds * 1000).toISOString()
   return {
     id,
-    ref: `/issues/LEGION-42#ask-${id}`,
+    issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null },
+    document: null,
     question: "Should the stop check keep the 24-hour default?",
     kind: "decision",
     urgency: "med",
     created_at: createdAt,
-    age_seconds: ageSeconds,
     priority: 1,
     priority_from: null,
     resolved_priority: 1,
-    owner: { issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null } },
-    human_replied: false,
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "alex@example.com",
-  }
-}
-
-function snapshotOf(sessionId: string, asOf: string, asks: readonly OpenAsk[]): OpenAsksResponse {
-  return {
-    session_id: sessionId,
-    as_of: asOf,
-    opened_since: false,
-    count: asks.length,
-    waiting_on_human: asks.filter((ask) => ask.waiting_on === "human").length,
-    waiting_on_agent: asks.filter((ask) => ask.waiting_on === "agent").length,
-    asks: [...asks],
   }
 }
 
@@ -70,10 +56,10 @@ interface DispatchStandin {
     readonly authorization: string | null
     readonly userAgent: string | null
   }[]
-  snapshot: OpenAsksResponse
+  snapshot: ReturnType<typeof askPage>
 }
 
-function serveDispatch(initial: OpenAsksResponse): DispatchStandin {
+function serveDispatch(initial: DispatchStandin["snapshot"]): DispatchStandin {
   const standin: DispatchStandin = { base: "", requests: [], snapshot: initial }
   const server = Bun.serve({
     port: 0,
@@ -85,7 +71,7 @@ function serveDispatch(initial: OpenAsksResponse): DispatchStandin {
         authorization: request.headers.get("authorization"),
         userAgent: request.headers.get("user-agent"),
       })
-      if (url.pathname === "/api/v1/asks/open") {
+      if (url.pathname === "/api/v2/asks") {
         return Response.json(standin.snapshot)
       }
       return new Response("not found", { status: 404 })
@@ -160,7 +146,7 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
   const tBefore = "2026-12-02T11:59:59.000Z"
   const tAgain = "2026-12-02T12:00:00.000Z"
   const hour = 3600
-  const dispatch = serveDispatch(snapshotOf(sessionId, t0, [openAsk("ask-old", 25 * hour, t0)]))
+  const dispatch = serveDispatch(askPage([openAsk("ask-old", 25 * hour, t0)], t0))
   const env = {
     HOME: scratch,
     DISPATCH_STATE_DIR: stateRoot,
@@ -184,7 +170,7 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
   expect(firstJson.reason).toContain("ask-old")
   expect(dispatch.requests).toEqual([
     {
-      path: `/api/v1/asks/open?author_session=${sessionId}`,
+      path: `/api/v2/asks?author_session=${sessionId}&state=open&sort=created_at&limit=200`,
       authorization: `Bearer ${DISPATCH_TOKEN}`,
       userAgent: `claude-envoy-hooks/${packageVersion}`,
     },
@@ -194,14 +180,14 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
     prompted: { "ask-old": t0 },
   })
 
-  dispatch.snapshot = snapshotOf(sessionId, tBefore, [openAsk("ask-old", 49 * hour - 1, tBefore)])
+  dispatch.snapshot = askPage([openAsk("ask-old", 49 * hour - 1, tBefore)], tBefore)
   const second = await runStopHook(input, env)
   expect(second).toEqual({ exitCode: 0, stdout: "", stderr: "" })
   expect(JSON.parse(readFileSync(ledgerFile, "utf8"))).toEqual({
     prompted: { "ask-old": t0 },
   })
 
-  dispatch.snapshot = snapshotOf(sessionId, tAgain, [openAsk("ask-old", 49 * hour, tAgain)])
+  dispatch.snapshot = askPage([openAsk("ask-old", 49 * hour, tAgain)], tAgain)
   const third = await runStopHook(input, env)
   expect(third.exitCode).toBe(0)
   expect(third.stderr).toBe("")
@@ -213,7 +199,7 @@ test("blocks once with ages on a 25-hour ask, stays quiet until T+24h-1s, and pr
     prompted: { "ask-old": tAgain },
   })
 
-  dispatch.snapshot = snapshotOf(sessionId, "2026-12-02T13:00:00.000Z", [])
+  dispatch.snapshot = askPage([], "2026-12-02T13:00:00.000Z")
   const afterClose = await runStopHook(input, env)
   expect(afterClose).toEqual({ exitCode: 0, stdout: "", stderr: "" })
   expect(JSON.parse(readFileSync(ledgerFile, "utf8"))).toEqual({ prompted: {} })
@@ -224,7 +210,7 @@ test("stays quiet on a young ask and obeys a custom ENVOY_STALE_ASK_HOURS", asyn
   const stateRoot = join(scratch, "state")
   const sessionId = "ses-young"
   const now = "2026-12-01T12:00:00.000Z"
-  const dispatch = serveDispatch(snapshotOf(sessionId, now, [openAsk("ask-3h", 3 * 3600, now)]))
+  const dispatch = serveDispatch(askPage([openAsk("ask-3h", 3 * 3600, now)], now))
   const env = {
     HOME: scratch,
     DISPATCH_STATE_DIR: stateRoot,
@@ -254,7 +240,7 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
   const stateRoot = join(scratch, "state")
   const sessionId = "ses-guards"
   const now = "2026-12-01T12:00:00.000Z"
-  const dispatch = serveDispatch(snapshotOf(sessionId, now, [openAsk("ask-guard", 25 * 3600, now)]))
+  const dispatch = serveDispatch(askPage([openAsk("ask-guard", 25 * 3600, now)], now))
   const tokenRanFile = join(scratch, "token-command-ran")
   const configDir = join(scratch, "claude-config")
   mkdirSync(configDir, { recursive: true })
@@ -307,7 +293,7 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
 })
 
 // If this test fails because it is brittle, delete it.
-test("a hanging /api/v1/asks/open exits 0 within the read bound with empty stdout", async () => {
+test("a hanging /api/v2/asks exits 0 within the read bound with empty stdout", async () => {
   const scratch = makeScratch("hang-http")
   const reads: string[] = []
   const server = Bun.serve({
@@ -334,7 +320,7 @@ test("a hanging /api/v1/asks/open exits 0 within the read bound with empty stdou
   expect(result.exitCode).toBe(0)
   expect(result.stdout).toBe("")
   expect(result.stderr).toStartWith("envoy: ")
-  expect(reads).toEqual(["/api/v1/asks/open"])
+  expect(reads).toEqual(["/api/v2/asks"])
   const census = JSON.parse(readFileSync(censusFile, "utf8")) as Census
   expect(
     census.waits.some(
@@ -351,7 +337,7 @@ test("a hanging /api/v1/asks/open exits 0 within the read bound with empty stdou
 test("a hanging broker credential trade with no device-login lock is cut on exit well inside 20 s", async () => {
   const scratch = makeScratch("hang-broker")
   const silentBroker = neverAnswers()
-  const dispatch = serveDispatch(snapshotOf("ses-broker", "2026-12-01T12:00:00.000Z", []))
+  const dispatch = serveDispatch(askPage([], "2026-12-01T12:00:00.000Z"))
   const projectedToken = join(scratch, "projected-token")
   writeFileSync(projectedToken, `${fixtureSecret("proj")}\n`)
   const censusFile = join(scratch, "census.json")
@@ -382,7 +368,7 @@ test("a hanging broker credential trade with no device-login lock is cut on exit
 
 test("a hook whose read uses the device login sends the broker nothing, and a kill of its process tree while it waits on the reader leaves the login whole", async () => {
   const scratch = makeScratch("held-refresh")
-  const dispatch = serveDispatch(snapshotOf("ses-held", "2026-12-01T12:00:00.000Z", []))
+  const dispatch = serveDispatch(askPage([], "2026-12-01T12:00:00.000Z"))
   await hostKillsWaitingHook({
     name: "the stop-open-asks hook",
     args: [hookEntry, "stop-open-asks"],

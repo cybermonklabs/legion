@@ -1,12 +1,15 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsk, OpenAsks } from "./ask-reads";
+import { orLeftOut } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { openAskAge } from "./dispatch-commands/render-item";
 import { ownerTitle } from "./dispatch-owner";
 import { writeAtomically } from "./dispatch-session-directory";
 import type { EnvoyHarness } from "./envoy-config";
 
+export type { OpenAsk, OpenAsks } from "./ask-reads";
+export { orLeftOut } from "./dispatch-commands/as-of";
 export { openAskAge } from "./dispatch-commands/render-item";
 
 export const STALE_ASK_HOURS_VARIABLE = "ENVOY_STALE_ASK_HOURS";
@@ -129,11 +132,11 @@ interface PromptFrame {
 }
 
 export function evaluateStaleAsks(
-  snapshot: OpenAsksResponse,
+  snapshot: OpenAsks,
   ledger: StaleAskLedger,
   options: StaleAskOptions
 ): StaleAskEvaluation {
-  const asks = snapshot.asks ?? [];
+  const { asks } = snapshot;
   const parsedAsOf = Date.parse(snapshot.as_of);
   const asOfMs = Number.isFinite(parsedAsOf) ? parsedAsOf : options.nowMs;
   const present = new Set(asks.map((ask) => ask.id));
@@ -216,8 +219,7 @@ function oldestFirst(left: OpenAsk, right: OpenAsk): number {
 
 function askCases(ask: OpenAsk): StaleAskCase[] {
   const approval = ask.kind === "approval";
-  const personReplied =
-    ask.waiting_on === "agent" && ask.human_replied && ask.last_reply?.author.kind === "user";
+  const personReplied = ask.waiting_on === "agent" && ask.last_reply?.author.kind === "user";
   const moved = approval && ask.waiting_on === "agent" && !personReplied;
   const cases: StaleAskCase[] = [];
   if (personReplied) cases.push("REPLY");
@@ -237,7 +239,7 @@ function askLine(
     ask.kind === "approval" ? "approval" : "question",
     ask.waiting_on === "agent" ? "waiting on agent" : "waiting on human",
     ...(owner === "" ? [] : [owner]),
-    `"${sanitizeAskQuestionHead(ask.question, QUESTION_CHARS)}"`,
+    `"${sanitizeAskQuestionHead(orLeftOut(ask.question, undefined), QUESTION_CHARS)}"`,
     `ask ${ask.id}`,
     linkFor(ask.ref, linkBase),
   ];

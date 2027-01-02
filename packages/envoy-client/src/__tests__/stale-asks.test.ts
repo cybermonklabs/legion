@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   DEFAULT_STALE_ASK_SECONDS,
   evaluateStaleAsks,
+  type OpenAsk,
+  type OpenAsks,
   openAskAge,
   readStaleAskLedger,
   STALE_ASK_HOURS_VARIABLE,
@@ -43,8 +44,7 @@ function ask(n: number, ageHours: number, fields: Partial<OpenAsk> = {}): OpenAs
     priority: null,
     priority_from: null,
     resolved_priority: null,
-    owner: { issue: { key: "DSP-1", title: "Ship the reminder", assignee: null } },
-    human_replied: false,
+    owner: { issue: { key: "DSP-1", title: "Ship the reminder" } },
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "person@example.org",
@@ -62,21 +62,11 @@ function approval(n: number, ageHours: number, fields: Partial<OpenAsk> = {}): O
 
 const personReplied: Partial<OpenAsk> = {
   waiting_on: "agent",
-  human_replied: true,
   last_reply: { author: { kind: "user", id: "person" }, created_at: AS_OF },
 };
 
-function snapshot(asks: readonly OpenAsk[] | null, asOf = AS_OF): OpenAsksResponse {
-  const listed = asks ?? [];
-  return {
-    as_of: asOf,
-    asks: asks === null ? null : [...asks],
-    count: listed.length,
-    opened_since: false,
-    session_id: "session-1",
-    waiting_on_agent: listed.filter((each) => each.waiting_on === "agent").length,
-    waiting_on_human: listed.filter((each) => each.waiting_on === "human").length,
-  };
+function snapshot(asks: readonly OpenAsk[], asOf = AS_OF): OpenAsks {
+  return { as_of: asOf, asks, count: asks.length };
 }
 
 function options(fields: Partial<StaleAskOptions> = {}): StaleAskOptions {
@@ -156,9 +146,7 @@ describe("sanitizeAskQuestionHead", () => {
 
   test("an emoji at the 80-unit cut of an owner's title leaves the prompt well formed", () => {
     const title = `${"t".repeat(71)}🚀 launch`;
-    const prompt = promptOf([
-      ask(1, 25, { owner: { issue: { key: "DSP-1", title, assignee: null } } }),
-    ]);
+    const prompt = promptOf([ask(1, 25, { owner: { issue: { key: "DSP-1", title } } })]);
     expect(UNPAIRED_SURROGATE.test(prompt)).toBe(false);
     expect(prompt).toContain(` · DSP-1: ${"t".repeat(71)}… · `);
   });
@@ -206,7 +194,7 @@ describe("which asks are due", () => {
   });
 
   test("a snapshot with no asks prompts nothing", () => {
-    expect(evaluateStaleAsks(snapshot(null), EMPTY, options()).prompt).toBeNull();
+    expect(evaluateStaleAsks(snapshot([]), EMPTY, options()).prompt).toBeNull();
   });
 
   test("a stamp that does not parse is no cooldown", () => {
@@ -251,20 +239,11 @@ describe("the instructions follow each due ask's case", () => {
   }
 
   const movedRows: readonly (readonly [string, Partial<OpenAsk>])[] = [
-    ["no reply at all", { waiting_on: "agent", human_replied: false, last_reply: null }],
+    ["no reply at all", { waiting_on: "agent", last_reply: null }],
     [
       "a reply the session wrote",
       {
         waiting_on: "agent",
-        human_replied: false,
-        last_reply: { author: { kind: "session", id: "session-1" }, created_at: AS_OF },
-      },
-    ],
-    [
-      "an older person's reply, the newest by the session",
-      {
-        waiting_on: "agent",
-        human_replied: true,
         last_reply: { author: { kind: "session", id: "session-1" }, created_at: AS_OF },
       },
     ],
@@ -358,7 +337,7 @@ describe("the bounds", () => {
     const asks = Array.from({ length: 25 }, (_, index) =>
       ask(index + 1, 25 + index, {
         question: longQuestion,
-        owner: { issue: { key: "DSP-1", title: longTitle, assignee: null } },
+        owner: { issue: { key: "DSP-1", title: longTitle } },
       })
     );
     const result = evaluateStaleAsks(snapshot(asks), EMPTY, options({ linkBase }));
@@ -381,7 +360,7 @@ describe("the bounds", () => {
   test("the long fields still fit every instruction block under codex", () => {
     const longTitle = "T".repeat(1_000);
     const linkBase = `https://${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.example.org/`;
-    const long = { owner: { issue: { key: "DSP-1", title: longTitle, assignee: null } } };
+    const long = { owner: { issue: { key: "DSP-1", title: longTitle } } };
     const asks = [
       ask(1, 40, { ...long, ...personReplied, question: "Q".repeat(1_000) }),
       approval(2, 39, { ...long, waiting_on: "agent", question: "A".repeat(1_000) }),
