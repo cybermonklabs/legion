@@ -931,8 +931,11 @@ func TestEventStoreRefusesRolesItsHostsCannotSignInWith(t *testing.T) {
 		}},
 		{"no ARN in instanceRoleArn", "instanceRoleArn", "the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) { a.InstanceRoleArn = pulumi.String(storeRoleName) }},
 		{"a copy without its role", "replicaInstanceRoleArn", "a role of its own", func(a *envoyaws.EventStoreArgs) { a.ReplicaInstanceRoleArn = nil }},
-		{"a copy with the primary's role", "replicaInstanceRoleArn", "must differ from instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
+		{"a copy with the primary's role", "replicaInstanceRoleArn", "must name another role than instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
 			a.ReplicaInstanceRoleArn = pulumi.String(storeRoleArn)
+		}},
+		{"a copy's role of the primary's name on another path", "replicaInstanceRoleArn", "must name another role than instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
+			a.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:role/other/" + storeRoleName)
 		}},
 		{"a copy's role that is no role", "replicaInstanceRoleArn", "the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) {
 			a.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:policy/example")
@@ -953,7 +956,7 @@ func TestEventStoreRefusesRolesItsHostsCannotSignInWith(t *testing.T) {
 		{"a user in instanceRoleArn once it resolves", "instanceRoleArn must be the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) {
 			a.InstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:user/example-store-reader").ToStringOutput()
 		}},
-		{"a copy with the primary's role once it resolves", "replicaInstanceRoleArn must differ from instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
+		{"a copy with the primary's role once it resolves", "replicaInstanceRoleArn must name another role than instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
 			a.InstanceRoleArn = pulumi.String(storeRoleArn).ToStringOutput()
 			a.ReplicaInstanceRoleArn = pulumi.String(storeRoleArn).ToStringOutput()
 		}},

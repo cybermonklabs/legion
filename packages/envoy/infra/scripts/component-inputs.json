@@ -392,6 +392,7 @@
     "TestEventStoreRefusals/vpcId",
     "TestEventStoreRefusesANatsUrlItsReaderCannotCarry",
     "TestEventStoreRefusesRolesItsHostsCannotSignInWith",
+    "TestEventStoreRefusesRolesItsHostsCannotSignInWith/a_copy's_role_of_the_primary's_name_on_another_path",
     "TestEventStoreRefusesRolesItsHostsCannotSignInWith/a_copy's_role_that_is_no_role",
     "TestEventStoreRefusesRolesItsHostsCannotSignInWith/a_copy_with_the_primary's_role",
     "TestEventStoreRefusesRolesItsHostsCannotSignInWith/a_copy_with_the_primary's_role_once_it_resolves",
