@@ -20,7 +20,7 @@ function inlineCodeHandler(node: InlineCode, parent: Parent | undefined, state: 
 }
 inlineCodeHandler.peek = defaultHandlers.inlineCode.peek;
 
-export function withCodeBreaksSettled(written: string, state: State): string {
+function withCodeBreaksSettled(written: string, state: State): string {
   const [first = "", ...later] = written.split(UNSETTLED);
   const quoted = state.stack.includes("blockquote");
   let settled = first;

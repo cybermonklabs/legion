@@ -34,10 +34,9 @@ async function writtenByThePage(doc: ProseMirrorNode): Promise<string> {
 
 async function expectReadsBack(doc: ProseMirrorNode, reading = doc): Promise<void> {
   const written = engine.serializeMarkdown(doc);
-  expect(
-    shape(engine.parseMarkdown(written)),
-    `written as ${JSON.stringify(written)}`
-  ).toEqual(shape(reading));
+  expect(shape(engine.parseMarkdown(written)), `written as ${JSON.stringify(written)}`).toEqual(
+    shape(reading)
+  );
   expect(await writtenByThePage(doc)).toBe(written);
 }
 

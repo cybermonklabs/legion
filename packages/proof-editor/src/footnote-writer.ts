@@ -44,9 +44,7 @@ function writtenName(node: Definition | Reference, state: State): string {
   state.stack = stack;
   if (unreferred) {
     written = written.replace(/&(?:#\w+|\w+);/g, (code) =>
-      state.associationId({ type: "definition", identifier: code, url: "" }) === code
-        ? code
-        : `\\${code}`
+      state.associationId({ identifier: code }) === code ? code : `\\${code}`
     );
   }
   if (inCell) written = written.replaceAll("|", "\\|");
@@ -102,7 +100,7 @@ function definitionHandler(
   const tracker = state.createTracker(info);
   const exit = state.enter("footnoteDefinition");
   let written = tracker.move(`${OPENING}${writtenName(node, state)}]:`);
-  if (node.children.length > 0) {
+  if (node.children?.length) {
     written += tracker.move(spacesItemByItself(node, parent) ? `\n${INDENT}` : " ");
     tracker.shift(INDENT.length);
     const body = state.containerFlow(

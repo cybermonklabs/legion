@@ -88,15 +88,13 @@ function lineAbove(
   if (parent?.type !== "listItem" || parent.spread) return undefined;
   const before = parent.children[parent.children.indexOf(node) - 1];
   if (before?.type !== "paragraph") return undefined;
-  return state.handle(before, parent, state, info).split(/[\n\r]/).at(-1);
+  return state
+    .handle(before, parent, state, info)
+    .split(/[\n\r]/)
+    .at(-1);
 }
 
-function tableHandler(
-  node: Table,
-  parent: Parent | undefined,
-  state: State,
-  info: Info
-): string {
+function tableHandler(node: Table, parent: Parent | undefined, state: State, info: Info): string {
   const written = writeTable(node, parent, state, info);
   const [heading = ""] = written.split("\n", 1);
   if (!DASHED_ROW.test(heading)) return written;
