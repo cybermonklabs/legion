@@ -112,9 +112,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - A test that puts a product's timer on a `clocktest.Fake`, so that a slow machine ends nothing, also keeps that timer from firing early.
   On a clock that nothing moves, a check that something did not happen by itself passes for a product that acts too soon.
-  So the test waits until the timer is armed (`AwaitArmedAt`), moves the clock to a nanosecond before the timer is due and checks there, as `TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere` in `packages/envoy/internal/session` does.
+  So the test waits until the timer is armed (`AwaitArmedAt`), moves the clock to a nanosecond before the timer is due and checks there, as `TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget` in `packages/envoy/internal/listener/callers` does.
   It gives the timer a time at which nothing else on that clock is due, since `AwaitArmedAt` accepts any timer armed for that moment.
-  The clock stays still where the timer would hide what the test checks: `TestSessionRegistry_TTLExpiry` wants `Get` itself to judge the deadline.
 
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of a `clock.Deadline` at `wire.OAuthDeadline` (8 s) after `testwait.GiveUpAt(t)`, on the `cipher_test_time_unit` build (`giveUpLine` and `brokerGivingUp` in `cmd/cipherd`'s tests).
   The broker ends its read of a session's mail path 2 s (`exchangeReadReserve`) before the request's deadline.

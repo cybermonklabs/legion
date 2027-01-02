@@ -98,6 +98,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 ## Listener API
 
 The listener opens its port before it connects to NATS, and opens `/v1` once it has connected, opened its stores and, with the GitHub route, found the CI bucket.
+Before it opens `/v1`, it also waits until it has read the sessions' lists, their presence and the list of private projects once (`awaitFirstReads`), because the routes that answer from them refuse until then.
+That wait lasts at most 30 s, and ends at once where the hub holds no stream to read or the listener's grant denies the read: one WARN line says so, and each route that needs the missing read refuses until it succeeds.
 Until then every `/v1` route but the refusal of an old program (below) answers `503 service starting` with code `service_starting`.
 Each webhook route opens on its own, as soon as the stores that it writes are open.
 With the GitHub route, `/readyz` answers 503 until the copy of the CI bucket has been read once in full.
