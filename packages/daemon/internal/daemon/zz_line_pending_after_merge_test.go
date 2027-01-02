@@ -153,8 +153,17 @@ The protected main ref matches the recorded merge.
 			values ($1, 'main', $2, '{}', now()) on conflict do nothing`, liveRepo, storedMerge); err != nil {
 			t.Fatal(err)
 		}
+		{
+			r, _ := k.conn.Query(ctx, `select row_to_json(b)::text from project_repository_ids b`)
+			for r.Next() {
+				var line string
+				_ = r.Scan(&line)
+				t.Logf("DIAG ids before the insert: %s", line)
+			}
+			r.Close()
+		}
 		if _, err := k.conn.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id, recorded_at)
-			select project_key, $1, 7001, created_at from issues where key = $2 on conflict do nothing`, liveRepo, k.r.key); err != nil {
+			select project_key, $1, 7001, created_at from issues where key = $2 on conflict (project, repo) do update set repository_id = excluded.repository_id, recorded_at = excluded.recorded_at`, liveRepo, k.r.key); err != nil {
 			t.Fatal(err)
 		}
 		github.open(k.r.number, claim.IssueBranch(k.r.key), k.head())
@@ -372,6 +381,8 @@ func diagDumpPending(k *lineTake, issue string, number int) {
 	rows("imports", `select row_to_json(i)::text from workflow_task_imports i where issue_key = $1`, issue)
 	rows("events", `select concat_ws(' ', seq, type, actor::text, payload::text) from events where issue_key = $1 order by seq`, issue)
 	rows("issue", `select row_to_json(i)::text from issues i where key = $1`, issue)
+	rows("ids", `select row_to_json(b)::text from project_repository_ids b`)
+	rows("project", `select row_to_json(p)::text from projects p`)
 	for _, path := range []string{"/api/v2/issues/" + issue + "/close?verification=all", "/api/v2/issues/" + issue + "/close"} {
 		status, answer := dispatchAnswerAs(t, k.r.dispatch.base, http.MethodGet, path, nil, asPerson)
 		t.Logf("DIAG GET %s: %d %.6000s", path, status, answer)
