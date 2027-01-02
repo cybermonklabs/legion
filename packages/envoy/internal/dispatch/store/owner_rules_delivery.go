@@ -21,3 +21,7 @@ const OwnerAnswersReceivedMessage ownerrule.Rule = "answer a message that the ca
 // issues that its merge delivers to every issue that waits for them, one hidden from the caller too. It answers none of
 // those issues.
 const OwnerAttributesTaskPulls ownerrule.Rule = "credit a selected plan's pull request and announce its merge"
+
+// OwnerOwesCheckStates asks the server to compute the check states of the issue that a task write changed. The write has
+// admitted that issue, and the operation stores its key alone and answers nothing.
+const OwnerOwesCheckStates ownerrule.Rule = "owe the check states of the issue a task write changes"

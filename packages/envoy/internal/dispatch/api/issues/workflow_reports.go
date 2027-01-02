@@ -702,7 +702,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
 			taskReport.workflow.TaskForAttempt(taskReport.attempt).ReviewsWork()
 		if joinOwed || reviewOwed {
-			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
+			if err := oweCheckStates(ctx, write.tx, write.Issue); err != nil {
 				return nil, err
 			}
 		}

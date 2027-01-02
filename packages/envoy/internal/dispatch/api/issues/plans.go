@@ -691,8 +691,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
-		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
-			select from workflow_task_attempt_inputs where issue_key = $1)`, write.issue); err != nil {
+		if err := store.AsOwner(ctx, tx, store.OwnerOwesCheckStates, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
+				select from workflow_task_attempt_inputs where issue_key = $1)`, write.issue)
+			return err
+		}); err != nil {
 			return nil, nil, err
 		}
 	}

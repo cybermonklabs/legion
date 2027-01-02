@@ -30,8 +30,6 @@ func TestARequestsWriteReachesAClosedTableThroughAFunctionOfItsOwner(t *testing.
 			write: `delete from artifacts where id = '@d2'`, stored: "+count:artifact:00000000-0000-4000-8000-0000000000d2"}, true},
 		{queueWrite{name: "a link to a block of no question owes its count", function: "backlink_mark_links(text[], text[])",
 			write: `select backlink_mark_links(array['ask_block'], array['a-block'])`, stored: "+count:ask_block_target:a-block"}, true},
-		{queueWrite{name: "a saved plan owes the check states of its issue", function: "check_states_owe(text)",
-			write: `select check_states_owe('CORE-1')`, stored: "+checks:CORE-1"}, true},
 		{queueWrite{name: "a closed pull request keeps no former head", function: "pull_request_former_heads_close()",
 			before: `insert into pull_request_heads (repo, number, head_sha, state) values ('acme/widgets', 7, 'seven', 'open');
 				insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 7, 'six')`,

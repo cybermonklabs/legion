@@ -19,6 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func oweCheckStates(ctx context.Context, tx pgx.Tx, issue string) error {
+	return store.AsOwner(ctx, tx, store.OwnerOwesCheckStates, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select check_states_owe($1)`, issue)
+		return err
+	})
+}
+
 func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
 	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
@@ -150,7 +157,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 		return nil, legionkit.TaskWriteError(err)
 	}
 	if input.Session != "" && !legionkit.HasBoundTaskSession(a, number) && workflow.StandaloneTestingBasis(a, placement) {
-		if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
+		if err := oweCheckStates(ctx, write.tx, write.Issue); err != nil {
 			return nil, err
 		}
 	}

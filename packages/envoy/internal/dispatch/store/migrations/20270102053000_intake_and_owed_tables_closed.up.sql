@@ -3,14 +3,13 @@
 -- counts of references, check states and the recipients of events. The pages that show what they hold read them with the
 -- tables' owner's rights.
 --
--- A request's write still owes a count of references or a check state, through functions that run as that owner. They write
--- the key that they are given and answer nothing. The functions that only the intake calls take no call from a request.
+-- A request's write still owes a count of references, through functions that run as that owner. They write the key that they
+-- are given and answer nothing. The functions that only the intake or the server's own work calls take no call from a request.
 --
 -- No table gets row security here, since that locks each of them against the intake and the merge bot, which write them all
 -- the time.
 alter function public.backlink_mark_links(text[], text[]) security definer set search_path = pg_catalog, public, pg_temp;
 alter function public.backlink_mark_pending(text, text[]) security definer set search_path = pg_catalog, public, pg_temp;
-alter function public.check_states_owe(text) security definer set search_path = pg_catalog, public, pg_temp;
 alter function public.event_recipients_deleted() security definer set search_path = pg_catalog, public, pg_temp;
 alter function public.event_recipients_truncated() security definer set search_path = pg_catalog, public, pg_temp;
 alter function public.pull_request_former_heads_close() security definer set search_path = pg_catalog, public, pg_temp;
@@ -35,6 +34,7 @@ revoke all on function
   from public;
 revoke all on function
   public.check_scope_owe_issue(text),
+  public.check_states_owe(text),
   public.check_states_owe_ci(text),
   public.check_states_owe_commit(text, text),
   public.check_states_rekey_former_heads(text, text, integer),
@@ -47,8 +47,7 @@ revoke all on function
   from dispatch_app;
 grant execute on function
   public.backlink_mark_links(text[], text[]),
-  public.backlink_mark_pending(text, text[]),
-  public.check_states_owe(text)
+  public.backlink_mark_pending(text, text[])
   to dispatch_app;
 
 revoke select, insert, update, delete on

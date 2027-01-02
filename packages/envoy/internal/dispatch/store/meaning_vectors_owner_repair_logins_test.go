@@ -33,9 +33,13 @@ func seedRepairLogins(t *testing.T, ctx context.Context, db *Store) repairLogins
 			}
 		})
 	}
-	execScript(t, ctx, db, "give the tables to the owner", `do $$ declare r record; begin
+	execScript(t, ctx, db, "give the tables and the functions to the owner", `do $$ declare r record; begin
 		for r in select oid::regclass as name from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v', 'm') loop
 			execute format('alter table %s owner to `+logins.owner+`', r.name);
+		end loop;
+		for r in select p.oid::regprocedure as name from pg_proc p where p.pronamespace = 'public'::regnamespace
+			and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e') loop
+			execute format('alter routine %s owner to `+logins.owner+`', r.name);
 		end loop;
 	end $$`)
 	execFixture(t, ctx, db, "let the owner read the start of each transaction", `grant pg_read_all_stats to `+logins.owner)
