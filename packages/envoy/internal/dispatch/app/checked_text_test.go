@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,12 +28,19 @@ type textToCheckInput struct{ Body textToCheck }
 
 type textToCheckOutput struct{ Body textToCheck }
 
-// TestANULReachesOnlyTheHandlerThatChecksItsText sends U+0000 to operations whose requests Huma reads.
-// The chain reads such a body before Huma does, and leaves one that no log may hold to Huma alone, so
-// both reads are held here.
-func TestANULReachesOnlyTheHandlerThatChecksItsText(t *testing.T) {
-	t.Parallel()
-	const refusedText = "text"
+const refusedText = "text"
+
+type textServer struct {
+	forms   map[string]routing.BodyForm
+	handled map[string]int
+	send    func(path, body string) *httptest.ResponseRecorder
+}
+
+// serveTexts serves operations that answer the text they are sent, whose requests Huma reads. The chain
+// reads such a body before Huma does, and leaves one that no log may hold to Huma alone, so that a test
+// that asks each of them holds both reads.
+func serveTexts(t *testing.T) textServer {
+	t.Helper()
 	handled := map[string]int{}
 	forms := map[string]routing.BodyForm{
 		"/scratch-texts":                   {},
@@ -68,7 +76,14 @@ func TestANULReachesOnlyTheHandlerThatChecksItsText(t *testing.T) {
 		server.Mux.ServeHTTP(response, request)
 		return response
 	}
-	for path, body := range forms {
+	return textServer{forms, handled, send}
+}
+
+func TestANULReachesOnlyTheHandlerThatChecksItsText(t *testing.T) {
+	t.Parallel()
+	server := serveTexts(t)
+	send, handled := server.send, server.handled
+	for path, body := range server.forms {
 		if answer := send(path, `{"text":"plain"}`); answer.Code != http.StatusOK || handled[path] != 1 {
 			t.Errorf("%s answered a plain text %d %s from %d runs of its handler, want 200 from one", path, answer.Code, answer.Body, handled[path])
 		}
@@ -81,6 +96,22 @@ func TestANULReachesOnlyTheHandlerThatChecksItsText(t *testing.T) {
 			answer.Header().Get(contracts.TextRefusalHeader) != mark || handled[path] != runs {
 			t.Errorf("%s answered U+0000 with %d %s, %s: %q, after %d runs of its handler, want 400 %s, %q, after %d", path,
 				answer.Code, answer.Body, contracts.TextRefusalHeader, answer.Header().Get(contracts.TextRefusalHeader), handled[path], code.Name(), mark, runs)
+		}
+	}
+}
+
+func TestAHandlerGetsTextThatIsNotUTF8WithItsReplacement(t *testing.T) {
+	t.Parallel()
+	server := serveTexts(t)
+	for name, sent := range map[string]string{
+		"half of a surrogate pair": `{"text":"a\ud800b"}`, "a byte that is not UTF-8": "{\"text\":\"a\xffb\"}",
+	} {
+		for path := range server.forms {
+			answer := server.send(path, sent)
+			var got textToCheck
+			if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || answer.Code != http.StatusOK || got.Text != "a\ufffdb" {
+				t.Errorf("%s answered %s with %d %s, want 200 and the handler's text with U+FFFD", path, name, answer.Code, answer.Body)
+			}
 		}
 	}
 }
