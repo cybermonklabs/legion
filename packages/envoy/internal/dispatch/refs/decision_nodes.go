@@ -220,6 +220,45 @@ func DecisionWords(decision *pmdoc.Node) (string, error) {
 	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{&own}})
 }
 
+// ReadingWords is a reading's own words. whole is the stored text of the reading's block, with the
+// prefix of the containers it stands in taken off each line after its first; its words are the lines
+// between its opening fence and the fence that closes it, without the blank lines at either end. A
+// text whose first line opens no typed block is its own words, and one whose last line closes no
+// fence keeps each line after its opening fence.
+func ReadingWords(whole string) string {
+	opening, rest, found := strings.Cut(whole, "\n")
+	opening = strings.TrimLeft(strings.TrimSuffix(opening, "\r"), " ")
+	if _, _, typed := pmdoc.ParseTypedDirectiveOpen(opening); !typed {
+		return whole
+	}
+	if !found {
+		return ""
+	}
+	end := strings.LastIndexByte(rest, '\n')
+	if text.ClosingColons(strings.TrimSuffix(rest[end+1:], "\r")) >= text.ColonRun(opening) {
+		rest = rest[:max(end, 0)]
+	}
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		if !more || !blankLine(line) {
+			break
+		}
+		rest = after
+	}
+	for rest != "" {
+		end := strings.LastIndexByte(rest, '\n')
+		if !blankLine(rest[end+1:]) {
+			break
+		}
+		rest = rest[:max(end, 0)]
+	}
+	return strings.TrimSuffix(rest, "\r")
+}
+
+func blankLine(line string) bool {
+	return strings.Trim(line, " \t\r") == ""
+}
+
 func TypedBlockID(node *pmdoc.Node) string {
 	return storedBlockID(node.ID())
 }

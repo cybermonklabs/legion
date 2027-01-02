@@ -98,13 +98,14 @@ func (s *server) addConversationReasoning(r *http.Request, tx pgx.Tx, key string
 		return conversationReasoning{}, err
 	}
 	reasoning := conversationReasoning{issueLenses: lenses[issue]}
-	if texttrees.Wanted(r) {
-		if reasoning.drawn, err = drawnReadings(ctx, tx, held); err != nil {
-			return conversationReasoning{}, err
-		}
+	if reasoning.drawn, err = drawnReadings(ctx, tx, held, texttrees.Wanted(r)); err != nil {
+		return conversationReasoning{}, err
 	}
 	readings := map[string][]displaymodel.IssueTreeReading{}
 	for _, reading := range held {
+		if drawn, found := reasoning.drawn[reading.id]; found {
+			reading.text = drawn.markdown
+		}
 		readings[reading.ask] = append(readings[reading.ask], displaymodel.IssueTreeReading{
 			Address: reading.id, Text: reading.text, Author: reading.author, CreatedAt: reading.createdAt, State: reading.state,
 		})
@@ -178,7 +179,7 @@ func conversationReadings(ctx context.Context, tx pgx.Tx, who model.Actor, asks 
 	return shown, nil
 }
 
-func drawnReadings(ctx context.Context, tx pgx.Tx, held []heldReading) (map[string]drawnReading, error) {
+func drawnReadings(ctx context.Context, tx pgx.Tx, held []heldReading, trees bool) (map[string]drawnReading, error) {
 	var placing []heldReading
 	var blocks, multiline []refs.DocumentBlock
 	var wholes []string
@@ -213,7 +214,7 @@ func drawnReadings(ctx context.Context, tx pgx.Tx, held []heldReading) (map[stri
 	for at, reading := range placing {
 		placement := placements[at]
 		prefixes[reading.id] = placement.Prefix
-		if placement.Ambiguous || placement.Unplaced || strings.Contains(reading.text, "[^") {
+		if placement.Ambiguous || placement.Unplaced || trees && strings.Contains(reading.text, "[^") {
 			document := storedVersion{artifactID: reading.block.ArtifactID, version: reading.version}
 			if _, seen := documents[document]; !seen {
 				order = append(order, document)
@@ -253,7 +254,7 @@ func drawnReadings(ctx context.Context, tx pgx.Tx, held []heldReading) (map[stri
 	for at, reading := range placing {
 		source := sources[reading.id]
 		source.Piece = true
-		drawn[reading.id] = drawnReading{markdown: core.WithoutPrefix(wholes[at], prefixes[reading.id]), source: source}
+		drawn[reading.id] = drawnReading{markdown: refs.ReadingWords(core.WithoutPrefix(wholes[at], prefixes[reading.id])), source: source}
 	}
 	return drawn, nil
 }

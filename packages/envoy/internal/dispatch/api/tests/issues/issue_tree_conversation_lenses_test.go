@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ import (
 
 const (
 	cvReadingAsk      = "ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n"
-	cvReadingWords    = "The agent reads the answer as REST for every service."
+	cvReadingWords    = "The agent reads the answer as **REST** for every service.\n\nA client that streams asks again."
 	cvLensRequirement = "Every write is idempotent."
 )
 
@@ -225,10 +226,39 @@ func TestAnAnsweredAskInTheConversationCarriesItsReadings(t *testing.T) {
 		t.Fatalf("the answered ask carries the readings %s, want its one reading", apitest.AsJSON(t, node.Readings))
 	}
 	reading := node.Readings[0]
-	if !strings.HasSuffix(reading.Address, "g3") || !strings.Contains(reading.Text, cvReadingWords) || len(reading.TextTree) == 0 ||
+	if !strings.HasSuffix(reading.Address, "g3") || reading.Text != cvReadingWords || len(reading.TextTree) == 0 ||
 		reading.Author == nil || reading.Author.Kind != graphstore.KindSession || reading.CreatedAt.IsZero() || reading.State == "" {
-		t.Errorf("the reading reads %s, want its address, its words with their tree, the agent as its author, when it was made and its state",
-			apitest.AsJSON(t, reading))
+		t.Errorf("the reading reads %s, want its address, its own words %q with their tree, the agent as its author, when it was made and its state",
+			apitest.AsJSON(t, reading), cvReadingWords)
+	}
+	var tree struct {
+		Content []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Marks []struct {
+					Type string `json:"type"`
+				} `json:"marks"`
+			} `json:"content"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(reading.TextTree, &tree); err != nil {
+		t.Fatalf("decode the reading's tree %s: %v", reading.TextTree, err)
+	}
+	strong := false
+	for _, block := range tree.Content {
+		for _, inline := range block.Content {
+			for _, mark := range inline.Marks {
+				strong = strong || mark.Type == "strong"
+			}
+		}
+	}
+	if len(tree.Content) != 2 || tree.Content[0].Type != "paragraph" || tree.Content[1].Type != "paragraph" || !strong ||
+		strings.Contains(string(reading.TextTree), ":::") {
+		t.Errorf("the reading's tree is %s, want two paragraphs with REST strong and no fence", reading.TextTree)
+	}
+	plain := cvNodeOf(t, c.read("alice", "", false), graphstore.KindAsk, answered)
+	if len(plain.Readings) != 1 || plain.Readings[0].Text != cvReadingWords || plain.Readings[0].TextTree != nil {
+		t.Errorf("without Dispatch-Trees the readings read %s, want the reading's own words %q and no tree", apitest.AsJSON(t, plain.Readings), cvReadingWords)
 	}
 }
 

@@ -4,8 +4,10 @@ body: |-
   member of the node, each as GET /api/v2/lenses lists it. The same list holds the lenses on those
   lenses and on their findings and risks, to eight lenses deep, in the order they were invoked. The
   first page lists the lenses on the issue itself in a `lenses` member of the read. An answered ask
-  lists the readings of its answer in a new `readings` member. The read leaves out a gone lens or
-  reading and one the caller may not see. A node with none, and a read with none, has no such
+  lists the readings of its answer in a new `readings` member. A reading's `text`, and its
+  `text_tree` under Dispatch-Trees, hold its own words: the lines inside its fence, without the
+  `:::reading` lines. The read leaves out a gone lens or reading and one the caller may not see. A
+  node with none, and a read with none, has no such
   member. GET /api/v2/issues/{key}/tree without a view lists `lenses` the same way on each node
   but a child issue, on every page and branch, with the node's address as each own lens's `on`,
   and on its first page with no branch, cursor or comments_before the lenses on the issue. POST
