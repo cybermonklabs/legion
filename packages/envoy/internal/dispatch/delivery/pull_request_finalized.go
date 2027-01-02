@@ -85,10 +85,10 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 	rows, err := tx.Query(ctx, `
 		select distinct h.issue_key
 		from jsonb_to_recordset($1::jsonb) as changed(issue text, repository text, number int, head text, merge text, base text)
-		join pull_request_heads h on lower(h.repo) = lower(changed.repository) and h.base_ref = changed.base
+		`+store.AttributedPullRequestMergeSourcesJoin("changed.repository", "changed.number")+`
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		where landed.issue_key = changed.issue and landed.repo = changed.repository and landed.number = changed.number
-		  and h.issue_key <> landed.issue_key
+		  and h.base_ref = changed.base and h.issue_key <> landed.issue_key
 		  and landed.head_sha = changed.head and landed.merge_commit_sha = changed.merge
 		  and exists (select from issue_links l where l.kind = 'blocked_by' and l.target_key = h.issue_key)
 		order by h.issue_key`, merges)

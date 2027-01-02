@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A change to an issue's fields, parent, blockers or status, a close, and a move on the board no longer take Dispatch's database connections while they wait for a busy issue, project or board. They take their turns in the order in which they came, and none is refused for how long it waits. A change that waited is judged by what it finds when its turn comes. So a status change whose issue got another parent meanwhile tells that parent, where before it could answer `409 PARENT_CONTENDED`, and a close that verified a branch on GitHub waits for its locks, where before it answered `503 ISSUE_CHECKS_CHANGED` after 2 seconds. While more than eight busy items have another server's write in front, each further write of this server tries about 6 times a second, where before it tried about 40 times, and the one that has waited longest gets the next free place in line.
+time: 2027-01-01T13:00:00Z
+custom:
+  Issue: INFRA-7423
