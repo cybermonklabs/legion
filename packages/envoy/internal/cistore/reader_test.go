@@ -417,6 +417,10 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 			}
 		}
 	}
+	window := r.reader()
+	if _, held, err := r.head(window, "Acme", "Widgets", upper("80")); held || !errors.Is(err, cistore.ErrRecordOverflowed) {
+		t.Fatalf("the merge window's reader answered an overflowed record with held %t (%v), want an overflow", held, err)
+	}
 
 	r.put(upper("82"), `{"owner":"Acme","repo":"Widgets","number":"83","sha":"`+upper("83").sha()+`","checks":{},"suites":{}}`)
 	r.put(upper("84"), `not a record`)
@@ -429,6 +433,9 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 			if held || err == nil || errors.Is(err, cistore.ErrRecordOverflowed) {
 				t.Fatalf("%s: asked under %s/%s the reader answered held %t (%v), want a failed read that is no overflow", row.name, asked[0], asked[1], held, err)
 			}
+		}
+		if _, held, err := r.head(window, "Acme", "Widgets", upper(row.number)); held || err == nil || errors.Is(err, cistore.ErrRecordOverflowed) {
+			t.Fatalf("%s: the merge window's reader answered held %t (%v), want a failed read that is no overflow", row.name, held, err)
 		}
 	}
 }

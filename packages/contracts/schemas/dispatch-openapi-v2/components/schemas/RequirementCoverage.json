@@ -52,10 +52,7 @@
   "required": [
     "block_id",
     "ref",
-    "text",
-    "checks",
-    "plan_tasks",
-    "gaps"
+    "text"
   ],
   "type": "object"
 }
