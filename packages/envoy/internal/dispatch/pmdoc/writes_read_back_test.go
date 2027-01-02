@@ -197,6 +197,9 @@ func TestWritesALineBreakThatNoFormHoldsAsASpace(t *testing.T) {
 		{"a line of a comment in an item that opens a list", item(plainText("x "), html("<!-- a\n- b -->")), "- x <!-- a\n      - b -->\n"},
 		{"a line of a comment in a quote that opens a list", quote(paragraphOf(plainText("x "), html("<!-- a\n- b -->"))), "> x <!-- a\n>     - b -->\n"},
 		{"words after a comment", paragraphOf(html("<!-- a -->"), plainText(" x")), "&#32;<!-- a --> x\n"},
+		{"a comment after another", paragraphOf(html("<!-- a -->"), html("<!-- b\n# c -->")), "&#32;<!-- a --><!-- b\n    # c -->\n"},
+		{"a space after a comment that holds a heading's line", paragraphOf(html("<!-- a\n# b -->"), plainText(" ")), "&#32;<!-- a\n    # b -->&#32;\n"},
+		{"a tag over two lines that starts no block", paragraphOf(html("<b c='a\n # b'>")), "<b c='a\n    # b'>\n"},
 		{"words after a comment in an item", item(html("<!-- a -->"), plainText(" x")), "- &#32;<!-- a --> x\n"},
 		{"words after a comment behind a checkbox", task(html("<!-- a -->"), plainText(" x")), "- [ ] <!-- a --> x\n"},
 	} {

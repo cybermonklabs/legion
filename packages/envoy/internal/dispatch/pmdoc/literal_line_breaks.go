@@ -44,7 +44,7 @@ func withHTML(node *Node, value string) *Node {
 
 func (r *renderer) paragraph(nodes []*Node, prefix string) {
 	opensLine := r.opensLine()
-	context := inlineContext{startsLine: true, paragraph: true, spaceFirst: opensLine && opensWithHTMLBlock(nodes) && holdsTextBesideHTML(nodes)}
+	context := inlineContext{startsLine: true, paragraph: true, spaceFirst: opensLine && opensWithHTMLBlock(nodes) && holdsMoreThanItsFirst(nodes)}
 	r.keepingLiterals("paragraph", nodes, prefix, opensLine, func(nodes []*Node) {
 		r.inlineWithEscapes(nodes, prefix, context)
 	})
@@ -65,13 +65,11 @@ func opensWithHTMLBlock(nodes []*Node) bool {
 	return len(nodes) > 0 && nodes[0].Type == "html" && htmlBlockStart(attrsOf[HTMLAttrs](nodes[0].Attrs.Core).Value.Value(), true)
 }
 
-func holdsTextBesideHTML(nodes []*Node) bool {
+func holdsMoreThanItsFirst(nodes []*Node) bool {
 	for len(nodes) > 0 && nodes[len(nodes)-1].Type == "hardbreak" {
 		nodes = nodes[:len(nodes)-1]
 	}
-	return slices.ContainsFunc(nodes, func(node *Node) bool {
-		return node.Type != "html" && (node.Type != "text" || strings.TrimFunc(node.Text, jsWhitespace) != "")
-	})
+	return len(nodes) > 1
 }
 
 func (r *renderer) keepingLiterals(textblock string, nodes []*Node, prefix string, opensLine bool, write func(nodes []*Node)) {
@@ -90,8 +88,6 @@ func (r *renderer) keepingLiterals(textblock string, nodes []*Node, prefix strin
 			return
 		}
 	}
-	r.b.Truncate(from)
-	write(nodes)
 }
 
 func lineOpensNoBlock(line string) bool {
@@ -173,7 +169,7 @@ func (r *renderer) literalLines(nodes []*Node, prefix string, opensLine bool, ke
 			index = end - 1
 		case node.Type == "html":
 			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
-			if !strings.Contains(value, "\n") || index == 0 && opensLine && !holdsTextBesideHTML(nodes) {
+			if !strings.Contains(value, "\n") || index == 0 && opensLine && opensWithHTMLBlock(nodes) && !holdsMoreThanItsFirst(nodes) {
 				continue
 			}
 			out[index] = withHTML(node, r.htmlLines(value, prefix, r.breakLineHTML[node], keepsLine))
