@@ -11,6 +11,7 @@
 //! nothing here says how the recorder should come to its answer.
 
 use crate::filter::ARCH_X86_64;
+use crate::mem::tests::Worker;
 use crate::world::{Asks, Call, World};
 use crate::{Ask, Fact, Settings, answer};
 use libc::*;
@@ -586,6 +587,7 @@ fn goes_through(
     let part = part();
     let (next, [first, step]) = (AtomicUsize::new(0), part.unwrap_or([1, 1]));
     let one = |worker: usize| {
+        let _at_work = Worker::starts();
         let (names, threads, mut sums) = (names(worker), Threads::new(5), Sums::default());
         loop {
             let at = first - 1 + step * next.fetch_add(1, Relaxed);
@@ -598,9 +600,7 @@ fn goes_through(
         sums
     };
     std::thread::scope(|scope| {
-        // An order waits for the clock of the files more than it works.
-        let count = 3 * std::thread::available_parallelism().map_or(1, usize::from);
-        let all: Vec<_> = (0..count).map(|worker| scope.spawn(move || one(worker))).collect();
+        let all: Vec<_> = (0..Worker::count()).map(|worker| scope.spawn(move || one(worker))).collect();
         all.into_iter().map(|one| one.join().unwrap()).fold(Sums::default(), Sums::and)
     })
 }
