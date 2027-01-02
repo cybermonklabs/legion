@@ -560,6 +560,16 @@ func TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows(t *testing.T) 
 				"run": witness.run, "receipt": witness.receipt,
 			}))
 		}},
+		{"another run's report numbered before the selection", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID-3, report.Event, late, map[string]any{
+				"run": "another-run", "receipt": "another-receipt",
+			}))
+		}},
+		{"another run's report that arrives before the selection", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID+9, report.Event, early, map[string]any{
+				"run": "another-run", "receipt": "another-receipt",
+			}))
+		}},
 		{"no accepted report", func() []suppliedPlanLogRow { return slices.Delete(slices.Clone(sealed), 2, 3) }},
 		{"no positional step", func() []suppliedPlanLogRow { return slices.Delete(slices.Clone(sealed), 1, 2) }},
 		{"no selection", func() []suppliedPlanLogRow { return slices.Delete(slices.Clone(sealed), 0, 1) }},
