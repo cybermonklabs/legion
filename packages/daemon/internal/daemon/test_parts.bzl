@@ -177,6 +177,14 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
+    for trial in ["race", "readiness-held", "readiness-unheld"]:
+        _composed_workflow_test_part(
+            "task_custody_" + trial.replace("-", "_"),
+            "task-custody",
+            anchored(["TestComposedTaskCustodyLive"]) + "/^" + trial + "$$",
+            daemon_test_env,
+            daemon_test_data,
+        )
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
