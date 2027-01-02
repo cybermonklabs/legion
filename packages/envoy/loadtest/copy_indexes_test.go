@@ -16,8 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type liveIndex struct {
@@ -248,6 +251,13 @@ func TestSearchTextVersionsTakesItsShiftAndReplicasWithNoTextIndex(t *testing.T)
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "WRD", 2)
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		t.Fatal(err)
+	}
+	rows := countTable(t, ctx, database.Pool, "search_text_versions")
+	if rows == 0 {
+		t.Fatal("the source holds no row of search_text_versions, so the copy writes none")
+	}
 	before := secondaryIndexes(t, ctx, database.Pool, "search_text_versions")
 	if _, err := database.Pool.Exec(ctx, `
 		create function public.loadtest_refuse_live_gin() returns trigger language plpgsql as $$
@@ -267,7 +277,6 @@ func TestSearchTextVersionsTakesItsShiftAndReplicasWithNoTextIndex(t *testing.T)
 	if _, err := database.Pool.Exec(ctx, `update public.search_text_versions set body = body`); err == nil || !strings.Contains(err.Error(), "with its text index live") {
 		t.Fatalf("a write of search_text_versions with its text index live returned %v, want the trigger's refusal", err)
 	}
-	rows := countTable(t, ctx, database.Pool, "search_text_versions")
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), tupleCopyOptions("version-copy", 2)); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
