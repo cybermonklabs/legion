@@ -57,6 +57,9 @@ jobs:
           helper=$(git show "$GITHUB_SHA:.github/scripts/ci-merge-checkout.sh")
           bash -c "$helper"
 
+      - name: Refuse tracked Dispatch OpenAPI outputs
+        run: .github/scripts/check-dispatch-openapi-tracking.sh
+
       - name: Find the comparison base
         env:
           PUSH_HEAD: ${{ github.event.after }}
