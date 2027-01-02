@@ -333,7 +333,6 @@ export interface ReferenceRoutes {
   unavailable: boolean
   readonly requests: RouteRead[]
   holdAccept(id: string): () => void
-  holdReply(id: string): () => void
   register(message: PersonMessage, mode?: "steer" | "aside"): void
   respond(request: Request): Promise<Response>
 }
@@ -349,10 +348,6 @@ export function referenceRoutes(
     string,
     { readonly promise: Promise<void>; readonly resolve: () => void }
   >()
-  const heldReplies = new Map<
-    string,
-    { readonly promise: Promise<void>; readonly resolve: () => void }
-  >()
   const state: ReferenceRoutes = {
     items: [],
     total: undefined,
@@ -363,11 +358,6 @@ export function referenceRoutes(
     holdAccept(id: string): () => void {
       const held = Promise.withResolvers<void>()
       heldAccepts.set(id, held)
-      return held.resolve
-    },
-    holdReply(id: string): () => void {
-      const held = Promise.withResolvers<void>()
-      heldReplies.set(id, held)
       return held.resolve
     },
     register(message: PersonMessage, mode: "steer" | "aside" = "steer") {
@@ -421,11 +411,8 @@ export function referenceRoutes(
           attempt: Number(accept[2]),
         })
       }
-      const replyMatch = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(url.pathname)
-      if (replyMatch !== null) {
-        const replyId = replyMatch[1] ?? ""
+      if (url.pathname.endsWith("/reply")) {
         console.log(`real Dispatch reply ${url.pathname}${url.search}: ${JSON.stringify(body)}`)
-        await heldReplies.get(replyId)?.promise
         return Response.json({}, { status: 201 })
       }
       const id = typeof body["session_id"] === "string" ? body["session_id"] : session()
@@ -440,7 +427,6 @@ export function referenceRoutes(
   }
   cleanup.push(async () => {
     for (const held of heldAccepts.values()) held.resolve()
-    for (const held of heldReplies.values()) held.resolve()
   })
   return state
 }

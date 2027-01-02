@@ -78,14 +78,9 @@ async function postToolUse(text: string): Promise<void> {
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
   const toolUseId =
     "tool_use_id" in input && typeof input.tool_use_id === "string" ? input.tool_use_id : null
-  const hookEventName: "PostToolUse" | "UserPromptSubmit" | undefined =
-    "hook_event_name" in input && input.hook_event_name === "UserPromptSubmit"
-      ? "UserPromptSubmit"
-      : undefined
   const parent = await managedParent(sessionId)
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
-  const isPromptSubmit = hookEventName === "UserPromptSubmit"
   const returnTake = async (name: string, item: CodexInboxItem): Promise<void> => {
     if (parent !== undefined && isAcceptedDispatchMessage(item, sessionId)) {
       await returnCodexHookTake(parent, inbox, name, reservation)
@@ -127,7 +122,6 @@ async function postToolUse(text: string): Promise<void> {
         throw error
       }
     },
-    isPromptSubmit ? (item) => item.shell === true : undefined,
     returnTake,
   )
   if (taken.length === 0) return
@@ -141,7 +135,7 @@ async function postToolUse(text: string): Promise<void> {
   let updateMark: string | undefined
   try {
     if (parent !== undefined) updateMark = readUpdateAnsweredMark(parent.updateDirectory)
-    await writeHookContext(hookEventName ?? "PostToolUse", additionalContext)
+    await writeHookContext("PostToolUse", additionalContext)
   } catch (error) {
     await requeue()
     throw error

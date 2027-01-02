@@ -16,8 +16,8 @@ import type {
   Placed,
   SessionMailHarness,
 } from "@legion/envoy-client/host/session-mail-host"
+import { isCommandBody } from "@legion/envoy-client/shell-host"
 import type { UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
-import { isCommandBody } from "@legion/pi-shared/dispatch-user-turn"
 import { acceptUnlessStopped, findAnswer } from "@legion/pi-shared/stop-told"
 import { type ClaudeRecordRuntime, markableCard } from "./claude-record-delivery"
 import type { ChannelNotifier } from "./envoy-channel-server"
@@ -43,7 +43,11 @@ export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
 
 export interface MailHarnessWays
   extends Pick<SessionMailHarness, "carryOut" | "knowsHandOver" | "mayHaveSeen" | "stopWords"> {
-  readonly card: (message: HostMessage, text: () => Promise<string>) => Placed<DurableEffect>
+  readonly card: (
+    message: HostMessage,
+    text: () => Promise<string>,
+    owe?: () => Promise<void>,
+  ) => Placed<DurableEffect>
   readonly line: (
     identity: HandledIdentity,
     text: () => Promise<string>,
@@ -86,10 +90,10 @@ export function createMailHarness(
   }
 
   return {
-    show(message) {
+    show(message, _begin, owe) {
       const text = () => cardText(message)
       const placed = message.startsTurn
-        ? card(message, text)
+        ? card(message, text, owe)
         : line(message.identity, text, message)
       listed(message, placed)
       return placed

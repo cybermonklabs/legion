@@ -1,7 +1,7 @@
 import { expect, jest, spyOn, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
@@ -13,12 +13,10 @@ import type { SettleHelp } from "../src/codex/codex-delivery"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
 import {
   type CodexInboxItem,
-  HOOK_CONTEXT_MAX_BYTES,
   codexInboxDirectory,
   inboxContext,
   inboxDeliveries,
   putInbox,
-  takenBy,
   takeInbox,
   waitingItems,
   withdrawWaiting,
@@ -1069,171 +1067,4 @@ test("recovers a delayed completed client id after restart", async () => {
   journal.append(...inputRows(taken.message, taken.clientId, takenAt))
   await run.start(journal, { preload: run.clockAhead() })
   expect(await run.fates(sends)).toEqual({ taken: "done", waiting: "queued" })
-})
-
-function runHook(
-  directory: string,
-  hookEvent: string,
-): { readonly child: ReturnType<typeof Bun.spawn>; readonly output: Promise<string>; readonly errors: Promise<string> } {
-  const child = Bun.spawn(
-    [process.execPath, resolve(import.meta.dir, "../hooks/codex-tool-hook.ts")],
-    {
-      env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
-      stdin: new TextEncoder().encode(
-        JSON.stringify({
-          session_id: HOOK_THREAD,
-          hook_event_name: hookEvent,
-          transcript_path: join(
-            directory,
-            "sessions",
-            `rollout-2026-01-02T03-04-05-${HOOK_THREAD}.jsonl`,
-          ),
-        }),
-      ),
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  )
-  return { child, output: new Response(child.stdout).text(), errors: new Response(child.stderr).text() }
-}
-
-test("UserPromptSubmit takes only the shell report, skipping plain, dispatch and generic status", async () => {
-  const directory = scratch()
-  const inbox = codexInboxDirectory(directory, HOOK_THREAD)
-  const plain = await putInbox(inbox, { content: "ordinary delivery" })
-  const dispatch = await putInbox(inbox, {
-    content: "dispatch body",
-    dispatchMessageId: "msg-1",
-    take: { sessionId: HOOK_THREAD, messageId: "msg-1" },
-  })
-  const generic = await putInbox(inbox, { content: "relay lost", status: true })
-  const shell = await putInbox(inbox, { content: "shell ran: exit 0", status: true, shell: true })
-  const { child, output, errors } = runHook(directory, "UserPromptSubmit")
-  try {
-    expect(await child.exited).toBe(0)
-    const printed = JSON.parse(await output)
-    expect(printed.hookSpecificOutput.additionalContext).toContain("shell ran: exit 0")
-    expect(printed.hookSpecificOutput.additionalContext).not.toContain("ordinary delivery")
-    expect(printed.hookSpecificOutput.additionalContext).not.toContain("dispatch body")
-    expect(printed.hookSpecificOutput.additionalContext).not.toContain("relay lost")
-    expect(await takenBy(inbox, plain)).toBeUndefined()
-    expect(await takenBy(inbox, dispatch)).toBeUndefined()
-    expect(await takenBy(inbox, generic)).toBeUndefined()
-    expect(await takenBy(inbox, shell)).toBe("hook")
-  } finally {
-    child.kill()
-    await child.exited
-    await output
-    await errors
-  }
-})
-
-test("UserPromptSubmit reaches the shell item past an oversized ordinary item", async () => {
-  const directory = scratch()
-  const inbox = codexInboxDirectory(directory, HOOK_THREAD)
-  const big = await putInbox(inbox, { content: "x".repeat(9_000) })
-  const shell = await putInbox(inbox, { content: "shell ran: exit 0", status: true, shell: true })
-  const { child, output, errors } = runHook(directory, "UserPromptSubmit")
-  try {
-    expect(await child.exited).toBe(0)
-    const printed = JSON.parse(await output)
-    expect(printed.hookSpecificOutput.additionalContext).toContain("shell ran: exit 0")
-    expect(printed.hookSpecificOutput.additionalContext).not.toContain("x".repeat(100))
-    expect(await takenBy(inbox, big)).toBeUndefined()
-    expect(await takenBy(inbox, shell)).toBe("hook")
-  } finally {
-    child.kill()
-    await child.exited
-    await output
-    await errors
-  }
-})
-
-test("PostToolUse takes plain, generic status and shell items without a managed parent", async () => {
-  const directory = scratch()
-  const inbox = codexInboxDirectory(directory, HOOK_THREAD)
-  const plain = await putInbox(inbox, { content: "ordinary delivery" })
-  const generic = await putInbox(inbox, { content: "relay lost", status: true })
-  const shell = await putInbox(inbox, { content: "shell ran: exit 0", status: true, shell: true })
-  const { child, output, errors } = runHook(directory, "PostToolUse")
-  try {
-    expect(await child.exited).toBe(0)
-    const printed = JSON.parse(await output)
-    expect(printed.hookSpecificOutput.additionalContext).toContain("ordinary delivery")
-    expect(printed.hookSpecificOutput.additionalContext).toContain("relay lost")
-    expect(printed.hookSpecificOutput.additionalContext).toContain("shell ran: exit 0")
-    expect(await takenBy(inbox, plain)).toBe("hook")
-    expect(await takenBy(inbox, generic)).toBe("hook")
-    expect(await takenBy(inbox, shell)).toBe("hook")
-  } finally {
-    child.kill()
-    await child.exited
-    await output
-    await errors
-  }
-})
-
-test("takeInbox with fitting pair calls prepareTake for both and returns both", async () => {
-  const directory = scratch()
-  const inbox = codexInboxDirectory(directory, "ses-take-pair")
-  const first = await putInbox(inbox, { content: "fits" })
-  const second = await putInbox(inbox, { content: "also fits" })
-  const prepared: string[] = []
-  let releaseCalls = 0
-  const taken = await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, async (name) => {
-    prepared.push(name)
-    return async () => { releaseCalls += 1 }
-  })
-  expect(prepared).toEqual([first, second])
-  expect(taken.map(({ item }) => item.content)).toEqual(["fits", "also fits"])
-  expect(await takenBy(inbox, first)).toBe("hook")
-  expect(await takenBy(inbox, second)).toBe("hook")
-  expect(releaseCalls).toBe(0)
-  expect(inboxContext(taken.map(({ item }) => item))).toContain("fits")
-})
-
-test("takeInbox with fitting then oversized prepares only the first and retains its output", async () => {
-  const directory = scratch()
-  const inbox = codexInboxDirectory(directory, "ses-take-oversize")
-  const first = await putInbox(inbox, { content: "small enough" })
-  const second = await putInbox(inbox, { content: "x".repeat(HOOK_CONTEXT_MAX_BYTES) })
-  const prepared: string[] = []
-  let releaseCalls = 0
-  const taken = await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, async (name) => {
-    prepared.push(name)
-    return async () => { releaseCalls += 1 }
-  })
-  expect(prepared).toEqual([first])
-  expect(taken.map(({ item }) => item.content)).toEqual(["small enough"])
-  expect(await takenBy(inbox, first)).toBe("hook")
-  expect(await takenBy(inbox, second)).toBeUndefined()
-  expect(releaseCalls).toBe(0)
-  expect(inboxContext(taken.map(({ item }) => item))).toContain("small enough")
-})
-
-test("takeInbox with eligible filter skips ineligible items including generic status without preparing them", async () => {
-  const directory = scratch()
-  const inbox = codexInboxDirectory(directory, "ses-take-eligible")
-  const plain = await putInbox(inbox, { content: "not eligible" })
-  const generic = await putInbox(inbox, { content: "relay lost", status: true })
-  const shell = await putInbox(inbox, { content: "is eligible", status: true, shell: true })
-  const prepared: string[] = []
-  let releaseCalls = 0
-  const taken = await takeInbox(
-    inbox,
-    "hook",
-    HOOK_CONTEXT_MAX_BYTES,
-    async (name) => {
-      prepared.push(name)
-      return async () => { releaseCalls += 1 }
-    },
-    (item) => item.shell === true,
-  )
-  expect(prepared).toEqual([shell])
-  expect(taken.map(({ item }) => item.content)).toEqual(["is eligible"])
-  expect(await takenBy(inbox, plain)).toBeUndefined()
-  expect(await takenBy(inbox, generic)).toBeUndefined()
-  expect(await takenBy(inbox, shell)).toBe("hook")
-  expect(releaseCalls).toBe(0)
-  expect(inboxContext(taken.map(({ item }) => item))).toContain("is eligible")
 })

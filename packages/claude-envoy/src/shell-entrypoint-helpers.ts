@@ -2,10 +2,20 @@ import { mkdtempSync } from "node:fs"
 import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { shellCommandFrom } from "@legion/contracts/agent-stream"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import type { ShellHostAdapter, ShellSessionState } from "@legion/envoy-client/shell-host"
+import {
+  createCommandScope,
+  type RunningShellCommand,
+  type ShellCommandOutcome,
+} from "@legion/envoy-client/shell-host"
 import type { ShellConfig } from "@legion/envoy-client/typed-shell"
 import { until } from "@legion/test-fixtures/wait"
+
+export const testCommands = new Map<string, RunningShellCommand>()
+export const { executeCommand: executeShellCommand, stopAll: stopAllCommands } =
+  createCommandScope(testCommands)
 
 export function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shell-entry-"))
@@ -132,4 +142,21 @@ export function renderedFixture(
     dispatchActor: actor,
     delivery: deliveryFixture(overrides?.delivery),
   }
+}
+
+export async function runTestShellLine(
+  adapter: ShellHostAdapter,
+  sessionId: string,
+  body: string,
+  options?: {
+    readonly messageId?: string
+    readonly limitMs?: number
+  },
+): Promise<ShellCommandOutcome | undefined> {
+  const command = shellCommandFrom(body)
+  if (command === undefined) return undefined
+  return executeShellCommand(adapter, sessionId, command, body, {
+    limitMs: options?.limitMs ?? 120_000,
+    ...(options?.messageId !== undefined ? { messageId: options.messageId } : {}),
+  })
 }

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs"
 import { join, resolve } from "node:path"
@@ -802,91 +803,46 @@ describe("under Codex's shared app server", () => {
     expect(run.dispatchReplies.filter((r) => r.messageId === msgB).length).toBe(1)
   })
 
-  // If this test fails because it is brittle, delete it.
-  test("under a pod, each thread's shell adapter uses its own session_id, not the pod session", async () => {
-    const markers = join(makeDirectory(), "pod-shell-keys")
-    mkdirSync(markers)
-    const preload = join(makePreloadDirectory(), "pod-shell-key.ts")
-    const adapterPath = resolve(import.meta.dir, "../src/codex/codex-shell-adapter.ts")
-    const shellHostPath = resolve(import.meta.dir, "../../envoy-client/src/shell-host.ts")
-    writeFileSync(
-      preload,
-      `
-      import { spyOn } from "bun:test"
-      import { writeFileSync } from "node:fs"
-      import { join } from "node:path"
-      import * as adapterModule from ${JSON.stringify(adapterPath)}
-      import type { ShellHostAdapter } from ${JSON.stringify(shellHostPath)}
-      import * as shellHost from ${JSON.stringify(shellHostPath)}
-
-      const markers = ${JSON.stringify(markers)}
-      const originalCreate = adapterModule.createCodexShellAdapter
-      let adapterCount = 0
-
-      spyOn(adapterModule, "createCodexShellAdapter").mockImplementation((...args: Parameters<typeof originalCreate>) => {
-        const adapter = originalCreate(...args)
-        const sessionId = adapter.session.sessionId
-        adapterCount += 1
-        writeFileSync(join(markers, "adapter-" + adapterCount), sessionId)
-
-        const startedFile = join(markers, sessionId + "-shell-started")
-        const releaseFile = join(markers, sessionId + "-release")
-        const command = "printf started > " + startedFile + " && while [ ! -f " + releaseFile + " ]; do sleep 0.05; done && printf pod-output-" + sessionId
-
-        const tryStart = (): void => {
-          if (adapter.session.isSessionOpen(sessionId)) {
-            shellHost.executeShellCommand(
-              adapter, sessionId,
-              command,
-              "!" + command,
-              { limitMs: 300_000 },
-            ).then(
-              (outcome) => {
-                const output = outcome.result?.output ?? ""
-                const status = outcome.result?.status ?? "ok"
-                writeFileSync(join(markers, sessionId + "-outcome"), JSON.stringify({ output, status }))
-              },
-              (err: unknown) => writeFileSync(join(markers, sessionId + "-outcome"), JSON.stringify({ error: String(err) })),
-            )
-          } else {
-            setTimeout(tryStart, 25)
-          }
-        }
-        setTimeout(tryStart, 25)
-        return adapter
+  for (const standby of [false, true]) {
+    const server = standby ? "an independent standby" : "the original server"
+    test(`a shell line addressed to the registered pod runs in each thread directory on ${server}`, async () => {
+      const run = await startSharedAppServer(standby ? 0 : 1, {
+        dispatchTurns: true,
+        podSession: POD_SESSION,
+        keepAppRunning: standby,
       })
-      `,
-    )
-    const run = await startSharedAppServer(1, { podSession: POD_SESSION, preload })
-    await run.record(A, "alpha")
-    await run.until("the pod registered for thread A", () => run.live(POD_SESSION))
-
-    await run.until("the first adapter recorded", () => existsSync(join(markers, "adapter-1")))
-    expect(readFileSync(join(markers, "adapter-1"), "utf8")).toBe(A)
-
-    await run.until("thread A's shell child started", () =>
-      existsSync(join(markers, `${A}-shell-started`)),
-    )
-    writeFileSync(join(markers, `${A}-release`), "")
-    await run.until("thread A's command outcome", () => existsSync(join(markers, `${A}-outcome`)))
-    const outcomeA = JSON.parse(readFileSync(join(markers, `${A}-outcome`), "utf8"))
-    expect(outcomeA.output).toContain(`pod-output-${A}`)
-    expect(outcomeA.status).toBe("ok")
-
-    await run.end(A)
-    await run.until("thread A deregistered", () => run.deregistrations.length > 0)
-
-    await run.record(B, "beta")
-    await run.until("the second adapter recorded", () => existsSync(join(markers, "adapter-2")))
-    expect(readFileSync(join(markers, "adapter-2"), "utf8")).toBe(B)
-
-    await run.until("thread B's shell child started", () =>
-      existsSync(join(markers, `${B}-shell-started`)),
-    )
-    writeFileSync(join(markers, `${B}-release`), "")
-    await run.until("thread B's command outcome", () => existsSync(join(markers, `${B}-outcome`)))
-    const outcomeB = JSON.parse(readFileSync(join(markers, `${B}-outcome`), "utf8"))
-    expect(outcomeB.output).toContain(`pod-output-${B}`)
-    expect(outcomeB.status).toBe("ok")
-  })
+      if (standby) run.spawnStandby()
+      for (const [thread, directory] of [
+        [A, "alpha"],
+        [B, "beta"],
+      ] as const) {
+        const visits = run.registrations.length
+        await run.record(thread, directory)
+        await run.until(
+          "the thread to register under the pod session",
+          () =>
+            run.registrations.slice(visits).some((row) => row.session === POD_SESSION) &&
+            run.live(POD_SESSION),
+        )
+        const id = crypto.randomUUID()
+        const reply = () => run.dispatchReplies.find((row) => row.messageId === id)?.body
+        run.sendDispatchTurn(
+          POD_SESSION,
+          1,
+          id,
+          "!printf x >> marker && pwd",
+          `_INBOX.pod_${directory}`,
+        )
+        await run.until("the shell reply", () => reply() !== undefined)
+        expect(reply()?.["command_outcome"]).toBe("ran")
+        expect(String(reply()?.["body"]).split("\n")).toContain(
+          join(realpathSync(run.root), directory),
+        )
+        expect(readFileSync(join(run.root, directory, "marker"), "utf8")).toBe("x")
+        const left = run.deregistrations.length
+        await run.end(thread)
+        await run.until("the thread to deregister", () => run.deregistrations.length > left)
+      }
+    })
+  }
 })

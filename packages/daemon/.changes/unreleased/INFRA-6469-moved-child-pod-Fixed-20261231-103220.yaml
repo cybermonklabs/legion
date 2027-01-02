@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  A child that moves to another tree, as its own root or into another root's tree, now keeps its
+  pod and the unpushed work on its disk. Previously the cleanup of the tree it left deleted its
+  Sandbox, the orphan sweep deleted it once that tree ended, and its next launch suspended the pod
+  to relabel it. Now each of them gives the Sandbox the label of the tree the issue is in and leaves
+  the pod, also while a child that is its own root waits for its slot. While a worker of the issue
+  still runs in the old tree, nothing changes. A Sandbox whose issue is in no tree is still deleted.
+  A launch that still names the old tree does not take the Sandbox, whatever tree its label still
+  names: a task's worker waits for the issue's next read, and a launch that the supervisor retries
+  is charged as a launch failure.
+time: 2026-12-31T10:32:20Z
+custom:
+  Issue: INFRA-6469

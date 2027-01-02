@@ -389,7 +389,7 @@ test("a denied hook index gives every item back through the taker's own way", as
   writeFileSync(join(directory, "contexts"), "not a directory")
   const released: string[] = []
   await expect(
-    takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES, undefined, undefined, async (name) => {
+    takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES, undefined, async (name) => {
       retryHookTake(directory, name)
       released.push(name)
     }),

@@ -117,10 +117,7 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
       { timeout: 20, bundle: "session-hook", args: ["answers", "--host", "codex"], ...isolated },
     ],
     SessionEnd: [{ timeout: 3, bundle: "codex-hook", args: ["session-end"], ...isolated }],
-    UserPromptSubmit: [
-      { timeout: 10, bundle: "codex-prompt-hook", args: [], ...isolated },
-      { timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated },
-    ],
+    UserPromptSubmit: [{ timeout: 10, bundle: "codex-prompt-hook", args: [], ...isolated }],
     PreToolUse: [
       {
         timeout: 20,

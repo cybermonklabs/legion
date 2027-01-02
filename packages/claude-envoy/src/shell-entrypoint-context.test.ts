@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { stopAllCommands } from "@legion/envoy-client/shell-host"
 import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -18,10 +17,9 @@ import {
   type CodexShellCallbacks,
   type CodexShellState,
   createCodexShellAdapter,
-  runCodexShellCommand,
 } from "./codex/codex-shell-adapter"
 import { codexRoleBindingPath } from "./legion/codex-role-binding"
-import { scratch } from "./shell-entrypoint-helpers"
+import { runTestShellLine, scratch, stopAllCommands } from "./shell-entrypoint-helpers"
 
 describe("Codex no-wake context: production entrypoint with real inbox", () => {
   let directory: string
@@ -45,22 +43,26 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
       isThreadCurrent: (tid) => tid === threadId,
       workingDirectory: () => directory,
     }
-    return createCodexShellAdapter(state, {
-      async onContextInject(_threadId, report, _messageId) {
-        const text = shellCommandMessage(report)
-        await putInbox(inbox, { content: text, status: true, shell: true })
+    return createCodexShellAdapter(
+      state,
+      {
+        async onContextInject(_threadId, report, _messageId) {
+          const text = shellCommandMessage(report)
+          await putInbox(inbox, { content: text, status: true, shell: true })
+        },
+        ...callbacks,
       },
-      ...callbacks,
-    })
+      () => process.env,
+    )
   }
 
   test("shell output visible to model on next turn via hook take; no idle wake; no repeat", async () => {
     const adapter = codexAdapter("thread_ctx", inboxDir)
-    const outcome = await runCodexShellCommand(adapter, "thread_ctx", "!printf codex_e2e_output", {
+    const outcome = await runTestShellLine(adapter, "thread_ctx", "!printf codex_e2e_output", {
       messageId: "msg_ctx",
     })
     expect(outcome).toBeDefined()
-    expect(outcome?.injected).toBe(true)
+    expect(await outcome?.contextDelivered).toBe(true)
     expect(outcome?.result?.output).toBe("codex_e2e_output")
 
     const hookTaken = await takeInbox(inboxDir, "hook")
@@ -94,21 +96,25 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
       isThreadCurrent: (tid) => tid === "thread_early",
       workingDirectory: () => directory,
     }
-    const adapter = createCodexShellAdapter(state, {
-      onCommandStarted: () => {
-        onStarted()
+    const adapter = createCodexShellAdapter(
+      state,
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
+        async onContextInject(_tid, report, _mid) {
+          await checked
+          await putInbox(inboxDir, {
+            content: shellCommandMessage(report),
+            status: true,
+            shell: true,
+          })
+        },
       },
-      async onContextInject(_tid, report, _mid) {
-        await checked
-        await putInbox(inboxDir, {
-          content: shellCommandMessage(report),
-          status: true,
-          shell: true,
-        })
-      },
-    })
+      () => process.env,
+    )
 
-    const running = runCodexShellCommand(adapter, "thread_early", "!printf early_guard", {
+    const running = runTestShellLine(adapter, "thread_early", "!printf early_guard", {
       messageId: "msg_early",
     })
     await started
@@ -119,7 +125,7 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     onChecked()
     const outcome = await running
     expect(outcome).toBeDefined()
-    expect(outcome?.injected).toBe(true)
+    expect(await outcome?.contextDelivered).toBe(true)
 
     const postHook = await takeInbox(inboxDir, "hook")
     expect(postHook).toHaveLength(1)
@@ -129,21 +135,21 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
   test("no duplicate after subsequent tool call", async () => {
     const adapter = codexAdapter("thread_dup", inboxDir)
 
-    const first = await runCodexShellCommand(adapter, "thread_dup", "!printf first_cmd", {
+    const first = await runTestShellLine(adapter, "thread_dup", "!printf first_cmd", {
       messageId: "msg_dup_1",
     })
     expect(first).toBeDefined()
-    expect(first?.injected).toBe(true)
+    expect(await first?.contextDelivered).toBe(true)
 
     const firstTake = await takeInbox(inboxDir, "hook")
     expect(firstTake).toHaveLength(1)
     expect(firstTake[0]?.item.content).toContain("first_cmd")
 
-    const second = await runCodexShellCommand(adapter, "thread_dup", "!printf second_cmd", {
+    const second = await runTestShellLine(adapter, "thread_dup", "!printf second_cmd", {
       messageId: "msg_dup_2",
     })
     expect(second).toBeDefined()
-    expect(second?.injected).toBe(true)
+    expect(await second?.contextDelivered).toBe(true)
 
     const secondTake = await takeInbox(inboxDir, "hook")
     expect(secondTake).toHaveLength(1)
@@ -159,18 +165,18 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     const inboxB = join(directory, "inbox-b")
 
     const adapterA = codexAdapter("thread_a", inboxA)
-    const outcomeA = await runCodexShellCommand(adapterA, "thread_a", "!printf output_a", {
+    const outcomeA = await runTestShellLine(adapterA, "thread_a", "!printf output_a", {
       messageId: "msg_a",
     })
     expect(outcomeA).toBeDefined()
-    expect(outcomeA?.injected).toBe(true)
+    expect(await outcomeA?.contextDelivered).toBe(true)
 
     const adapterB = codexAdapter("thread_b", inboxB)
-    const outcomeB = await runCodexShellCommand(adapterB, "thread_b", "!printf output_b", {
+    const outcomeB = await runTestShellLine(adapterB, "thread_b", "!printf output_b", {
       messageId: "msg_b",
     })
     expect(outcomeB).toBeDefined()
-    expect(outcomeB?.injected).toBe(true)
+    expect(await outcomeB?.contextDelivered).toBe(true)
 
     const takeA = await takeInbox(inboxA, "hook")
     expect(takeA).toHaveLength(1)
@@ -189,9 +195,15 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
   test("next natural turn with no tool: model context contains output from previous command", async () => {
     const adapter = codexAdapter("thread_natural", inboxDir)
 
-    await runCodexShellCommand(adapter, "thread_natural", "!printf natural_turn_output", {
-      messageId: "msg_natural",
-    })
+    const outcome = await runTestShellLine(
+      adapter,
+      "thread_natural",
+      "!printf natural_turn_output",
+      {
+        messageId: "msg_natural",
+      },
+    )
+    expect(await outcome?.contextDelivered).toBe(true)
 
     const hookTaken = await takeInbox(inboxDir, "hook")
     expect(hookTaken).toHaveLength(1)
@@ -210,16 +222,13 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
       isThreadCurrent: (tid) => tid === "thread_no_wire",
       workingDirectory: () => directory,
     }
-    const adapter = createCodexShellAdapter(state)
+    const adapter = createCodexShellAdapter(state, undefined, () => process.env)
 
-    const outcome = await runCodexShellCommand(
-      adapter,
-      "thread_no_wire",
-      "!printf no_inject_output",
-      { messageId: "msg_no_wire" },
-    )
+    const outcome = await runTestShellLine(adapter, "thread_no_wire", "!printf no_inject_output", {
+      messageId: "msg_no_wire",
+    })
     expect(outcome).toBeDefined()
-    expect(outcome?.injected).toBe(false)
+    expect(await outcome?.contextDelivered).toBe(false)
     expect(outcome?.result?.output).toBe("no_inject_output")
 
     const hookTaken = await takeInbox(inboxDir, "hook")
@@ -240,21 +249,25 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     }
     let injected = false
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
-    const adapter = createCodexShellAdapter(state, {
-      onCommandStarted: () => {
-        onStarted()
+    const adapter = createCodexShellAdapter(
+      state,
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
+        async onContextInject(_tid, report, _mid) {
+          injected = true
+          await putInbox(inboxDir, {
+            content: shellCommandMessage(report),
+            status: true,
+            shell: true,
+          })
+        },
       },
-      async onContextInject(_tid, report, _mid) {
-        injected = true
-        await putInbox(inboxDir, {
-          content: shellCommandMessage(report),
-          status: true,
-          shell: true,
-        })
-      },
-    })
+      () => process.env,
+    )
 
-    const running = runCodexShellCommand(adapter, "thread_close", "!sleep 0.5", {
+    const running = runTestShellLine(adapter, "thread_close", "!sleep 0.5", {
       messageId: "msg_close",
     })
     await started
@@ -262,7 +275,7 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     currentThread = undefined
     const outcome = await running
     expect(outcome).toBeDefined()
-    expect(outcome?.injected).toBe(false)
+    expect(await outcome?.contextDelivered).toBe(false)
     expect(injected).toBe(false)
 
     const hookTaken = await takeInbox(inboxDir, "hook")
@@ -352,7 +365,7 @@ async function nativeScaffold(home: string) {
   const marker = join(home, "thread-1.json")
   const pluginData = join(home, "plugins", "data", "codex-envoy-legion")
   const hookStdout = join(home, "hook-stdout.json")
-  const hookTs = resolve(import.meta.dir, "../hooks/codex-tool-hook.ts")
+  const hookTs = resolve(import.meta.dir, "../hooks/codex-prompt-hook.ts")
   await Promise.all([
     mkdir(workspace),
     mkdir(join(market, ".git"), { recursive: true }),
@@ -632,13 +645,14 @@ test.skipIf(nativeBinary === undefined)(
           workingDirectory: () => workspace,
         },
         notifier,
+        () => process.env,
       )
-      const outcome = await runCodexShellCommand(shellAdapter, thread.id, `!printf ${shellTag}`, {
+      const outcome = await runTestShellLine(shellAdapter, thread.id, `!printf ${shellTag}`, {
         messageId: "msg_shell_native",
       })
       expect(outcome).toBeDefined()
       expect(outcome?.result?.output).toBe(shellTag)
-      expect(outcome?.injected).toBe(true)
+      expect(await outcome?.contextDelivered).toBe(true)
       stopAllCommands()
 
       expect(modelInputs).toHaveLength(0)
@@ -840,12 +854,14 @@ test.skipIf(nativeBinary === undefined)(
           workingDirectory: () => workspace,
         },
         notifier,
+        () => process.env,
       )
-      const outcome = await runCodexShellCommand(shellAdapter, thread.id, `!printf ${shellTag}`, {
+      const outcome = await runTestShellLine(shellAdapter, thread.id, `!printf ${shellTag}`, {
         messageId: "msg_ctrl_native",
       })
       expect(outcome).toBeDefined()
       expect(outcome?.result?.output).toBe(shellTag)
+      expect(await outcome?.contextDelivered).toBe(true)
       stopAllCommands()
 
       const start1 = harness.frames.length

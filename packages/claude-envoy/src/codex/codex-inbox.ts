@@ -376,7 +376,7 @@ export async function discardWaiting(
       return null
     })
     if (item === null) continue
-    if (item?.status === true && item.githubWithheld === true) continue
+    if (item?.status === true && (item.githubWithheld === true || item.shell === true)) continue
     if (await keep(name, item)) continue
     try {
       await rm(join(waiting, name))
@@ -412,7 +412,6 @@ export async function takeInbox(
     name: string,
     item: CodexInboxItem,
   ) => Promise<void | false | (() => Promise<void>)>,
-  eligible?: (item: CodexInboxItem) => boolean,
   returnTake: (name: string, item: CodexInboxItem) => Promise<void> = async (name) =>
     retryHookTake(directory, name),
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
@@ -443,7 +442,6 @@ export async function takeInbox(
     if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes)
       break
     let release: (() => Promise<void>) | undefined
-    if (eligible !== undefined && !eligible(item)) continue
     try {
       const prepared = await prepareTake?.(name, item)
       if (prepared === false) continue

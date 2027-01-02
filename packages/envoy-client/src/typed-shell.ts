@@ -223,7 +223,7 @@ export function shellCommandMessage(report: string): string {
   return `${SHELL_COMMAND_HEADING}${SHELL_COMMAND_REPORT_SEPARATOR}${report}`;
 }
 
-function shellCommandRefusal(line: string, why: string): string {
+export function shellCommandRefusal(line: string, why: string): string {
   return `${line}${SHELL_COMMAND_REPORT_SEPARATOR}The command was not run: ${why}`;
 }
 
@@ -250,6 +250,3 @@ export function shellCommandStoppedReport(line: string): string {
 export function shellCommandEnvironmentRefusal(line: string, detail: string): string {
   return shellCommandRefusal(line, `the host process environment is not available — ${detail}`);
 }
-
-export const SHELL_COMMAND_LATE_REPLY =
-  "The command was not run: it did not return to this session before the 60-second deadline.";

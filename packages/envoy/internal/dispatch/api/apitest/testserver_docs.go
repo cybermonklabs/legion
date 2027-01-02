@@ -51,7 +51,6 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.Logger = cmp.Or(options.DocumentLogger, deps.Logger)
 	deps.DeferBlockIndexBlocks = options.DeferBlockIndexBlocks
 	deps.BlockIndexBatch = options.BlockIndexBatch
-	deps.NoCompactionQueue = options.NoCompactionQueue
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle
 	deps.RoomIdleClock = options.RoomIdleClock
@@ -62,6 +61,9 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 }
 
 func DocsTestServiceHooks(options DocsTestOptions, service *docs.Service) {
+	if options.NoCompactionQueue {
+		service.ShutCompactionQueueForTest()
+	}
 	if options.AfterSettleVersionWrite != nil {
 		service.AfterSettleVersionWriteForTest(options.AfterSettleVersionWrite)
 	}

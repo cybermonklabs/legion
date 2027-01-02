@@ -1,12 +1,14 @@
-import { execFileSync, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
+import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
+import { cutText, tailStart } from "@legion/contracts/text-cut"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { REPEAT_LINES } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
+import { readProcEnvironment } from "../host-process-env"
 import { readKeptTextSync } from "../kept-file"
 import {
   codexPhaseNewsDirectory,
@@ -32,216 +34,9 @@ export interface CodexCommand {
 export function codexProcessEnv(
   pid: number,
   fallback: Readonly<Record<string, string | undefined>>,
-  read: (path: string) => string = (path) => readFileSync(path, "utf8"),
-): Readonly<Record<string, string | undefined>> {
-  let raw: string
-  try {
-    raw = read(`/proc/${pid}/environ`)
-  } catch {
-    return fallback
-  }
-  const env: Record<string, string> = {}
-  for (const entry of raw.split("\0")) {
-    const equals = entry.indexOf("=")
-    if (equals > 0) env[entry.slice(0, equals)] = entry.slice(equals + 1)
-  }
-  return Object.keys(env).length === 0 ? fallback : env
-}
-
-const MAX_HOST_ANCESTORS = 16
-
-export function hostProcessId(
-  comm: string,
-  readComm: (pid: number) => string | undefined = platformReadComm,
-  readParent: (pid: number) => number | undefined = platformReadParent,
-  startPid: number = process.ppid,
-): number | undefined {
-  let pid: number | undefined = startPid
-  for (let step = 0; pid !== undefined && pid > 1 && step < MAX_HOST_ANCESTORS; step++) {
-    if (readComm(pid) === comm) return pid
-    pid = readParent(pid)
-  }
-  return undefined
-}
-
-function procReadComm(pid: number): string | undefined {
-  try {
-    return readFileSync(`/proc/${pid}/comm`, "utf8").trim()
-  } catch {
-    return undefined
-  }
-}
-
-function procReadParent(pid: number): number | undefined {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1])
-    return Number.isInteger(parent) ? parent : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function psReadComm(pid: number): string | undefined {
-  try {
-    return (
-      execFileSync("ps", ["-p", String(pid), "-o", "ucomm="], {
-        timeout: 5_000,
-        stdio: ["ignore", "pipe", "ignore"],
-      })
-        .toString("utf8")
-        .trim() || undefined
-    )
-  } catch {
-    return undefined
-  }
-}
-
-function psReadParent(pid: number): number | undefined {
-  try {
-    const ppid = Number(
-      execFileSync("ps", ["-p", String(pid), "-o", "ppid="], {
-        timeout: 5_000,
-        stdio: ["ignore", "pipe", "ignore"],
-      })
-        .toString("utf8")
-        .trim(),
-    )
-    return Number.isInteger(ppid) && ppid > 0 ? ppid : undefined
-  } catch {
-    return undefined
-  }
-}
-
-const platformReadComm = process.platform === "linux" ? procReadComm : psReadComm
-const platformReadParent = process.platform === "linux" ? procReadParent : psReadParent
-
-const CTL_KERN = 1
-const KERN_PROCARGS2 = 49
-const MAX_PROCARGS = 1024 * 1024
-
-export function hostProcessEnv(
-  pid: number,
   read?: (path: string) => string,
-): Readonly<Record<string, string | undefined>> | undefined {
-  const sentinel: Readonly<Record<string, string | undefined>> = {}
-  const result =
-    read !== undefined ? codexProcessEnv(pid, sentinel, read) : codexProcessEnv(pid, sentinel)
-  if (result !== sentinel) return result
-  if (read !== undefined) return undefined
-  return darwinProcessEnv(pid)
-}
-
-export function parseProcArgs2(
-  data: Uint8Array,
-  length: number,
-): Readonly<Record<string, string | undefined>> | undefined {
-  if (!Number.isInteger(length) || length < 4 || length > data.length) return undefined
-  const view = new DataView(data.buffer, data.byteOffset, length)
-  const argc = view.getUint32(0, true)
-  if (argc > 10_000) return undefined
-  let pos = 4
-  while (pos < length && data[pos] !== 0) pos++
-  while (pos < length && data[pos] === 0) pos++
-  for (let i = 0; i < argc && pos < length; i++) {
-    while (pos < length && data[pos] !== 0) pos++
-    pos++
-  }
-  const env: Record<string, string> = {}
-  while (pos < length) {
-    let end = pos
-    while (end < length && data[end] !== 0) end++
-    if (end >= length) return undefined
-    if (end <= pos) break
-    const entry = new TextDecoder().decode(data.subarray(pos, end))
-    const eq = entry.indexOf("=")
-    if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1)
-    pos = end + 1
-  }
-  return Object.keys(env).length === 0 ? undefined : env
-}
-
-export function darwinProcessEnv(
-  pid: number,
-  read?: (mib: readonly number[], maxSize: number) => Uint8Array | undefined,
-): Readonly<Record<string, string | undefined>> | undefined {
-  let reader = read
-  if (reader === undefined) {
-    if (process.platform !== "darwin") return undefined
-    reader = nativeSysctlReader()
-    if (reader === undefined) return undefined
-  }
-  const data = reader([CTL_KERN, KERN_PROCARGS2, pid], MAX_PROCARGS)
-  if (data === undefined) return undefined
-  return parseProcArgs2(data, data.length)
-}
-
-interface SysctlLib {
-  symbols: {
-    sysctl(
-      name: number,
-      namelen: number,
-      oldp: number | null,
-      oldlenp: number,
-      newp: null,
-      newlen: number,
-    ): number
-  }
-  close(): void
-}
-
-interface BunFFI {
-  dlopen(
-    path: string,
-    symbols: Record<string, { args: readonly number[]; returns: number }>,
-  ): SysctlLib
-  FFIType: {
-    readonly ptr: number
-    readonly u32: number
-    readonly u64: number
-    readonly i32: number
-  }
-  ptr(value: ArrayBufferView): number
-}
-
-function nativeSysctlReader():
-  | ((mib: readonly number[], maxSize: number) => Uint8Array | undefined)
-  | undefined {
-  let ffi: BunFFI
-  try {
-    ffi = require("bun:ffi") as unknown as BunFFI
-  } catch {
-    return undefined
-  }
-  const { dlopen, FFIType, ptr: ptrOf } = ffi
-  return (mib, maxSize) => {
-    let lib: SysctlLib | undefined
-    try {
-      lib = dlopen("libSystem.B.dylib", {
-        sysctl: {
-          args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64],
-          returns: FFIType.i32,
-        },
-      })
-      const mibArr = new Int32Array(mib)
-      const sizeOut = new BigUint64Array(1)
-      if (lib.symbols.sysctl(ptrOf(mibArr), mib.length, null, ptrOf(sizeOut), null, 0) !== 0)
-        return undefined
-      const size = Number(sizeOut[0])
-      if (size < 4 || size > maxSize) return undefined
-      const buf = new Uint8Array(size)
-      sizeOut[0] = BigInt(size)
-      if (lib.symbols.sysctl(ptrOf(mibArr), mib.length, ptrOf(buf), ptrOf(sizeOut), null, 0) !== 0)
-        return undefined
-      return buf.subarray(0, Number(sizeOut[0]))
-    } catch {
-      return undefined
-    } finally {
-      try {
-        lib?.close()
-      } catch {}
-    }
-  }
+): Readonly<Record<string, string | undefined>> {
+  return readProcEnvironment(pid, read) ?? fallback
 }
 
 export function childEnv(command: Pick<CodexCommand, "codexHome" | "env">): Record<string, string> {
@@ -320,7 +115,8 @@ export function runQueue(
         const refused =
           code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
         const Failure = refused ? CodexQueueRefusedError : Error
-        const said = `${stdout}${stderr}`.trim().slice(-500)
+        const combined = `${stdout}${stderr}`.trim()
+        const said = combined.slice(tailStart(combined, Math.max(0, combined.length - 500)))
         reject(new Failure(`${name} exited ${signal ?? code}: ${said}`))
       }
     })
@@ -792,7 +588,7 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
     closeSync(fd)
   }
   const ending = spilledEnding(Buffer.byteLength(text), file)
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}${repeatEnding(text)}${ending}`
+  return `${cutText(text, QUEUE_HEAD_CHARS)}${repeatEnding(text)}${ending}`
 }
 
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000
@@ -871,7 +667,8 @@ function startAppServer(
     }
   })
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    stderr = (stderr + chunk).slice(-2000)
+    const combined = stderr + chunk
+    stderr = combined.slice(tailStart(combined, Math.max(0, combined.length - 2000)))
   })
   child.stdin.on("error", () => undefined)
   child.on("error", (error) =>

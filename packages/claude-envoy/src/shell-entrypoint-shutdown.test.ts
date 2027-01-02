@@ -2,11 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import {
-  createCommandScope,
-  executeShellCommand,
-  stopAllCommands,
-} from "@legion/envoy-client/shell-host"
+import { createCommandScope } from "@legion/envoy-client/shell-host"
 import { personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { codexCardNotifier, createCodexShellHostAdapter } from "./codex/codex-server"
@@ -14,7 +10,12 @@ import type { CodexShellState } from "./codex/codex-shell-adapter"
 import { createChannelRouter } from "./envoy-channel-server"
 import { modSession } from "./mod-session"
 import { type ClaudeShellState, createClaudeShellAdapter } from "./shell-adapter"
-import { scratch } from "./shell-entrypoint-helpers"
+import {
+  executeShellCommand,
+  scratch,
+  stopAllCommands,
+  testCommands,
+} from "./shell-entrypoint-helpers"
 import { userTurnState, userTurnStateFile } from "./user-turn-state"
 
 describe("shutdown gated reply: answersPosted waits for shell reply cycle", () => {
@@ -33,15 +34,14 @@ describe("shutdown gated reply: answersPosted waits for shell reply cycle", () =
   })
 
   test("answersPosted does not resolve before shell reply is registered", async () => {
-    const scope = createCommandScope()
+    const scope = createCommandScope(testCommands)
     const st: ClaudeShellState = {
       sessionId: () => SESSION,
       isShuttingDown: () => false,
-      isRelayOpen: () => true,
       isCurrent: () => true,
       workingDirectory: () => directory,
     }
-    const adapter = createClaudeShellAdapter(st)
+    const adapter = createClaudeShellAdapter(st, undefined, () => process.env)
     const link = {
       connected: () => true,
       request: async () => ({ text: "" }) as never,
@@ -112,7 +112,7 @@ describe("shutdown gated reply: answersPosted waits for shell reply cycle", () =
   })
 })
 
-describe("post-inject thread mismatch: injected false when thread changes during delivery", () => {
+describe("post-inject thread mismatch: failed delivery when thread changes during delivery", () => {
   let directory: string
 
   beforeEach(() => {
@@ -124,7 +124,7 @@ describe("post-inject thread mismatch: injected false when thread changes during
     rmSync(directory, { recursive: true, force: true })
   })
 
-  test("thread change during notification delivery sets injected false", async () => {
+  test("thread change during notification delivery sets failed delivery", async () => {
     let currentThread = "thread_inject_a"
     const notifications: string[] = []
     const state: CodexShellState = {
@@ -138,7 +138,7 @@ describe("post-inject thread mismatch: injected false when thread changes during
       notifications.push(item.content)
       currentThread = "thread_inject_b"
     })
-    const adapter = createCodexShellHostAdapter(state, notifier)
+    const adapter = createCodexShellHostAdapter(state, notifier, () => process.env)
 
     const outcome = await executeShellCommand(
       adapter,
@@ -150,7 +150,7 @@ describe("post-inject thread mismatch: injected false when thread changes during
     expect(outcome.started).toBe(true)
     expect(notifications.length).toBe(1)
     expect(notifications[0]).toContain("inject_check")
-    expect(outcome.injected).toBe(false)
+    expect(await outcome.contextDelivered).toBe(false)
     expect(outcome.report).not.toContain(SHELL_COMMAND_REPORT_TEXT.withheld)
   })
 })

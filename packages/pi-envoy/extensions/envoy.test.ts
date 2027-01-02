@@ -563,6 +563,7 @@ async function bootDirectSession(
     readonly accept?: (count: number, messageID: string) => AcceptAnswer | Promise<AcceptAnswer>;
     readonly storedBefore?: StoredSend;
     readonly replyRefusal?: (count: number) => Response | undefined;
+    readonly beforeReply?: () => Promise<void>;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     readonly appendEntry?: TestPi["appendEntry"];
@@ -642,6 +643,7 @@ async function bootDirectSession(
           else replyWaiters.push(waiter);
         }
         const key = new Headers(init?.headers).get("Idempotency-Key");
+        await options.beforeReply?.();
         const refusal = options.replyRefusal?.(replies.length);
         if (refusal !== undefined) {
           if (key !== null) refusal.headers.set("Idempotency-Key", key);
@@ -2600,6 +2602,9 @@ function sessionSignedAs(
     : undefined;
   return (token === undefined ? undefined : minted.get(token)) ?? `unminted: ${authorization}`;
 }
+
+const heldRelayToken = (session: string) =>
+  heldTokenFor(process.env, session, { paths: ["legacy"] });
 
 function stubBroker(label: string) {
   const secrets = mkdtempSync(join(tmpdir(), `envoy-${label}-broker-`));
@@ -19504,6 +19509,7 @@ describe("envoy OMP extension", () => {
             messageID: string
           ) => AcceptAnswer | Promise<AcceptAnswer>;
           readonly beforeAccept?: (messageID: string) => Promise<void>;
+          readonly beforeReply?: () => Promise<void>;
           readonly beforeSend?: (content: unknown) => void;
           readonly dispatch?: (
             url: URL,
@@ -19522,6 +19528,7 @@ describe("envoy OMP extension", () => {
           sendUserInput: async () => ({ handled: "prompt" }),
           ...(options.accept !== undefined && { accept: options.accept }),
           ...(options.beforeAccept !== undefined && { beforeAccept: options.beforeAccept }),
+          ...(options.beforeReply !== undefined && { beforeReply: options.beforeReply }),
           ...(options.beforeSend !== undefined && { beforeSend: options.beforeSend }),
           ...(options.dispatch !== undefined && { dispatch: options.dispatch }),
           ...(options.hostSessionID !== undefined && { hostSessionID: options.hostSessionID }),
@@ -20397,7 +20404,7 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           await loopRunning(started);
           await moveHost(fixture, other);
-          expect(heldTokenFor(process.env, "ses_delivery")?.session).toBe("ses_delivery");
+          expect(heldRelayToken("ses_delivery")?.session).toBe("ses_delivery");
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
 
@@ -20416,7 +20423,7 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             { ...sessionContext("ses_later"), cwd: other }
           );
-          expect(heldTokenFor(process.env, "ses_delivery")).toBeUndefined();
+          expect(heldRelayToken("ses_delivery")).toBeUndefined();
         } finally {
           broker.stop();
         }
@@ -20434,7 +20441,7 @@ describe("envoy OMP extension", () => {
               accept: async (count) => {
                 if (count > 1) return { accepted: true, body: "!printf hi" };
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { status: 503 };
               },
               dispatch: broker.trade,
@@ -20561,6 +20568,34 @@ describe("envoy OMP extension", () => {
           )
         ).toEqual([]);
         expect(movedSessionFrames()).toEqual([]);
+      });
+
+      test("shutdown waits for Dispatch to accept the stopped command's reply", async () => {
+        const held = Promise.withResolvers<void>();
+        const { agent, context, fixture, loopRunning, replied, work } = await bootShellSession(
+          "shell-command-shutdown-post",
+          {
+            accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }),
+            beforeReply: () => held.promise,
+          }
+        );
+        agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-post"));
+        await loopRunning(join(work, "pid"));
+        let closed = false;
+        const stopping = Promise.resolve(
+          fixture.handlers.get("session_shutdown")?.({}, context)
+        ).then(() => {
+          closed = true;
+        });
+        try {
+          await replied(1);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(closed).toBe(false);
+        } finally {
+          held.resolve();
+          await stopping;
+        }
+        expect(closed).toBe(true);
       });
 
       test("ends a running command when the session shuts down", async () => {
@@ -20979,7 +21014,7 @@ describe("envoy OMP extension", () => {
             {
               accept: async () => {
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { accepted: true };
               },
               dispatch: broker.trade,

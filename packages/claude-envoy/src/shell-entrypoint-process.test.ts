@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { readFileSync, rmSync } from "node:fs"
-import { executeShellCommand, stopAllCommands } from "@legion/envoy-client/shell-host"
-import { darwinProcessEnv, hostProcessEnv, hostProcessId, parseProcArgs2 } from "./codex/codex-cli"
 import { createCodexShellAdapter } from "./codex/codex-shell-adapter"
-import { createClaudeShellAdapter } from "./shell-adapter"
-import { scratch } from "./shell-entrypoint-helpers"
+import { darwinProcessEnv, hostProcessEnv, parseProcArgs2 } from "./host-process-env"
+import { createClaudeShellAdapter, createClaudeShellHostAdapter } from "./shell-adapter"
+import { executeShellCommand, scratch, stopAllCommands } from "./shell-entrypoint-helpers"
 
 describe("environment source: hostProcessEnv and refusal when /proc unavailable", () => {
   let directory: string
@@ -16,6 +15,49 @@ describe("environment source: hostProcessEnv and refusal when /proc unavailable"
   afterEach(() => {
     stopAllCommands()
     rmSync(directory, { recursive: true, force: true })
+  })
+
+  test("the channel adapter reads the parent environment and hands off a real report", async () => {
+    const shown: string[] = []
+    const adapter = createClaudeShellHostAdapter(
+      () => "channel",
+      () => false,
+      directory,
+      process.pid,
+      async (text) => {
+        shown.push(text)
+      },
+    )
+    const ran = await executeShellCommand(
+      adapter,
+      "channel",
+      "printf check-parent",
+      "!printf check-parent",
+      { messageId: "show" },
+    )
+    expect(ran.result?.output).toBe("check-parent")
+    expect(await ran.contextDelivered).toBe(true)
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toContain("check-parent")
+  })
+
+  test("the channel adapter refuses an unavailable parent and posts nothing", async () => {
+    const shown: string[] = []
+    const adapter = createClaudeShellHostAdapter(
+      () => "channel",
+      () => false,
+      directory,
+      -1,
+      async (text) => {
+        shown.push(text)
+      },
+    )
+    const refused = await executeShellCommand(adapter, "channel", "printf no", "!printf no", {
+      messageId: "stop",
+    })
+    expect(refused.refusal).toBe("environment")
+    expect(refused.started).toBe(false)
+    expect(shown).toHaveLength(0)
   })
 
   test("hostProcessEnv returns environment from /proc when readable", () => {
@@ -30,14 +72,14 @@ describe("environment source: hostProcessEnv and refusal when /proc unavailable"
   })
 
   test("hostProcessEnv with mock reader: proc succeeds", () => {
-    const env = hostProcessEnv(1, () => "SHELL=/bin/bash\0HOME=/home/test\0")
+    const env = hostProcessEnv(42, () => "SHELL=/bin/bash\0HOME=/home/test\0")
     expect(env).toBeDefined()
     expect(env?.["SHELL"]).toBe("/bin/bash")
     expect(env?.["HOME"]).toBe("/home/test")
   })
 
   test("hostProcessEnv with mock reader: proc fails", () => {
-    const env = hostProcessEnv(1, () => {
+    const env = hostProcessEnv(42, () => {
       throw new Error("ENOENT")
     })
     expect(env).toBeUndefined()
@@ -49,7 +91,6 @@ describe("environment source: hostProcessEnv and refusal when /proc unavailable"
       {
         sessionId: () => "ses_env_refuse_claude",
         isShuttingDown: () => false,
-        isRelayOpen: () => true,
         isCurrent: () => true,
         workingDirectory: () => directory,
       },
@@ -95,24 +136,8 @@ describe("environment source: hostProcessEnv and refusal when /proc unavailable"
     expect(outcome.report).toContain("not available")
   })
 
-  test("control: adapter with no hostEnv uses process.env and starts", async () => {
-    const adapter = createClaudeShellAdapter({
-      sessionId: () => "ses_env_fallback",
-      isShuttingDown: () => false,
-      isRelayOpen: () => true,
-      isCurrent: () => true,
-      workingDirectory: () => directory,
-    })
-
-    const outcome = await executeShellCommand(
-      adapter,
-      "ses_env_fallback",
-      "printf ok",
-      "!printf ok",
-      { limitMs: 10_000 },
-    )
-    expect(outcome.started).toBe(true)
-    expect(outcome.result?.output).toBe("ok")
+  test("a reparented plugin cannot use the environment of init", () => {
+    expect(hostProcessEnv(1, () => "PATH=/bin\0")).toBeUndefined()
   })
 
   test("Claude adapter: hostProcessEnv with live pid provides host env to command", async () => {
@@ -126,7 +151,6 @@ describe("environment source: hostProcessEnv and refusal when /proc unavailable"
       {
         sessionId: () => "ses_env_live_host",
         isShuttingDown: () => false,
-        isRelayOpen: () => true,
         isCurrent: () => true,
         workingDirectory: () => directory,
       },
@@ -143,150 +167,6 @@ describe("environment source: hostProcessEnv and refusal when /proc unavailable"
     )
     expect(outcome.started).toBe(true)
     expect(outcome.result?.output).toBe("present")
-  })
-})
-
-describe("hostProcessId: direct parent, intermediary, and missing host", () => {
-  test("direct parent: returns startPid when its comm matches", () => {
-    const pid = hostProcessId(
-      "claude",
-      (p) => (p === 100 ? "claude" : undefined),
-      () => undefined,
-      100,
-    )
-    expect(pid).toBe(100)
-  })
-
-  test("intermediary: walks past bun parent to find claude grandparent", () => {
-    const comms = new Map([
-      [200, "bun"],
-      [300, "claude"],
-    ])
-    const parents = new Map([[200, 300]])
-    const pid = hostProcessId(
-      "claude",
-      (p) => comms.get(p),
-      (p) => parents.get(p),
-      200,
-    )
-    expect(pid).toBe(300)
-  })
-
-  test("intermediary: walks past npx parent to find codex grandparent", () => {
-    const comms = new Map([
-      [400, "npx"],
-      [500, "node"],
-      [600, "codex"],
-    ])
-    const parents = new Map([
-      [400, 500],
-      [500, 600],
-    ])
-    const pid = hostProcessId(
-      "codex",
-      (p) => comms.get(p),
-      (p) => parents.get(p),
-      400,
-    )
-    expect(pid).toBe(600)
-  })
-
-  test("missing host: returns undefined when no ancestor matches", () => {
-    const comms = new Map([
-      [700, "bun"],
-      [800, "bash"],
-    ])
-    const parents = new Map([[700, 800]])
-    const pid = hostProcessId(
-      "claude",
-      (p) => comms.get(p),
-      (p) => parents.get(p),
-      700,
-    )
-    expect(pid).toBeUndefined()
-  })
-
-  test("missing host: returns undefined when readComm always fails", () => {
-    const pid = hostProcessId(
-      "codex",
-      () => undefined,
-      () => undefined,
-      900,
-    )
-    expect(pid).toBeUndefined()
-  })
-
-  test("missing host with live pid: returns undefined for wrong comm name", () => {
-    const pid = hostProcessId("claude", undefined, undefined, process.pid)
-    expect(pid).toBeUndefined()
-  })
-
-  test("Claude adapter: environment refusal when hostProcessId returns undefined", async () => {
-    const directory = scratch()
-    const hostEnv = () => {
-      const pid = hostProcessId(
-        "claude",
-        () => "bun",
-        () => undefined,
-        process.ppid,
-      )
-      return pid !== undefined ? hostProcessEnv(pid) : undefined
-    }
-    const adapter = createClaudeShellAdapter(
-      {
-        sessionId: () => "ses_host_missing_claude",
-        isShuttingDown: () => false,
-        isRelayOpen: () => true,
-        isCurrent: () => true,
-        workingDirectory: () => directory,
-      },
-      undefined,
-      hostEnv,
-    )
-    const outcome = await executeShellCommand(
-      adapter,
-      "ses_host_missing_claude",
-      "echo never",
-      "!echo never",
-      { limitMs: 10_000 },
-    )
-    expect(outcome.started).toBe(false)
-    expect(outcome.refusal).toBe("environment")
-    rmSync(directory, { recursive: true, force: true })
-  })
-
-  test("Codex adapter: environment refusal when hostProcessId returns undefined", async () => {
-    const directory = scratch()
-    const hostEnv = () => {
-      const pid = hostProcessId(
-        "codex",
-        () => "npx",
-        () => undefined,
-        process.ppid,
-      )
-      return pid !== undefined ? hostProcessEnv(pid) : undefined
-    }
-    const adapter = createCodexShellAdapter(
-      {
-        threadId: () => "thread_host_missing_codex",
-        isShuttingDown: () => false,
-        isThreadOpen: (id) => id === "thread_host_missing_codex",
-        isThreadCurrent: (id) => id === "thread_host_missing_codex",
-        workingDirectory: () => directory,
-      },
-      undefined,
-      hostEnv,
-    )
-    const outcome = await executeShellCommand(
-      adapter,
-      "thread_host_missing_codex",
-      "echo never",
-      "!echo never",
-      { limitMs: 10_000 },
-    )
-    expect(outcome.started).toBe(false)
-    expect(outcome.refusal).toBe("environment")
-    rmSync(directory, { recursive: true, force: true })
   })
 })
 

@@ -2,17 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  createPiShellAdapter,
-  executeShellCommand,
-  getRunningCommand,
-  type PiShellHandlerDeps,
-  type PiShellState,
-  piShellCommandScope,
-  piShellHandlerCallbacks,
-  shellCommandMessage,
-  stopAllCommands,
-} from "./pi-shell-adapter";
+import { createCommandScope, type RunningShellCommand } from "@legion/envoy-client/shell-host";
+import { createPiShellAdapter, type PiShellState } from "./pi-shell-adapter";
+
+const testCommands = new Map<string, RunningShellCommand>();
+const { executeCommand: executeShellCommand, stopAll: stopAllCommands } =
+  createCommandScope(testCommands);
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "pi-shell-adapter-test-"));
@@ -77,65 +72,26 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       expect(prepared).toBe(1);
       expect([first.started, next.started]).toEqual([false, false]);
       expect(next.report).toContain("launcher");
-      expect(first.report).not.toContain("private_marker");
-      expect(getRunningCommand(sid)).toBeUndefined();
+      expect(first.report).toBe(
+        "!printf private_marker\n\nThe command was not run: the launcher runs shell commands for this session."
+      );
+      expect(next.report).toBe(first.report);
+      expect(testCommands.get(sid)).toBeUndefined();
     } finally {
       if (prior === undefined) delete process.env.ENVOY_LAUNCHER_SOCKET;
       else process.env.ENVOY_LAUNCHER_SOCKET = prior;
     }
   });
 
-  test("production handler: piShellHandlerCallbacks wires context injection via sendMessage", async () => {
-    const sent: Array<{ message: Record<string, unknown>; options: Record<string, unknown> }> = [];
-    const streams: Array<{ sid: string; report: string; mid: string }> = [];
+  test("a refused handover reaches the Pi logger once", async () => {
     const warnings: string[] = [];
-    const deps: PiShellHandlerDeps = {
-      sendMessage: (message, options) => {
-        sent.push({ message, options });
-      },
-      recordAgentStream: (sid, report, mid) => {
-        streams.push({ sid, report, mid });
-      },
-      warn: (text) => {
-        warnings.push(text);
-      },
-    };
-    const cbs = piShellHandlerCallbacks(deps);
-    const state = piState("ses_handler", directory);
-    const adapter = createPiShellAdapter(state, cbs);
-
-    const outcome = await executeShellCommand(
-      adapter,
-      "ses_handler",
-      "printf handler_ok",
-      "!printf handler_ok",
-      { limitMs: 10_000, messageId: "msg_handler_1" }
-    );
-
-    expect(outcome.result?.output).toBe("handler_ok");
-    expect(outcome.injected).toBe(true);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
-    expect(sent[0].message.customType).toBe("envoy-message");
-    expect(sent[0].message.display).toBe(true);
-    expect(sent[0].message.details).toEqual({ dispatchMessageId: "msg_handler_1" });
-    const expectedText = shellCommandMessage(outcome.report);
-    expect(sent[0].message.content).toBe(expectedText);
-    expect(streams).toHaveLength(1);
-    expect(streams[0].sid).toBe("ses_handler");
-    expect(streams[0].mid).toBe("msg_handler_1");
-    expect(streams[0].report).toContain("handler_ok");
-  });
-
-  test("production handler: sendMessage rejection prevents injected === true", async () => {
-    const deps: PiShellHandlerDeps = {
-      sendMessage: () => Promise.reject(new Error("host refused")),
-      recordAgentStream: () => {},
-      warn: () => {},
-    };
-    const cbs = piShellHandlerCallbacks(deps);
     const state = piState("ses_reject", directory);
-    const adapter = createPiShellAdapter(state, cbs);
+    const adapter = createPiShellAdapter(state, {
+      onContextInject: async () => {
+        throw new Error("host refused");
+      },
+      warn: (text) => warnings.push(text),
+    });
 
     const outcome = await executeShellCommand(
       adapter,
@@ -145,7 +101,9 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       { messageId: "msg_reject" }
     );
     expect(outcome.result?.output).toBe("rejected");
-    expect(outcome.injected).toBe(false);
+    expect(await outcome.contextDelivered).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("host refused");
   });
 
   test("stale session rejected through production Pi adapter", async () => {
@@ -262,8 +220,8 @@ describe("Pi production adapter: createPiShellAdapter", () => {
   });
 
   test("scope stopAll stops only the commands its instance started", async () => {
-    const scopeA = piShellCommandScope();
-    const scopeB = piShellCommandScope();
+    const scopeA = createCommandScope(testCommands);
+    const scopeB = createCommandScope(testCommands);
     const startedA = Promise.withResolvers<void>();
     const startedB = Promise.withResolvers<void>();
     const finishedIds: string[] = [];
@@ -297,21 +255,21 @@ describe("Pi production adapter: createPiShellAdapter", () => {
 
     const outcomeA = await promiseA;
     expect(outcomeA.result?.status).toContain("stopped");
-    expect(getRunningCommand("ses_pi_A")).toBeUndefined();
+    expect(testCommands.get("ses_pi_A")).toBeUndefined();
 
-    expect(getRunningCommand("ses_pi_B")).toBeDefined();
+    expect(testCommands.get("ses_pi_B")).toBeDefined();
 
     const outcomeB = await promiseB;
     expect(outcomeB.result?.output).toContain("pi_B_output");
     expect(outcomeB.result?.status).toBeUndefined();
     expect(outcomeB.refusal).toBeUndefined();
-    expect(getRunningCommand("ses_pi_B")).toBeUndefined();
+    expect(testCommands.get("ses_pi_B")).toBeUndefined();
     expect(finishedIds).toContain("ses_pi_A");
     expect(finishedIds).toContain("ses_pi_B");
   });
 
   test("scope stopAll after session switch stops both old and new session commands", async () => {
-    const scope = piShellCommandScope();
+    const scope = createCommandScope(testCommands);
     const startedA = Promise.withResolvers<void>();
     const startedB = Promise.withResolvers<void>();
     const finishedIds: string[] = [];
@@ -340,25 +298,25 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     });
     await startedB.promise;
 
-    expect(getRunningCommand("ses_switch_A")).toBeDefined();
-    expect(getRunningCommand("ses_switch_B")).toBeDefined();
+    expect(testCommands.get("ses_switch_A")).toBeDefined();
+    expect(testCommands.get("ses_switch_B")).toBeDefined();
 
     scope.stopAll();
 
     const outcomeA = await promiseA;
     expect(outcomeA.result?.status).toContain("stopped");
-    expect(getRunningCommand("ses_switch_A")).toBeUndefined();
+    expect(testCommands.get("ses_switch_A")).toBeUndefined();
 
     const outcomeB = await promiseB;
     expect(outcomeB.result?.status).toContain("stopped");
-    expect(getRunningCommand("ses_switch_B")).toBeUndefined();
+    expect(testCommands.get("ses_switch_B")).toBeUndefined();
 
     expect(finishedIds).toContain("ses_switch_A");
     expect(finishedIds).toContain("ses_switch_B");
   });
 
   test("new command accepted on the switched-to session after scope stops the old one", async () => {
-    const scope = piShellCommandScope();
+    const scope = createCommandScope(testCommands);
 
     const startedOld = Promise.withResolvers<void>();
     const stateOld = piState("ses_old", directory);
@@ -371,15 +329,15 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       messageId: "msg_old",
     });
     await startedOld.promise;
-    expect(getRunningCommand("ses_old")).toBeDefined();
+    expect(testCommands.get("ses_old")).toBeDefined();
 
     scope.stopAll();
 
     const outcomeOld = await promiseOld;
     expect(outcomeOld.result?.status).toContain("stopped");
-    expect(getRunningCommand("ses_old")).toBeUndefined();
+    expect(testCommands.get("ses_old")).toBeUndefined();
 
-    const scope2 = piShellCommandScope();
+    const scope2 = createCommandScope(testCommands);
     const startedNew = Promise.withResolvers<void>();
     const stateNew = piState("ses_new", directory);
     const adapterNew = createPiShellAdapter(stateNew, {
@@ -399,11 +357,11 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(outcomeNew.result?.output).toContain("switched_ok");
     expect(outcomeNew.refusal).toBeUndefined();
     expect(outcomeNew.report).not.toContain("not handed");
-    expect(getRunningCommand("ses_new")).toBeUndefined();
+    expect(testCommands.get("ses_new")).toBeUndefined();
   });
 
   test("shutdown-stopped command report is handed, not withheld", async () => {
-    const scope = piShellCommandScope();
+    const scope = createCommandScope(testCommands);
     const startedA = Promise.withResolvers<void>();
     const startedB = Promise.withResolvers<void>();
 
@@ -439,18 +397,18 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(outcomeA.report).toContain("The command was stopped");
     expect(outcomeA.report).not.toContain("not handed");
     expect(outcomeA.report).not.toContain("no longer the one open");
-    expect(getRunningCommand("ses_hand_A")).toBeUndefined();
+    expect(testCommands.get("ses_hand_A")).toBeUndefined();
 
     const outcomeB = await promiseB;
     expect(outcomeB.result?.status).toContain("stopped");
     expect(outcomeB.report).toContain("The command was stopped");
     expect(outcomeB.report).not.toContain("not handed");
-    expect(getRunningCommand("ses_hand_B")).toBeUndefined();
+    expect(testCommands.get("ses_hand_B")).toBeUndefined();
   });
 
   test("shutdown after session switch stops both sessions while another instance survives", async () => {
-    const instanceScope = piShellCommandScope();
-    const otherScope = piShellCommandScope();
+    const instanceScope = createCommandScope(testCommands);
+    const otherScope = createCommandScope(testCommands);
 
     const startedA = Promise.withResolvers<void>();
     const startedB = Promise.withResolvers<void>();
@@ -490,27 +448,27 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     );
     await startedC.promise;
 
-    expect(getRunningCommand("ses_A")).toBeDefined();
-    expect(getRunningCommand("ses_B")).toBeDefined();
-    expect(getRunningCommand("ses_C")).toBeDefined();
+    expect(testCommands.get("ses_A")).toBeDefined();
+    expect(testCommands.get("ses_B")).toBeDefined();
+    expect(testCommands.get("ses_C")).toBeDefined();
 
     instanceScope.stopAll();
 
     const outcomeA = await promiseA;
     expect(outcomeA.result?.status).toContain("stopped");
     expect(outcomeA.report).toContain("The command was stopped");
-    expect(getRunningCommand("ses_A")).toBeUndefined();
+    expect(testCommands.get("ses_A")).toBeUndefined();
 
     const outcomeB = await promiseB;
     expect(outcomeB.result?.status).toContain("stopped");
     expect(outcomeB.report).toContain("The command was stopped");
-    expect(getRunningCommand("ses_B")).toBeUndefined();
+    expect(testCommands.get("ses_B")).toBeUndefined();
 
-    expect(getRunningCommand("ses_C")).toBeDefined();
+    expect(testCommands.get("ses_C")).toBeDefined();
 
     const outcomeC = await promiseC;
     expect(outcomeC.result?.output).toContain("other_ok");
     expect(outcomeC.refusal).toBeUndefined();
-    expect(getRunningCommand("ses_C")).toBeUndefined();
+    expect(testCommands.get("ses_C")).toBeUndefined();
   });
 });

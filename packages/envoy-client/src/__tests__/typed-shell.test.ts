@@ -11,12 +11,10 @@ import {
 import { until } from "@legion/test-fixtures/wait";
 import {
   checkShellRefusal,
-  executeShellCommand,
-  getRunningCommand,
+  createCommandScope,
+  type RunningShellCommand,
   type ShellHostAdapter,
   type ShellSessionState,
-  stopAllCommands,
-  stopSessionCommands,
 } from "../shell-host";
 import {
   runShellCommand,
@@ -30,6 +28,10 @@ import {
   shellCommandStaleReport,
   shellCommandWithheldReport,
 } from "../typed-shell";
+
+const testCommands = new Map<string, RunningShellCommand>();
+const { executeCommand: executeShellCommand, stopAll: stopAllCommands } =
+  createCommandScope(testCommands);
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shared-shell-test-"));
@@ -97,8 +99,8 @@ describe("shared shell runner", () => {
     directory = scratch();
   });
 
-  afterEach(() => {
-    stopAllCommands();
+  afterEach(async () => {
+    await stopAllCommands();
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -281,8 +283,8 @@ describe("session lifecycle checks", () => {
     directory = scratch();
   });
 
-  afterEach(() => {
-    stopAllCommands();
+  afterEach(async () => {
+    await stopAllCommands();
     rmSync(directory, { recursive: true, force: true });
   });
 
@@ -290,7 +292,7 @@ describe("session lifecycle checks", () => {
     const adapter = makeAdapter({
       session: { isShuttingDown: () => true },
     });
-    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls", testCommands);
     expect(refusal).toBeDefined();
     expect(refusal?.reason).toBe("shutdown");
     expect(refusal?.refusal).toContain("shutting down");
@@ -300,7 +302,7 @@ describe("session lifecycle checks", () => {
     const adapter = makeAdapter({
       session: { isSessionCurrent: () => false },
     });
-    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls", testCommands);
     expect(refusal).toBeDefined();
     expect(refusal?.reason).toBe("stale");
     expect(refusal?.refusal).toContain("no longer current");
@@ -310,14 +312,14 @@ describe("session lifecycle checks", () => {
     const adapter = makeAdapter({
       session: { isSessionOpen: () => false },
     });
-    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls", testCommands);
     expect(refusal).toBeDefined();
     expect(refusal?.reason).toBe("moved");
   });
 
   test("allows command on active session with no running command", () => {
     const adapter = makeAdapter();
-    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls", testCommands);
     expect(refusal).toBeUndefined();
   });
 
@@ -337,16 +339,16 @@ describe("session lifecycle checks", () => {
     });
     await commandStarted;
 
-    const running = getRunningCommand("ses_concurrent");
+    const running = testCommands.get("ses_concurrent");
     expect(running).toBeDefined();
     expect(running?.command).toBe("sleep 300");
 
-    const refusal = checkShellRefusal(adapter, "ses_concurrent", "!ls");
+    const refusal = checkShellRefusal(adapter, "ses_concurrent", "!ls", testCommands);
     expect(refusal).toBeDefined();
     expect(refusal?.reason).toBe("busy");
     expect(refusal?.refusal).toContain("sleep 300");
 
-    stopSessionCommands("ses_concurrent");
+    testCommands.get("ses_concurrent")?.stop();
     await longRunning;
   });
 
@@ -412,9 +414,36 @@ describe("active vs idle session scenarios", () => {
     directory = scratch();
   });
 
-  afterEach(() => {
-    stopAllCommands();
+  afterEach(async () => {
+    await stopAllCommands();
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("a pending handover cannot hold the shell reply or the next command", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const adapter: ShellHostAdapter = {
+      ...makeAdapter(),
+      onContextInject: async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    };
+    const scope = createCommandScope(testCommands);
+    const sid = adapter.session.sessionId;
+    const first = scope.executeCommand(adapter, sid, "printf first", "!printf first", {
+      messageId: "first",
+    });
+    try {
+      await entered.promise;
+      expect(scope.getRunning(sid)).toBeUndefined();
+      expect((await first).report).toContain("first");
+      const second = await scope.executeCommand(adapter, sid, "printf next", "!printf next");
+      expect(second.result?.output).toBe("next");
+    } finally {
+      release.resolve();
+      expect(await (await first).contextDelivered).toBe(true);
+    }
   });
 
   test("idle session: command runs and completes normally", async () => {
@@ -432,7 +461,7 @@ describe("active vs idle session scenarios", () => {
     );
     expect(outcome.refusal).toBeUndefined();
     expect(outcome.result?.output).toBe("idle_result");
-    expect(getRunningCommand("ses_idle_proof")).toBeUndefined();
+    expect(testCommands.get("ses_idle_proof")).toBeUndefined();
   });
 
   test("active session: second command is refused while first runs", async () => {
@@ -452,7 +481,7 @@ describe("active vs idle session scenarios", () => {
     });
     await commandStarted;
 
-    expect(getRunningCommand("ses_active_proof")).toBeDefined();
+    expect(testCommands.get("ses_active_proof")).toBeDefined();
 
     const second = await executeShellCommand(
       adapter,
@@ -463,7 +492,7 @@ describe("active vs idle session scenarios", () => {
     expect(second.refusal).toBe("busy");
     expect(second.report).toContain("sleep 300");
 
-    stopSessionCommands("ses_active_proof");
+    testCommands.get("ses_active_proof")?.stop();
     await first;
   });
 
@@ -482,7 +511,7 @@ describe("active vs idle session scenarios", () => {
       "!printf first"
     );
     expect(first.result?.output).toBe("first");
-    expect(getRunningCommand("ses_sequence")).toBeUndefined();
+    expect(testCommands.get("ses_sequence")).toBeUndefined();
 
     const second = await executeShellCommand(
       adapter,
@@ -494,7 +523,7 @@ describe("active vs idle session scenarios", () => {
     expect(second.result?.output).toBe("second");
   });
 
-  test("stopSessionCommands kills running command", async () => {
+  test("stopping the command kills running command", async () => {
     const { promise: commandStarted, resolve: onStarted } = Promise.withResolvers<void>();
     const adapter = makeAdapter({
       session: {
@@ -510,12 +539,12 @@ describe("active vs idle session scenarios", () => {
       limitMs: 10_000,
     });
     await commandStarted;
-    expect(getRunningCommand("ses_stop_test")).toBeDefined();
+    expect(testCommands.get("ses_stop_test")).toBeDefined();
 
-    stopSessionCommands("ses_stop_test");
+    testCommands.get("ses_stop_test")?.stop();
     const outcome = await running;
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
-    expect(getRunningCommand("ses_stop_test")).toBeUndefined();
+    expect(testCommands.get("ses_stop_test")).toBeUndefined();
   });
 
   test("stopAllCommands kills all running commands at shutdown", async () => {
@@ -549,7 +578,7 @@ describe("active vs idle session scenarios", () => {
     });
     await Promise.all([started1, started2]);
 
-    stopAllCommands();
+    await stopAllCommands();
     const [o1, o2] = await Promise.all([running1, running2]);
     expect(o1.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
     expect(o2.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
@@ -579,7 +608,7 @@ describe("active vs idle session scenarios", () => {
 
     const childPid = await readChildPid(pidFile);
 
-    stopSessionCommands("ses_child_cleanup");
+    testCommands.get("ses_child_cleanup")?.stop();
     await running;
 
     await awaitProcessExit(childPid);

@@ -1,5 +1,4 @@
 import { comparableLines } from "@legion/contracts"
-import { shellCommandFrom } from "@legion/contracts/agent-stream"
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery"
 import type {
   DeliveryReplyArgs,
@@ -23,6 +22,7 @@ import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-c
 import type { PersonEnd, PersonMessage } from "@legion/envoy-client/host/session-mail-host"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
+import { terminalShellCommand } from "@legion/envoy-client/shell-host"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -783,7 +783,9 @@ export function createModUserTurnRouter<Effort>(
       if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept
       const shellCmd =
-        options.shellCommand !== undefined && !comesAgain ? shellCommandFrom(turn.body) : undefined
+        options.shellCommand !== undefined && !comesAgain
+          ? terminalShellCommand(turn.body)
+          : undefined
       if (shellCmd !== undefined) {
         return {
           acceptedKind: "command",

@@ -23,6 +23,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -350,6 +351,12 @@ export interface PersonOptions {
   readonly issuedAt?: number
 }
 
+export interface TokenRequest {
+  readonly session: string | null
+  readonly paths: string | null
+  readonly token: string
+}
+
 export interface RecordedAttempt {
   readonly attempt: number
   readonly kind: string
@@ -405,6 +412,7 @@ export function codexConversations() {
       readonly managed?: boolean
       readonly podSession?: string
       readonly signsIn?: boolean
+      readonly brokerSays?: "legacy" | "native"
       readonly roleHolder?: string
     } = {},
   ) => {
@@ -427,7 +435,7 @@ export function codexConversations() {
     const signsIn = options.managed === true || options.signsIn === true
     const hub = new FakeNatsServer(signsIn ? { nonce: crypto.randomUUID() } : {})
     const native = new NativeLink()
-    const tokenRequests: { readonly body: string; readonly token: string }[] = []
+    const tokenRequests: TokenRequest[] = []
     const dispatch = new RecordedDispatch()
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
@@ -465,7 +473,12 @@ export function codexConversations() {
         const { pathname } = url
         if (pathname === TOKEN_PATH) {
           const token = fixtureSecret("envoy")
-          tokenRequests.push({ body: await request.text(), token })
+          const form = new URLSearchParams(await request.text())
+          const paths = form.get("envoy_paths")
+          tokenRequests.push({ session: form.get("session"), paths, token })
+          if (paths !== null && options.brokerSays !== undefined) {
+            return Response.json(pathGrant(token, { envoy_path: options.brokerSays }))
+          }
           return Response.json({
             access_token: token,
             issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -716,6 +729,7 @@ exit "$(cat "$call/exit")"
       transcript: Rollout,
       isFork = false,
       source: "fork" | "resume" | "startup" = "startup",
+      cwd = root,
     ): Promise<void> => {
       const started = processStarted(codexPid)
       if (started === undefined) throw new Error("this process's start cannot be read")
@@ -724,7 +738,7 @@ exit "$(cat "$call/exit")"
         codex_executable: codex,
         codex_home: home,
         codex_started: started,
-        cwd: root,
+        cwd,
         session_id: transcript.thread,
         source,
         transcript_path: transcript.path,
@@ -755,6 +769,7 @@ exit "$(cat "$call/exit")"
         readonly env?: Readonly<Record<string, string>>
         readonly preload?: string
         readonly native?: NativeSettings
+        readonly entry?: string
       } = {},
     ): Promise<void> => {
       const privateQueue = launch.env?.["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
@@ -778,7 +793,9 @@ exit "$(cat "$call/exit")"
             : []),
           process.execPath,
           ...(launch.preload === undefined ? [] : ["--preload", launch.preload]),
-          ...(launch.native === undefined ? [channelEntry, "--host", "codex"] : [nativeEntry]),
+          ...(launch.native === undefined
+            ? [launch.entry ?? channelEntry, "--host", "codex"]
+            : [nativeEntry]),
         ],
         {
           cwd: root,
@@ -815,9 +832,7 @@ exit "$(cat "$call/exit")"
           throw new Error("the Codex Envoy server exited while starting")
         }
         if (launch.env?.["ENVOY_NATS_URL"] === "") return true
-        if (launch.native?.path === "native" && launch.env?.["ENVOY_NATIVE_NATS_URL"] === "") {
-          return true
-        }
+        if (options.brokerSays === "native") return true
         return (
           (subscribed() && registrations.length > before) ||
           takesNoMail() ||
@@ -1220,7 +1235,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
     const runHook = async (
       argv: readonly string[],
       input: Readonly<Record<string, unknown>>,
-    ): Promise<void> => {
+    ): Promise<string> => {
       const hook = Bun.spawn([process.execPath, ...argv], {
         env: {
           HOME: root,
@@ -1229,22 +1244,36 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
           ...NO_TRANSPILER_CACHE,
         },
         stdin: new TextEncoder().encode(JSON.stringify(input)),
-        stdout: "ignore",
+        stdout: "pipe",
         stderr: "inherit",
       })
+      const printed = await new Response(hook.stdout).text()
       if ((await hook.exited) !== 0) throw new Error(`the hook ${argv.join(" ")} failed`)
+      return printed
     }
 
-    const unload = (unloaded: string): Promise<void> =>
-      runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+    const unload = async (unloaded: string): Promise<void> => {
+      await runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+    }
 
-    const sessionStart = (transcript: Rollout): Promise<void> =>
-      runHook([sessionHookEntry, "session-start"], {
+    const sessionStart = async (transcript: Rollout): Promise<void> => {
+      await runHook([sessionHookEntry, "session-start"], {
         cwd: root,
         session_id: transcript.thread,
         source: "resume",
         transcript_path: transcript.path,
       })
+    }
+
+    const promptContext = async (transcript: Rollout): Promise<string> => {
+      const printed = await runHook([promptHookEntry], {
+        session_id: transcript.thread,
+        turn_id: TURN,
+        cwd: root,
+        transcript_path: transcript.path,
+      })
+      return printed === "" ? "" : JSON.parse(printed).hookSpecificOutput.additionalContext
+    }
 
     const prompt = async (
       transcript: Rollout,
@@ -1252,12 +1281,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
     ): Promise<string | undefined> => {
       const words = "Go on in this thread."
       transcript.append(turnStartedBy(trigger))
-      await runHook([promptHookEntry], {
-        session_id: transcript.thread,
-        turn_id: TURN,
-        cwd: root,
-        transcript_path: transcript.path,
-      })
+      await promptContext(transcript)
       transcript.append(...(trigger === "queue" ? inputRows(words) : typedRows(words)), turnEnded)
       const served = await readCodexSessionRecord(codexSessionRecordFile(state, codexPid))
       if (served?.session_id === transcript.thread) running = transcript
@@ -1368,6 +1392,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       send,
       nextRun,
       nextNativeRun,
+      firstNativeInput: () => nativeRuns[0],
       cutNextAdd,
       handOver,
       nativeQueue,
@@ -1381,6 +1406,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       waitingEntries,
       postToolUse,
       prompt,
+      promptContext,
       askServer,
       callTool,
       startBeside,

@@ -393,6 +393,8 @@ describe("Codex replay: command idempotency through recorded path", () => {
     expect(h.commands).toHaveLength(1)
     expect(h.replies).toHaveLength(2)
     expect(h.replies[1]?.command_outcome).toBe("refused")
+    expect(h.replies[1]?.body).not.toContain("synthetic")
+    expect(h.replies[1]?.body).toContain("could not confirm whether this command started")
   })
 
   test("recipient change: checked() throws during work execution", async () => {
@@ -828,6 +830,7 @@ describe("Codex replay: command idempotency through recorded path", () => {
     expect(h.replies).toHaveLength(1)
     expect(h.postCount()).toBe(1)
     expect(h.replies[0]?.command_outcome).toBe("refused")
+    expect(h.replies[0]?.body).toContain("commands typed at its own terminal")
   })
 
   async function recoverAfterFailedPost(

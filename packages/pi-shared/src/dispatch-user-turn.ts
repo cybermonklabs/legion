@@ -1,4 +1,4 @@
-import { MOVED_SESSION_REASON, shellCommandFrom } from "@legion/contracts/agent-stream";
+import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import {
   type HandledIdentity,
@@ -178,10 +178,6 @@ export type TypedInputOutcome =
 
 export function slashCommandFrom(text: string): string | undefined {
   return /^\/\S+/.exec(text)?.[0];
-}
-
-export function isCommandBody(text: string): boolean {
-  return text.startsWith("/") || shellCommandFrom(text) !== undefined;
 }
 
 export function typedInputReply(text: string, outcome: TypedInputOutcome): string | undefined {

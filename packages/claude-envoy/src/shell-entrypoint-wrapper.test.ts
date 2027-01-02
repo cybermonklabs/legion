@@ -6,7 +6,7 @@ import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/deli
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { place } from "@legion/envoy-client/host/placed"
 import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
-import { createCommandScope, stopAllCommands } from "@legion/envoy-client/shell-host"
+import { createCommandScope } from "@legion/envoy-client/shell-host"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { until } from "@legion/test-fixtures/wait"
 import { personSendFrame } from "../tests/dispatch-frames"
@@ -19,7 +19,14 @@ import { modSession } from "./mod-session"
 import { SessionIdentity } from "./session-identity"
 import { isCommand } from "./session-mail-harness"
 import { type ClaudeShellState, createClaudeShellAdapter } from "./shell-adapter"
-import { alive, awaitProcessExit, readChildPid, scratch } from "./shell-entrypoint-helpers"
+import {
+  alive,
+  awaitProcessExit,
+  readChildPid,
+  scratch,
+  stopAllCommands,
+  testCommands,
+} from "./shell-entrypoint-helpers"
 import { createUserTurnRouter } from "./user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "./user-turn-state"
 
@@ -54,15 +61,14 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
     )
     const state = userTurnState(stateFile, await readUserTurnState(stateFile))
     expect(state.command(key)).toBe(receipt)
-    const scope = createCommandScope()
+    const scope = createCommandScope(testCommands)
     const claudeState: ClaudeShellState = {
       sessionId: () => SESSION,
       isShuttingDown: () => false,
-      isRelayOpen: () => true,
       isCurrent: () => true,
       workingDirectory: () => directory,
     }
-    const adapter = createClaudeShellAdapter(claudeState)
+    const adapter = createClaudeShellAdapter(claudeState, undefined, () => process.env)
     const link = { connected: () => true, request: async () => ({ text: "" }) as never }
     const session = modSession({ link, warn: () => undefined })
     const accepted: string[] = []
@@ -163,18 +169,21 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
       let currentSession = "ses_A"
       const stateFile = userTurnStateFile(directory, "ses_A")
       const state = userTurnState(stateFile, { handled: [], commands: [], rows: [] })
-      const scope = createCommandScope()
+      const scope = createCommandScope(testCommands)
       const claudeState: ClaudeShellState = {
         sessionId: () => currentSession,
         isShuttingDown: () => false,
-        isRelayOpen: () => true,
         isCurrent: () => true,
         workingDirectory: () => directory,
       }
       const starts: string[] = []
-      const adapter = createClaudeShellAdapter(claudeState, {
-        onCommandStarted: (id) => starts.push(id),
-      })
+      const adapter = createClaudeShellAdapter(
+        claudeState,
+        {
+          onCommandStarted: (id) => starts.push(id),
+        },
+        () => process.env,
+      )
       const link = { connected: () => true, request: async () => ({ text: "" }) as never }
       const sess = modSession({ link, warn: () => undefined })
       const replySessions: string[] = []
@@ -367,15 +376,14 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
   }
 
   test("shutdown terminates owned commands including descendants", async () => {
-    const scope = createCommandScope()
+    const scope = createCommandScope(testCommands)
     const claudeState: ClaudeShellState = {
       sessionId: () => SESSION,
       isShuttingDown: () => false,
-      isRelayOpen: () => true,
       isCurrent: () => true,
       workingDirectory: () => directory,
     }
-    const adapter = createClaudeShellAdapter(claudeState)
+    const adapter = createClaudeShellAdapter(claudeState, undefined, () => process.env)
     const pidFile = join(directory, "child.pid")
     const outcome = scope.executeCommand(
       adapter,

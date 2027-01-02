@@ -23,8 +23,8 @@ import (
 
 func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	t.Parallel()
-	t.Run("L7_all_public_frames_as_on_main_with_no_per_batch_read", publicEventsUseSharedRead)
-	t.Run("D7_all_public_stays_open_with_no_room_read", publicRoomKeepsExistingReadPace)
+	t.Run("L7_all_public_frames_from_one_shared_read", publicEventsUseSharedRead)
+	t.Run("D7_all_public_stays_open_with_one_room_read", publicRoomKeepsExistingReadPace)
 	t.Run("A3_all_public_agent_view_as_on_main", publicAgentViewDoesNotReadSession)
 	t.Run("V3_all_public_one_shared_view", publicBoardUsesOneView)
 }

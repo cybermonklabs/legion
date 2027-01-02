@@ -1,6 +1,5 @@
 import type { ShellConfig } from "@legion/envoy-client/typed-shell";
 import {
-  SHELL_COMMAND_LATE_REPLY,
   SHELL_RECORD_FILE,
   type ShellCommandRecord,
   type ShellCommandResult,
@@ -19,7 +18,6 @@ import { procmgr } from "@oh-my-pi/pi-utils";
 export type { ShellCommandRecord, ShellCommandResult, ShellConfig };
 
 export {
-  SHELL_COMMAND_LATE_REPLY,
   SHELL_RECORD_FILE,
   shellCommandBusyReport,
   shellCommandMessage,
@@ -31,7 +29,7 @@ export {
   shellCommandWithheldReport,
 };
 
-function ompShellConfig(): ShellConfig {
+export function ompShellConfig(): ShellConfig {
   const { shell, env, prefix } = procmgr.getShellConfig();
   return { shell, env, prefix };
 }

@@ -51,10 +51,12 @@ func (r *runner) untold() (untold savedRequest, found, all bool) {
 }
 
 func (r *runner) refusalsWait() bool {
-	last, _ := r.journal.LastEnd()
+	tried, _ := r.journal.LastTry()
 	_, failing := r.journal.Retry()
-	// tryAgain has the new tries of a failed turn. A turn that saved a report or a wait gets none.
-	return last.Reason == launcherwire.EndReasonStopped || failing && len(last.Saved) == 0
+	// After a person's stop nothing starts by itself until the next turn of a prompt that asks the model, also after a
+	// compaction or a command. tryAgain has the new tries of a failed turn. A turn that saved a report or a wait gets
+	// none. A turn that asked the model nothing between two tries, such as /usage, does not end them.
+	return r.journal.Halted() || failing && len(tried.Saved) == 0
 }
 
 func (r *runner) tellRefusals(ctx context.Context) {

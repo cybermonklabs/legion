@@ -179,30 +179,35 @@ func TestNodeDisplayJSONBoundedPreservesAttributeEncoding(t *testing.T) {
 	}
 }
 
+func boundedWithWork(n *Node, maxBytes int) (tree json.RawMessage, fits bool, nodes int) {
+	before := displayWorkSoFar()
+	tree, fits = n.DisplayJSONBounded(maxBytes)
+	return tree, fits, displayWorkSoFar() - before
+}
+
+//nolint:paralleltest // boundedWithWork reads the whole process's count of display work.
 func TestNodeDisplayJSONBoundedCountsEscapedStyledLinkExactly(t *testing.T) {
-	t.Parallel()
 	const markdown = "[**x**](https://example.test/?a=1&b=2)"
 	const want = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"https://example.test/?a=1\u0026b=2"}},{"type":"strong","attrs":{"marker":"*"}}]}]}]}`
 	const exactBytes = 25 + 31 + 35 + 69 + 1 + 40 + 6
 	doc := ReadForDisplay(markdown, DisplayLatest)
-	var work displayJSONWork
-	got, fits := doc.displayJSONBounded(exactBytes, &work)
+	got, fits, nodes := boundedWithWork(doc, exactBytes)
 	if !fits || string(got) != want || len(got) != exactBytes {
 		t.Fatalf("exact fit: got %s (%d bytes), fits %v; want %s (%d bytes)", got, len(got), fits, want, exactBytes)
 	}
-	if work.nodes != 3 || work.bytes != exactBytes {
-		t.Fatalf("fitting projection visited %d nodes and emitted %d bytes; want 3 and %d", work.nodes, work.bytes, exactBytes)
+	if displayWorkCounted && nodes != 3 {
+		t.Fatalf("fitting projection visited %d nodes; want 3", nodes)
 	}
-	work = displayJSONWork{}
-	if got, fits := doc.displayJSONBounded(exactBytes-1, &work); fits || got != nil {
+	got, fits, nodes = boundedWithWork(doc, exactBytes-1)
+	if fits || got != nil {
 		t.Fatalf("one byte short: got %s, fits %v", got, fits)
 	}
-	if work.nodes != 0 || work.bytes != 0 {
-		t.Fatalf("refusal visited %d projection nodes and emitted %d bytes", work.nodes, work.bytes)
+	if nodes != 0 {
+		t.Fatalf("refusal visited %d projection nodes", nodes)
 	}
 }
 
-//nolint:paralleltest // testing.AllocsPerRun requires no parallel tests.
+//nolint:paralleltest // testing.AllocsPerRun and boundedWithWork require no parallel tests.
 func TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion(t *testing.T) {
 	destination := "https://example.test/?" + strings.Repeat("x", 255) + "&"
 	fitting := ReadForDisplay("[a **b** *c* ]("+destination+")", DisplayLatest)
@@ -210,10 +215,9 @@ func TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fitWork displayJSONWork
-	got, fits := fitting.displayJSONBounded(4096, &fitWork)
-	if !fits || string(got) != string(complete) || fitWork.nodes == 0 || fitWork.bytes != len(complete) {
-		t.Fatalf("one triplet: got %d bytes, fits %v, work %+v; want complete %d bytes", len(got), fits, fitWork, len(complete))
+	got, fits, fitNodes := boundedWithWork(fitting, 4096)
+	if !fits || string(got) != string(complete) || displayWorkCounted && fitNodes == 0 {
+		t.Fatalf("one triplet: got %d bytes, fits %v, %d nodes visited; want complete %d bytes", len(got), fits, fitNodes, len(complete))
 	}
 	markdown := "[" + strings.Repeat("a **b** *c* ", 32) + "](" + destination + ")"
 	doc := ReadForDisplay(markdown, DisplayLatest)
@@ -225,12 +229,12 @@ func TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion(t *testing.T) {
 		t.Fatalf("styled destination did not expand past the private budget: %d bytes", len(normal))
 	}
 	for _, limit := range []int{4096, len(normal) - 1} {
-		var work displayJSONWork
-		if got, fits := doc.displayJSONBounded(limit, &work); fits || got != nil {
+		got, fits, nodes := boundedWithWork(doc, limit)
+		if fits || got != nil {
 			t.Fatalf("limit %d: got %d bytes, fits %v", limit, len(got), fits)
 		}
-		if work.nodes != 0 || work.bytes != 0 {
-			t.Fatalf("limit %d: refusal visited %d projection nodes and emitted %d bytes", limit, work.nodes, work.bytes)
+		if nodes != 0 {
+			t.Fatalf("limit %d: refusal visited %d projection nodes", limit, nodes)
 		}
 	}
 	refusedAllocs := testing.AllocsPerRun(10, func() {

@@ -1,4 +1,3 @@
-import { shellCommandFrom } from "@legion/contracts/agent-stream"
 import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
 import {
   DispatchWriteLandedError,
@@ -30,6 +29,7 @@ import {
   showsAgain,
 } from "@legion/envoy-client/host/records"
 import { NeverShownError, type StopEnd } from "@legion/envoy-client/host/session-mail-host"
+import { terminalShellCommand } from "@legion/envoy-client/shell-host"
 import { isUserTurnCandidate, type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import { type AcceptedUserTurn, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -172,7 +172,7 @@ export function createRecordedUserTurns<Effort>(
   const { inPane, waitingMs, shownPictures } = shared
   const shell = options.shellCommand
   const commandBody = (body: string): boolean =>
-    body.startsWith("/") || (shell !== undefined && shellCommandFrom(body) !== undefined)
+    body.startsWith("/") || (shell !== undefined && terminalShellCommand(body) !== undefined)
 
   const askAside = async (question: string): Promise<DeliveryReplyArgs> => {
     try {
@@ -192,7 +192,7 @@ export function createRecordedUserTurns<Effort>(
     sessionId: string,
     admit: () => void,
   ): Promise<DeliveryReplyArgs> => {
-    const command = shellCommandFrom(body)
+    const command = terminalShellCommand(body)
     if (shell !== undefined && command !== undefined) {
       const result = shellReply(shell, command, body, delivery.id, sessionId)
       admit()

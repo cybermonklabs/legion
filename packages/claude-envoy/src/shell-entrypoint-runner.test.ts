@@ -2,25 +2,25 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { SHELL_COMMAND_REPORT_TEXT, shellCommandFrom } from "@legion/contracts/agent-stream"
-import {
-  executeShellCommand,
-  getRunningCommand,
-  SHELL_COMMAND_LIMIT_MS,
-  type ShellHostAdapter,
-  stopAllCommands,
-  stopSessionCommands,
-} from "@legion/envoy-client/shell-host"
+import { SHELL_COMMAND_LIMIT_MS, type ShellHostAdapter } from "@legion/envoy-client/shell-host"
 import { shellCommandMessage, shellCommandReport } from "@legion/envoy-client/typed-shell"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
-import { runCodexShellCommand } from "./codex/codex-shell-adapter"
-import { runClaudeShellCommand } from "./shell-adapter"
+import { type CodexShellCallbacks, createCodexShellAdapter } from "./codex/codex-shell-adapter"
+import {
+  type ClaudeShellCallbacks,
+  createClaudeShellAdapter,
+  createClaudeShellHostAdapter,
+} from "./shell-adapter"
 import {
   awaitProcessExit,
+  executeShellCommand,
   type HostState,
-  makeHostAdapter,
   readChildPid,
   renderedFixture,
+  runTestShellLine,
   scratch,
+  stopAllCommands,
+  testCommands,
 } from "./shell-entrypoint-helpers"
 
 describe("authorization: delivery-level via isUserTurnCandidate", () => {
@@ -44,10 +44,6 @@ describe("authorization: delivery-level via isUserTurnCandidate", () => {
     expect(isUserTurnCandidate(renderedFixture({ kind: "session", id: "s" }))).toBe(false)
   })
 
-  test("shell runner has no authorization gate of its own", () => {
-    expect(executeShellCommand.length).toBeGreaterThanOrEqual(4)
-  })
-
   test("delivery mode must be aside or steer — broadcast rejected", () => {
     const broadcast = renderedFixture(
       { kind: "user", id: "user_owner" },
@@ -65,7 +61,7 @@ describe("authorization: delivery-level via isUserTurnCandidate", () => {
   })
 })
 
-describe("context injection: zero model turn guarantee", () => {
+describe("shell input, output and default limit", () => {
   test("shellCommandFrom returns command string, not turn trigger", () => {
     const command = shellCommandFrom("!ls -la")
     expect(command).toBe("ls -la")
@@ -92,7 +88,7 @@ describe("context injection: zero model turn guarantee", () => {
   })
 })
 
-describe("Claude entrypoint: runClaudeShellCommand", () => {
+describe("Claude Code shell adapter", () => {
   let directory: string
 
   beforeEach(() => {
@@ -106,12 +102,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
 
   function claudeAdapter(
     overrides?: Partial<HostState>,
-    callbacks?: {
-      onCommandStarted?: ShellHostAdapter["onCommandStarted"]
-      onCommandFinished?: ShellHostAdapter["onCommandFinished"]
-      onContextInject?: ShellHostAdapter["onContextInject"]
-      onReport?: ShellHostAdapter["onReport"]
-    },
+    callbacks?: ClaudeShellCallbacks,
   ): { adapter: ShellHostAdapter; state: HostState } {
     const state: HostState = {
       sessionId: "ses_claude_entry",
@@ -121,12 +112,22 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
       cwd: directory,
       ...overrides,
     }
-    return { adapter: makeHostAdapter(state, callbacks), state }
+    const adapter = createClaudeShellAdapter(
+      {
+        sessionId: () => (state.open ? state.sessionId : ""),
+        isShuttingDown: () => state.shuttingDown,
+        isCurrent: () => state.current,
+        workingDirectory: () => state.cwd,
+      },
+      callbacks,
+      () => process.env,
+    )
+    return { adapter, state }
   }
 
   test("runs ! command through Claude adapter entrypoint", async () => {
     const { adapter, state } = claudeAdapter()
-    const outcome = await runClaudeShellCommand(adapter, state.sessionId, "!printf claude_entry", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!printf claude_entry", {
       messageId: "msg_claude_1",
     })
     expect(outcome).toBeDefined()
@@ -136,7 +137,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
 
   test("returns undefined for non-! input", async () => {
     const { adapter, state } = claudeAdapter()
-    const outcome = await runClaudeShellCommand(adapter, state.sessionId, "hello world")
+    const outcome = await runTestShellLine(adapter, state.sessionId, "hello world")
     expect(outcome).toBeUndefined()
   })
 
@@ -150,10 +151,10 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    const outcome = await runClaudeShellCommand(adapter, state.sessionId, "!printf claude_ctx", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!printf claude_ctx", {
       messageId: "msg_claude_ctx",
     })
-    expect(outcome?.injected).toBe(true)
+    expect(await outcome?.contextDelivered).toBe(true)
     expect(injections).toHaveLength(1)
     expect(injections[0]?.report).toContain("claude_ctx")
     expect(injections[0]?.messageId).toBe("msg_claude_ctx")
@@ -174,7 +175,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    const running = runClaudeShellCommand(
+    const running = runTestShellLine(
       adapter,
       state.sessionId,
       "!sleep 0.05 && printf withheld_ctx",
@@ -183,7 +184,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     await started
     state.open = false
     const outcome = await running
-    expect(outcome?.injected).toBeFalsy()
+    expect(await outcome?.contextDelivered).toBeFalsy()
     expect(injections).toHaveLength(0)
     expect(outcome?.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld)
   })
@@ -198,7 +199,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    await runClaudeShellCommand(adapter, state.sessionId, "!printf claude_view", {
+    await runTestShellLine(adapter, state.sessionId, "!printf claude_view", {
       messageId: "msg_claude_view",
     })
     expect(reports).toHaveLength(1)
@@ -209,7 +210,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
 
   test("stale session refused through Claude entrypoint", async () => {
     const { adapter, state } = claudeAdapter({ current: false })
-    const outcome = await runClaudeShellCommand(adapter, state.sessionId, "!printf stale", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!printf stale", {
       messageId: "msg_stale",
     })
     expect(outcome?.refusal).toBe("stale")
@@ -225,7 +226,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    await runClaudeShellCommand(adapter, state.sessionId, "!printf finished_cmd", {
+    await runTestShellLine(adapter, state.sessionId, "!printf finished_cmd", {
       messageId: "msg_fin",
     })
     expect(finished).toHaveLength(1)
@@ -235,14 +236,14 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
 
   test("timeout: command killed at time limit", async () => {
     const { adapter, state } = claudeAdapter()
-    const outcome = await runClaudeShellCommand(adapter, state.sessionId, "!sleep 300", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!sleep 300", {
       limitMs: 300,
       messageId: "msg_timeout",
     })
     expect(outcome?.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.timeout(300))
   })
 
-  test("stop during command: stopSessionCommands kills running command", async () => {
+  test("stop during command: stopping the command kills running command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const { adapter, state } = claudeAdapter(
       {},
@@ -252,16 +253,16 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    const running = runClaudeShellCommand(adapter, state.sessionId, "!sleep 300", {
+    const running = runTestShellLine(adapter, state.sessionId, "!sleep 300", {
       limitMs: 10_000,
       messageId: "msg_stop",
     })
     await started
-    expect(getRunningCommand(state.sessionId)).toBeDefined()
-    stopSessionCommands(state.sessionId)
+    expect(testCommands.get(state.sessionId)).toBeDefined()
+    testCommands.get(state.sessionId)?.stop()
     const outcome = await running
     expect(outcome?.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped)
-    expect(getRunningCommand(state.sessionId)).toBeUndefined()
+    expect(testCommands.get(state.sessionId)).toBeUndefined()
   })
 
   test("descendant killed: grandchild process terminated on stop", async () => {
@@ -276,7 +277,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    const running = runClaudeShellCommand(
+    const running = runTestShellLine(
       adapter,
       state.sessionId,
       `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`,
@@ -296,7 +297,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
   })
 })
 
-describe("Codex entrypoint: runCodexShellCommand", () => {
+describe("Codex shell adapter", () => {
   let directory: string
 
   beforeEach(() => {
@@ -310,12 +311,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
 
   function codexAdapter(
     overrides?: Partial<HostState>,
-    callbacks?: {
-      onCommandStarted?: ShellHostAdapter["onCommandStarted"]
-      onCommandFinished?: ShellHostAdapter["onCommandFinished"]
-      onContextInject?: ShellHostAdapter["onContextInject"]
-      onReport?: ShellHostAdapter["onReport"]
-    },
+    callbacks?: CodexShellCallbacks,
   ): { adapter: ShellHostAdapter; state: HostState } {
     const state: HostState = {
       sessionId: "thread_codex_entry",
@@ -325,12 +321,23 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
       cwd: directory,
       ...overrides,
     }
-    return { adapter: makeHostAdapter(state, callbacks), state }
+    const adapter = createCodexShellAdapter(
+      {
+        threadId: () => state.sessionId,
+        isShuttingDown: () => state.shuttingDown,
+        isThreadCurrent: (id) => state.current && id === state.sessionId,
+        isThreadOpen: (id) => state.open && id === state.sessionId,
+        workingDirectory: () => state.cwd,
+      },
+      callbacks,
+      () => process.env,
+    )
+    return { adapter, state }
   }
 
   test("runs ! command through Codex adapter entrypoint", async () => {
     const { adapter, state } = codexAdapter()
-    const outcome = await runCodexShellCommand(adapter, state.sessionId, "!printf codex_entry", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!printf codex_entry", {
       messageId: "msg_codex_1",
     })
     expect(outcome).toBeDefined()
@@ -340,7 +347,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
 
   test("returns undefined for non-! input", async () => {
     const { adapter, state } = codexAdapter()
-    const outcome = await runCodexShellCommand(adapter, state.sessionId, "hello world")
+    const outcome = await runTestShellLine(adapter, state.sessionId, "hello world")
     expect(outcome).toBeUndefined()
   })
 
@@ -354,10 +361,10 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
         },
       },
     )
-    const outcome = await runCodexShellCommand(adapter, state.sessionId, "!printf codex_ctx", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!printf codex_ctx", {
       messageId: "msg_codex_ctx",
     })
-    expect(outcome?.injected).toBe(true)
+    expect(await outcome?.contextDelivered).toBe(true)
     expect(injections).toHaveLength(1)
     expect(injections[0]).toBe("msg_codex_ctx")
   })
@@ -372,7 +379,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
         },
       },
     )
-    await runCodexShellCommand(adapter, state.sessionId, "!printf codex_view", {
+    await runTestShellLine(adapter, state.sessionId, "!printf codex_view", {
       messageId: "msg_codex_view",
     })
     expect(reports).toHaveLength(1)
@@ -381,7 +388,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
 
   test("stale session refused through Codex entrypoint", async () => {
     const { adapter, state } = codexAdapter({ current: false })
-    const outcome = await runCodexShellCommand(adapter, state.sessionId, "!printf stale", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!printf stale", {
       messageId: "msg_stale",
     })
     expect(outcome?.refusal).toBe("stale")
@@ -397,7 +404,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
         },
       },
     )
-    await runCodexShellCommand(adapter, state.sessionId, "!printf codex_fin", {
+    await runTestShellLine(adapter, state.sessionId, "!printf codex_fin", {
       messageId: "msg_fin",
     })
     expect(finished).toHaveLength(1)
@@ -407,14 +414,14 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
 
   test("timeout: command killed at time limit", async () => {
     const { adapter, state } = codexAdapter()
-    const outcome = await runCodexShellCommand(adapter, state.sessionId, "!sleep 300", {
+    const outcome = await runTestShellLine(adapter, state.sessionId, "!sleep 300", {
       limitMs: 300,
       messageId: "msg_timeout",
     })
     expect(outcome?.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.timeout(300))
   })
 
-  test("stop during command: stopSessionCommands kills running command", async () => {
+  test("stop during command: stopping the command kills running command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const { adapter, state } = codexAdapter(
       {},
@@ -424,16 +431,16 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
         },
       },
     )
-    const running = runCodexShellCommand(adapter, state.sessionId, "!sleep 300", {
+    const running = runTestShellLine(adapter, state.sessionId, "!sleep 300", {
       limitMs: 10_000,
       messageId: "msg_stop",
     })
     await started
-    expect(getRunningCommand(state.sessionId)).toBeDefined()
-    stopSessionCommands(state.sessionId)
+    expect(testCommands.get(state.sessionId)).toBeDefined()
+    testCommands.get(state.sessionId)?.stop()
     const outcome = await running
     expect(outcome?.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped)
-    expect(getRunningCommand(state.sessionId)).toBeUndefined()
+    expect(testCommands.get(state.sessionId)).toBeUndefined()
   })
 
   test("descendant killed: grandchild process terminated on stop", async () => {
@@ -448,7 +455,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
         },
       },
     )
-    const running = runCodexShellCommand(
+    const running = runTestShellLine(
       adapter,
       state.sessionId,
       `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`,
@@ -468,7 +475,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
   })
 })
 
-describe("Claude Code no-wake context path", () => {
+describe("Claude Code report delivery", () => {
   let directory: string
 
   beforeEach(() => {
@@ -480,20 +487,15 @@ describe("Claude Code no-wake context path", () => {
     rmSync(directory, { recursive: true, force: true })
   })
 
-  test("onContextInject receives shellCommandMessage-formatted report", async () => {
+  test("the channel gives the host a report for the next turn", async () => {
     let injectedText: string | undefined
-    const adapter = makeHostAdapter(
-      {
-        sessionId: "ses_claude_ctx",
-        shuttingDown: false,
-        open: true,
-        current: true,
-        cwd: directory,
-      },
-      {
-        onContextInject: async (_sid, report, _mid) => {
-          injectedText = report
-        },
+    const adapter = createClaudeShellHostAdapter(
+      () => "ses_claude_ctx",
+      () => false,
+      directory,
+      process.pid,
+      async (text) => {
+        injectedText = text
       },
     )
     const outcome = await executeShellCommand(
@@ -503,7 +505,7 @@ describe("Claude Code no-wake context path", () => {
       "!printf context_path_test",
       { messageId: "msg_ctx_path" },
     )
-    expect(outcome.injected).toBe(true)
+    expect(await outcome.contextDelivered).toBe(true)
     expect(injectedText).toBeDefined()
     expect(injectedText).toContain("context_path_test")
   })
@@ -519,20 +521,5 @@ describe("Claude Code no-wake context path", () => {
     expect(message).toContain("A person ran this shell command")
     expect(message).toContain("Nothing is asked of you")
     expect(message).toContain("test")
-  })
-
-  test("model boundary: command returns acceptedKind command, not plain", () => {
-    expect(shellCommandFrom("!ls")).toBe("ls")
-    expect(shellCommandFrom("ls")).toBeUndefined()
-  })
-
-  test("mod-writer status path: kind status uses appendRow, not submitPrompt", () => {
-    const statusMessage = { kind: "status" as const, text: "test" }
-    expect(statusMessage.kind).toBe("status")
-
-    const cardMessage = { kind: "card" as const, text: "test" }
-    expect(cardMessage.kind).toBe("card")
-    const personMessage = { kind: "person" as const, text: "test", messageId: "m1" }
-    expect(personMessage.kind).toBe("person")
   })
 })

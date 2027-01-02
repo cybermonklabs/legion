@@ -285,13 +285,15 @@ test("a prompt shows the waiting status lines of its own thread and takes no mes
   ]
   await putInbox(own, UNAVAILABLE, "3.json")
   await putInbox(own, RESTORED, "4.json")
+  const shell = { content: "the output of !pwd", status: true, shell: true } as const
+  await putInbox(own, shell, "5.json")
   await putInbox(codexInboxDirectory(data, FORK), UNAVAILABLE)
 
   const { stdout, ...rest } = await promptHook(data, { transcript_path: source.path })
   expect(rest).toEqual({ exitCode: 0, stderr: "" })
   expect(stdout === "" ? "" : JSON.parse(stdout)).toEqual({
     hookSpecificOutput: {
-      additionalContext: inboxContext([UNAVAILABLE, RESTORED]),
+      additionalContext: inboxContext([UNAVAILABLE, RESTORED, shell]),
       hookEventName: "UserPromptSubmit",
     },
   })

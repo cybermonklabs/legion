@@ -4,37 +4,26 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream"
 import { type RenderInboundResult, renderInbound } from "@legion/envoy-client/delivery"
-import {
-  createCommandScope,
-  executeShellCommand,
-  getRunningCommand,
-  type RunningShellCommand,
-  stopAllCommands,
-  stopSessionCommands,
-} from "@legion/envoy-client/shell-host"
+import { createCommandScope, type RunningShellCommand } from "@legion/envoy-client/shell-host"
 import { until } from "@legion/test-fixtures/wait"
 import { personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { type ClaudeStop, createClaudeStop } from "./claude-stop"
 import { codexCardNotifier, createCodexShellHostAdapter } from "./codex/codex-server"
-import {
-  type CodexShellState,
-  createCodexShellAdapter,
-  runCodexShellCommand,
-} from "./codex/codex-shell-adapter"
+import { type CodexShellState, createCodexShellAdapter } from "./codex/codex-shell-adapter"
 import { createChannelRouter } from "./envoy-channel-server"
 import { modSession } from "./mod-session"
-import {
-  type ClaudeShellState,
-  createClaudeShellAdapter,
-  runClaudeShellCommand,
-} from "./shell-adapter"
+import { type ClaudeShellState, createClaudeShellAdapter } from "./shell-adapter"
 import {
   alive,
   awaitProcessExit,
+  executeShellCommand,
   fakeInboxServer,
   readChildPid,
+  runTestShellLine,
   scratch,
+  stopAllCommands,
+  testCommands,
 } from "./shell-entrypoint-helpers"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "./user-turn-router"
 import { userTurnState, userTurnStateFile } from "./user-turn-state"
@@ -54,13 +43,12 @@ describe("production adapter acceptance: real host factories", () => {
   function claudeState(
     sid: string,
     cwd: string,
-    flags?: { shuttingDown?: boolean; relayOpen?: boolean; current?: boolean },
+    flags?: { shuttingDown?: boolean; current?: boolean },
   ): ClaudeShellState {
-    const f = { shuttingDown: false, relayOpen: true, current: true, ...flags }
+    const f = { shuttingDown: false, current: true, ...flags }
     return {
       sessionId: () => sid,
       isShuttingDown: () => f.shuttingDown,
-      isRelayOpen: () => f.relayOpen,
       isCurrent: () => f.current,
       workingDirectory: () => cwd,
     }
@@ -103,9 +91,21 @@ describe("production adapter acceptance: real host factories", () => {
       expect(starts).toEqual([])
       expect(refused.started).toBe(false)
       expect(refused.report).toContain("launcher")
-      expect(refused.report).not.toContain("private_marker")
-      expect(getRunningCommand(sid)).toBeUndefined()
+      expect(refused.report).toStartWith("!printf private_marker\n\nThe command was not run: ")
+      expect(testCommands.get(sid)).toBeUndefined()
       env["ENVOY_LAUNCHER_SOCKET"] = ""
+      for (const marker of [
+        "LEGION_CODEX_THREAD_FILE",
+        "LEGION_CLAUDE_INBOX",
+        "LEGION_CODEX_QUEUE_REMOTE",
+      ]) {
+        env[marker] = join(directory, "worker")
+        const guarded = await run()
+        expect(guarded.started).toBe(false)
+        expect(guarded.refusal).toBe("managed")
+        expect(starts).toEqual([])
+        delete env[marker]
+      }
       expect((await run()).result?.output).toBe("private_marker")
       expect(starts).toEqual([sid])
     },
@@ -121,23 +121,27 @@ describe("production adapter acceptance: real host factories", () => {
     const injections: Array<{ sid: string; report: string; mid: string }> = []
 
     const state = claudeState("ses_prod_claude", directory)
-    const adapter = createClaudeShellAdapter(state, {
-      onCommandStarted: () => {
-        onStarted()
+    const adapter = createClaudeShellAdapter(
+      state,
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
+        onContextInject: async (sid, report, mid) => {
+          injections.push({ sid, report, mid })
+        },
       },
-      onContextInject: async (sid, report, mid) => {
-        injections.push({ sid, report, mid })
-      },
-    })
+      () => process.env,
+    )
 
-    const running = runClaudeShellCommand(
+    const running = runTestShellLine(
       adapter,
       "ses_prod_claude",
       `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 0.2; printf prod_claude_output'`,
       { limitMs: 10_000, messageId: "msg_prod_claude" },
     )
     await started
-    expect(getRunningCommand("ses_prod_claude")).toBeDefined()
+    expect(testCommands.get("ses_prod_claude")).toBeDefined()
 
     const childPid = await readChildPid(pidFile)
 
@@ -152,7 +156,7 @@ describe("production adapter acceptance: real host factories", () => {
     expect(stopResult.outcome).toBe("stopped")
 
     expect(alive(childPid)).toBe(true)
-    expect(getRunningCommand("ses_prod_claude")).toBeDefined()
+    expect(testCommands.get("ses_prod_claude")).toBeDefined()
 
     const outcome = await running
     expect(outcome).toBeDefined()
@@ -162,7 +166,7 @@ describe("production adapter acceptance: real host factories", () => {
     expect(injections[0]?.sid).toBe("ses_prod_claude")
     expect(injections[0]?.mid).toBe("msg_prod_claude")
     expect(injections[0]?.report).toContain("prod_claude_output")
-    expect(getRunningCommand("ses_prod_claude")).toBeUndefined()
+    expect(testCommands.get("ses_prod_claude")).toBeUndefined()
 
     server.close()
   })
@@ -176,13 +180,17 @@ describe("production adapter acceptance: real host factories", () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
 
     const state = claudeState("ses_kill_claude", directory)
-    const adapter = createClaudeShellAdapter(state, {
-      onCommandStarted: () => {
-        onStarted()
+    const adapter = createClaudeShellAdapter(
+      state,
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
       },
-    })
+      () => process.env,
+    )
 
-    const running = runClaudeShellCommand(
+    const running = runTestShellLine(
       adapter,
       "ses_kill_claude",
       `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
@@ -202,7 +210,7 @@ describe("production adapter acceptance: real host factories", () => {
     const stopResult = await claudeStop.stopTurn("turn_kill")
     expect(stopResult.outcome).toBe("stopped")
     expect(alive(childPid)).toBe(true)
-    expect(getRunningCommand("ses_kill_claude")).toBeDefined()
+    expect(testCommands.get("ses_kill_claude")).toBeDefined()
 
     stopAllCommands()
     const outcome = await running
@@ -222,21 +230,25 @@ describe("production adapter acceptance: real host factories", () => {
     const claudeInjections: Array<{ sid: string; report: string; mid: string }> = []
     const claudeReports: Array<{ sid: string; report: string; mid: string }> = []
     const claudeSt = claudeState("ses_prog_claude", claudeDir)
-    const claudeAdapter = createClaudeShellAdapter(claudeSt, {
-      onContextInject: async (sid, report, mid) => {
-        claudeInjections.push({ sid, report, mid })
+    const claudeAdapter = createClaudeShellAdapter(
+      claudeSt,
+      {
+        onContextInject: async (sid, report, mid) => {
+          claudeInjections.push({ sid, report, mid })
+        },
+        onReport: (sid, report, mid) => {
+          claudeReports.push({ sid, report, mid })
+        },
       },
-      onReport: (sid, report, mid) => {
-        claudeReports.push({ sid, report, mid })
-      },
-    })
+      () => process.env,
+    )
 
-    const claudeOutcome = await runClaudeShellCommand(claudeAdapter, "ses_prog_claude", "!pwd", {
+    const claudeOutcome = await runTestShellLine(claudeAdapter, "ses_prog_claude", "!pwd", {
       messageId: "msg_prog_claude",
     })
     expect(claudeOutcome).toBeDefined()
     expect(claudeOutcome?.result?.output?.trim()).toBe(claudeDir)
-    expect(claudeOutcome?.injected).toBe(true)
+    expect(await claudeOutcome?.contextDelivered).toBe(true)
     expect(claudeInjections).toHaveLength(1)
     expect(claudeInjections[0]?.report).toContain(claudeDir)
     expect(claudeReports).toHaveLength(1)
@@ -250,14 +262,14 @@ describe("production adapter acceptance: real host factories", () => {
       })
     })
     const codexSt = codexState("thread_prog_codex", codexDir)
-    const codexAdapter = createCodexShellHostAdapter(codexSt, notifier)
+    const codexAdapter = createCodexShellHostAdapter(codexSt, notifier, () => process.env)
 
-    const codexOutcome = await runCodexShellCommand(codexAdapter, "thread_prog_codex", "!pwd", {
+    const codexOutcome = await runTestShellLine(codexAdapter, "thread_prog_codex", "!pwd", {
       messageId: "msg_prog_codex",
     })
     expect(codexOutcome).toBeDefined()
     expect(codexOutcome?.result?.output?.trim()).toBe(codexDir)
-    expect(codexOutcome?.injected).toBe(true)
+    expect(await codexOutcome?.contextDelivered).toBe(true)
     expect(codexItems).toHaveLength(1)
     expect(codexItems[0]?.status).toBe(true)
     expect(codexItems[0]?.content).toContain(codexDir)
@@ -267,8 +279,8 @@ describe("production adapter acceptance: real host factories", () => {
 
   test("stale session rejected through production Claude adapter", async () => {
     const staleSt = claudeState("ses_stale_prod", directory, { current: false })
-    const staleAdapter = createClaudeShellAdapter(staleSt)
-    const staleOutcome = await runClaudeShellCommand(
+    const staleAdapter = createClaudeShellAdapter(staleSt, undefined, () => process.env)
+    const staleOutcome = await runTestShellLine(
       staleAdapter,
       "ses_stale_prod",
       "!printf should_not_run",
@@ -282,8 +294,8 @@ describe("production adapter acceptance: real host factories", () => {
   test("stale thread rejected through production Codex adapter", async () => {
     const staleSt = codexState("thread_stale_prod", directory, { threadCurrent: false })
     const notifier = codexCardNotifier(async () => {})
-    const staleAdapter = createCodexShellHostAdapter(staleSt, notifier)
-    const staleOutcome = await runCodexShellCommand(
+    const staleAdapter = createCodexShellHostAdapter(staleSt, notifier, () => process.env)
+    const staleOutcome = await runTestShellLine(
       staleAdapter,
       "thread_stale_prod",
       "!printf should_not_run",
@@ -297,50 +309,54 @@ describe("production adapter acceptance: real host factories", () => {
   test("second concurrent command refused through production Claude adapter", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const st = claudeState("ses_busy_prod", directory)
-    const adapter = createClaudeShellAdapter(st, {
-      onCommandStarted: () => {
-        onStarted()
+    const adapter = createClaudeShellAdapter(
+      st,
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
       },
-    })
-    const running = runClaudeShellCommand(adapter, "ses_busy_prod", "!sleep 60", {
+      () => process.env,
+    )
+    const running = runTestShellLine(adapter, "ses_busy_prod", "!sleep 60", {
       limitMs: 10_000,
       messageId: "msg_busy_prod_1",
     })
     await started
-    const busy = await runClaudeShellCommand(adapter, "ses_busy_prod", "!printf second", {
+    const busy = await runTestShellLine(adapter, "ses_busy_prod", "!printf second", {
       messageId: "msg_busy_prod_2",
     })
     expect(busy).toBeDefined()
     expect(busy?.refusal).toBe("busy")
-    stopSessionCommands("ses_busy_prod")
+    testCommands.get("ses_busy_prod")?.stop()
     await running
   })
 
   test("second concurrent command refused through production Codex adapter", async () => {
     const st = codexState("thread_busy_prod", directory)
     const notifier = codexCardNotifier(async () => {})
-    const adapter = createCodexShellHostAdapter(st, notifier)
-    const running = runCodexShellCommand(adapter, "thread_busy_prod", "!sleep 60", {
+    const adapter = createCodexShellHostAdapter(st, notifier, () => process.env)
+    const running = runTestShellLine(adapter, "thread_busy_prod", "!sleep 60", {
       limitMs: 10_000,
       messageId: "msg_busy_codex_1",
     })
-    await until("codex command started", () => getRunningCommand("thread_busy_prod"))
-    const busy = await runCodexShellCommand(adapter, "thread_busy_prod", "!printf second", {
+    await until("codex command started", () => testCommands.get("thread_busy_prod"))
+    const busy = await runTestShellLine(adapter, "thread_busy_prod", "!printf second", {
       messageId: "msg_busy_codex_2",
     })
     expect(busy).toBeDefined()
     expect(busy?.refusal).toBe("busy")
-    stopSessionCommands("thread_busy_prod")
+    testCommands.get("thread_busy_prod")?.stop()
     await running
   })
 
   test("scope isolation: scopeA.stopAll leaves scopeB's command running", async () => {
-    const scopeA = createCommandScope()
-    const scopeB = createCommandScope()
+    const scopeA = createCommandScope(testCommands)
+    const scopeB = createCommandScope(testCommands)
     const stA = claudeState("ses_scope_a", directory)
     const stB = claudeState("ses_scope_b", directory)
-    const adapterA = createClaudeShellAdapter(stA)
-    const adapterB = createClaudeShellAdapter(stB)
+    const adapterA = createClaudeShellAdapter(stA, undefined, () => process.env)
+    const adapterB = createClaudeShellAdapter(stB, undefined, () => process.env)
     const { promise: startedA, resolve: onStartedA } = Promise.withResolvers<void>()
     const { promise: startedB, resolve: onStartedB } = Promise.withResolvers<void>()
     const runningA = scopeA.executeCommand(
@@ -360,26 +376,26 @@ describe("production adapter acceptance: real host factories", () => {
     )
     await startedB
 
-    expect(getRunningCommand("ses_scope_a")).toBeDefined()
-    expect(getRunningCommand("ses_scope_b")).toBeDefined()
+    expect(testCommands.get("ses_scope_a")).toBeDefined()
+    expect(testCommands.get("ses_scope_b")).toBeDefined()
 
     scopeA.stopAll()
     await runningA
 
-    expect(getRunningCommand("ses_scope_a")).toBeUndefined()
-    expect(getRunningCommand("ses_scope_b")).toBeDefined()
+    expect(testCommands.get("ses_scope_a")).toBeUndefined()
+    expect(testCommands.get("ses_scope_b")).toBeDefined()
 
     scopeB.stopAll()
     await runningB
-    expect(getRunningCommand("ses_scope_b")).toBeUndefined()
+    expect(testCommands.get("ses_scope_b")).toBeUndefined()
   })
 
   test("scope tracks sessions across switch: stopAll reaches both old and new session", async () => {
-    const scope = createCommandScope()
+    const scope = createCommandScope(testCommands)
     const stOld = claudeState("ses_switch_old", directory)
     const stNew = claudeState("ses_switch_new", directory)
-    const adapterOld = createClaudeShellAdapter(stOld)
-    const adapterNew = createClaudeShellAdapter(stNew)
+    const adapterOld = createClaudeShellAdapter(stOld, undefined, () => process.env)
+    const adapterNew = createClaudeShellAdapter(stNew, undefined, () => process.env)
     const { promise: startedOld, resolve: onOld } = Promise.withResolvers<void>()
     const { promise: startedNew, resolve: onNew } = Promise.withResolvers<void>()
     const runOld = scope.executeCommand(
@@ -399,23 +415,23 @@ describe("production adapter acceptance: real host factories", () => {
     )
     await startedNew
 
-    expect(getRunningCommand("ses_switch_old")).toBeDefined()
-    expect(getRunningCommand("ses_switch_new")).toBeDefined()
+    expect(testCommands.get("ses_switch_old")).toBeDefined()
+    expect(testCommands.get("ses_switch_new")).toBeDefined()
 
     scope.stopAll()
     await runOld
     await runNew
 
-    expect(getRunningCommand("ses_switch_old")).toBeUndefined()
-    expect(getRunningCommand("ses_switch_new")).toBeUndefined()
+    expect(testCommands.get("ses_switch_old")).toBeUndefined()
+    expect(testCommands.get("ses_switch_new")).toBeUndefined()
   })
 
   test("scope reuse: completed command releases session so another scope can use it", async () => {
-    const scopeA = createCommandScope()
-    const scopeB = createCommandScope()
+    const scopeA = createCommandScope(testCommands)
+    const scopeB = createCommandScope(testCommands)
     const st = claudeState("ses_reuse", directory)
-    const adapterA = createClaudeShellAdapter(st)
-    const adapterB = createClaudeShellAdapter(st)
+    const adapterA = createClaudeShellAdapter(st, undefined, () => process.env)
+    const adapterB = createClaudeShellAdapter(st, undefined, () => process.env)
 
     const outcomeA = await scopeA.executeCommand(
       adapterA,
@@ -425,7 +441,7 @@ describe("production adapter acceptance: real host factories", () => {
       { messageId: "msg_reuse_a" },
     )
     expect(outcomeA.started).toBe(true)
-    expect(getRunningCommand("ses_reuse")).toBeUndefined()
+    expect(testCommands.get("ses_reuse")).toBeUndefined()
 
     const { promise: startedB, resolve: onB } = Promise.withResolvers<void>()
     const runB = scopeB.executeCommand(
@@ -436,22 +452,22 @@ describe("production adapter acceptance: real host factories", () => {
       { limitMs: 10_000, messageId: "msg_reuse_b" },
     )
     await startedB
-    expect(getRunningCommand("ses_reuse")).toBeDefined()
+    expect(testCommands.get("ses_reuse")).toBeDefined()
 
     scopeA.stopAll()
-    expect(getRunningCommand("ses_reuse")).toBeDefined()
+    expect(testCommands.get("ses_reuse")).toBeDefined()
 
     scopeB.stopAll()
     await runB
-    expect(getRunningCommand("ses_reuse")).toBeUndefined()
+    expect(testCommands.get("ses_reuse")).toBeUndefined()
   })
 
   test("ordering: new claim on finished.resolve does not get killed by old scope stopAll", async () => {
-    const scopeX = createCommandScope()
-    const scopeY = createCommandScope()
+    const scopeX = createCommandScope(testCommands)
+    const scopeY = createCommandScope(testCommands)
     const st = claudeState("ses_order", directory)
-    const adapterX = createClaudeShellAdapter(st)
-    const adapterY = createClaudeShellAdapter(st)
+    const adapterX = createClaudeShellAdapter(st, undefined, () => process.env)
+    const adapterY = createClaudeShellAdapter(st, undefined, () => process.env)
 
     const { promise: startedX, resolve: onX } = Promise.withResolvers<void>()
     let claimX: RunningShellCommand | undefined
@@ -488,14 +504,14 @@ describe("production adapter acceptance: real host factories", () => {
       { limitMs: 10_000, messageId: "msg_order_y" },
     )
     await startedY
-    expect(getRunningCommand("ses_order")).toBeDefined()
+    expect(testCommands.get("ses_order")).toBeDefined()
 
     scopeX.stopAll()
-    expect(getRunningCommand("ses_order")).toBeDefined()
+    expect(testCommands.get("ses_order")).toBeDefined()
 
     scopeY.stopAll()
     await runY
-    expect(getRunningCommand("ses_order")).toBeUndefined()
+    expect(testCommands.get("ses_order")).toBeUndefined()
   })
 })
 
@@ -559,15 +575,14 @@ describe("router shellCommand wiring control", () => {
   }
 
   test("createChannelRouter wires shellCommand: shell delivery returns command_outcome ran", async () => {
-    const scope = createCommandScope()
+    const scope = createCommandScope(testCommands)
     const st: ClaudeShellState = {
       sessionId: () => SESSION,
       isShuttingDown: () => false,
-      isRelayOpen: () => true,
       isCurrent: () => true,
       workingDirectory: () => directory,
     }
-    const adapter = createClaudeShellAdapter(st)
+    const adapter = createClaudeShellAdapter(st, undefined, () => process.env)
     const link = {
       connected: () => true,
       request: async () => ({ text: "" }) as never,
@@ -641,7 +656,6 @@ describe("shell environment: host values vs server additions through production 
     return {
       sessionId: () => sid,
       isShuttingDown: () => false,
-      isRelayOpen: () => true,
       isCurrent: () => true,
       workingDirectory: () => cwd,
     }
@@ -687,11 +701,15 @@ describe("shell environment: host values vs server additions through production 
     }
   })
 
-  test("Claude adapter without hostEnv: server-only value leaks into command", async () => {
+  test("Claude adapter given the plugin environment exposes its private test value", async () => {
     const SERVER = "PROBE_LEAK_CLAUDE_" + Date.now()
     process.env[SERVER] = "leaked_value"
     try {
-      const adapter = createClaudeShellAdapter(claudeState("ses_leak_claude", directory))
+      const adapter = createClaudeShellAdapter(
+        claudeState("ses_leak_claude", directory),
+        undefined,
+        () => process.env,
+      )
 
       const outcome = await executeShellCommand(
         adapter,
@@ -737,11 +755,15 @@ describe("shell environment: host values vs server additions through production 
     }
   })
 
-  test("Codex adapter without hostEnv: server-only value leaks into command", async () => {
+  test("Codex adapter given the plugin environment exposes its private test value", async () => {
     const SERVER = "PROBE_LEAK_CODEX_" + Date.now()
     process.env[SERVER] = "leaked_value"
     try {
-      const adapter = createCodexShellAdapter(codexState("thread_leak_codex", directory))
+      const adapter = createCodexShellAdapter(
+        codexState("thread_leak_codex", directory),
+        undefined,
+        () => process.env,
+      )
 
       const outcome = await executeShellCommand(
         adapter,
@@ -766,7 +788,7 @@ describe("shell environment: host values vs server additions through production 
       isThreadCurrent: (id) => id === currentThread,
       workingDirectory: () => directory,
     }
-    const adapter = createCodexShellAdapter(state)
+    const adapter = createCodexShellAdapter(state, undefined, () => process.env)
 
     const outcome1 = await executeShellCommand(
       adapter,

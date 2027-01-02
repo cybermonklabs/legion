@@ -1,5 +1,4 @@
 import { setTimeout as delay } from "node:timers/promises"
-import { shellCommandFrom } from "@legion/contracts/agent-stream"
 import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -9,12 +8,13 @@ import {
   type DeliveryWork,
   showsAgain,
 } from "@legion/envoy-client/host/records"
+import { isCommandBody, terminalShellCommand } from "@legion/envoy-client/shell-host"
 import {
   acceptUserTurn,
   isUserTurnCandidate,
   type UserTurnAcceptance,
 } from "@legion/pi-shared/accept-user-turn"
-import { isCommandBody, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
 import { SESSION_START_HOOK_TIMEOUT_MS } from "../../hooks/codex-hook-bounds"
 import { cameBy } from "../came-by-move"
@@ -92,7 +92,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         return work.end({ kind: "answered-side-question", result })
       }
       const shell = options.shellCommand
-      const command = shellCommandFrom(delivery.body)
+      const command = terminalShellCommand(delivery.body)
       if (shell !== undefined && command !== undefined) {
         await begin(delivery.body)
         if (work.isTaken()) return
@@ -179,7 +179,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             start()
             void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             admit()
-            const body = typedInputReply(command, { error: CODEX_COMMAND_REFUSAL })
+            const body =
+              terminalShellCommand(command) === undefined
+                ? typedInputReply(command, { error: CODEX_COMMAND_REFUSAL })
+                : "Shell command: Codex could not confirm whether this command started. It will not run it again."
             if (body === undefined) {
               return { kind: "refused", shown: false, reason: CODEX_COMMAND_REFUSAL }
             }
@@ -237,7 +240,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === "withdrawn") return withdrawn
       const { delivery: acceptedDelivery, turn } = accepted
       const { shellCommand } = options
-      const shellCmd = shellCommandFrom(turn.body)
+      const shellCmd = terminalShellCommand(turn.body)
       if (shellCommand !== undefined && shellCmd !== undefined) {
         return {
           kind: "command",

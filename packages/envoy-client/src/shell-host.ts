@@ -1,3 +1,4 @@
+import { shellCommandFrom } from "@legion/contracts/agent-stream";
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import type { ShellCommandResult, ShellConfig } from "./typed-shell";
 import {
@@ -5,6 +6,7 @@ import {
   shellCommandBusyReport,
   shellCommandEnvironmentRefusal,
   shellCommandMovedReport,
+  shellCommandRefusal,
   shellCommandReport,
   shellCommandShutdownReport,
   shellCommandStaleReport,
@@ -45,35 +47,52 @@ export interface ShellHostAdapter {
   onCommandFinished?(sessionId: string, command: string): void;
   onContextInject?(sessionId: string, report: string, messageId: string): Promise<void>;
   onReport?(sessionId: string, report: string, messageId: string): void;
+  warn?(message: string): void;
 }
 
 export interface ShellCommandOutcome {
   readonly report: string;
   readonly refusal?: ShellRefusalReason;
   readonly result?: ShellCommandResult;
-  readonly injected?: boolean;
+  readonly contextDelivered?: Promise<boolean>;
   readonly started: boolean;
 }
 
 const runningCommands = new Map<string, RunningShellCommand>();
 
-export function getRunningCommand(sessionId: string): RunningShellCommand | undefined {
-  return runningCommands.get(sessionId);
+function legacyWorker(env: Readonly<Record<string, string | undefined>>): boolean {
+  return (
+    env["LEGION_CODEX_THREAD_FILE"] !== undefined ||
+    env["LEGION_CODEX_QUEUE_REMOTE"] !== undefined ||
+    env["LEGION_CLAUDE_INBOX"] !== undefined
+  );
 }
 
-const managedShell = {
-  reason: "managed",
-  refusal:
-    "The launcher runs shell commands for this session. The plugin did not run this command.",
-} as const;
+export function terminalShellCommand(text: string): string | undefined {
+  return legacyWorker(process.env) ? undefined : shellCommandFrom(text);
+}
+
+export function isCommandBody(text: string): boolean {
+  return text.startsWith("/") || terminalShellCommand(text) !== undefined;
+}
+
+function managedShellRefusal(env: Readonly<Record<string, string | undefined>>, line: string) {
+  const launcher = env[LAUNCHER_SOCKET_VARIABLE];
+  if (!launcher && !legacyWorker(env)) return undefined;
+  const why = launcher
+    ? "the launcher runs shell commands for this session."
+    : "the plugin cannot run shell commands in a managed worker.";
+  return { reason: "managed", refusal: shellCommandRefusal(line, why) } as const;
+}
 
 export function checkShellRefusal(
   adapter: ShellHostAdapter,
   sessionId: string,
   line: string,
-  commands: ReadonlyMap<string, RunningShellCommand> = runningCommands
+  commands: ReadonlyMap<string, RunningShellCommand>
 ): { readonly refusal: string; readonly reason: ShellRefusalReason } | undefined {
-  if (process.env[LAUNCHER_SOCKET_VARIABLE]) return managedShell;
+  const managed = managedShellRefusal(process.env, line);
+  if (managed !== undefined) return managed;
   if (adapter.session.isShuttingDown()) {
     return { refusal: shellCommandShutdownReport(line), reason: "shutdown" };
   }
@@ -124,7 +143,7 @@ export async function executeShellCommand(
 
   let report: string;
   let result: ShellCommandResult | undefined;
-  let injected = false;
+  let contextDelivered = Promise.resolve(false);
   let started = false;
   try {
     if (adapter.beforeExecute !== undefined) {
@@ -147,8 +166,9 @@ export async function executeShellCommand(
       );
       return { report, refusal: "environment", started: false };
     }
-    if (shellConfig.env[LAUNCHER_SOCKET_VARIABLE]) {
-      return { report: managedShell.refusal, refusal: managedShell.reason, started: false };
+    const managed = managedShellRefusal(shellConfig.env, line);
+    if (managed !== undefined) {
+      return { report: managed.refusal, refusal: managed.reason, started: false };
     }
     result = await runShellCommand(command, {
       cwd,
@@ -166,15 +186,21 @@ export async function executeShellCommand(
     if (options?.messageId !== undefined) {
       adapter.onReport?.(sessionId, report, options.messageId);
     }
-    if (handed && options?.messageId !== undefined && adapter.onContextInject !== undefined) {
-      try {
-        await adapter.onContextInject(sessionId, report, options.messageId);
-        injected = true;
-      } catch (error) {
-        process.stderr.write(
-          `envoy: shell context inject failed — ${error instanceof Error ? error.message : String(error)}\n`
-        );
-      }
+    const mid = options?.messageId;
+    const inject = adapter.onContextInject;
+    if (handed && mid !== undefined && inject !== undefined) {
+      contextDelivered = Promise.resolve().then(async () => {
+        if (!adapter.session.isSessionOpen(sessionId)) return false;
+        try {
+          await inject(sessionId, report, mid);
+          return true;
+        } catch (error) {
+          const warning = `envoy: the agent did not receive the shell output — ${error instanceof Error ? error.message : String(error)}`;
+          if (adapter.warn) adapter.warn(warning);
+          else process.stderr.write(`${warning}\n`);
+          return false;
+        }
+      });
     }
     adapter.onCommandFinished?.(sessionId, command);
   } finally {
@@ -182,20 +208,7 @@ export async function executeShellCommand(
     finished.resolve();
   }
 
-  return { report, result, injected, started };
-}
-
-export function stopSessionCommands(sessionId: string): void {
-  const running = runningCommands.get(sessionId);
-  if (running !== undefined) {
-    running.stop();
-  }
-}
-
-export function stopAllCommands(): void {
-  for (const [, running] of runningCommands) {
-    running.stop();
-  }
+  return { report, result, contextDelivered, started };
 }
 
 export interface CommandScope {
