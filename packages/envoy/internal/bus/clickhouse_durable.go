@@ -41,7 +41,7 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 }
 
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
-	ctx = withReadLimit(c.ownWaits(ctx))
+	ctx = withReadLimit(withWaitClock(ctx, c.ownClock()))
 	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
 	reading, cancel := hangGuard(ctx, RequestTimeout)
 	defer cancel()

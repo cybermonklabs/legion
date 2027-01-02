@@ -1,16 +1,14 @@
 kind: Fixed
 body: |-
-  A stream or bucket read, create or update that a start, a keeper pass or a reconnect ensure
-  sends, and a write of the notification stream's role-lane migration, are sent again when a
-  member answers "JetStream system temporarily unavailable" (10008), as a cluster does during an
-  election. Before, that answer ended the step: Dispatch's start ended its program, a keeper pass
-  gave up its step, a listener's start step failed and waited for its next try, and a reconnect
-  ensure failed at once. The request is sent again every 250 ms until a leader answers or the
-  caller's wait ends, as at the start's hang guard; the error then names both the answer and the
-  wait that ended. A listener's start asks for a stream or bucket read's 10008 at once, so that its
-  start rule still reports the cluster's state and tries again. An update sent again after 10008 is
-  made from a read after that wait, so it does not write over a change that another program made
-  meanwhile; an update whose answer was lost is read back at once, before any wait.
+  The start of a client that owns the notification stream (ConnectOwningStream) no longer ends
+  when a member answers "JetStream system temporarily unavailable" (10008), as a cluster does
+  during an election. Its stream reads, the wait for the stream's leader, its creates and updates,
+  and the role-lane migration's write are sent again every 250 ms until a leader answers or the
+  start's hang guard passes; the error then names both the answer and the guard. An update sent
+  again after 10008 is made from a read after that wait, so it does not write over a change that
+  another program made meanwhile; an update whose answer was lost is read back at once, before any
+  wait. Every other request, and a listener's start, still returns the first 10008 at once, so
+  that the listener's start rule reports the cluster's state and tries again.
 time: 2026-12-19T11:43:51Z
 custom:
     Issue: pr13479

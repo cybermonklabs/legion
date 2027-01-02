@@ -60,22 +60,18 @@ func waitClockOf(ctx context.Context) clock.Clock {
 	return clock.Real()
 }
 
-func (c *Client) ownWaits(ctx context.Context) context.Context {
-	return withNoLeaderReturned(withWaitClock(ctx, c.ownClock()), c)
-}
+type leaderWaitKey struct{}
 
-type noLeaderReturnedKey struct{}
-
-func withNoLeaderReturned(ctx context.Context, c *Client) context.Context {
-	if c == nil || !c.noLeaderReadsReturned {
+func withLeaderWait(ctx context.Context, c *Client) context.Context {
+	if c != nil && c.noLeaderReadsReturned {
 		return ctx
 	}
-	return context.WithValue(ctx, noLeaderReturnedKey{}, true)
+	return context.WithValue(ctx, leaderWaitKey{}, true)
 }
 
-func noLeaderReturned(ctx context.Context) bool {
-	returned, _ := ctx.Value(noLeaderReturnedKey{}).(bool)
-	return returned
+func waitsForLeader(ctx context.Context) bool {
+	waits, _ := ctx.Value(leaderWaitKey{}).(bool)
+	return waits
 }
 
 const bucketAppliedInterval = 25 * time.Millisecond
@@ -136,7 +132,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 			behind = "the stream's read drew no answer: " + err.Error()
 		case step.awaitsApply() && BucketMissing(err):
 			behind = "the member has not applied the create yet: " + err.Error()
-		case leaderless.drew(logger, stream+" STREAM.INFO", err):
+		case waitsForLeader(ctx) && leaderless.drew(logger, stream+" STREAM.INFO", err):
 			behind = "JetStream has no leader yet"
 		case err != nil:
 			return fmt.Errorf("%s %s: read the stream: %w", step, stream, err)
@@ -224,7 +220,7 @@ func sentAgainWhile[T any](ctx context.Context, logger *slog.Logger, request str
 			}
 			continue
 		}
-		if !again(err) {
+		if !again(err) || NoLeader(err) && !waitsForLeader(ctx) {
 			if unanswered(err) {
 				err = leaderless.named(err)
 			}
@@ -420,7 +416,7 @@ func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request stri
 		return got, answered
 	}
 	readAgainOnNoLeader := func(got sentRead[T]) bool {
-		if !NoLeader(got.err) || noLeaderReturned(ctx) {
+		if !NoLeader(got.err) || !waitsForLeader(ctx) {
 			return false
 		}
 		return leaderless.drew(logger, request, got.err)

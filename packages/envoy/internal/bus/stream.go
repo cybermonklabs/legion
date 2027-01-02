@@ -1836,7 +1836,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 			return result, leaderless.named(fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx)))
 		case overlapRefused(err):
 			overlaps++
-		case leaderless.drew(logger, name+" STREAM.UPDATE", err):
+		case waitsForLeader(ctx) && leaderless.drew(logger, name+" STREAM.UPDATE", err):
 		case !unanswered(err):
 			return result, err
 		}
