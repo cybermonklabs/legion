@@ -32,7 +32,7 @@ import (
 // before any route's handler.
 var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/me/inbox"}
 
-// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
+// aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with nine forms of as_of to
 // cutTokenRoutes. It holds every other route of kind answers to a read in the harness, whose test
 // reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
@@ -95,6 +95,8 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 					{"an as_of sent twice", withRawPair(read.Target, "as_of=now&as%5Fof=then")},
 					{"an as_of that does not decode", withRawPair(read.Target, "as_of=%zz")},
 					{"an as_of that holds a semicolon", withRawPair(read.Target, "as_of="+later.String()+";x")},
+					{"an as_of that holds a NUL character", withRawPair(read.Target, "as_of=%00")},
+					{"an as_of that is no UTF-8", withRawPair(read.Target, "as_of=%ff")},
 				} {
 					got := rig.Read(t, token, form.target, false)
 					if difference := cutTokenAnswerDifference(want, got); difference != "" {

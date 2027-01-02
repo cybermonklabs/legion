@@ -231,7 +231,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // (the same time both times) and a time one second after the database's now() each answer 400
 // INVALID_AS_OF naming as_of, and the handler never runs. So does a query whose as_of pair does
 // not decode, which url.ParseQuery drops: a % that escapes nothing, an escape that is no hex and
-// a semicolon. A time with nine fractional digits is taken rounded down to the microsecond, never
+// a semicolon. So does text that the server could not store, a NUL character or a byte that is no
+// UTF-8, since the gate reads as_of itself. A time with nine fractional digits is taken rounded down to the microsecond, never
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
@@ -281,6 +282,8 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		{name: "a percent sign that escapes nothing", query: core.AsOfParameterForTest + "=" + pastText + "%"},
 		{name: "an escape that is no hex", query: core.AsOfParameterForTest + "=%zz"},
 		{name: "a semicolon", query: core.AsOfParameterForTest + "=" + pastText + ";x"},
+		{name: "a NUL character", query: core.AsOfParameterForTest + "=%00"},
+		{name: "a byte that is no UTF-8", query: core.AsOfParameterForTest + "=%ff"},
 		{
 			name:    "nine fractional digits, taken rounded down",
 			values:  []string{past.Format("2006-01-02T15:04:05") + ".999999999Z"},
