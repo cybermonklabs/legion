@@ -345,13 +345,14 @@ func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 
 // TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure: a Grant can fail where the
 // broker decided nothing about the profile, as where it refuses the caller's session, holds the
-// request for an approver or does not answer, and the same ask can succeed later. Denied reports
-// only a request the broker's policy refused, which asking again will not change: a denied request,
-// or a profile its policy does not serve or does not know. Each failure comes at the request for
-// the grant, after the client holds a live session.
+// request for an approver, does not answer, or answers UNKNOWN_SECRET, which it also answers for a
+// name it could not reread from its store, and the same ask can succeed later. Denied reports only a
+// request the broker's policy refused, which asking again will not change: a denied request, or a
+// profile its policy does not serve to the caller. Each failure comes at the request for the grant,
+// after the client holds a live session.
 //
-// It fails where a refused session, a held request or an outage reads as a denial, or where the
-// policy's refusal does not.
+// It fails where a refused session, a held request, an outage or UNKNOWN_SECRET reads as a denial,
+// or where the policy's refusal does not.
 func TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure(t *testing.T) {
 	const profile = brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS
 	requestAnswers := func(status int, code string) func(*ciphertest.AccountSessionRig) {
@@ -369,15 +370,15 @@ func TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure(t *testing
 		arrange func(*ciphertest.AccountSessionRig)
 		want    bool
 	}{
-		"the broker denies the request":                   {func(rig *ciphertest.AccountSessionRig) { rig.Refuse(profile, "requester-not-listed") }, true},
-		"the broker's policy refuses the profile":         {requestAnswers(http.StatusForbidden, "PROFILE_REFUSED"), true},
-		"the broker's policy serves the name as profiles": {requestAnswers(http.StatusForbidden, "SERVED_ONLY_AS_PROFILES"), true},
-		"the broker's policy does not know the profile":   {requestAnswers(http.StatusBadRequest, "UNKNOWN_SECRET"), true},
-		"the broker holds the request for an approver":    {func(rig *ciphertest.AccountSessionRig) { rig.Hold(profile) }, false},
-		"the broker answers 401":                          {requestAnswers(http.StatusUnauthorized, ""), false},
-		"the broker answers 403 with no policy's refusal": {requestAnswers(http.StatusForbidden, ""), false},
-		"the broker answers 403 PROOF_INVALID":            {requestAnswers(http.StatusForbidden, "PROOF_INVALID"), false},
-		"the broker answers 503":                          {requestAnswers(http.StatusServiceUnavailable, ""), false},
+		"the broker denies the request":                               {func(rig *ciphertest.AccountSessionRig) { rig.Refuse(profile, "requester-not-listed") }, true},
+		"the broker's policy refuses the profile":                     {requestAnswers(http.StatusForbidden, "PROFILE_REFUSED"), true},
+		"the broker's policy serves the name as profiles":             {requestAnswers(http.StatusForbidden, "SERVED_ONLY_AS_PROFILES"), true},
+		"the broker does not know the profile or could not reread it": {requestAnswers(http.StatusBadRequest, "UNKNOWN_SECRET"), false},
+		"the broker holds the request for an approver":                {func(rig *ciphertest.AccountSessionRig) { rig.Hold(profile) }, false},
+		"the broker answers 401":                                      {requestAnswers(http.StatusUnauthorized, ""), false},
+		"the broker answers 403 with no policy's refusal":             {requestAnswers(http.StatusForbidden, ""), false},
+		"the broker answers 403 PROOF_INVALID":                        {requestAnswers(http.StatusForbidden, "PROOF_INVALID"), false},
+		"the broker answers 503":                                      {requestAnswers(http.StatusServiceUnavailable, ""), false},
 		"the broker closes the connection at the request": {func(rig *ciphertest.AccountSessionRig) {
 			rig.StopRequests(func(http.ResponseWriter) { panic(http.ErrAbortHandler) })
 		}, false},

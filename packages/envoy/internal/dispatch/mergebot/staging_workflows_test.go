@@ -363,6 +363,70 @@ func TestMergeBotStagingPushPastItsBudgetIsSentWhereItsRefHoldsTheStagedCommit(t
 	}
 }
 
+type refReadsFailAfter struct {
+	*stagingReads
+	stop *stagingStop
+}
+
+func (g refReadsFailAfter) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	g.stop.mu.Lock()
+	stopped := g.stop.hit
+	g.stop.mu.Unlock()
+	if stopped && strings.HasPrefix(branch, "automation/") {
+		return "", errors.New("GitHub answered 502")
+	}
+	return g.stagingReads.BranchHead(ctx, repo, branch)
+}
+
+// TestMergeBotStagingPushThatReachedItsRefEndsNoStagingWhereItsRecordFails: past a push's send
+// budget, the bot can know that the push reached its ref, from the worker's answer or from the ref
+// it reads, and still fail to record the push as sent, as where the database does not answer. It
+// then ends no staging in that step, though every later read of the ref in that step fails, and the
+// next step records the push as sent.
+//
+// It fails where the failed record lets the staging end, or where the next step does not record
+// the push.
+func TestMergeBotStagingPushThatReachedItsRefEndsNoStagingWhereItsRecordFails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		workflows bool
+	}{
+		{"the worker confirmed the push", false},
+		{"the ref read found the staged commit", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := workflowsRig(t)
+			pending := unsentWorkflowsStaging(t, r)
+			ageUnsentStaging(t, r, pending.ID)
+			if row.workflows {
+				r.builder.refused = map[string]bool{"test-token": true}
+				r.builder.failed = map[string]error{"test-token-workflows": errors.New("the conflict worker's answer was lost")}
+			}
+			r.g.refHeads = map[string]string{pending.Pushes[0].Ref: "sha"}
+			stop := &stagingStop{at: "after_send"}
+			r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: stop}
+			r.b.StagingGitHub = refReadsFailAfter{stagingReads: r.g, stop: stop}
+			r.step(t)
+			stop.mu.Lock()
+			recorded := stop.hit
+			stop.mu.Unlock()
+			if !recorded {
+				t.Fatalf("the bot did not try to record the push as sent: %s", r.logs.String())
+			}
+			if s := r.first(t); s.Verdict != "" || !s.EndedAt.IsZero() || len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() {
+				t.Fatalf("staging = %+v; want it in flight with its push not recorded: %s", s, r.logs.String())
+			}
+			r.b.StagingGitHub = r.g
+			r.step(t)
+			if s := r.first(t); s.Verdict != "" || !s.EndedAt.IsZero() || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
+				t.Fatalf("staging = %+v; want the next step to record its push sent: %s", s, r.logs.String())
+			}
+		})
+	}
+}
+
 // TestMergeBotStagingPushWhoseWorkflowsGrantTheBrokerDidNotDecideGoesOn: the broker can fail a
 // grant without deciding it, as where it does not answer in an outage of the airlock proxy, refuses
 // the bot's session with HTTP 401, or holds the request for an approver, and the same ask can succeed
