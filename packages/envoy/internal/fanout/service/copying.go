@@ -261,7 +261,7 @@ func (s *copier) run() {
 func (s *copier) copy(claim func(context.Context) (state.Owner, error)) error {
 	c := s.of
 	s.over()
-	recorded, err := logread.ReadInfo(s.ctx, c.records, "KV_"+topology.SessionRecordsBucket)
+	recorded, err := logread.AwaitInfo(s.ctx, c.records, "KV_"+topology.SessionRecordsBucket)
 	if err != nil {
 		return err
 	}
