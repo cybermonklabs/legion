@@ -238,7 +238,6 @@ _PARTS = {
         "hidden_direct_messages",
         "hidden_keyword_answers",
         "hidden_keyword_stopped",
-        "hidden_mark_rows",
         "hidden_meaning_stopped",
         "hidden_token_answers",
         "index_builds",
@@ -652,6 +651,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         plain = True,
         tags = _ALONE,
+    ),
+    "hidden_mark_rows_test": _part(
+        ["hidden_mark_rows"],
+        check = _SKIPS_CHECK,
+        plain = True,
     ),
     "bm25_ranker_test": _part(
         [
