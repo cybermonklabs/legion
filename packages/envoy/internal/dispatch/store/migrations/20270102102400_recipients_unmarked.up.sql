@@ -54,24 +54,3 @@ begin
   return null;
 end;
 $$;
-
-create or replace function public.event_recipients_truncated() returns trigger
-    language plpgsql
-    as $$
-begin
-  delete from public.event_recipients;
-  return null;
-end;
-$$;
-
-delete from public.event_recipients_written w
-using (
-  select m.event_id
-  from public.event_recipients_written m
-  where exists (
-    select from public.event_delivery e
-    where e.id = m.event_id and e.published_at is not null and e.created_at < now() - interval '1 hour'
-  )
-  for update of m skip locked
-) old
-where w.event_id = old.event_id;
