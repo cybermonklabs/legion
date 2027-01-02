@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -124,6 +125,12 @@ func newRelayRig(t *testing.T, listener *standInListener, options ...func(*api.D
 	return &relayRig{
 		database: database, broker: broker, handler: handler, relay: background.RelayIntent, background: background,
 		listener: listener, published: &lanePublisher{lanes: listener.lanes},
+	}
+}
+
+func onClockTraced(t *testing.T, now clock.Clock, tracer pgx.QueryTracer) func(*api.DepsInput) {
+	return func(input *api.DepsInput) {
+		input.Clock, input.Store = now, tracedStore(t, input.Store, tracer)
 	}
 }
 

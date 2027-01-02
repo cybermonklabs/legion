@@ -2257,6 +2257,7 @@ This version does none of the work that they finish, and reads what that work wr
 8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and what one of a release between that and `legion-envoy-v102.7.0` writes reaches nobody.
+   One before `legion-envoy-v102.3.0` also misses each follow and leave of a comment's thread that this version takes.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take steps 5 and 6 again, whatever release its hint names.
 
 This version goes back to the release of step 7 with no step, and to nothing older: an older release looks for the marks and the links that this version does not write, and one before `legion-envoy-v102.0.0` needs the backup from before the upgrade.
@@ -2746,7 +2747,13 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past the release of [step 7 of the upgrade](#migrations), the rollback floor: an older build looks for an event's mark and for the link `delivered_to`, and this version writes neither.
+Do not roll Dispatch back past the release of [step 7 of the upgrade](#migrations), the rollback floor, for three reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- An older build looks for an event's mark and for the link `delivered_to`, and this version writes neither.
+
+- A build without cybermonklabs/legion#20182 reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
+
+- A build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some

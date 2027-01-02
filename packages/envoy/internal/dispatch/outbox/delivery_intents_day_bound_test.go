@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -144,9 +143,7 @@ func TestAPostThatItsRelayLeavesWaitingGoesOnWithNobodyToWakeThePass(t *testing.
 			t.Parallel()
 			relayClock, stamp := clocktest.New(time.Now()), storetest.NewBatchGate()
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
-			rig := newRelayRig(t, listener, func(input *api.DepsInput) {
-				input.Clock, input.Store = relayClock, tracedStore(t, input.Store, stamp)
-			})
+			rig := newRelayRig(t, listener, onClockTraced(t, relayClock, stamp))
 			post := rig.mention(t, "s-quiet-hour, a word.", nil, "session:"+session)
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
 			ageIntent(t, rig.database, intent.ID, row.age)
