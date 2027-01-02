@@ -377,6 +377,13 @@ func TestSignOnAHubOfOneServer(t *testing.T) {
 		require.NotZero(t, r.standing(t, 0), "the note ended by what a server of another name showed")
 		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of two")
 	})
+
+	t.Run("three-names", func(t *testing.T) {
+		got := r.outsideKubernetes("one", "two", "three").run(t, byNight)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, r.standing(t, 0), "the note ended although two of the named servers were not asked")
+		require.Contains(t, got.stderr, "every note stays: the server one stands alone, so give --servers this name and no other")
+	})
 }
 
 func TestAReadAtALoneServerEndsWithItsConnection(t *testing.T) {

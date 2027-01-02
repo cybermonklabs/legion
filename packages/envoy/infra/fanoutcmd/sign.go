@@ -94,6 +94,9 @@ func readOptions(args []string, getenv func(string) string) (o options, err erro
 	flags.StringVar(&o.inbox, "inbox-prefix", "", "the prefix of the reply inboxes")
 	flags.Func("servers", "the names of the servers of a hub outside Kubernetes", func(value string) error {
 		o.servers = strings.Split(value, ",")
+		for i, name := range o.servers {
+			o.servers[i] = strings.TrimSpace(name)
+		}
 		return nil
 	})
 	flags.StringVar(&o.nativeStepDownFile, "native-stepdown-token-file", "", "the token file of the login that moves the lead on the mailboxes' servers")
@@ -319,7 +322,7 @@ func (c *check) run(ctx context.Context) error {
 }
 
 // mayStart refuses turns for notes on a set that has not the servers for a check, on a cluster of which one
-// server alone is named, and outside the permitted hours.
+// server alone is named, on a server that stands alone under three names, and outside the permitted hours.
 func (c *check) mayStart(notes []note) error {
 	for _, n := range notes {
 		s, err := c.hub.of(n.stream())
@@ -329,8 +332,11 @@ func (c *check) mayStart(notes []note) error {
 		if len(s.servers) != s.needs {
 			return fmt.Errorf("every note stays: %s", n.stays(s.needs, s.servers, nil))
 		}
-		if s.needs == 1 && s.conn.ConnectedClusterName() != "" {
+		switch connected, isClustered := s.conn.ConnectedServerName(), s.conn.ConnectedClusterName() != ""; {
+		case s.needs == 1 && isClustered:
 			return errors.New("every note stays: --servers names one server, and that is one of a cluster, so name each server of the cluster")
+		case s.needs != 1 && connected != "" && !isClustered:
+			return fmt.Errorf("every note stays: the server %s stands alone, so give --servers this name and no other", connected)
 		}
 	}
 	if !c.atAnyHour && !turnsFit(c.now(), c.freezeEnds) {
