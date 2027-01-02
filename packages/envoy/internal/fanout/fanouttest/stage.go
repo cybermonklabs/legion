@@ -124,13 +124,19 @@ func (e ownEnds) take(entry ReplayList) {
 	}
 }
 
-func (e ownEnds) addressee(subject string) (session string, end time.Time, ok bool) {
-	session, ok = strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	if !ok {
-		return "", end, false
+func addresseeOf(subject string) (session string, ok bool) {
+	if session, ok = strings.CutPrefix(subject, contracts.AgentTopicPrefix); !ok {
+		return "", false
 	}
 	if parent, ok := contracts.TaskSubagentTopicOwner(subject); ok {
 		session = parent
+	}
+	return session, true
+}
+
+func (e ownEnds) addressee(subject string) (session string, end time.Time, ok bool) {
+	if session, ok = addresseeOf(subject); !ok {
+		return "", end, false
 	}
 	end, ok = e[session]
 	return session, end, ok

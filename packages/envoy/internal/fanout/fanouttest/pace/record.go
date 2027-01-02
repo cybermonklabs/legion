@@ -28,6 +28,14 @@ type Record struct {
 	LogRead bool                    `json:"log_read,omitempty"`
 
 	window *fanouttest.Window
+	hosts  *fanouttest.Hosts
+}
+
+// ReadHosts takes the records of the load driver in dirs, one for each of its shares, by which Judge then tells
+// each session's rights and what its host got.
+func (rec *Record) ReadHosts(dirs []string) (err error) {
+	rec.hosts, err = fanouttest.ReadHosts(dirs)
+	return err
 }
 
 const recordName = "record.json.gz"
@@ -62,7 +70,7 @@ func OpenRecord(path, replay string) (*Record, error) {
 		now = now.Cut(rec.Result.Arrangement.Span)
 	}
 	loadOf := func(a fanouttest.Arrangement) fanouttest.Arrangement {
-		a.Bars, a.ReadBar, a.JudgeQuiet, a.OldBlocks = "", 0, false, false
+		a.Bars, a.ReadBar, a.JudgeQuiet, a.OldBlocks, a.NoTimeBar = "", 0, false, false, ""
 		return a
 	}
 	if then := rec.Result.Arrangement; loadOf(then) != loadOf(now) {
@@ -103,16 +111,19 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 	apart := r.Servers.clocksApart()
 	r.Servers.ClocksApart = apart.Seconds()
 	if rec.Read {
-		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks(), OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead}
+		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks(), OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, StoresOnly: r.StoresOnly, Hosts: rec.hosts}
+		if r.NoLists && terms.Hosts == nil {
+			terms.Hosts = &fanouttest.Hosts{}
+		}
 		if r.Signal != nil {
 			terms.ByHand = r.Signal.At
 		}
 		r.Judged, copies = fanouttest.Judge(rec.window, rec.Loaded, r.Run, rec.Stored, rec.Known, terms)
 	}
 	if r.Arrangement.Short {
-		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
+		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, OfOthers: r.Judged.OfOthers, Away: r.Judged.Away, Lists: r.Judged.Lists, Hosts: r.Judged.Hosts, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
 	}
-	if rec.Loaded != nil {
+	if rec.Loaded != nil && !r.StoresOnly {
 		from, to := r.Run.Started, r.Run.Started.Add(time.Duration(r.Run.Seconds*float64(time.Second)))
 		if r.Arrangement.Paced {
 			from = rec.Loaded.Began.Add(r.Arrangement.Lead)
@@ -147,6 +158,11 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 	if rec.Read {
 		if err := writeTimes(dir, rec.window, rec.Loaded, r.Run, copies); err != nil {
 			return "", err
+		}
+		if rec.hosts != nil {
+			if err := writeUnreached(dir, copies); err != nil {
+				return "", err
+			}
 		}
 	}
 	r.withoutRaw()
@@ -273,19 +289,27 @@ func writeTimes(dir string, w *fanouttest.Window, l *fanouttest.Loaded, run fano
 		}
 		fmt.Fprintln(out)
 		began := l.Began.Sub(run.Started).Nanoseconds()
-		for i, first := range l.Seqs {
-			for set := range w.Arrangement.Sets {
-				seq := first + uint64(set)
-				fmt.Fprintf(out, "%d\t%d\t", seq, set)
-				if i < len(l.Sent) {
-					fmt.Fprint(out, began+l.Sent[i])
-				}
-				at := int(seq - run.TimesFrom)
-				cell(out, run.LogTimes, at)
-				for _, s := range run.Slices {
-					cell(out, s.Reads, at)
-				}
-				fmt.Fprintln(out)
+		l.EachSeq(w.Arrangement.Sets, func(i, set int, seq uint64) {
+			fmt.Fprintf(out, "%d\t%d\t", seq, set)
+			if i < len(l.Sent) {
+				fmt.Fprint(out, began+l.Sent[i])
+			}
+			at := int(seq - run.TimesFrom)
+			cell(out, run.LogTimes, at)
+			for _, s := range run.Slices {
+				cell(out, s.Reads, at)
+			}
+			fmt.Fprintln(out)
+		})
+	})
+}
+
+func writeUnreached(dir string, copies []fanouttest.JudgedCopy) error {
+	return writePacked(filepath.Join(dir, "unreached.tsv.gz"), func(out io.Writer) {
+		fmt.Fprintln(out, "session\tslice\tmailbox_seq\tlog_seq\tcopy_stored_ns")
+		for _, c := range copies {
+			if c.Unreached {
+				fmt.Fprintf(out, "%s\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.StoredAt)
 			}
 		}
 	})

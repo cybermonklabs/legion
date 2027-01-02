@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/arrangement.go
++++ b/packages/envoy/internal/fanout/fanouttest/arrangement.go
+@@ -246,7 +246,7 @@
+ 			if !r.List.Time.Before(w.To) {
+ 				return nil
+ 			}
+-			if a.Away && !r.List.Time.Before(w.Start) {
++			if false {
+ 				w.Away.LeftOut += int64(a.Sets)
+ 				return nil
+ 			}

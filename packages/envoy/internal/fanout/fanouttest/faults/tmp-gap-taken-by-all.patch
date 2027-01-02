@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/load.go
++++ b/packages/envoy/internal/fanout/fanouttest/load.go
+@@ -270,7 +270,7 @@
+ 	case ack.Duplicate:
+ 		l.loaded.Repeated++
+ 		return fmt.Errorf("%w: it took %s, which would be its number %s, for the message at %d", ErrAnswer, future.Msg().Subject, want, ack.Sequence)
+-	case ack.Stream != bus.Stream || ack.Sequence < next || ack.Sequence > next && !l.loaded.Shared:
++	case ack.Stream != bus.Stream || ack.Sequence < next:
+ 		return fmt.Errorf("%w: it stored %s at %s %d, want %s %s", ErrAnswer, future.Msg().Subject, ack.Stream, ack.Sequence, bus.Stream, want)
+ 	}
+ 	l.writeDown(future, ack.Sequence)
