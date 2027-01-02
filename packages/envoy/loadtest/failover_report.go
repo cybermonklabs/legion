@@ -557,17 +557,21 @@ func (r *failoverRecord) timesTable(line func(string, ...any)) {
 }
 
 func (r *failoverRecord) readingsTable(line func(string, ...any)) {
-	line("| Database server | Read at | pg_postmaster_start_time() | pg_is_in_recovery() | current_database() | synchronous_commit | System identifier |")
-	line("| --- | --- | --- | --- | --- | --- | --- |")
+	line("| Database server | Read at | pg_postmaster_start_time() | pg_is_in_recovery() | current_database() | synchronous_commit | System identifier | Bytes of WAL since the last checkpoint's redo point |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, path := range r.Times.paths() {
 		for _, at := range []struct {
 			when string
 			read *databaseServer
 		}{{"before the failover", path.Before}, {"at the first good answer after it", path.FirstGood}, {"at the end of the window", path.WindowEnd}} {
 			if s := at.read; s == nil {
-				line("| %s, %s | not read | | | | | |", path.name, at.when)
+				line("| %s, %s | not read | | | | | | |", path.name, at.when)
 			} else {
-				line("| %s, %s | %s | %s | %t | %s | %s | %s |", path.name, at.when, clockText(s.Read), s.Started.Format(time.RFC3339Nano), s.InRecovery, s.Database, s.SynchronousCommit, s.SystemIdentifier)
+				wal := ""
+				if s.WALSinceRedo != nil {
+					wal = strconv.FormatInt(*s.WALSinceRedo, 10)
+				}
+				line("| %s, %s | %s | %s | %t | %s | %s | %s | %s |", path.name, at.when, clockText(s.Read), s.Started.Format(time.RFC3339Nano), s.InRecovery, s.Database, s.SynchronousCommit, s.SystemIdentifier, wal)
 			}
 		}
 	}
