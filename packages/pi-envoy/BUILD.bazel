@@ -515,15 +515,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-filegroup(
-    name = "wss_test_support",
-    srcs = _SRCS + [
-        "//packages/pi-shared:srcs",
-        "//packages/pi-shared:test_support",
-    ],
-    visibility = ["//packages/envoy-client:__pkg__"],
-)
-
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],

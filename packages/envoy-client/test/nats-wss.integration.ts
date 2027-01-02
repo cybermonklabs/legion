@@ -78,51 +78,6 @@ async function probe(
   }
 }
 
-async function probeHost(host: "pi" | "claude", url: string): Promise<void> {
-  const entry =
-    host === "pi"
-      ? join(import.meta.dir, "../../pi-envoy/test/nats-wss-host.ts")
-      : join(import.meta.dir, "../../claude-envoy/tests/nats-wss-host.ts");
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-    ENVOY_CONFIG_FILE: join(work, "missing-envoy.json"),
-    ENVOY_INBOUND: "nats",
-    ENVOY_URL: "http://127.0.0.1:9020",
-    ENVOY_NATS_URL: url,
-    NATS_NKEY_SEED: seed,
-    NATS_TEST_SEED: seed,
-    NATS_TEST_URL: url,
-    NODE_EXTRA_CA_CERTS: cert,
-  };
-  delete env["NATS_AUTH"];
-  delete env["NATS_NKEY_SEED_FILE"];
-  delete env["NODE_TLS_REJECT_UNAUTHORIZED"];
-  const args =
-    host === "pi"
-      ? [
-          "--preload",
-          join(import.meta.dir, "../../pi-envoy/scripts/role-takeover/host-stub.ts"),
-          entry,
-        ]
-      : [entry];
-  const child = Bun.spawn([process.execPath, ...args], { env, stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 35_000);
-  try {
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    const expected = host === "pi" ? "registered" : "delivered";
-    if (code !== 0 || !stdout.includes(`${expected}\n`)) {
-      throw new Error(`${host} session exited ${code}: ${stdout}\n${stderr}`);
-    }
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function clusterConfig(
   name: string,
   wsPort: number,
@@ -428,16 +383,6 @@ describe("session NATS transports against nats-server", () => {
     const connections = await closedConnections(tlsMonitor, 2);
     expect(connections.map((one) => one.tls_version)).toEqual(["1.3", "1.3"]);
   });
-
-  test("a Pi session registers over WSS and TCP", async () => {
-    await probeHost("pi", wssUrl);
-    await probeHost("pi", tcpUrl);
-  }, 90_000);
-
-  test("a Claude channel receives over WSS and TCP", async () => {
-    await probeHost("claude", wssUrl);
-    await probeHost("claude", tcpUrl);
-  }, 90_000);
 
   test("a WSS session reconnects and receives on its existing subscription", async () => {
     const result = await probe(wssUrl, { reconnect: true });

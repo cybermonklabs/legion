@@ -84,7 +84,6 @@ import {
   attemptManagedCodexAdmission,
   completeCodexHookNews,
   confirmCodexHookTake,
-  forgetManagedCodexAcceptance,
   hasPendingCodexHookTake,
   isCodexReminder,
   type ManagedCodexHandoff,
@@ -96,7 +95,6 @@ import {
   readPreparedCodexHandoffs,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
-  retainManagedCodexAcceptance,
   retryManagedCodexAdmission,
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
@@ -135,7 +133,6 @@ import {
   codexInboxDirectory,
   discardWaiting,
   hookTakeState,
-  inboxItemName,
   putInbox,
   retryHookTake,
   withRepeatOf,
@@ -2167,7 +2164,6 @@ function startCodexThreadRuntime(
       notReady = "it registers this session with Envoy"
       stream = startCodexAgentStream({
         connection,
-        liveView: true,
         sessionId: id.id,
         startedAt: processStartedAt(codexPid, Date.now()),
         warn,
@@ -2214,13 +2210,12 @@ function startCodexThreadRuntime(
         hostRecords: {
           open: openRecords,
           file: (sessionId) => codexHostRecordsFile(stateDirectory, sessionId),
-          isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
           knowsTakes: true,
           ...(podSession === undefined
             ? { leaves: sessionsBefore.note }
             : { removalLoses: EARLIER_THREADS }),
         },
-        router: (_state, reply, _taken, _tell, records) => {
+        router: (_reply, records) => {
           recordRuntime = records
           return createCodexUserTurnRouter({
             records,
@@ -2230,46 +2225,7 @@ function startCodexThreadRuntime(
               return askSideQuestion(command(), thread, question)
             },
             deliver,
-            dispatch: sessionDispatch,
-            managedAcceptance:
-              phaseRole === undefined
-                ? undefined
-                : (sessionId) => {
-                    if (
-                      sessionId !== managedSession ||
-                      record.session_id !== sessionId ||
-                      record.codex_home !== bound.codex_home
-                    )
-                      return undefined
-                    return {
-                      request: async (delivery, create) =>
-                        retainManagedCodexAcceptance(
-                          await phaseRole(),
-                          delivery.id,
-                          delivery.attempt,
-                          create,
-                        ),
-                      forget: async (delivery) =>
-                        forgetManagedCodexAcceptance(
-                          await phaseRole(),
-                          delivery.id,
-                          delivery.attempt,
-                        ),
-                      handoff: async (delivery, item) => {
-                        await prepareManagedCodexHandoff(
-                          await phaseRole(),
-                          inbox,
-                          inboxItemName(),
-                          item,
-                          delivery.attempt,
-                        )
-                      },
-                    }
-                  },
-            reply,
             runningSession: () => sessionOf(runningSession()),
-            sessionId: () => id.id,
-            warn,
           })
         },
         native: nativeOptions(inbound.servers),

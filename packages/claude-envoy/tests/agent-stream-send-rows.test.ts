@@ -85,7 +85,7 @@ async function terminalView() {
     taken: async () => undefined,
     warn: () => undefined,
   })
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     appendedRow: (row) => session.appendedRow(row),
     observe: (event) => {
       session.observe(event)

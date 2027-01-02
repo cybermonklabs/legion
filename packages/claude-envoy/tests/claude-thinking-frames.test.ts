@@ -47,7 +47,7 @@ let published: Published
 
 beforeAll(async () => {
   let clock = 1_794_614_360_000
-  const host = running(undefined, recording.sessionId, { now: () => clock }, recording.answers)
+  const host = running(recording.sessionId, { now: () => clock }, recording.answers)
   try {
     await host.control(recording.sessionId, watchRequest)
     for (const event of recording.events) {

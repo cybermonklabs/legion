@@ -1,20 +1,13 @@
 import { lstat, readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { lazySchema } from "@legion/contracts/lazy-schema"
-import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { readKeptFile, readKeptRows } from "./kept-file"
 import { replayStateFile } from "./replay-state"
 import { roleStateFile } from "./session-identity"
-import {
-  STATE_FILE_MAX_AGE_MS,
-  sessionTitleFile,
-  writeAtomicStateFile,
-  writtenLongAgo,
-} from "./session-state"
+import { STATE_FILE_MAX_AGE_MS, sessionTitleFile, writtenLongAgo } from "./session-state"
 import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
 
 const TURNS_DIRECTORY = "turns"
@@ -23,11 +16,8 @@ const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] 
 
 const HANDLED_ATTEMPTS_MAX = 1_000
 
-const DELIVERED_ROWS_MAX = 1_000
-
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
 const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
-type CommandReceipt = z.infer<typeof CommandReceiptSchema>
 
 const AttemptKeySchema = /* @__PURE__ */ lazySchema("AttemptKeySchema", () =>
   z.string().regex(/^.+#[1-9][0-9]{0,14}$/),
@@ -90,18 +80,6 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
   return (await readKeptTurns(file)) ?? { handled: [], commands: [], rows: [] }
 }
 
-export async function markCommandStarted(file: string, key: string): Promise<void> {
-  const { host_records: own = [], ...state } = await readUserTurnState(file)
-  const commands = new Map(state.commands)
-  rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
-  const marked: UserTurnStateFile = {
-    ...state,
-    commands: [...commands],
-    host_records: [...own, key].filter((mark) => commands.has(mark)),
-  }
-  await writeAtomicStateFile(file, `${JSON.stringify(marked)}\n`)
-}
-
 export async function readOlderUserTurnState(file: string): Promise<UserTurnStateFile | undefined> {
   const kept = await readKeptTurns(file)
   if (kept === undefined) return undefined
@@ -110,140 +88,6 @@ export async function readOlderUserTurnState(file: string): Promise<UserTurnStat
   const commands = state.commands.filter(([key]) => !own.includes(key))
   const isEmpty = state.handled.length + commands.length + state.rows.length === 0
   return isEmpty ? undefined : { ...state, commands }
-}
-
-export interface UserTurnState {
-  handled(key: string): boolean
-  handle(key: string): Promise<void>
-  command(key: string): CommandReceipt | undefined
-  queueCommand(key: string): Promise<void>
-  startCommand(
-    key: string,
-    checkRecipient: () => void,
-    handoff: () => void,
-    guardStart: (start: () => void) => Promise<void>,
-  ): Promise<void>
-  settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
-  waiting(key: string): AcceptedUserTurn | undefined
-  wait(key: string, turn: AcceptedUserTurn): Promise<void>
-  endWait(messageId: string): Promise<void>
-  messageOf(row: string): string | undefined
-  rowsOf(messageId: string): string[]
-  delivered(row: string, messageId: string): Promise<void>
-  refusalsSettled(): Promise<void>
-  idle(): Promise<void>
-}
-
-export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
-  const handled = new Set(restored.handled)
-  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
-  const refusing = new Map<string, Promise<boolean>>()
-  const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
-  const waiting = new Map(
-    (restored.waiting ?? []).map(({ attempt, message_id: messageId, body, mode }) => [
-      attempt,
-      { messageId, body, mode },
-    ]),
-  )
-  let lastWrite: Promise<void> = Promise.resolve()
-  let settled = lastWrite
-
-  const snapshot = (): string => {
-    const state: UserTurnStateFile = {
-      handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
-      commands: [...commands],
-      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
-      ...(waiting.size > 0 && {
-        waiting: [...waiting].map(([attempt, { messageId, body, mode }]) => ({
-          attempt,
-          message_id: messageId,
-          body,
-          mode,
-        })),
-      }),
-    }
-    return `${JSON.stringify(state)}\n`
-  }
-
-  const afterWrites = (persist: () => void | Promise<void>): Promise<void> => {
-    const run = settled.then(persist)
-    lastWrite = run
-    settled = run.catch(() => undefined)
-    return run
-  }
-  const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
-  const dropWaiting = (messageId: string): boolean => {
-    for (const [key, turn] of waiting) {
-      if (turn.messageId === messageId) return waiting.delete(key)
-    }
-    return false
-  }
-
-  return {
-    handled: (key) => handled.has(key),
-    handle(key) {
-      rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
-      return write()
-    },
-    command: (key) => commands.get(key),
-    queueCommand(key) {
-      rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
-      return write()
-    },
-    startCommand(key, checkRecipient, handoff, guardStart) {
-      return afterWrites(() =>
-        guardStart(() => {
-          checkRecipient()
-          rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
-          try {
-            writeAtomically(file, snapshot())
-          } catch (error) {
-            commands.set(key, "queued")
-            throw error
-          }
-          handoff()
-        }),
-      )
-    },
-    settleCommand(key, reply) {
-      const pending = refusing.get(key)
-      if (pending !== undefined) return pending
-      const refusal = (async () => {
-        const status = commands.get(key)
-        if (status === "started" || status === "answered") return true
-        rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
-        await write()
-        if (!(await reply())) return false
-        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
-        try {
-          await write()
-        } catch (error) {
-          if (commands.has(key)) commands.set(key, "queued")
-          throw error
-        }
-        return true
-      })().finally(() => refusing.delete(key))
-      refusing.set(key, refusal)
-      return refusal
-    },
-    waiting: (key) => waiting.get(key),
-    wait(key, turn) {
-      rememberBoundedEntry(waiting, key, turn, HANDLED_ATTEMPTS_MAX)
-      return write()
-    },
-    endWait: (messageId) => (dropWaiting(messageId) ? write() : Promise.resolve()),
-    messageOf: (row) => rows.get(row),
-    rowsOf: (messageId) => [...rows].flatMap(([row, id]) => (id === messageId ? [row] : [])),
-    delivered(row, messageId) {
-      if (rows.get(row) === messageId) return lastWrite
-      rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
-      return write()
-    },
-    async refusalsSettled() {
-      while (refusing.size > 0) await Promise.allSettled(refusing.values())
-    },
-    idle: () => settled,
-  }
 }
 
 async function activeOrUnreadable(entries: string[]): Promise<boolean> {

@@ -9,6 +9,7 @@ import type { ClaudeRecordRuntime } from "./claude-record-delivery"
 export interface ClaudeSessionWaySetup
   extends Omit<SessionTransportSetup, "mail" | "save" | "sessionId" | "view"> {
   readonly runtime: ClaudeRecordRuntime
+  readonly cardsMoved?: Promise<void> | undefined
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
 }
 
@@ -21,6 +22,7 @@ export interface ClaudeSessionWay {
 
 export function openClaudeSessionWay({
   runtime,
+  cardsMoved,
   recordOf,
   ...setup
 }: ClaudeSessionWaySetup): ClaudeSessionWay {
@@ -40,6 +42,7 @@ export function openClaudeSessionWay({
       held: held && { reporter: held, rowsInRecords: false },
       startsFirst: setup.replaces !== undefined || (await runtime.isFirstStart()),
       recordOf,
+      cardsMoved,
     }),
   })
   return { sessionId, runtime, transport, started: transport.start() }

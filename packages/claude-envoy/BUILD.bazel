@@ -950,10 +950,7 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/pi-envoy:__pkg__",
-    ],
+    visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
 filegroup(

@@ -118,7 +118,7 @@ const FINISHED_PLAN: AgentStreamPlanEntry[] = [
 
 test("a Claude Code session sends its to-do list and subagents, and both again after each replay it answers", async () => {
   const configDir = await claudeConfig(claudeRows())
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -158,7 +158,7 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
       (line) => !(line.includes("<task-notification>") && line.includes("toolu_msg_007_1")),
     ),
   )
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => AFTER_ROWS,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -185,7 +185,7 @@ test("a restarted Claude Code host sends the newest list and shows an unended su
 })
 
 test("a new Claude Code session sends both frames empty, and a moved session drops the earlier work", async () => {
-  const fresh = running(undefined, SESSION, {
+  const fresh = running(SESSION, {
     transcript: { configDir: temp(), sessionId: SESSION },
   })
   try {
@@ -197,7 +197,7 @@ test("a new Claude Code session sends both frames empty, and a moved session dro
   }
 
   const configDir = await claudeConfig(claudeRows())
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -225,7 +225,7 @@ test("a Claude Code host that stops, or whose session moves, sends each subagent
   const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
   for (const how of ["stops", "moves"]) {
-    const live = running(undefined, SESSION, {
+    const live = running(SESSION, {
       now: () => BEFORE_ROWS,
       transcript: { configDir, sessionId: SESSION },
     })
@@ -254,7 +254,7 @@ test("a Claude Code host that moves back to an earlier session shows a subagent 
   const launched = lines.findIndex((line) => line.includes('"tool_use_id": "toolu_msg_007_1"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index <= launched))
   let clock = BEFORE_ROWS
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => clock,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -291,7 +291,7 @@ test("a restarted Claude Code host lets go an end whose notice the old process n
   const name = "claude/work-2.1.311-restart-queued.jsonl"
   const resumed = fixture(name).findIndex((line) => line.includes('"2026-12-29T05:06:06.120Z"'))
   const configDir = await claudeConfig(claudeRows((_line, index) => index < resumed, name))
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => Date.parse("2026-12-29T05:06:06.000Z"),
     transcript: { configDir, sessionId: SESSION },
   })
@@ -362,7 +362,7 @@ test("a Claude Code host shows a subagent that its own background command wakes 
     "2026-12-29T05:29:16.146Z",
     "2026-12-29T05:29:14.090Z",
   )
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => Date.parse("2026-12-29T05:00:00.000Z"),
     transcript: { configDir, sessionId: SESSION },
   })
@@ -388,7 +388,7 @@ test("a Claude Code host shows a subagent that its own background command wakes 
 
 test("a Claude Code host that starts after a subagent woke sends its list once, after it read the subagent's own transcript", async () => {
   const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => Date.parse("2026-12-29T05:40:00.000Z"),
     transcript: { configDir, sessionId: SESSION },
   })
@@ -406,7 +406,7 @@ test("a Claude Code host stops each subagent follower when it follows another se
   const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:14.090Z")
   const opened: string[] = []
   const stopped: string[] = []
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     followChild: ({ path }) => {
       opened.push(path)
       return { stop: () => void stopped.push(path) }
@@ -469,7 +469,7 @@ function nestedStates(nats: FakeNats): string[] {
 
 test("a Claude Code host lists a subagent's own subagent while it runs, and its end, until its parent leaves", async () => {
   const { children, configDir } = await nestedConfig(8, 1)
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => Date.parse("2026-12-19T18:00:00.000Z"),
     transcript: { configDir, sessionId: SESSION },
   })
@@ -504,7 +504,7 @@ test("a Claude Code host lists a subagent's own subagent while it runs, and its 
 
 test("a Claude Code host that reads the notice of a subagent's own subagent before the subagent's record lists it as ended", async () => {
   const { configDir } = await nestedConfig(10, Number.POSITIVE_INFINITY)
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => Date.parse("2026-12-19T18:00:00.000Z"),
     transcript: { configDir, sessionId: SESSION },
   })
@@ -551,7 +551,7 @@ test("a Claude Code host shows a subagent's own subagent that its own record wak
   const root = rowsOf(`${NESTED}.jsonl`)
   const delivered = Date.parse(String(root[13]?.["timestamp"]))
   const wake = rowsOf(WOKEN_OWN).find(({ timestamp }) => timestamp === "2026-12-29T05:29:14.090Z")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: NESTED_NOW,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -584,7 +584,7 @@ async function afterParentLeft(cold: boolean): Promise<string[]> {
   const next = { ...prompt, timestamp: iso(left + 1) }
   const suffix = lines([root[8], root[10], root[11], next, markRow(left + 2)])
   if (cold) await appendFile(nestedRoot(configDir), suffix)
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: NESTED_NOW,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -626,7 +626,7 @@ test.each([
     )
     const caughtUp = spyOn(ClaudeWork.prototype, "historyRead")
     let feed: ((row: Row) => void) | undefined
-    const live = running(undefined, SESSION, {
+    const live = running(SESSION, {
       followChild: ({ path, row }) => {
         if (path === join(children, `agent-${NESTED_AGENTS[0]}.jsonl`)) feed = row
         return { stop: () => undefined }
@@ -684,7 +684,7 @@ test.each([1, 600])(
       { content: "Count the lines", status: "pending" },
       { content: "Write the summary", status: "pending" },
     ]
-    const live = running(undefined, SESSION, {
+    const live = running(SESSION, {
       now: () => Date.parse("2026-12-28T23:50:00.000Z"),
       transcript: { configDir, sessionId: SESSION },
     })
@@ -709,7 +709,7 @@ test.each([1, 600])(
 test("a Claude Code host that moves to another session while a subagent's first read is pending sends only the empty list", async () => {
   const { configDir } = await wokenConfig("2026-12-29T05:29:16.146Z", "2026-12-29T05:29:16.139Z")
   const releases: (() => void)[] = []
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     followChild: ({ hold }) => {
       const release = hold()
       releases.push(release)
@@ -741,7 +741,7 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -790,7 +790,7 @@ test("a watched Claude Code fork states its sources before publishing the to-do 
   )
   const discovered = Promise.withResolvers<string>()
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
     transcriptSources: () => sources,
@@ -848,7 +848,7 @@ async function expectTaskChanges(early: boolean): Promise<void> {
   const configDir = await claudeConfig(claudeRows())
   const { discover, release } = heldDiscovery()
   if (!early) release()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: { configDir, discover, sessionId: SESSION },
   })
@@ -921,7 +921,7 @@ test("a step that arrives while a viewer waits for the first read, at the time o
     `${[row("asked", null, "user"), row("said", "asked", "assistant"), row("prior", "said", "user")].join("\n")}\n`,
   )
   const { discover, release } = heldDiscovery()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => at + 1_000,
     transcript: { configDir, discover, sessionId: SESSION },
   })
@@ -959,7 +959,7 @@ test("a step that arrives while a viewer waits for the first read, at the time o
 
 test("a viewer of a session without a transcript gets its answer before one whose transcript is not read yet", async () => {
   const held = heldDiscovery()
-  const unread = running(undefined, SESSION, {
+  const unread = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: {
       configDir: await claudeConfig(claudeRows()),
@@ -967,7 +967,7 @@ test("a viewer of a session without a transcript gets its answer before one whos
       sessionId: SESSION,
     },
   })
-  const fresh = running(undefined, SESSION, {
+  const fresh = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: { configDir: temp(), sessionId: SESSION },
   })
@@ -991,7 +991,7 @@ test("a viewer of a session without a transcript gets its answer before one whos
 test("the second in which an answer waits for the first read counts from the viewer's first request", async () => {
   const held = heldDiscovery()
   const session = async () =>
-    running(undefined, SESSION, {
+    running(SESSION, {
       now: () => BEFORE_ROWS,
       transcript: {
         configDir: await claudeConfig(claudeRows()),
@@ -1047,7 +1047,7 @@ function agentResults(frames: readonly AgentStreamFrame[]): Record<string, unkno
 
 test("each Claude Code subagent of a recorded session names the Agent call that started it, and that call's result names the subagent as it ended", async () => {
   const configDir = await claudeConfig(claudeRows())
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => BEFORE_ROWS,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -2179,7 +2179,7 @@ test.each(["completed", "held"] as const)(
     const otherSources: TranscriptSources = { kind: "sessions", sessions: ["other-parent"] }
     let current = SESSION
     const route = "fixed-work-route"
-    const live = running(undefined, route, {
+    const live = running(route, {
       followsSessionId: false,
       now: () => BEFORE_ROWS,
       transcript: {

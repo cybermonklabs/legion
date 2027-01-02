@@ -346,7 +346,7 @@ const results = (frames: readonly AgentStreamFrame[]) =>
 
 test("a replay of a recorded session carries each call's kind and view and each result's", async () => {
   const { configDir } = await session()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => STARTED,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -412,7 +412,7 @@ const liveResult = (
 
 test("a result the mod reports before its row is read still carries the record's view", async () => {
   const { configDir, file } = await session()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => STARTED,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -453,7 +453,7 @@ test("a result the mod reports before its row is read still carries the record's
 
 test("a subagent's row in the session's own file does not describe the session's call of the same id", async () => {
   const { configDir, file } = await session()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => STARTED,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -533,7 +533,7 @@ test("a subagent's page carries the kinds and views of that subagent's own recor
       }),
     ]),
   )
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => STARTED,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -569,7 +569,7 @@ const OUTCOME = {
 
 test("a live result and a cold replay give one end time, the result row's own", async () => {
   const { configDir, file } = await session()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => STARTED,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -613,7 +613,7 @@ test("a live result and a cold replay give one end time, the result row's own", 
     live.runner.stop()
   }
   expect(ends).toEqual({ shell: Date.parse(at(50)), todo: Date.parse(at(40)) })
-  const cold = running(undefined, SESSION, {
+  const cold = running(SESSION, {
     now: () => STARTED,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -769,7 +769,7 @@ describe("a Claude Code call whose turn ended with no result", () => {
     await mkdir(project, { recursive: true })
     const file = join(project, `${SESSION}.jsonl`)
     await writeFile(file, lines(rows))
-    const live = running(undefined, SESSION, {
+    const live = running(SESSION, {
       now: () => STARTED,
       startedAt,
       transcript: { configDir, sessionId: SESSION },

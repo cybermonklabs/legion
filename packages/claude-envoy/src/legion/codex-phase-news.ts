@@ -16,8 +16,6 @@ import { lstat, mkdir } from "node:fs/promises"
 import { dirname, isAbsolute, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
-import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
-import { z } from "zod"
 import { recordCodexTake, retryHookTake } from "../codex/codex-inbox"
 import { threadIdShape } from "../codex/codex-thread-id"
 import { withStagedStateFile } from "../session-state"
@@ -151,16 +149,6 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
         admission TEXT NOT NULL DEFAULT 'prepared'
           CHECK (admission IN ('prepared', 'attempted', 'accepted')),
         PRIMARY KEY (claim_token, message_id)
-      );
-      CREATE TABLE IF NOT EXISTS managed_acceptance (
-        claim_token TEXT NOT NULL,
-        generation INTEGER NOT NULL,
-        message_id TEXT NOT NULL,
-        attempt INTEGER NOT NULL,
-        request TEXT NOT NULL,
-        declaration INTEGER,
-        wait_id TEXT,
-        PRIMARY KEY (claim_token, message_id, attempt)
       );
       CREATE TABLE IF NOT EXISTS hook_wait_target (
         sequence INTEGER PRIMARY KEY,
@@ -490,17 +478,6 @@ const managedHandoffs = `
   WHERE native.claim_token = ? AND hook.generation <= ?
 `
 
-const RetainedAcceptRequest = z.strictObject({
-  key: z.uuid(),
-  proof: z.string().optional(),
-  timing: z
-    .strictObject({
-      envoy_stored_at: z.string(),
-      plugin_receipt_to_accept_ms: z.number().nonnegative(),
-    })
-    .optional(),
-})
-
 function readPublishedWait(
   database: Database,
   source: PhaseSource,
@@ -546,66 +523,6 @@ export async function retireCodexWait(
   })
 }
 
-export async function retainManagedCodexAcceptance(
-  source: PhaseSource,
-  messageId: string,
-  attempt: number,
-  create?: () => RetainedUserTurnRequest,
-): Promise<RetainedUserTurnRequest | undefined> {
-  return withPhaseNews(source, (database) => {
-    return database
-      .transaction(() => {
-        const retained = database
-          .query<{ request: string }, [string, number, string, number]>(`
-        SELECT request FROM managed_acceptance
-        WHERE claim_token = ? AND generation <= ? AND message_id = ? AND attempt = ?
-      `)
-          .get(source.claimToken, source.generation, messageId, attempt)
-        if (retained !== null) return RetainedAcceptRequest.parse(JSON.parse(retained.request))
-        if (create === undefined) return undefined
-        const request = create()
-        const wait = readPublishedWait(
-          database,
-          source,
-          readPublishedWaitSequence(waitDeclarationFence(source)),
-        )
-        database.run(
-          `
-        INSERT INTO managed_acceptance (claim_token, generation, message_id, attempt, request, declaration, wait_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `,
-          [
-            source.claimToken,
-            source.generation,
-            messageId,
-            attempt,
-            JSON.stringify(request),
-            wait?.sequence ?? null,
-            wait?.id ?? null,
-          ],
-        )
-        return request
-      })
-      .exclusive()
-  })
-}
-
-const forgetAcceptance = `
-  DELETE FROM managed_acceptance
-  WHERE claim_token = ? AND generation <= ? AND message_id = ? AND attempt = ?
-`
-
-export async function forgetManagedCodexAcceptance(
-  source: PhaseSource,
-  messageId: string,
-  attempt: number,
-): Promise<void> {
-  return withPhaseNews(source, (database) => {
-    database.run(forgetAcceptance, [source.claimToken, source.generation, messageId, attempt])
-  })
-}
-
-/** Reserve a single native ID and wait target for a person's accepted message before staging it. */
 export async function prepareManagedCodexHandoff(
   source: PhaseSource,
   inbox: string,
@@ -616,7 +533,6 @@ export async function prepareManagedCodexHandoff(
     readonly content: string
     readonly eventId?: string
   },
-  acceptedAttempt?: number,
 ): Promise<ManagedCodexHandoff> {
   return withPhaseNews(source, (database) => {
     const lookup = database.query<ManagedCodexHandoff, [string, number, string]>(
@@ -625,39 +541,12 @@ export async function prepareManagedCodexHandoff(
     return database
       .transaction(() => {
         const already = lookup.get(source.claimToken, source.generation, item.dispatchMessageId)
-        const acceptanceKey =
-          acceptedAttempt === undefined
-            ? undefined
-            : ([
-                source.claimToken,
-                source.generation,
-                item.dispatchMessageId,
-                acceptedAttempt,
-              ] as const)
-        const acceptance =
-          acceptanceKey === undefined
-            ? null
-            : database
-                .query<
-                  { sequence: number | null; id: string | null },
-                  [string, number, string, number]
-                >(`
-        SELECT declaration AS sequence, wait_id AS id FROM managed_acceptance
-        WHERE claim_token = ? AND generation <= ? AND message_id = ? AND attempt = ?
-      `)
-                .get(...acceptanceKey)
-        if (acceptanceKey !== undefined) database.run(forgetAcceptance, [...acceptanceKey])
         if (already !== null) return already
-        if (acceptanceKey !== undefined && acceptance === null) {
-          throw new Error("The accepted Codex handoff has no retained Dispatch request")
-        }
-        const wait =
-          acceptance ??
-          readPublishedWait(
-            database,
-            source,
-            readPublishedWaitSequence(waitDeclarationFence(source)),
-          )
+        const wait = readPublishedWait(
+          database,
+          source,
+          readPublishedWaitSequence(waitDeclarationFence(source)),
+        )
         const row = database
           .query<{ sequence: number }, [string, number, string, string, number, string]>(`
         INSERT INTO phase_input (claim_token, generation, inbox, entry, take_generation, message_id)

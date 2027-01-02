@@ -629,8 +629,6 @@ bun_test(
         "test/nats-wss-route.ts",
         "test/stall-proxy.ts",
         ":srcs",
-        "//packages/claude-envoy:channel_server",
-        "//packages/pi-envoy:wss_test_support",
         "//skills:dispatch-first/SKILL.md",
     ],
     overlay = API_GENERATED,

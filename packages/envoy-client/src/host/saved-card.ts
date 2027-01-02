@@ -11,15 +11,23 @@ export interface SavedCard {
   readonly project: string;
   readonly from: string | undefined;
   readonly envelope: Envelope;
+  readonly elsewhere: "no" | "yes";
 }
 
-export function savedCardOf({ debt, identity }: OwedPayload): SavedCard | undefined {
-  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return undefined;
-  const { from, messageId: id, project, storedAt } = debt.handledElsewhere;
-  const digest = identity.publicationDigest;
-  if (digest === undefined) throw new Error(`the record of message ${id} has no digest`);
+export function savedCardOf({ debt, identity, messageId }: OwedPayload): SavedCard | undefined {
+  if (debt.kind !== "card") return undefined;
   const envelope = decodeEnvelope(debt.raw);
-  return { identity, id, storedAt, digest, subject: debt.subject, project, from, envelope };
+  const { publicationDigest: digest, eventId = envelope.event_id } = identity;
+  const card = { identity, subject: debt.subject, envelope };
+  if (debt.handledElsewhere === undefined) {
+    const id = messageId ?? eventId;
+    if (id === undefined) throw new Error("the record of a saved card names no message");
+    const unknown = { project: "", from: undefined, storedAt: 0, digest: digest ?? "" };
+    return { ...card, ...unknown, id, elsewhere: "no" };
+  }
+  const { from, messageId: id, project, storedAt } = debt.handledElsewhere;
+  if (digest === undefined) throw new Error(`the record of message ${id} has no digest`);
+  return { ...card, id, storedAt, digest, project, from, elsewhere: "yes" };
 }
 
 export const inConversation = (effect: DurableEffect): ConfirmedOutcome => ({

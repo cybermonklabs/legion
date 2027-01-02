@@ -283,7 +283,6 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     confirmRow: unless(reads, records.confirmRow),
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
-    findNamedRow: unless(reads, records.findNamedRow),
     isFirstStart: unless(reads, records.isFirstStart),
     append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
       await opening.beforeSave?.(batch)
@@ -956,44 +955,44 @@ export async function claudeProcess(
   }
   const session = await startChannelSession(
     sessionOptions(identity, machine.stateDirectory, {
-        ...shared,
-        hostRecords: {
-          file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
-          async open({ binding, listenerTopics, steps }) {
-            await openingHeld()
-            if (refusesOpening) {
-              refusedOpenings += 1
-              return { kind: "unavailable", reason: "the records' store did not open" }
-            }
-            const { configDir } = machine
-            const records = createClaudeHostRecords({
-              binding,
-              claudeStartedAt: options.claudeStartedAt,
-              configDir,
-              steps: {
-                ...steps,
-                check() {
-                  lockTried()
-                  steps.check()
-                },
+      ...shared,
+      hostRecords: {
+        file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
+        async open({ binding, listenerTopics, steps }) {
+          await openingHeld()
+          if (refusesOpening) {
+            refusedOpenings += 1
+            return { kind: "unavailable", reason: "the records' store did not open" }
+          }
+          const { configDir } = machine
+          const records = createClaudeHostRecords({
+            binding,
+            claudeStartedAt: options.claudeStartedAt,
+            configDir,
+            steps: {
+              ...steps,
+              check() {
+                lockTried()
+                steps.check()
               },
-            })
-            const view = await takeOverClaudeRecords({
-              binding,
-              records,
-              stateDirectory: machine.stateDirectory,
-              listenerTopics,
-            })
-            if (view.kind !== "found") return view
-            const opening: Opening = { refuses: "nothing" }
-            openings.push(opening)
-            return {
-              kind: "found",
-              value: { records: throughOutages(store.of(records), opening), view: view.value },
-            }
-          },
+            },
+          })
+          const view = await takeOverClaudeRecords({
+            binding,
+            records,
+            stateDirectory: machine.stateDirectory,
+            listenerTopics,
+          })
+          if (view.kind !== "found") return view
+          const opening: Opening = { refuses: "nothing" }
+          openings.push(opening)
+          return {
+            kind: "found",
+            value: { records: throughOutages(store.of(records), opening), view: view.value },
+          }
         },
-      }),
+      },
+    }),
     claudeTurnStopParts,
   )
   claude.refreshStopState?.()
@@ -1139,7 +1138,11 @@ export async function claudeProcess(
     },
     give(raw: string, mail = 1, item: Parameters<StandInEnvoy["library"]["give"]>[2] = {}): string {
       const key = `m-${mail} ${words.size + 1}`
-      const word = envoy.library.give(`m-${mail}`, raw, item)
+      const given = () => envoy.library.give(`m-${mail}`, raw, item)
+      const word =
+        envoy.libraries.length > 0
+          ? given()
+          : until("the session to open at Envoy", () => envoy.libraries.length > 0).then(given)
       words.set(key, word)
       void word.then((each) => answered.set(key, each))
       return key

@@ -2636,13 +2636,6 @@ function installPersonTurns(
 
   const warnNotTaken = (refusal: UserTurnRefusal): void => {
     const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
-    if (refusal.reason === "handled") {
-      logger.warn(
-        "envoy: a frame names a Dispatch attempt this session already delivered; it arrives as a card",
-        fields
-      );
-      return;
-    }
     if (refusal.reason === "withdrawn") {
       logger.warn(
         "envoy: Dispatch refused the take of a direct message because a Stop of this session withdrew it; it is dropped",
@@ -5441,9 +5434,6 @@ function installMailHarness(
             if (native() === undefined) throw withoutPath(vars);
           },
           dispatch,
-          handle: async () => undefined,
-          handled: () => false,
-          stoppedAt: () => undefined,
           resumesTake: isNew,
           rendered,
           warn: warnNotTaken,

@@ -70,7 +70,7 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
       }
     }
   }
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   let oldCursor: string
   const liveIds: string[] = []
   try {
@@ -182,7 +182,7 @@ test("a restart replays a bounded native tail and new turns do not duplicate a m
   }
 
   now += 1_000
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     await restarted.control(SESSION, replayRequest, "_INBOX.restarted")
@@ -273,7 +273,7 @@ test("a failed native restore replays the live ring and a later watch retries it
   const project = join(projects, "-workspace")
   await writeFile(projects, "")
   const at = Date.parse("2026-01-01T00:00:00.000Z")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => at + 1_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -352,7 +352,7 @@ test("a failed native restore cursor pages earlier turns without another replay 
   await mkdir(project, { recursive: true })
   await writeFile(join(project, `${SESSION}.jsonl`), `${rows.join("\n")}\n`)
   await writeFile(projects, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => at + 1_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -429,7 +429,7 @@ test("a replay waiting on an old native restore cannot answer after a clear on a
     return realOpen(...args)
   })
   const route = "fixed-envoy-route"
-  const live = running(undefined, route, {
+  const live = running(route, {
     followsSessionId: false,
     now: () => at + 1_000,
     transcript: { configDir, sessionId: SESSION },
@@ -464,7 +464,7 @@ test("a replay waiting on an old native restore cannot answer after a clear on a
 
 // If this test fails because it is brittle, delete it.
 test("a fresh Claude session with no transcript answers a watch, probe and replay", async () => {
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     transcript: { configDir: temp(), sessionId: SESSION },
   })
   try {
@@ -570,7 +570,7 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
     conversationFrames(frames).map(({ message }) => ({ at: message.at, id: message.id }))
   let now = at + 5_000
   const options = { now: () => now, transcript: { configDir, sessionId: SESSION } }
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await live.control(SESSION, watchRequest)
     await live.control(SESSION, replayRequest, "_INBOX.restored-before")
@@ -595,7 +595,7 @@ test("a prompt recorded after restored turns that sort after its stamp keeps the
   now = at + 6_000
   await rename(projects, staged)
   await writeFile(projects, "")
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   const read = async (before: string | null | undefined, reply: string) => {
     if (typeof before !== "string") throw new Error(`Expected a cursor to read ${reply} with`)
     await restarted.control(SESSION, historyRequest(before), reply)
@@ -717,7 +717,7 @@ test.each([
         join(project, `${SESSION}.jsonl`),
         rows.map((row) => `${JSON.stringify(row)}\n`).join(""),
       )
-      const live = running(undefined, SESSION, {
+      const live = running(SESSION, {
         now: () => stamp + 60_000,
         transcript: { configDir, sessionId: SESSION },
       })

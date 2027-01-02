@@ -23,6 +23,8 @@ import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
   postDeliveryReply,
+  type RenderInboundResult,
+  senderLabel,
 } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import {
@@ -62,7 +64,11 @@ import {
   savedFollows,
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows"
-import type { InboxEntry } from "@legion/envoy-client/host/session-inbox"
+import {
+  createSessionInbox,
+  type InboxEntry,
+  type SessionInbox,
+} from "@legion/envoy-client/host/session-inbox"
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host"
 import { unlistedWishes } from "@legion/envoy-client/host/session-mail-news"
 import type { RoleClaimAnswer, SessionRegistry } from "@legion/envoy-client/host/session-registry"
@@ -136,8 +142,8 @@ import { name as packageName, version as packageVersion } from "../package.json"
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
 import type { CameBy } from "./came-by-move"
+import { payloadShownAsTextLine } from "./channel-inbox"
 import type { ChannelConnection } from "./channel-topics"
-import { conversationHolds, rowReachesDisk } from "./claude-conversation"
 import { createClaudeHostRecords } from "./claude-host-records"
 import {
   CLAUDE_SAVE_SOCKET,
@@ -147,15 +153,8 @@ import {
 } from "./claude-keeper"
 import { claudeMailHarness } from "./claude-mail-harness"
 import {
-  type ActiveDelivery,
-  answerNotice,
-  type ClaudeRecordDelivery,
-  type ClaudeRecordDeliveryOptions,
   type ClaudeRecordRuntime,
-  type ClaudeRecordRuntimeOptions,
   claudeRecordLifetime,
-  claudeRecordTurnState,
-  createClaudeRecordDelivery,
   createClaudeRecordRuntime,
   type DeliveryRecords,
   DeliveryVisitEndedError,
@@ -174,14 +173,11 @@ import {
   claudeProjectDirectory,
   claudeSessionId,
   configuredValue,
-  findClaudeTranscript,
   pluginDataDirectory,
-  transcriptSessionId,
 } from "./claude-session"
-import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
+import { type ClaudeStopHost, createClaudeStop, type StopQueueMark } from "./claude-stop"
 import { claudeTranscriptSources } from "./claude-transcript-sources"
 import { processStartedAt } from "./codex/codex-process-reads"
-import { commandStarters } from "./command-starters"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import type { HostFileSteps } from "./host-file-records"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -215,7 +211,7 @@ import {
   legionToolDefinition,
 } from "./legion-tool"
 import { type ModLink, ModRequestNotSentError, startModLink } from "./mod-link"
-import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
+import { type MessageEnd, type ModSession, modSession } from "./mod-session"
 import {
   createNativeChannel,
   type NativeChannel,
@@ -261,23 +257,14 @@ import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
 import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
-import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
-  type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
-  pendingWrites,
-  type TellSession,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "./user-turn-router"
-import {
-  markCommandStarted,
-  pruneStaleSessionTurns,
-  type UserTurnState,
-  userTurnStateFile,
-} from "./user-turn-state"
+import { pruneStaleSessionTurns } from "./user-turn-state"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -370,37 +357,6 @@ export function terminalNotifier(
   }
 }
 
-export async function claudeConversationHolds(
-  configDir: string,
-  sessionId: string,
-  rows: readonly string[],
-): Promise<boolean> {
-  if (rows.length === 0) return false
-  const path = await findClaudeTranscript(configDir, sessionId, true)
-  return path !== undefined && (await conversationHolds(path, sessionId, new Set(rows)))
-}
-
-const SENT_ROW_MS = 30_000
-
-export async function claudeRowOnDisk(
-  configDir: string,
-  sessionId: string,
-  rows: readonly string[],
-  timeoutMs = SENT_ROW_MS,
-): Promise<void> {
-  try {
-    const find = () => findClaudeTranscript(configDir, sessionId)
-    if (rows.length === 0 || (await rowReachesDisk(find, rows, timeoutMs))) return
-    process.stderr.write(
-      `envoy-channel: the transcript of ${sessionId} does not hold a person's message ${timeoutMs / 1000} s after a request carried it; Envoy is answered done\n`,
-    )
-  } catch (error) {
-    process.stderr.write(
-      `envoy-channel: could not read whether the transcript of ${sessionId} holds a message — ${messageFor(error)}\n`,
-    )
-  }
-}
-
 export function claudeNotifier(
   claude: Pick<ModSession, "show" | "showStatus">,
 ): ChannelNotifier {
@@ -436,11 +392,6 @@ export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
 export type RoleRegainReason = "reclaimed" | "reregistered"
 export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
 
-interface RecordedTurnRouting {
-  readonly router: UserTurnRouter
-  readonly state: UserTurnState
-}
-
 type ChannelReply = (
   target: DispatchDelivery,
   result: DeliveryReplyArgs,
@@ -452,17 +403,7 @@ export interface ChannelDelivery {
   inbox(): readonly InboxEntry[]
 }
 
-interface ChannelWaitingMark {
-  ids?(): Promise<readonly string[]>
-  noteRefused?(): void
-  finish(
-    stopped: readonly string[] | undefined,
-    withdrawnInputs?: readonly string[] | undefined,
-  ): readonly string[]
-}
-
 export interface ChannelDeliveryPath extends ChannelDelivery {
-  markWaitingPersonMessages(): ChannelWaitingMark
   notice(
     content: string,
     addressed?: string,
@@ -493,18 +434,11 @@ interface ChannelTurnStop {
   ) => () => void
 }
 
-interface ChannelTurnStopParts<Host extends object, Mod> {
-  readonly terminalMod: (context: {
-    readonly options: { readonly claudeStop?: Host }
-  }) => Mod | undefined
-  readonly stopInput: (context: {
-    readonly options: { readonly claudeStop?: Host }
-    readonly terminalMod: Mod | undefined
-  }) => Pick<ClaudeRecordDeliveryOptions, "bridgeQueue" | "unreadPersonMessages">
+interface ChannelTurnStopParts<Host extends object> {
   readonly start: (context: {
     readonly options: { readonly claudeStop?: Host }
     readonly identity: Pick<SessionIdentity, "id">
-    readonly delivery: { markWaitingPersonMessages(): ChannelWaitingMark }
+    readonly markStop: () => StopQueueMark
     readonly sessionStderr: (line: string) => void
   }) => {
     readonly turnStopLifetime: AbortController | undefined
@@ -575,10 +509,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
 }
 
 type BuildRouter = (
-  state: UserTurnState,
   reply: UserTurnRouterOptions["reply"],
-  taken: UserTurnRouterOptions["taken"],
-  tell: TellSession,
   records: ClaudeRecordRuntime,
 ) => UserTurnRouter
 
@@ -588,7 +519,6 @@ interface HostRecordsOptions {
     | {
         readonly open: OpenHostRecords
         readonly file: (sessionId: string) => string
-        readonly isLost?: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
         readonly knowsTakes?: true
         readonly removalLoses?: string
         readonly leaves?: (
@@ -601,8 +531,10 @@ interface HostRecordsOptions {
 }
 
 type DispatchSessionOptions = ChannelSessionOptionsOf<ChannelNotification, SessionTitle> &
-  HostRecordsOptions &
-  Pick<ClaudeRecordRuntimeOptions, "clockOffset"> & { readonly askedFile?: string | undefined }
+  HostRecordsOptions & {
+    readonly askedFile?: string | undefined
+    readonly clockOffset?: () => number | undefined
+  }
 
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
 function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
@@ -774,14 +706,15 @@ interface AwaitedRole {
   readonly isTold: boolean
 }
 
-interface ChannelSessionStateOf<RecordRouting, Records, RecordDelivery> {
+interface ChannelSessionStateOf<Records> {
   directSubject: LegacyAgentSubject
-  recordRouting: RecordRouting | undefined
+  turns: UserTurnRouter | undefined
   heldRole: string | undefined
   shuttingDown: boolean
   replaced: boolean
   recorded: Records | undefined
-  recordDelivery: RecordDelivery | undefined
+  inbox: SessionInbox | undefined
+  cardsMoved: Promise<void> | undefined
   tellUntold: (() => Promise<void>) | undefined
   sessionEnd: ModSessionEndReason | undefined
   cleared: { readonly records: Records; readonly moved: () => void } | undefined
@@ -803,23 +736,20 @@ interface ChannelSessionStateOf<RecordRouting, Records, RecordDelivery> {
   registrationFailed: boolean
 }
 
-type ChannelSessionState = ChannelSessionStateOf<
-  RecordedTurnRouting,
-  ClaudeRecordRuntime,
-  ClaudeRecordDelivery
->
+type ChannelSessionState = ChannelSessionStateOf<ClaudeRecordRuntime>
 
 function newChannelSessionState(
   initial: Pick<ChannelSessionState, "directSubject" | "shuttingDown">,
 ): ChannelSessionState {
   return {
     directSubject: initial.directSubject,
-    recordRouting: undefined,
+    turns: undefined,
     heldRole: undefined,
     shuttingDown: initial.shuttingDown,
     replaced: false,
     recorded: undefined,
-    recordDelivery: undefined,
+    inbox: undefined,
+    cardsMoved: undefined,
     tellUntold: undefined,
     sessionEnd: undefined,
     cleared: undefined,
@@ -881,66 +811,15 @@ interface ClaudeStopOption {
 
 export type ChannelSessionOptions = DispatchSessionOptions & ClaudeStopOption
 
-interface TerminalModContext {
-  readonly options: ClaudeStopOption
-}
-
-function terminalModOf(context: TerminalModContext): ModStopSession | undefined {
-  const { options } = context
-  const terminalMod =
-    options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
-  return terminalMod
-}
-
-interface PersonTurnSetupContext {
-  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
-  readonly sessionStderr: (line: string) => void
-}
-
-function personTurnSetup(context: PersonTurnSetupContext) {
-  const { options, sessionStderr } = context
-  const landing = pendingWrites()
-  const routers = new Set<Pick<UserTurnRouter, "idle">>()
-  const taken = (take: TakenMessage): Promise<void> =>
-    landing.track(
-      recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
-        sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
-      }),
-    )
-  return { landing, routers, taken }
-}
-
-type PersonTurnSetup = ReturnType<typeof personTurnSetup>
-
-interface PersonStopInputContext {
-  readonly options: ClaudeStopOption
-  readonly terminalMod: ModStopSession | undefined
-}
-
-function personStopInput(
-  context: PersonStopInputContext,
-): Pick<ClaudeRecordDeliveryOptions, "bridgeQueue" | "unreadPersonMessages"> {
-  const { options, terminalMod } = context
-  return {
-    bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
-    ...(terminalMod === undefined
-      ? {}
-      : {
-          unreadPersonMessages: async (timeoutMs) =>
-            (await terminalMod.stopState(timeoutMs)).unread,
-        }),
-  }
-}
-
 interface TurnStopContext {
   readonly options: ClaudeStopOption
   readonly identity: Pick<SessionIdentity, "id">
-  readonly delivery: Pick<ChannelDeliveryPath, "markWaitingPersonMessages">
+  readonly markStop: () => StopQueueMark
   readonly sessionStderr: (line: string) => void
 }
 
 function startTurnStop(context: TurnStopContext) {
-  const { options, identity, delivery, sessionStderr } = context
+  const { options, identity, markStop, sessionStderr } = context
   const turnStopLifetime = options.claudeStop === undefined ? undefined : new AbortController()
   const turnStop =
     options.claudeStop === undefined
@@ -948,34 +827,37 @@ function startTurnStop(context: TurnStopContext) {
       : createClaudeStop({
           ...options.claudeStop,
           sessionId: () => identity.id,
-          markWaiting: delivery.markWaitingPersonMessages,
+          markWaiting: markStop,
           log: sessionStderr,
           signal: turnStopLifetime?.signal,
         })
   return { turnStopLifetime, turnStop }
 }
 
-export const claudeTurnStopParts: ChannelTurnStopParts<ClaudeStopHost, ModStopSession> = {
-  terminalMod: terminalModOf,
-  stopInput: personStopInput,
+export const claudeTurnStopParts: ChannelTurnStopParts<ClaudeStopHost> = {
   start: startTurnStop,
 }
 
-interface SessionNoticesContext {
+interface SessionDeliveryContext {
   readonly options: Pick<DispatchSessionOptions, "notifier">
   readonly identity: Pick<SessionIdentity, "id">
+  readonly vars: Pick<ChannelSessionState, "inbox" | "shuttingDown">
 }
 
-function sessionNotices(
-  context: SessionNoticesContext,
-): Pick<ChannelDeliveryPath, "notice" | "status"> {
-  const { options, identity } = context
+function sessionDelivery(context: SessionDeliveryContext): ChannelDeliveryPath {
+  const { options, identity, vars } = context
   const show = async (notification: ChannelNotification): Promise<void> => {
+    if (vars.shuttingDown) return
     const { notifier } = options
-    if (notifier.card === undefined) await notifier.notification(notification)
-    else await notifier.card(notification)
+    const shown = await (notifier.card === undefined
+      ? notifier.notification(notification)
+      : notifier.card(notification))
+    if (typeof shown === "object" && "outcome" in shown && shown.outcome === "withdrawn") {
+      throw new Error(`the session gave this notice back: ${shown.reason}`)
+    }
   }
   return {
+    inbox: () => vars.inbox?.deliveries() ?? [],
     async notice(content, addressed, identified, session = identity.id) {
       if (addressed !== undefined && addressed !== identity.id) {
         throw new Error(
@@ -999,35 +881,13 @@ function sessionNotices(
   }
 }
 
-const NOTHING_WAITS: ChannelWaitingMark = { finish: () => [] }
-
-interface RecordedDeliveryContext extends SessionNoticesContext {
-  readonly vars: Pick<ChannelSessionState, "recordDelivery">
-  readonly later: Pick<ChannelSessionLater, "native">
-}
-
-function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDeliveryPath {
-  const { vars, later } = context
-  const notices = sessionNotices(context)
-  return {
-    inbox: () => vars.recordDelivery?.inbox() ?? [],
-    notice: (...notice) => (vars.recordDelivery ?? notices).notice(...notice),
-    status: (...status) => (vars.recordDelivery ?? notices).status(...status),
-    markWaitingPersonMessages: () =>
-      later.native.markStop(
-        () => vars.recordDelivery?.markWaitingPersonMessages() ?? NOTHING_WAITS,
-      ),
-  }
-}
-
-interface RecordedTurnStopContext {
-  readonly vars: Pick<ChannelSessionState, "recordDelivery">
+interface SessionTurnStopContext {
   readonly later: Pick<ChannelSessionLater, "native">
   readonly stopHost: ChannelTurnStop | undefined
 }
 
-function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | undefined {
-  const { vars, later, stopHost } = context
+function sessionTurnStop(context: SessionTurnStopContext): ChannelTurnStop | undefined {
+  const { later, stopHost } = context
   return stopHost === undefined
     ? undefined
     : {
@@ -1036,18 +896,9 @@ function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | u
         },
         ...(stopHost.watchTurns === undefined ? {} : { watchTurns: stopHost.watchTurns }),
         async stopTurn(turn) {
-          const records = vars.recordDelivery
           const outcome = await stopHost.stopTurn(turn)
-          const onNative = later.native.stopped(
-            outcome,
-            async (attempts) => (await records?.newestOf(attempts)) ?? [],
-          )
-          if (outcome.outcome !== "stopped") {
-            await onNative
-            return outcome
-          }
-          const named = await Promise.all([onNative, records?.savedWithdrawals(outcome.withdrawn)])
-          const withdrawn = [...new Set(named.flatMap((ids) => ids ?? []))]
+          const withdrawn = await later.native.stopped(outcome)
+          if (outcome.outcome !== "stopped") return outcome
           return {
             outcome: "stopped",
             withdrawn: withdrawn.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages),
@@ -1067,10 +918,10 @@ function handoffFileOf(context: HandoffFileContext): string | undefined {
     : sessionHandoffFile(options.stateDirectory, options.handoffPid)
 }
 
-function installChannelSetup<Host extends object, Mod>(
+function installChannelSetup<Host extends object>(
   options: DispatchSessionOptions & { readonly claudeStop?: Host },
   later: ChannelSessionLater,
-  turnStopParts: ChannelTurnStopParts<Host, Mod> | undefined,
+  turnStopParts: ChannelTurnStopParts<Host> | undefined,
 ) {
   const { identity } = options
   const directSubject = legacyAgentSubject(identity.id)
@@ -1090,22 +941,18 @@ function installChannelSetup<Host extends object, Mod>(
     { once: true },
   )
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
-  const terminalMod = turnStopParts?.terminalMod({ options })
-  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
   const { recordRuntimes, recordSteps, retireRecords, recordsEnd, closeRecords, endRecords } =
     claudeRecordLifetime()
   if (vars.shuttingDown) void closeRecords()
   else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
-  const { bridgeQueue = false, unreadPersonMessages } =
-    turnStopParts?.stopInput({ options, terminalMod }) ?? {}
-  const delivery = recordedDeliveryPath({ options, identity, vars, later })
+  const delivery = sessionDelivery({ options, identity, vars })
   const { turnStopLifetime, turnStop: stopHost } = turnStopParts?.start({
     options,
     identity,
-    delivery,
+    markStop: () => later.native.markStop(),
     sessionStderr,
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
-  const turnStop = recordedTurnStop({ vars, later, stopHost })
+  const turnStop = sessionTurnStop({ later, stopHost })
   const showNotice = async (
     notice: string,
     addressed?: string,
@@ -1117,16 +964,6 @@ function installChannelSetup<Host extends object, Mod>(
       () => vars.shuttingDown,
       comesAgain,
     )
-  }
-  const tell: TellSession = (notice, addressed) => {
-    if (vars.shuttingDown || addressed !== identity.id) return
-    const content = answerNotice(notice)
-    const telling = options.notifier.note?.(content) ?? showNotice(content, addressed)
-    telling.catch((error: unknown) => {
-      sessionStderr(
-        `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
-      )
-    })
   }
   const tellAnswer = async (
     notice: string,
@@ -1210,11 +1047,6 @@ function installChannelSetup<Host extends object, Mod>(
     userTopics,
     topicTurns,
     sessionStderr,
-    landing,
-    routers,
-    taken,
-    bridgeQueue,
-    unreadPersonMessages,
     recordRuntimes,
     recordSteps,
     retireRecords,
@@ -1225,7 +1057,6 @@ function installChannelSetup<Host extends object, Mod>(
     turnStopLifetime,
     turnStop,
     showNotice,
-    tell,
     tellAnswer,
     showStatus,
     handoffFile,
@@ -1238,38 +1069,6 @@ function installChannelSetup<Host extends object, Mod>(
 }
 
 type ChannelSetupPart = ReturnType<typeof installChannelSetup>
-
-type TurnRestoreScope = Pick<PersonTurnSetup, "routers" | "taken"> & {
-  readonly deliveryReply: ChannelReply
-  readonly tell: TellSession
-}
-
-function installTurnRestore(
-  options: Pick<DispatchSessionOptions, "router">,
-  scope: TurnRestoreScope,
-  vars: ChannelSessionState,
-) {
-  const { deliveryReply, tell, routers, taken } = scope
-  const restoreTurns = (): void => {
-    vars.recordRouting = undefined
-    const active = vars.recorded
-    if (active === undefined || options.router === undefined) return
-    const state = claudeRecordTurnState(active)
-    const reply: UserTurnRouterOptions["reply"] = (target, result, _, client) =>
-      deliveryReply(target, result, active.binding.sessionId, client)
-    const router = options.router(state, reply, taken, tell, active)
-    routers.add(router)
-    vars.recordRouting = { router, state }
-  }
-
-  return { restoreTurns }
-}
-
-type TurnRestorePart = ReturnType<typeof installTurnRestore>
-
-interface TurnRoutingContext {
-  readonly vars: Pick<ChannelSessionState, "recordRouting">
-}
 
 interface HeldRolesContext {
   readonly vars: Pick<ChannelSessionState, "heldRole">
@@ -1471,7 +1270,7 @@ type FollowsPart = ReturnType<typeof installFollows>
 
 function installRecordRestore(
   options: DispatchSessionOptions,
-  scope: ChannelSetupPart & TurnRestorePart,
+  scope: ChannelSetupPart,
   vars: ChannelSessionState,
   later: ChannelSessionLater,
 ) {
@@ -1481,15 +1280,11 @@ function installRecordRestore(
     showStatus,
     deliveryReply,
     tellAnswer,
-    bridgeQueue,
-    unreadPersonMessages,
     recordRuntimes,
     recordSteps,
     recordsEnd,
-    restoreTurns,
   } = scope
   let recordsFailure: string | undefined
-  const runningTurns = new Set<ActiveDelivery>()
   const outages = new Map<string, RecordsOutage>()
   let openedFor: string | undefined
   const outageOf = (sessionId: string, removalLoses: string | undefined): RecordsOutage => {
@@ -1619,7 +1414,6 @@ function installRecordRestore(
       records: opened.records,
       opened: opened.view,
       knowsTakes,
-      starters: commandStarters,
       held: heldMessagesOf({
         sessionID: sessionId,
         dispatch: async (ms) => await options.dispatch?.(ms),
@@ -1639,8 +1433,6 @@ function installRecordRestore(
         if (vars.recorded === active && vars.isForkUnsaved) openSavedFork()
       },
       tell: (notice, named) => tellAnswer(notice, sessionId, named),
-      ...(options.clockOffset === undefined ? {} : { clockOffset: options.clockOffset }),
-      ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
     })
     let view = opened.view
     try {
@@ -1683,28 +1475,14 @@ function installRecordRestore(
       wasUnnamed: (person) => later.native.wasUnnamed(person),
       notKnown: CLAUDE_STOP_NOT_KNOWN,
     })
-    vars.recordDelivery = createClaudeRecordDelivery({
-      identity,
-      runtime: () => active,
-      notifier: options.notifier,
-      router: () => vars.recordRouting?.router,
-      reply: deliveryReply,
-      ...(options.dispatch === undefined ? {} : { dispatch: options.dispatch }),
-      bridgeQueue,
-      ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
-      stderr: sessionStderr,
-      stopping: () => vars.shuttingDown || vars.recorded !== active,
-      waits: outage.waits,
-      runningTurns,
-      endsOnNative: (identity) => later.native.untilEnded(identity),
-      markStarted: (attemptKey) =>
-        markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
-    })
-    restoreTurns()
+    vars.inbox = createSessionInbox()
+    vars.turns = options.router?.(
+      (target, result, _, client) => deliveryReply(target, result, sessionId, client),
+      active,
+    )
     const { cleared } = vars
     vars.cleared = undefined
     if (cleared !== undefined || (left === undefined && vars.cameFrom !== undefined)) {
-      const { recordDelivery } = vars
       const moving = (
         cleared === undefined ? takeCardsOfLeft(active) : moveOwedCards(cleared.records, active)
       )
@@ -1718,7 +1496,7 @@ function installRecordRestore(
         moving.then(() => false),
         delay(CLEARED_CARDS_MS, true, { ref: false }),
       ])
-      if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
+      vars.cardsMoved = isLate ? moving : undefined
     }
     const follows = { ...claudeRecordFollows(view), ...left?.state() }
     const writer = claudeRecordFollowWriter(active, follows.state, left?.idle())
@@ -1782,9 +1560,8 @@ function installSessionOpening(
     const { recorded } = vars
     if (recorded === undefined) return
     await takeUnlistedWishes(recorded)
-    await vars.recordDelivery?.showOwed()
     if (vars.shuttingDown) return
-    later.native.open(recorded)
+    later.native.open(recorded, vars.cardsMoved)
     void recorded.displaysConfirmed().catch(() => undefined)
   }
   later.openSession = openSession
@@ -2430,7 +2207,7 @@ function noteRoleTransfer(context: RoleTransferContext): void {
 
 function installSessionAdoption(
   options: DispatchSessionOptions,
-  scope: ChannelSetupPart & TurnRestorePart,
+  scope: ChannelSetupPart,
   vars: ChannelSessionState,
   later: Pick<ChannelSessionLater, "native">,
 ) {
@@ -2440,7 +2217,6 @@ function installSessionAdoption(
     retireRecords,
     handoffFile,
     sessionBefore,
-    restoreTurns,
     saveFollowed,
     topicTurns,
   } = scope
@@ -2471,7 +2247,9 @@ function installSessionAdoption(
     vars.sessionLeft = Promise.withResolvers<void>()
     vars.followWriter = undefined
     vars.recorded = undefined
-    vars.recordDelivery = undefined
+    vars.inbox = undefined
+    vars.turns = undefined
+    vars.cardsMoved = undefined
     vars.tellUntold = undefined
     const moved = Promise.withResolvers<void>()
     const isCleared =
@@ -2504,7 +2282,6 @@ function installSessionAdoption(
       if (vars.followWriters.get(previous) === leavingWriter) vars.followWriters.delete(previous)
     })
     forgetBrokerSession(previous)
-    restoreTurns()
     return previous
   }
 
@@ -2599,25 +2376,6 @@ function rememberRegainHook(context: RoleRegainContext): void {
   vars.regained = hook
 }
 
-interface TurnEventContext extends TurnRoutingContext {
-  readonly vars: Pick<ChannelSessionState, "recordRouting" | "sessionEnd">
-  readonly event: ModEvent
-}
-
-function observeTurnEvent(context: TurnEventContext): void {
-  const { vars, event } = context
-  if (event.kind === "session-end") vars.sessionEnd = event.reason
-  vars.recordRouting?.router.observe(event)
-}
-
-interface TurnRowContext extends TurnRoutingContext {
-  readonly row: string
-}
-
-function turnMessageOf(context: TurnRowContext): string | undefined {
-  return context.vars.recordRouting?.state.messageOf(context.row)
-}
-
 interface NativeHostScope extends ChannelSetupPart, FollowsPart, RecordRestorePart {
   readonly later: ChannelSessionLater
   readonly requestHeartbeat: () => void
@@ -2659,14 +2417,12 @@ function nativeChannelHost(
       native.harness({
         runtime,
         notifier: options.notifier,
-        turns: () => (vars.recorded === runtime ? vars.recordRouting?.router : undefined),
+        turns: () => (vars.recorded === runtime ? vars.turns : undefined),
         stopEnds,
         reply: deliveryReply,
         dispatch: async (ms) => await options.dispatch?.(ms),
         listed(rendered, handled) {
-          if (vars.recorded === runtime) {
-            vars.recordDelivery?.listed(rendered, handled, runtime.now())
-          }
+          if (vars.recorded === runtime) noteListed(vars.inbox, rendered, handled, runtime.now())
         },
         warn: (refusal) => log(acceptRefused(refusal)),
       }),
@@ -2703,37 +2459,32 @@ function nativeChannelHost(
   }
 }
 
-interface DispatchIdleContext {
-  readonly routers: PersonTurnSetup["routers"]
-  readonly landing: PersonTurnSetup["landing"]
-}
-
-function* dispatchIdles(context: DispatchIdleContext): Generator<Promise<void>> {
-  const { routers, landing } = context
-  for (const router of routers) yield router.idle()
-  yield landing.idle()
+function noteListed(
+  inbox: SessionInbox | undefined,
+  { envelope, payloadShownAsText }: RenderInboundResult,
+  identity: HandledIdentity,
+  now: number,
+): void {
+  if (inbox === undefined || envelope === undefined) return
+  const isNew = inbox.note(envelope, senderLabel(envelope), { identity, now })
+  if (!isNew || payloadShownAsText === undefined) return
+  process.stderr.write(payloadShownAsTextLine(envelope.event_id ?? "unknown", payloadShownAsText))
 }
 
 export async function startChannelSession(options: DispatchSessionOptions): Promise<ChannelSession>
-export async function startChannelSession<Host extends object, Mod>(
+export async function startChannelSession<Host extends object>(
   options: DispatchSessionOptions & { readonly claudeStop?: Host },
-  turnStopParts: ChannelTurnStopParts<Host, Mod>,
+  turnStopParts: ChannelTurnStopParts<Host>,
 ): Promise<ChannelSession>
-export async function startChannelSession<Host extends object = never, Mod = never>(
+export async function startChannelSession<Host extends object = never>(
   options: DispatchSessionOptions & { readonly claudeStop?: Host },
-  turnStopParts?: ChannelTurnStopParts<Host, Mod>,
+  turnStopParts?: ChannelTurnStopParts<Host>,
 ): Promise<ChannelSession> {
   const later = {} as ChannelSessionLater
   const channelSetupPart = installChannelSetup(options, later, turnStopParts)
   const { vars } = channelSetupPart
-  const turnRestorePart = installTurnRestore(options, channelSetupPart, vars)
   const followsPart = installFollows(options, channelSetupPart, vars, later)
-  const recordRestorePart = installRecordRestore(
-    options,
-    { ...channelSetupPart, ...turnRestorePart },
-    vars,
-    later,
-  )
+  const recordRestorePart = installRecordRestore(options, channelSetupPart, vars, later)
   const { openSession } = installSessionOpening(
     options,
     { ...channelSetupPart, ...recordRestorePart },
@@ -2746,19 +2497,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     vars,
     later,
   )
-  const { adoptHandoff } = installSessionAdoption(
-    options,
-    { ...channelSetupPart, ...turnRestorePart },
-    vars,
-    later,
-  )
+  const { adoptHandoff } = installSessionAdoption(options, channelSetupPart, vars, later)
   const {
     identity,
     userTopics,
     topicTurns,
     sessionStderr,
-    landing,
-    routers,
     closeRecords,
     endRecords,
     delivery,
@@ -2769,7 +2513,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     serialized,
     followedTopics,
     saveFollowed,
-    restoreTurns,
     refusedFollows,
     takeSavedFollows,
     releaseTopics,
@@ -2784,7 +2527,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     reassertRole,
     transferRole,
     awaitsRole,
-  } = { ...channelSetupPart, ...turnRestorePart, ...followsPart, ...roleRecordPart }
+  } = { ...channelSetupPart, ...followsPart, ...roleRecordPart }
   let shutdownStarted = false
   let endHeartbeats = (): void => undefined
   const endTraffic = (): void => {
@@ -2875,7 +2618,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     }),
   )
 
-  restoreTurns()
   vars.cameFrom = handoffFile === undefined ? undefined : await sessionBefore(identity.id)
   vars.startOpening = openSession()
   await vars.startOpening.catch(() => undefined)
@@ -3002,10 +2744,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       if (!vars.shuttingDown) later.native.deliveryModesChanged()
     },
     observe(event) {
-      observeTurnEvent({ vars, event })
+      if (event.kind === "session-end") vars.sessionEnd = event.reason
+      vars.recorded?.observe(event)
     },
     messageOf(row) {
-      return turnMessageOf({ vars, row })
+      return vars.recorded?.messageOf(row)
     },
     async rememberRole(role, isWanted) {
       await serialized(() => rememberRole(role, isWanted))
@@ -3047,7 +2790,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           `envoy-channel: the last change of the topics that session ${sessionID} follows was not saved before the stop, so its next start follows the topics saved before that change\n`,
         )
       }
-      for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }
   return channel
@@ -3425,10 +3167,6 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
   })
   const booting = new AbortController()
   const configDir = configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
-  const environment = {
-    ENVOY_SESSION_ID: overrideSessionId,
-    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
-  }
   const claudeStartedAt = processStartedAt(process.ppid, Date.now())
   const hostRecords = sessionHostRecords({
     served: identity.id,
@@ -3493,40 +3231,19 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
   )
 
   const router = (
-    state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
-    taken: UserTurnRouterOptions["taken"],
-    tell: TellSession,
     records: ClaudeRecordRuntime,
-  ): UserTurnRouter => {
-    const options: ClaudeUserTurnRouterOptions = {
+  ): UserTurnRouter =>
+    createUserTurnRouter({
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
-      holdsRow: (sessionId, rows) =>
-        claudeConversationHolds(configDir, transcriptSessionId(sessionId, environment), rows),
-      rowOnDisk: (sessionId, rows) =>
-        claudeRowOnDisk(configDir, transcriptSessionId(sessionId, environment), rows),
       refreshSettings: () => agentStream?.refresh(),
       reply,
       session: claude,
-      sessionId: () => identity.id,
-      state,
-      taken,
-      tell,
       records,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-      ...(inbox === undefined
-        ? {}
-        : {
-            inbox: (input) => {
-              void phaseHook?.news()
-              return inbox.notification(input)
-            },
-          }),
-    }
-    return createUserTurnRouter(options)
-  }
+    })
 
   let connection: ChannelConnection = NO_CONNECTION
   const nativeOptions = (servers: NatsServers): NativeSessionOptions => ({
@@ -3623,7 +3340,6 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
         const followsSessionId = configuredValue(overrideSessionId) === undefined
         agentStream = startAgentStream({
           connection,
-          liveView: true,
           warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
           followsSessionId,
           isPane: inbox !== undefined,

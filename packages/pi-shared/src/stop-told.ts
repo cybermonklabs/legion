@@ -8,7 +8,6 @@ import {
   refusedForGood,
 } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows";
 import {
   type HandledIdentity,
   type PersonIdentity,
@@ -208,18 +207,10 @@ export interface StoppedUserTurn {
 }
 
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
-  readonly stoppedAt: () => number | undefined;
   readonly resumesTake?: () => Promise<boolean>;
 }
 
-export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | undefined): boolean {
-  if (stoppedAt === undefined) return false;
-  return madeAt === undefined || madeAt <= stoppedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
-}
-
-function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
-  if (refusal.reason === "handled")
-    return isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+function mayHideAStop(refusal: UserTurnRefusal): boolean {
   if (refusal.reason !== "failed") return false;
   const { error } = refusal;
   return refusedForGood(error)
@@ -234,7 +225,7 @@ export async function acceptUnlessStopped(
   const accepted = await acceptUserTurn({
     ...options,
     warn: (refusal) => {
-      if (mayHideAStop(refusal, options)) refused = refusal;
+      if (mayHideAStop(refusal)) refused = refusal;
       else options.warn(refusal);
     },
   });

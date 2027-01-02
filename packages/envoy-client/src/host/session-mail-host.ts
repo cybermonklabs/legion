@@ -209,7 +209,7 @@ export interface SessionMailHarness {
   ): Promise<void>;
   readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
-  stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
+  stillHandling?(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
 }
 
 export type MailTimes = Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
@@ -249,6 +249,7 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly mailTimes: () => MailTimes | undefined;
   readonly takes: () => readonly DeliveryCapability[];
   readonly opening: AbortSignal;
+  readonly cardsMoved?: Promise<void> | undefined;
   readonly turnAdmission?:
     | { readonly closed: boolean; enter(): Promise<void> | undefined }
     | undefined;
@@ -282,7 +283,6 @@ export interface OpenSessionMail {
 
 export interface Unfinished {
   readonly ended: Promise<void>;
-  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
   stop(): Promise<readonly StoppedMessage[]>;
   close(): Promise<void>;
 }
@@ -1135,7 +1135,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       return carryOut(entry, person, begin);
     }
     let tellNotRun: (() => Promise<unknown>) | undefined;
-    if (person !== undefined) {
+    const isSavedCard = entry.isOwed && entry.mail.elsewhere !== "yes";
+    if (person !== undefined && !isSavedCard) {
       const word = asksDispatch(entry) ? await askDispatch(entry, person) : undefined;
       if (entry.stopped !== undefined) return undefined;
       entry.signal.throwIfAborted();
@@ -1156,7 +1157,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       if (entry.stopped !== undefined) return undefined;
       entry.signal.throwIfAborted();
     }
-    const mayOwe = message.startsTurn && tellNotRun === undefined;
+    const mayOwe = message.startsTurn && !isSavedCard && tellNotRun === undefined;
     const oweThis = mayOwe ? () => oweCard(entry) : undefined;
     const shown = handTo(() => harness.show(message, () => beginCard(entry), oweThis));
     entry.placed = shown;
@@ -1463,12 +1464,19 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (owed !== undefined) return { by: "debt", current, owed };
     return { by: kind === "unseen" ? undefined : "outcome", current };
   };
+  const wasBegunBefore = (identity: HandledIdentity, { handOvers }: RecordView): boolean =>
+    harness.knowsHandOver?.(identity) !== true &&
+    handOvers.some((begun) =>
+      identity.person === undefined
+        ? isSameMessage(begun, identity)
+        : isSameAttempt(begun, identity)
+    );
   const standingOf = async (entry: OpenMail): Promise<Standing> => {
     const { identity, mail, person, signal } = entry;
     if (person !== undefined) await counted(entry, view());
     await checked;
     const held = await heldBy(identity, entry);
-    const { handOvers, native } = held.current;
+    const { native } = held.current;
     const isNamed =
       mail.givenAt === undefined
         ? native.messageIds.has(mail.id) && (held.by === undefined || held.isUnfinished === true)
@@ -1482,12 +1490,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       (mail.givenAt === undefined &&
         (isOutsideRecord(mail) ||
           mail.isMarkedRepeat ||
-          (harness.knowsHandOver?.(identity) !== true &&
-            handOvers.some((begun) =>
-              identity.person === undefined
-                ? isSameMessage(begun, identity)
-                : isSameAttempt(begun, identity)
-            )) ||
+          wasBegunBefore(identity, held.current) ||
           (held.by === undefined && (await bound(harness.mayHaveSeen(identity), signal)))));
     return { ...held, fate, mayHaveBeenSeen };
   };
@@ -1503,7 +1506,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (by === "name") return "handled-before";
     if (by === "earlier") return fate === "refused" ? "never" : known(entry);
     if (person !== undefined && mail.givenAt === undefined)
-      entry.running = harness.stillHandling(identity);
+      entry.running = harness.stillHandling?.(identity);
     if (entry.running !== undefined) {
       entry.mayHaveBeenSeen = true;
       return undefined;
@@ -1611,9 +1614,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const showSaved = async (mail: Mail, identity: HandledIdentity): Promise<void> => {
     for (;;) {
       const entry = openMail(mail, identity);
-      entry.lines = [...daemonLines(mail.subject), HANDLED_ELSEWHERE];
-      entry.mayHaveBeenSeen = true;
+      const origin = daemonLines(mail.subject);
       try {
+        entry.mayHaveBeenSeen =
+          mail.elsewhere === "yes" ||
+          wasBegunBefore(identity, await view()) ||
+          (await bound(harness.mayHaveSeen(identity), entry.signal));
+        if (mail.elsewhere === "yes") entry.lines = [...origin, HANDLED_ELSEWHERE];
+        else entry.lines = entry.mayHaveBeenSeen ? [...origin, MAY_BE_A_REPEAT] : origin;
         await deliver(
           entry,
           (begin) => handOver(entry, begin),
@@ -1634,8 +1642,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const card = savedCardOf(saved);
     if (card === undefined) return;
     const { identity, ...mail } = card;
-    const isOwnMailbox = mail.from === undefined;
-    await showSaved({ ...mail, isOwnMailbox, elsewhere: "yes", isMarkedRepeat: false }, identity);
+    const isOwnMailbox = mail.elsewhere === "yes" && mail.from === undefined;
+    await showSaved({ ...mail, isOwnMailbox, isMarkedRepeat: false }, identity);
+  };
+  const showOwedCards = (owed: readonly OwedPayload[]): void => {
+    for (const saved of owed) {
+      if ([...open].some(({ identity }) => isSameMessage(identity, saved.identity))) continue;
+      showOwedCard(saved).catch((error: unknown) => failed("a saved card was not shown", error));
+    }
   };
 
   const message = async (
@@ -2260,8 +2274,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   showOwed();
   for (const saved of owed.filter(isAnswerOwed))
     if (saved.debt.delivery !== undefined) payAgain(saved, saved.debt.delivery);
-  for (const saved of owed)
-    showOwedCard(saved).catch((error: unknown) => failed("a saved card was not shown", error));
+  showOwedCards(owed);
+  setup.cardsMoved
+    ?.then(async () => showOwedCards((await view()).owed))
+    .catch((error: unknown) => failed("the saved cards of another session were not read", error));
 
   const finish = async (): Promise<void> => {
     closing.abort(new DOMException(CLOSED, "AbortError"));
@@ -2402,9 +2418,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const begun = [...unended].filter(([{ gone }]) => !gone.signal.aborted);
       const ended = Promise.all(begun.map(([, done]) => done)).then(finish);
       if (begun.length > 0) {
-        const untilEnded = (identity: HandledIdentity): Promise<void> | undefined =>
-          [...unended].find(([held]) => isSameMessage(held.identity, identity))?.[1];
-        return { ended, untilEnded, stop, close: finish };
+        return { ended, stop, close: finish };
       }
       await ended;
       return undefined;

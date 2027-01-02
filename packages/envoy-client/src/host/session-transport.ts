@@ -9,7 +9,6 @@ import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
-import type { HandledIdentity } from "./identity";
 import type { NativeRemovalHost } from "./native-removals";
 import type { RecordView } from "./records";
 import {
@@ -94,7 +93,10 @@ export interface SessionTransportSetup extends NativePath {
   readonly view: () => Promise<RecordView>;
   readonly save: (payload: NativeSessionPayload) => Promise<void>;
   readonly mail: () => Promise<
-    Pick<SessionMailHostSetup, "binding" | "records" | "held" | "hold" | "startsFirst" | "recordOf">
+    Pick<
+      SessionMailHostSetup,
+      "binding" | "records" | "held" | "hold" | "startsFirst" | "recordOf" | "cardsMoved"
+    >
   >;
   readonly removals: NativeRemovalHost;
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
@@ -131,7 +133,6 @@ export interface SessionTransport
   start(): Promise<void>;
   status(): TransportPathStatus;
   native(): NativeSession | undefined;
-  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
   stopUnfinished(): Promise<readonly StoppedMessage[]> | undefined;
   leave(): Promise<void>;
   passOn(): SessionTransport;
@@ -506,7 +507,6 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
-    untilEnded: (identity) => unfinished?.untilEnded(identity),
     stopUnfinished: () => unfinished?.stop(),
     async setDeliveryModes(modes) {
       deliveryModes = modes;

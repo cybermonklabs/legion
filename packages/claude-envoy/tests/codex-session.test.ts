@@ -30,7 +30,6 @@ import { settled, until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
 import type { Subprocess } from "bun"
 import { SESSION_START_HOOK_TIMEOUT_MS } from "../hooks/codex-hook-bounds"
-import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
@@ -591,114 +590,10 @@ describe("the Codex live view", () => {
     }
   })
 
-  test("a live view started for an id the connection is not admitted as yet takes its control subject once it is", async () => {
-    const { connection, subscribed } = fakeConnection()
-    const admission = sessionAdmission("s1-before-new")
-    const stream = startCodexAgentStream({
-      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-      admitted: admission.admitted,
-      connection,
-      sessionId: "s2",
-    })
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([])
-    admission.admit("s2")
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([agentStreamControlSubject("s2")])
-    stream.stop()
-  })
-
-  test("a /new takes the new id's control subject only once the connection is admitted as it", async () => {
-    const { connection, subscribed } = fakeConnection()
-    const admission = sessionAdmission("s3")
-    const stream = startCodexAgentStream({
-      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-      admitted: admission.admitted,
-      connection,
-      sessionId: "s3",
-    })
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([agentStreamControlSubject("s3")])
-    stream.rebind("s4")
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([])
-    admission.admit("s4")
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([agentStreamControlSubject("s4")])
-    stream.stop()
-  })
-
-  test("a second /new before the first id is admitted takes only the latest id's subject", async () => {
-    const { connection, subscribed } = fakeConnection()
-    const admission = sessionAdmission("s5")
-    const stream = startCodexAgentStream({
-      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-      admitted: admission.admitted,
-      connection,
-      sessionId: "s5",
-    })
-    stream.rebind("s6")
-    stream.rebind("s7")
-    admission.admit("s6")
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([])
-    admission.admit("s7")
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([agentStreamControlSubject("s7")])
-    stream.stop()
-  })
-
-  test("an admission that lands for an id the session has left takes nothing", async () => {
-    const { connection, subscribed } = fakeConnection()
-    const waits = new Map<string, PromiseWithResolvers<void>>()
-    const stream = startCodexAgentStream({
-      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-      admitted: (session) => {
-        const wait = Promise.withResolvers<void>()
-        waits.set(session, wait)
-        return wait.promise
-      },
-      connection,
-      sessionId: "s8",
-    })
-    stream.rebind("s9")
-    stream.rebind("s10")
-    waits.get("s9")?.resolve()
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([])
-    waits.get("s10")?.resolve()
-    await Bun.sleep(10)
-    expect([...subscribed]).toEqual([agentStreamControlSubject("s10")])
-    stream.stop()
-  })
-
-  test("on a connection swapped in while a /new's move is pending, the new id's control subject waits for the admission", async () => {
-    const first = fakeConnection()
-    const admission = sessionAdmission("s11")
-    const stream = startCodexAgentStream({
-      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-      admitted: admission.admitted,
-      connection: first.connection,
-      sessionId: "s11",
-    })
-    stream.rebind("s12")
-    first.closeForGood()
-    const swapped = fakeConnection()
-    stream.useConnection(swapped.connection)
-    await Bun.sleep(10)
-    expect([...swapped.subscribed]).toEqual([])
-    admission.admit("s12")
-    await Bun.sleep(10)
-    expect([...swapped.subscribed]).toEqual([agentStreamControlSubject("s12")])
-    expect([...first.subscribed]).toEqual([])
-    stream.stop()
-  })
-
-  test("on a connection swapped in for an admitted id, the control subject is taken at once, and frames go out on it", async () => {
+  test("on a connection swapped in, the control subject is taken at once, and frames go out on it", async () => {
     const first = fakeConnection()
     const stream = startCodexAgentStream({
       transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-      admitted: sessionAdmission("s13").admitted,
       connection: first.connection,
       sessionId: "s13",
     })

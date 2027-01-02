@@ -164,7 +164,7 @@ test("a subagent's row carries a cursor whose page draws its own recorded rows",
     join(FIXTURES, "work-2.1.311-child-woken", "subagents", `agent-${AGENT}.jsonl`),
   ).text()
   const { options } = await record(childText)
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     const cursor = await cursorFor(live)
     const answer = await page(live, cursor, "_INBOX.recorded")
@@ -211,7 +211,7 @@ test("a page answers while the subagent runs, after it ended, after a restart, a
     childRow(`c-${index}`, index === 0 ? null : `c-${index - 1}`, 100 + index, `row ${index}`),
   )
   const { childFile, options } = await record(lines(rows))
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     const cursor = await cursorFor(live)
     const listed = live.frames(SESSION).findLast((frame) => frame.kind === "subagents")
@@ -251,7 +251,7 @@ test("a page answers while the subagent runs, after it ended, after a restart, a
     expect(live.answered("_INBOX.path")).toBeUndefined()
     live.runner.stop()
 
-    const again = running(undefined, SESSION, options)
+    const again = running(SESSION, options)
     try {
       const next = await cursorFor(again)
       expect(next).not.toBe(cursor)
@@ -269,7 +269,7 @@ test("a page answers while the subagent runs, after it ended, after a restart, a
 
 test("a subagent whose call has no result yet opens through the record's meta file", async () => {
   const { childFile, metaFile, options } = await record("", false)
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await live.control(SESSION, watchRequest)
     await until("the subagent's row", () => {
@@ -307,7 +307,7 @@ test("a page keeps every recorded row when a link is missing and a row repeats",
       childRow("c-d", "c-c", 140, "row d"),
     ]),
   )
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     const cursor = await cursorFor(live)
     expect(drawn(await page(live, cursor, "_INBOX.repeated"))).toEqual(
@@ -322,7 +322,7 @@ const OTHER_SESSION = "6c87e9eb-71fd-4d2e-a0e2-299edbd550f4"
 
 test("a page asked for before a pane changes session does not answer after it", async () => {
   const { options } = await record(lines([childRow("c-0", null, 100, "only row")]))
-  const live = running(undefined, SESSION, { ...options, followsSessionId: false })
+  const live = running(SESSION, { ...options, followsSessionId: false })
   try {
     live.mod.moveSession(SESSION)
     const cursor = await cursorFor(live)
@@ -349,7 +349,7 @@ test("a foreground subagent already recorded opens on the first watch", async ()
     metaFile,
     JSON.stringify({ agentType: "general-purpose", description: "Kid", toolUseId: "toolu_1" }),
   )
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await live.control(SESSION, watchRequest)
     const cursor = await until("the cursor on the first watch", () =>
@@ -385,7 +385,7 @@ test("a row a plugin wrote without a confirmation stays out of a subagent's page
   )
   const parent = join(childFile, "..", "..", "..", `${SESSION}.jsonl`)
   await appendFile(parent, lines([pluginRow("p-9", "p-3", 130, false)]))
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     const cursor = await cursorFor(live)
     expect(JSON.stringify(live.frames(SESSION)).includes(WORDS)).toBe(false)
@@ -416,7 +416,7 @@ test("a plugin row the session records with an origin still draws on its own pag
       },
     ]),
   )
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await live.control(SESSION, watchRequest)
     await live.control(SESSION, replayRequest, "_INBOX.own")
@@ -436,7 +436,7 @@ test("an agent id that is not a plain word never becomes a record path", async (
       agentId,
     )
     const opened: string[] = []
-    const live = running(undefined, SESSION, {
+    const live = running(SESSION, {
       ...options,
       followChild: (child) => {
         opened.push(child.path)
@@ -470,7 +470,7 @@ test("an agent id that is not a plain word never becomes a record path", async (
 
 test("a subagent's record that went before its first page was asked for is warned about", async () => {
   const { childFile, options } = await record(lines([childRow("c-0", null, 100, "only row")]))
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     const cursor = await cursorFor(live)
     await rm(childFile)
@@ -485,7 +485,7 @@ test("a subagent's record that went before its first page was asked for is warne
 
 test("the warning for a subagent's record that is gone names that record", async () => {
   const { childFile, options } = await record(lines([childRow("c-0", null, 100, "only row")]))
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     const cursor = await cursorFor(live)
     expect(drawn(await page(live, cursor, "_INBOX.there"))).toEqual([said("only row")])

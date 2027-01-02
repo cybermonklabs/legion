@@ -106,7 +106,7 @@ async function transcriptFile(text: string): Promise<{ configDir: string; path: 
 }
 
 function start(configDir: string): Running {
-  return running(undefined, SESSION, {
+  return running(SESSION, {
     now: () => AT + 60_000,
     transcript: { configDir, sessionId: SESSION },
   })

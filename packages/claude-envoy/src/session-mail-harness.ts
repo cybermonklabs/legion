@@ -106,9 +106,6 @@ export function createMailHarness(
         actorId: sessionId,
         checkRecipient: () => signal.throwIfAborted(),
         dispatch,
-        handle: async () => undefined,
-        handled: () => false,
-        stoppedAt: () => undefined,
         rendered: { ...rendered, delivery },
         warn: host.warn,
       })
@@ -132,6 +129,5 @@ export function createMailHarness(
     post: (delivery, result, client) => host.reply(delivery, result, sessionId, client),
     knowsHandOver,
     mayHaveSeen,
-    stillHandling: (identity) => runtime.stillHandling(identity),
   }
 }

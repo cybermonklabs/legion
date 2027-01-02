@@ -18,10 +18,8 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
-import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
-import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
-import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage"
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { envoyNoticeText } from "@legion/envoy-client/envoy-notice"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -29,7 +27,6 @@ import { until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
-import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
 import { type ClaudeStop, type ClaudeStopOutcome, createClaudeStop } from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
@@ -37,9 +34,7 @@ import { waitForTranscript } from "../src/legion-claim"
 import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
 import { startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
-import { SessionIdentity, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter } from "../src/user-turn-router"
-import { userTurnState } from "../src/user-turn-state"
+import { writeSessionHandoff } from "../src/session-identity"
 import {
   CLEARED,
   conversationFrames,
@@ -52,15 +47,8 @@ import {
   settle,
   watchRequest,
 } from "./agent-stream-harness"
-import {
-  FakeNats,
-  heldNotifier,
-  openDelivery,
-  useScratchState,
-  waitFor,
-} from "./channel-session-harness"
+import { FakeNats, heldNotifier, useScratchState, waitFor } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
-import { NO_TRANSCRIPT } from "./no-transcript"
 import { A_SECOND_MS, heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const transcriptState = useScratchState()
@@ -101,21 +89,15 @@ function stopController(
   return { calls, controller, report: (turn: BridgeTurn | undefined) => report?.(turn) }
 }
 
-function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["routing"]) {
+function paneDeliveries() {
   const { notifier, pending, written } = heldNotifier()
   const paneCards = trackPaneCards(notifier, SESSION)
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, "/tmp"),
-    notifier: paneCards,
-    reply: async () => {},
-    ...(routing === undefined ? {} : { routing }),
-    stderr: () => {},
-  })
-  async function writeCard<T>(write: () => Promise<T>) {
+  async function writeCard(content: string, dispatchMessageId?: string) {
     const index = written.length
-    const accepted = write()
-    await settle()
-    await waitFor(async () => written.length > index, "the inbox to receive the card")
+    const accepted = paneCards.card({
+      content,
+      ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+    })
     const input = written[index]
     const ack = pending[index]
     if (input?.blocks === undefined || ack === undefined) {
@@ -123,40 +105,28 @@ function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["r
     }
     const { blocks } = input
     expect(blocks).toHaveLength(2)
-    expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
-    return { ack, accepted, blocks, text: input.content }
+    expect(blocks.map((block) => block["text"]).join("\n")).toBe(content)
+    return { ack, accepted, blocks, text: content }
   }
 
   return {
     paneCards,
     send(eventId: string, words: string) {
       const subject = `notifications.agent.${SESSION}`
-      return writeCard(() =>
-        delivery.enqueue(
-          {
-            subject,
-            raw: JSON.stringify({
-              event_id: eventId,
-              issued_at: 1_760_000_000_000,
-              payload_summary: words,
-              source: "agent",
-              source_session: "sample-sender",
-              topic: subject,
-            }),
-          },
-          openDelivery,
-        ),
-      )
+      const raw = JSON.stringify({
+        event_id: eventId,
+        issued_at: 1_760_000_000_000,
+        payload_summary: words,
+        source: "agent",
+        source_session: "sample-sender",
+        topic: subject,
+      })
+      return writeCard(renderInbound(raw, SESSION, subject).content)
     },
-    frame(raw: string, subject = `notifications.agent.${SESSION}`) {
-      return writeCard(() => delivery.enqueue({ subject, raw }, openDelivery))
+    frame(raw: string, subject = `notifications.agent.${SESSION}`, dispatchMessageId?: string) {
+      return writeCard(renderInbound(raw, SESSION, subject).content, dispatchMessageId)
     },
-    notice(content: string) {
-      return writeCard(() => delivery.notice(content, SESSION))
-    },
-    status(content: string) {
-      return writeCard(() => delivery.status(content))
-    },
+    notice: (content: string) => writeCard(content),
   }
 }
 
@@ -211,7 +181,7 @@ function answer(turnId: string, text: string): Extract<ModEvent, { kind: "step" 
 
 test("pane Envoy card echoes become one native event before or after ACK", async () => {
   const { paneCards, send } = paneDeliveries()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     isPane: true,
     paneCards,
     tagFor: (row) => {
@@ -240,12 +210,12 @@ test("pane Envoy card echoes become one native event before or after ACK", async
     expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
     expect(shown()[0]?.dispatchMessageId).toBe("dispatch-person-message")
     first.ack.resolve()
-    expect(await first.accepted).toBe(true)
+    expect(await first.accepted).toBeUndefined()
 
     const lateWords = "These words came through the queue."
     const late = await send("envoy-late", lateWords)
     late.ack.resolve()
-    expect(await late.accepted).toBe(true)
+    expect(await late.accepted).toBeUndefined()
     const lateRow = panePrompt("late-native", 1_002, late.blocks)
     live.mod.push(lateRow, lateRow)
     await settle()
@@ -253,7 +223,7 @@ test("pane Envoy card echoes become one native event before or after ACK", async
     const tagged = await send("envoy-tagged", "A card the router tagged.")
     live.mod.push(panePrompt("dispatch-match", 1_003, tagged.blocks))
     tagged.ack.resolve()
-    expect(await tagged.accepted).toBe(true)
+    expect(await tagged.accepted).toBeUndefined()
     await settle()
 
     const messages = shown()
@@ -289,40 +259,20 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
     eventId: "envoy-send",
     messageId: "55555555-5555-4555-8555-555555555555",
   }
-  const state = userTurnState(join(temp(), "turns.json"), {
-    commands: [],
-    handled: [handledAttemptKey(send.messageId, 1)],
-    rows: [],
-  })
-  const warned: string[] = []
-  const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    dispatch: async () => undefined,
-    effortPicked: () => undefined,
-    inbox: async () => "taken",
-    refreshSettings: () => undefined,
-    reply: async () => undefined,
-    session: modSession({
-      link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
-      warn: () => undefined,
-    }),
-    sessionId: () => SESSION,
-    state,
-    taken: async () => undefined,
-    warn: (text) => void warned.push(text),
-  })
-  const { frame, paneCards } = paneDeliveries(() => ({ router, state }))
-  const live = running(undefined, SESSION, {
+  const { frame, paneCards } = paneDeliveries()
+  const live = running(SESSION, {
     isPane: true,
-    observe: (event) => router.observe(event),
     paneCards,
-    tagFor: (row) => state.messageOf(row),
   })
   try {
     await live.control(SESSION, watchRequest)
-    const card = await frame(personSendFrame({ ...send, session: SESSION }))
+    const card = await frame(
+      personSendFrame({ ...send, session: SESSION }),
+      undefined,
+      send.messageId,
+    )
     card.ack.resolve()
-    expect(await card.accepted).toBe(true)
+    expect(await card.accepted).toBeUndefined()
     const issue = await frame(
       issueMessageFrame({
         body: send.body,
@@ -332,7 +282,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
       ISSUE_MESSAGE_TOPIC,
     )
     issue.ack.resolve()
-    expect(await issue.accepted).toBe(true)
+    expect(await issue.accepted).toBeUndefined()
     live.mod.push(
       panePrompt("send-native", 1_001, card.blocks),
       panePrompt("issue-native", 1_002, issue.blocks),
@@ -367,103 +317,46 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
       ],
     ])
     expect(messages[0]?.sender).toBe("alice")
-    expect(warned).toEqual([
-      `a frame names the Dispatch attempt 1 of message ${send.messageId}, which this session has already delivered; it arrives as a card`,
-    ])
     await live.control(SESSION, replayRequest, "_INBOX.pane-send-card")
     expect(conversation(live.answered("_INBOX.pane-send-card")?.frames ?? [])).toEqual(messages)
   } finally {
     live.runner.stop()
     live.mod.close()
-    await router.idle()
   }
 })
 
-test.each([
-  [
-    "gap",
-    gapNoticeText({
-      kind: "stream_recreated",
-      message: "The Envoy stream was recreated while this session was away.",
-    }),
-  ],
-  [
-    "delivery failure",
-    envoyNoticeText(
-      failureNoticeFields({
-        eventId: "envoy-missed",
-        sender: "sample-sender",
-        summary: "The words in the failed delivery.",
-        publishedAt: "2025-10-09T08:53:20.000Z",
-        error: "The session did not take the message.",
-        readWith: "envoy_inbox",
-        envelope: { source: "agent", source_session: "sample-sender" },
-      }),
-    ),
-  ],
-] as const)(
-  "a pane Envoy %s notice becomes one native event live and on replay",
-  async (_kind, text) => {
-    const { paneCards, notice } = paneDeliveries()
-    const live = running(undefined, SESSION, { isPane: true, paneCards })
-    try {
-      await live.control(SESSION, watchRequest)
-      const written = await notice(text)
-      expect(written.text).toBe(text)
-      written.ack.resolve()
-      await written.accepted
-
-      const row = panePrompt("notice-native", 1_001, written.blocks)
-      live.mod.push(row, row)
-      await settle()
-
-      const messages = conversation(live.frames(SESSION))
-      expect(messages).toEqual([
-        expect.objectContaining({
-          at: 1_001,
-          id: "e:notice-native",
-          parts: [
-            { text: "Envoy message:", type: "text" },
-            { text, type: "text" },
-          ],
-        }),
-      ])
-      expect(messages[0]?.dispatchMessageId).toBeUndefined()
-      await live.control(SESSION, replayRequest, "_INBOX.pane-notice")
-      expect(conversation(live.answered("_INBOX.pane-notice")?.frames ?? [])).toEqual(messages)
-    } finally {
-      live.runner.stop()
-      live.mod.close()
-    }
-  },
-  150_000,
-)
-
-test("a pane Envoy status line becomes one native event, as a notice does", async () => {
-  const text = inboundUnavailableNoticeText({ kind: "refused", why: "Authorization Violation" })
-  const { paneCards, status } = paneDeliveries()
-  const live = running(undefined, SESSION, { isPane: true, paneCards })
+test("a pane Envoy notice becomes one native event live and on replay", async () => {
+  const text = envoyNoticeText({
+    from: "sample-sender",
+    message: "The words in the failed delivery.",
+    error: "The session did not take the message.",
+  })
+  const { paneCards, notice } = paneDeliveries()
+  const live = running(SESSION, { isPane: true, paneCards })
   try {
     await live.control(SESSION, watchRequest)
-    const written = await status(text)
-    expect(written.text).toBe(text)
+    const written = await notice(text)
     written.ack.resolve()
     await written.accepted
 
-    const row = panePrompt("status-native", 1_001, written.blocks)
+    const row = panePrompt("notice-native", 1_001, written.blocks)
     live.mod.push(row, row)
     await settle()
 
-    expect(conversation(live.frames(SESSION))).toEqual([
+    const messages = conversation(live.frames(SESSION))
+    expect(messages).toEqual([
       expect.objectContaining({
         at: 1_001,
-        id: "e:status-native",
+        id: "e:notice-native",
         parts: [
           { text: "Envoy message:", type: "text" },
           { text, type: "text" },
         ],
       }),
     ])
+    expect(messages[0]?.dispatchMessageId).toBeUndefined()
+    await live.control(SESSION, replayRequest, "_INBOX.pane-notice")
+    expect(conversation(live.answered("_INBOX.pane-notice")?.frames ?? [])).toEqual(messages)
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -472,18 +365,18 @@ test("a pane Envoy status line becomes one native event, as a notice does", asyn
 
 test("pane Envoy card expectations cannot survive handover or refusal", async () => {
   const { paneCards, send } = paneDeliveries()
-  const live = running(undefined, SESSION, { followsSessionId: false, isPane: true, paneCards })
+  const live = running(SESSION, { followsSessionId: false, isPane: true, paneCards })
   try {
     await live.control(SESSION, watchRequest)
     const previous = await send("envoy-previous", "The first session's acknowledged delivery.")
     previous.ack.resolve()
-    expect(await previous.accepted).toBe(true)
+    expect(await previous.accepted).toBeUndefined()
     const pending = await send("envoy-pending", "The first session's delivery still waiting.")
 
     live.mod.moveSession(CLEARED)
     await settle()
     pending.ack.resolve()
-    expect(await pending.accepted).toBe(true)
+    expect(await pending.accepted).toBeUndefined()
 
     const refused = await send("envoy-refused", "The bridge never took these words.")
     refused.ack.reject(new Error("not taken"))
@@ -498,7 +391,7 @@ test("pane Envoy card expectations cannot survive handover or refusal", async ()
     const fresh = await send("envoy-fresh", "The new session's own delivery.")
     live.mod.push(panePrompt("new-native", 1_003, fresh.blocks))
     fresh.ack.resolve()
-    expect(await fresh.accepted).toBe(true)
+    expect(await fresh.accepted).toBeUndefined()
     await settle()
 
     const expected = ["u:old-ack", "u:old-pending", "u:refused", "e:new-native"]
@@ -519,7 +412,7 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   let clock = 9_500
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => clock,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -837,7 +730,7 @@ test("Claude renders native context and one compaction summary in live and repla
       type: "system",
     })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 1_001,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -921,7 +814,7 @@ test("a Claude Code teammate's message shows live under the teammate's name with
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 1_001,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -1034,7 +927,7 @@ test("Claude projects public attachment text once in live and replay order", asy
   const beforePair = "z".repeat(partChars - 1)
   const overflow = `${beforePair}🚀This tail does not fit.`
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 1_001,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -1542,7 +1435,7 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
       const discovered = Promise.withResolvers<string>()
-      const live = running(undefined, SESSION, {
+      const live = running(SESSION, {
         now: () => 9_000,
         transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
       })
@@ -1587,7 +1480,7 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, "")
-      const live = running(undefined, SESSION, {
+      const live = running(SESSION, {
         now: () => 90_000,
         transcript: { configDir, sessionId: SESSION },
       })
@@ -1629,7 +1522,7 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, "")
-      const live = running(undefined, SESSION, {
+      const live = running(SESSION, {
         now: () => 90_000,
         transcript: { configDir, sessionId: SESSION },
       })
@@ -1659,7 +1552,7 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, "")
-      const live = running(undefined, SESSION, {
+      const live = running(SESSION, {
         now: () => 90_000,
         transcript: { configDir, sessionId: SESSION },
       })
@@ -1706,7 +1599,7 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
       const path = transcriptPath(configDir, SESSION)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, "")
-      const live = running(undefined, SESSION, {
+      const live = running(SESSION, {
         now: () => 90_000,
         transcript: { configDir, sessionId: SESSION },
       })
@@ -1733,7 +1626,7 @@ test("an engine task notification that Claude Code stores with no origin shows o
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -1795,7 +1688,7 @@ test.each([
     const path = transcriptPath(configDir, SESSION)
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, "")
-    const live = running(undefined, SESSION, {
+    const live = running(SESSION, {
       now: () => 90_000,
       transcript: { configDir, sessionId: SESSION },
     })
@@ -1822,7 +1715,7 @@ test.each([
 )
 
 test("the mod's copy of an engine attachment goes out without its words when no follower reads the transcript", async () => {
-  const live = running(undefined, SESSION, { now: () => 1_001 })
+  const live = running(SESSION, { now: () => 1_001 })
   try {
     await live.control(SESSION, watchRequest)
     live.mod.push(DELIVERIES["an engine attachment"]("mcp", 1_001).report)
@@ -1885,7 +1778,7 @@ test("Claude projects native mention content once in live and JSON replay order"
     type: "file",
   })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 1_001,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -2002,7 +1895,7 @@ test("Claude projects native mention content once in live and JSON replay order"
       ["e:prefix", "Claude Code prefix_delta:", "The request prefix or system prompt changed."],
       ["e:after", "Claude Code model identity:", "Following context."],
     ])
-    const reloaded = running(undefined, SESSION, {
+    const reloaded = running(SESSION, {
       now: () => 1_001,
       transcript: { configDir, sessionId: SESSION },
     })
@@ -2115,7 +2008,7 @@ test("Claude projects native mention names with basename fallbacks and capped bo
     }) +
     native("empty-directory", { content: "", displayPath: "empty", type: "directory" })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  const live = running(SESSION, { transcript: { configDir, sessionId: SESSION } })
   try {
     await watchThenWrite(live, path, lines, "e:empty-directory")
     await live.control(SESSION, replayRequest, "_INBOX.mention-bounds")
@@ -2160,7 +2053,7 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   const discovered = Promise.withResolvers<string>()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 9_000,
     transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
   })
@@ -2243,7 +2136,7 @@ test("Claude journal positions reconcile late file and socket rows in live view 
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   const discovered = Promise.withResolvers<string>()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 9_000,
     transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
   })
@@ -2372,7 +2265,7 @@ test("Claude transcript replay keeps only the latest events inside the history l
       }),
     ).join(""),
   )
-  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  const live = running(SESSION, { transcript: { configDir, sessionId: SESSION } })
   try {
     await live.control(SESSION, watchRequest)
     await live.control(SESSION, replayRequest, "_INBOX.bounded")
@@ -2402,7 +2295,7 @@ test("a fixed Envoy id follows only the active Claude transcript across clear re
   await writeFile(nextPath, notice(CLEARED, "same-row-id", "New Claude source"))
   const id = "fixed-envoy-id"
   const readers: AbortSignal[] = []
-  const live = running(undefined, id, {
+  const live = running(id, {
     followsSessionId: false,
     transcript: {
       configDir,
@@ -2492,7 +2385,7 @@ test("a replay before any viewer attached answers an empty history", async () =>
 
 test("a watch sends the state again only once the sources of the transcript changed", async () => {
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
-  const live = running(undefined, SESSION, { transcriptSources: () => sources })
+  const live = running(SESSION, { transcriptSources: () => sources })
   const stated = () =>
     live
       .frames(SESSION)
@@ -2573,7 +2466,7 @@ test.each(Object.entries(ROW_PATHS))(
     const discovered = Promise.withResolvers<string>()
     const found = () => discovered.resolve(path)
     let sources: TranscriptSources = { kind: "none" }
-    const live = running(undefined, SESSION, {
+    const live = running(SESSION, {
       now: () => 90_000,
       transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
       transcriptSources: () => sources,
@@ -2611,7 +2504,7 @@ test("a message that is let go as its session moves goes out under the statement
   await writeFile(path, "")
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
   let heldSources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     followsSessionId: false,
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
@@ -2656,7 +2549,7 @@ test("an answer to one viewer tells the others nothing, so the sources that it s
     }),
   )
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     transcript: { configDir, sessionId: SESSION },
     transcriptSources: () => sources,
   })
@@ -2802,7 +2695,7 @@ test("an unsupported Claude session explains why it cannot stop and still answer
 
 test("a bridge without Stop support reports its refusal and never uses the mod's turn id", async () => {
   const reason = "this Legion bridge does not advertise Stop for its inbox socket"
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     isPane: true,
     turnStop: {
       capability: { stoppable: false, reason },
@@ -2833,7 +2726,7 @@ test("a press answered without a stop writes its stop line, naming no stop path 
   const stop = stopController(async () => {
     throw new Error("a stale turn must not reach the bridge")
   })
-  const bridged = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const bridged = running(SESSION, { isPane: true, turnStop: stop.controller })
   const stopLine = (warnings: readonly string[]) => {
     const lines = warnings.filter((line) => line.startsWith("stop "))
     expect(lines).toHaveLength(1)
@@ -2873,7 +2766,7 @@ test("a press answered without a stop writes its stop line, naming no stop path 
 
 test("a valid interrupt answers with Dispatch message ids without arming a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "stopped", withdrawn: [WITHDRAWN] }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     live.mod.push({ kind: "turn-start", turnId: "not-the-bridge-turn" })
@@ -2894,7 +2787,7 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
 
 test("interrupts without a reply or with invalid versions or turn ids neither act nor arm a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest())
@@ -2915,7 +2808,7 @@ test("interrupts without a reply or with invalid versions or turn ids neither ac
 test("a pending Stop does not hold watch or replay and answers on the replacement connection", async () => {
   const pending = Promise.withResolvers<ClaudeStopOutcome>()
   const stop = stopController(() => pending.promise)
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest(), "_INBOX.stop")
@@ -2944,7 +2837,7 @@ test("a pending Stop does not hold watch or replay and answers on the replacemen
 
 test("queued controls from a replaced connection or a cleared session cannot stop or arm a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(SESSION, { isPane: true, turnStop: stop.controller })
   const swapped = new FakeNats()
   try {
     stop.report({ running: true, turn: TURN })
@@ -2988,7 +2881,7 @@ test("queued controls from a replaced connection or a cleared session cannot sto
 test("a Stop settling after clear cannot answer under either the old or new session", async () => {
   const pending = Promise.withResolvers<ClaudeStopOutcome>()
   const stop = stopController(() => pending.promise)
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest(), "_INBOX.before-clear")
@@ -3007,7 +2900,7 @@ test("a Stop settling after clear cannot answer under either the old or new sess
 
 test("a cleared terminal stream ignores queued turn events even if tmux verification repeats them", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
-  const live = running(undefined, SESSION, { turnStop: stop.controller })
+  const live = running(SESSION, { turnStop: stop.controller })
   try {
     live.mod.push({ kind: "turn-start", turnId: "old-mod-turn" })
     live.mod.moveSession(CLEARED)
@@ -3031,7 +2924,7 @@ test("a cleared terminal stream ignores queued turn events even if tmux verifica
 
 test("turn frames report bridge watch loss and reconnect, and lead the replay tail", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(SESSION, { isPane: true, turnStop: stop.controller })
   try {
     await live.control(SESSION, watchRequest)
     stop.report({ running: false })
@@ -3075,7 +2968,7 @@ test("turn frames report bridge watch loss and reconnect, and lead the replay ta
 })
 
 test("a session with no stop path says that it is idle once its turn ends", async () => {
-  const live = running(undefined, SESSION)
+  const live = running(SESSION)
   try {
     await live.control(SESSION, watchRequest)
     live.mod.push({ kind: "turn-start", turnId: TURN })
@@ -3093,7 +2986,7 @@ test("a session with no stop path says that it is idle once its turn ends", asyn
 })
 
 test("a turn that a session change resets is not said to be idle", async () => {
-  const live = running(undefined, SESSION, { followsSessionId: false })
+  const live = running(SESSION, { followsSessionId: false })
   try {
     await live.control(SESSION, watchRequest)
     live.mod.push({ kind: "turn-start", turnId: TURN })
@@ -3116,7 +3009,7 @@ test("a turn that a session change resets is not said to be idle", async () => {
 test.each([true, false])(
   "a session that another one replaces after its turn ended (stream follows the session: %p) does not make the new one idle",
   async (followsSessionId) => {
-    const live = running(undefined, SESSION, { followsSessionId })
+    const live = running(SESSION, { followsSessionId })
     const states = (session: string) =>
       live
         .frames(session)
@@ -3142,7 +3035,7 @@ test.each([true, false])(
 
 test("the tmux stream clears a lost mod's turn and waits for verified state on reconnect", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
-  const live = running(undefined, SESSION, { turnStop: stop.controller })
+  const live = running(SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: "main-loop-id" })
     await live.control(SESSION, watchRequest)
@@ -3186,7 +3079,7 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
     if (outcome === undefined) throw new Error("the bridge returned an invalid answer")
     return outcome
   })
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: turnId })
     await live.control(SESSION, watchRequest)
@@ -3220,28 +3113,6 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
       stoppable: true,
       turnId,
     })
-  } finally {
-    live.runner.stop()
-  }
-})
-
-test("relay mode takes no control subject and opens no turn watch", async () => {
-  const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, {
-    isPane: true,
-    liveView: false,
-    turnStop: {
-      ...stop.controller,
-      watchTurns: () => {
-        throw new Error("relay mode cannot open a live view")
-      },
-    },
-  })
-  try {
-    await settle()
-    expect(live.nats.subscriptions.size).toBe(0)
-    expect(live.nats.published).toEqual([])
-    expect(stop.calls).toEqual([])
   } finally {
     live.runner.stop()
   }
@@ -3316,7 +3187,7 @@ test("a native clear announces an empty chain on a fixed route without waiting f
     }
     return { ...replay, conversation: replay.conversation }
   }
-  const prior = running(undefined, route, options)
+  const prior = running(route, options)
   let id: string
   try {
     const replay = await attachedReplay(prior, "_INBOX.fixed-prior")
@@ -3328,7 +3199,7 @@ test("a native clear announces an empty chain on a fixed route without waiting f
   }
 
   now += 1_000
-  const live = running(undefined, route, options)
+  const live = running(route, options)
   try {
     const resumed = await attachedReplay(live, "_INBOX.fixed-resumed")
     expect(resumed.conversation.id).toBe(id)
@@ -3396,107 +3267,15 @@ test("an adoption moves no live view the mod already moved on, and adopting the 
 })
 
 test("a live view started on the id the server adopted stays on it, whatever id the link last reported", async () => {
-  const live = running(undefined, CLEARED)
+  const live = running(CLEARED)
   await settle()
   expect(live.mod.link.sessionId()).toBe(SESSION)
   expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(CLEARED)])
   live.runner.stop()
 })
 
-test("a live view started for an id the connection is not admitted as yet takes its control subject once it is", async () => {
-  const admission = sessionAdmission("ses_before_the_clear")
-  const live = running(admission.admitted)
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([])
-  expect(live.nats.calls.filter((call) => call.startsWith("nats.subscribe"))).toEqual([])
-  admission.admit(SESSION)
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(SESSION)])
-  live.runner.stop()
-})
-
-test("a clear takes the new id's control subject only once the connection is admitted as it", async () => {
-  const admission = sessionAdmission(SESSION)
-  const live = running(admission.admitted)
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(SESSION)])
-
-  live.mod.moveSession(CLEARED)
-  await settle()
-  expect(live.nats.unsubscribed).toContain(agentStreamControlSubject(SESSION))
-  expect([...live.nats.subscriptions.keys()]).toEqual([])
-
-  admission.admit(CLEARED)
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(CLEARED)])
-  await live.control(CLEARED, watchRequest)
-  await live.control(CLEARED, replayRequest, "_INBOX.admitted")
-  expect(live.answered("_INBOX.admitted")?.session_id).toBe(CLEARED)
-  live.runner.stop()
-})
-
-test("a second clear before the first id is admitted takes only the latest id's subject", async () => {
-  const admission = sessionAdmission(SESSION)
-  const live = running(admission.admitted)
-  live.mod.moveSession(CLEARED)
-  await settle()
-  live.mod.moveSession("ses_cleared_again")
-  await settle()
-  admission.admit(CLEARED)
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([])
-  admission.admit("ses_cleared_again")
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([
-    agentStreamControlSubject("ses_cleared_again"),
-  ])
-  live.runner.stop()
-})
-
-test("an admission that lands for an id the session has left takes nothing", async () => {
-  const waits = new Map<string, PromiseWithResolvers<void>>()
-  const live = running((session) => {
-    const wait = Promise.withResolvers<void>()
-    waits.set(session, wait)
-    return wait.promise
-  })
-  live.mod.moveSession(CLEARED)
-  await settle()
-  live.mod.moveSession("ses_cleared_again")
-  await settle()
-  waits.get(CLEARED)?.resolve()
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([])
-  waits.get("ses_cleared_again")?.resolve()
-  await settle()
-  expect([...live.nats.subscriptions.keys()]).toEqual([
-    agentStreamControlSubject("ses_cleared_again"),
-  ])
-  live.runner.stop()
-})
-
-test("on a connection swapped in while a clear's move is pending, the new id's control subject waits for the admission", async () => {
-  const admission = sessionAdmission(SESSION)
-  const live = running(admission.admitted)
-  live.mod.moveSession(CLEARED)
-  await settle()
-  await live.nats.closeForGood()
-  const swapped = new FakeNats()
-  live.runner.useConnection(swapped)
-  await settle()
-  expect([...swapped.subscriptions.keys()]).toEqual([])
-
-  admission.admit(CLEARED)
-  await settle()
-  expect([...swapped.subscriptions.keys()]).toEqual([agentStreamControlSubject(CLEARED)])
-  expect(swapped.calls.filter((call) => call.startsWith("nats.subscribe"))).toHaveLength(1)
-  expect([...live.nats.subscriptions.keys()]).toEqual([])
-  live.runner.stop()
-})
-
-test("on a connection swapped in for an admitted id, the control subject is taken at once", async () => {
-  const admission = sessionAdmission(SESSION)
-  const live = running(admission.admitted)
+test("on a connection swapped in, the control subject is taken at once", async () => {
+  const live = running()
   await live.nats.closeForGood()
   const swapped = new FakeNats()
   live.runner.useConnection(swapped)
@@ -3593,7 +3372,7 @@ test("Claude native event rows remain pageable after the bounded replay", async 
       }),
     ).join(""),
   )
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 10_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -3653,7 +3432,7 @@ test("rows Claude Code writes in one millisecond take places in file order in a 
   const placed = (frames: readonly AgentStreamFrame[]) =>
     conversation(frames).map(({ at, id }) => ({ at, id }))
   const { historyMessages } = AGENT_STREAM_LIMITS
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 5_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -3702,7 +3481,7 @@ test("rows Claude Code writes in one millisecond take places in file order in a 
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, {
+  const restarted = running(SESSION, {
     now: () => 6_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -3821,7 +3600,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   }))
   const typed = [{ text: "A typed prompt.", type: "text" }] as const
   const pane = paneDeliveries()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     isPane: true,
     now: () => 90_000,
     paneCards: pane.paneCards,
@@ -3831,7 +3610,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
     await watchThenWrite(live, path, old, "e:old-context")
     const card = await pane.send("envoy-card", "The words of a card.")
     card.ack.resolve()
-    expect(await card.accepted).toBe(true)
+    expect(await card.accepted).toBeUndefined()
     live.mod.push(panePrompt("card-row", 60_000, card.blocks), panePrompt("typed", 60_001, typed))
     await settle()
     expect(placesById(live.frames(SESSION)).has("e:card-row")).toBe(false)
@@ -3871,7 +3650,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, {
+  const restarted = running(SESSION, {
     isPane: true,
     now: () => 95_000,
     paneCards: paneDeliveries().paneCards,
@@ -3931,7 +3710,7 @@ test("a streamed step keeps one place from its first snapshot through its placem
     { at: 5_000, id: "a:turn:0" },
     { at: 5_200, id: "e:after" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(stepAt("turn", "A draft.", 5_000, false), responseRow("answer-row", "An answer."))
@@ -3956,7 +3735,7 @@ test("a streamed step keeps one place from its first snapshot through its placem
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -3978,7 +3757,7 @@ test("a row written between a step's start and its first row moves the step once
     { at: 5_000, id: "e:between" },
     { at: 5_001, id: "a:turn:0" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(stepAt("turn", "A draft.", 5_000, false), responseRow("answer-row", "An answer."))
@@ -4002,7 +3781,7 @@ test("a row written between a step's start and its first row moves the step once
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4072,7 +3851,7 @@ test("a hidden row written between a step's start and its first row leaves the s
     { at: 5_000, id: "a:turn:0" },
   ]
   const hidden = hiddenLines("ready", 5_050)
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(stepAt("turn", "A draft.", 5_000, false), responseRow("answer-row", "An answer."))
@@ -4095,7 +3874,7 @@ test("a hidden row written between a step's start and its first row leaves the s
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4115,7 +3894,7 @@ test("a hidden row written between a step's start and its first row leaves the s
       ),
     ).join(""),
   )
-  const paged = running(undefined, SESSION, options)
+  const paged = running(SESSION, options)
   try {
     await paged.control(SESSION, watchRequest)
     const tail = await replayOf(paged, "_INBOX.paged")
@@ -4139,7 +3918,7 @@ test("a hidden row does not shift the places of later drawn rows live or in hist
     { at: 1_000, id: "e:ready" },
     { at: 1_001, id: "e:after" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     await appendFile(path, hidden.lines + contextLine("after", hidden.last, 1_000))
@@ -4151,7 +3930,7 @@ test("a hidden row does not shift the places of later drawn rows live or in hist
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4167,7 +3946,7 @@ test("a hidden row does not shift the places of later drawn rows live or in hist
       contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
     ).join(""),
   )
-  const paged = running(undefined, SESSION, options)
+  const paged = running(SESSION, options)
   try {
     await paged.control(SESSION, watchRequest)
     const tail = await replayOf(paged, "_INBOX.paged")
@@ -4219,7 +3998,7 @@ test("a row only the live view placed keeps its place and the next row's after a
     { at: 1_001, id: "e:output" },
     { at: 1_002, id: "e:after" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(outputReport("output", "Set model to sonnet", 60_000))
@@ -4239,7 +4018,7 @@ test("a row only the live view placed keeps its place and the next row's after a
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4265,7 +4044,7 @@ test("a row the follower reads before its report keeps one place live, in a rest
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   let expected: { at: number; id: string }[] = []
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
@@ -4300,7 +4079,7 @@ test("a row the follower reads before its report keeps one place live, in a rest
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4316,7 +4095,7 @@ test("a row the follower reads before its report keeps one place live, in a rest
       contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
     ).join(""),
   )
-  const paged = running(undefined, SESSION, options)
+  const paged = running(SESSION, options)
   try {
     await paged.control(SESSION, watchRequest)
     const tail = await replayOf(paged, "_INBOX.paged")
@@ -4336,7 +4115,7 @@ test("two rows the follower reads before their reports keep distinct rising plac
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   let replayed: { at: number; id: string }[] = []
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
@@ -4374,7 +4153,7 @@ test("two rows the follower reads before their reports keep distinct rising plac
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(replayed)
@@ -4391,7 +4170,7 @@ test("a row the follower reads before the transcript's first placed row and the 
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   let expected: { at: number; id: string }[] = []
   try {
     await live.control(SESSION, watchRequest)
@@ -4426,7 +4205,7 @@ test("a row the follower reads before the transcript's first placed row and the 
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4442,7 +4221,7 @@ test("a row the follower reads before the transcript's first placed row and the 
       contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
     ).join(""),
   )
-  const paged = running(undefined, SESSION, options)
+  const paged = running(SESSION, options)
   try {
     await paged.control(SESSION, watchRequest)
     const tail = await replayOf(paged, "_INBOX.paged")
@@ -4462,7 +4241,7 @@ test("a restart whose transcript holds only a row read before its report draws t
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   let at = Number.NaN
   try {
     await watchThenWrite(
@@ -4488,7 +4267,7 @@ test("a restart whose transcript holds only a row read before its report draws t
   }
   await writeFile(path, outputLine("output", null, 1_000, "Set model to sonnet"))
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual([
@@ -4547,7 +4326,7 @@ test("a reported row whose transcript line the follower reads long after the rep
     { at: 1_101, id: "e:note" },
     { at: 1_500, id: "a:turn:0" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     jest.useFakeTimers()
@@ -4599,7 +4378,7 @@ test("a reported row whose transcript line the follower reads long after the rep
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4619,7 +4398,7 @@ test("a reported row whose transcript line the follower reads long after the rep
       ),
     ).join(""),
   )
-  const paged = running(undefined, SESSION, options)
+  const paged = running(SESSION, options)
   try {
     await paged.control(SESSION, watchRequest)
     const tail = await replayOf(paged, "_INBOX.paged")
@@ -4641,7 +4420,7 @@ test("more than the bound of rows waiting for their place sends the oldest at th
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -4671,7 +4450,7 @@ test("a row waiting for its place when the session moves goes out under the id i
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -4693,7 +4472,7 @@ test("a row waiting for its place when the session moves goes out under the id i
 test("a follower that cannot find the transcript sends the rows waiting for it and holds no more", async () => {
   const configDir = await transcriptState()
   const discovery = Promise.withResolvers<string>()
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, discover: () => discovery.promise, sessionId: SESSION },
   })
@@ -4723,7 +4502,7 @@ test("a note reported as its turn starts and written only at the turn's Stop goe
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   const words = "A plugin's note."
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -4769,7 +4548,7 @@ test("a reported row the transcript never holds goes out at the publisher's plac
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   const next = "A note of the next turn."
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -4813,7 +4592,7 @@ test("a row reported before a row written ahead of it ends at its transcript pla
     { at: 1_100, id: "u:prompt" },
     { at: 1_101, id: "e:note" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push(pluginNote("note", words, 1_050), reportedPrompt("prompt", 1_100))
@@ -4841,7 +4620,7 @@ test("a row reported before a row written ahead of it ends at its transcript pla
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -4857,7 +4636,7 @@ test("a row reported before a row written ahead of it ends at its transcript pla
       contextLine(`later-${index}`, index === 0 ? "note" : `later-${index - 1}`, 2_000 + index),
     ).join(""),
   )
-  const paged = running(undefined, SESSION, options)
+  const paged = running(SESSION, options)
   try {
     await paged.control(SESSION, watchRequest)
     const tail = await replayOf(paged, "_INBOX.paged")
@@ -4884,7 +4663,7 @@ test("a row read before its report past the last slot of a millisecond keeps one
   ).join("")
   await writeFile(path, "")
   const options = { now: () => 90_000, transcript: { configDir, sessionId: SESSION } }
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   let replayed: { at: number; id: string }[] = []
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000) + hidden, "e:ready")
@@ -4917,7 +4696,7 @@ test("a row read before its report past the last slot of a millisecond keeps one
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(idsAndPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(replayed)
@@ -4935,7 +4714,7 @@ test("a page from a cursor at a row the follower read before its report answers 
   const { historyMessages } = AGENT_STREAM_LIMITS
   const later = (index: number) =>
     contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index)
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -4976,7 +4755,7 @@ test("a row placed at a streamed step's place moves the step above it first, so 
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -5015,7 +4794,7 @@ test("a row with an odd parentUuid places live and in history alike", async () =
   await mkdir(dirname(path), { recursive: true })
   const { historyMessages } = AGENT_STREAM_LIMITS
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -5058,7 +4837,7 @@ test("a row with no timestamp is shown a millisecond after the row before it", a
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -5102,7 +4881,7 @@ test("the restore cut is the follower's place in the transcript, not the clock",
       }),
   )
   const wentLive = spyOn(ClaudePlacement.prototype, "backfill")
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 10_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -5144,7 +4923,7 @@ function liveWithHeldDiscovery(configDir: string) {
     await finding
     return waitForTranscript(...args)
   }
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, discover, sessionId: SESSION },
   })
@@ -5280,7 +5059,7 @@ test("a watch while the follower first reads the transcript, after a step's row 
     }
     return realOpen(...args)
   })
-  const live = running(undefined, SESSION, {
+  const live = running(SESSION, {
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
   })
@@ -5470,7 +5249,7 @@ test("a row with two tool results keeps one place for both and for the next row,
     { at: 1_001, id: "t:call-2" },
     { at: 1_002, id: "e:after" },
   ]
-  const live = running(undefined, SESSION, options)
+  const live = running(SESSION, options)
   try {
     await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
     live.mod.push({
@@ -5500,7 +5279,7 @@ test("a row with two tool results keeps one place for both and for the next row,
     live.mod.close()
   }
 
-  const restarted = running(undefined, SESSION, options)
+  const restarted = running(SESSION, options)
   try {
     await restarted.control(SESSION, watchRequest)
     expect(rowPlaces((await replayOf(restarted, "_INBOX.restarted")).frames)).toEqual(expected)
@@ -5515,7 +5294,7 @@ test("a row with two tool results keeps one place for both and for the next row,
       contextLine(`later-${index}`, index === 0 ? "after" : `later-${index - 1}`, 2_000 + index),
     ).join(""),
   )
-  const paged = running(undefined, SESSION, options)
+  const paged = running(SESSION, options)
   try {
     await paged.control(SESSION, watchRequest)
     const tail = await replayOf(paged, "_INBOX.paged")

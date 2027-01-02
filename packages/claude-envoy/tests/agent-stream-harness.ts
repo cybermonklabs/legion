@@ -136,7 +136,6 @@ export interface Running {
 }
 
 export function running(
-  admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
   options?: Partial<
     Pick<
@@ -145,7 +144,6 @@ export function running(
       | "followChild"
       | "followsSessionId"
       | "isPane"
-      | "liveView"
       | "now"
       | "observe"
       | "paneCards"
@@ -169,7 +167,6 @@ export function running(
     sessionId,
     transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     warn: (text) => void warnings.push(text),
-    ...(admitted === undefined ? {} : { admitted }),
     ...options,
     observe: (event, paneCard) => {
       observed.push(event)

@@ -31,8 +31,6 @@ export interface CodexAgentStreamOptions {
   readonly sessionId: string
   readonly now?: () => number
   readonly warn?: (text: string) => void
-  readonly admitted?: (session: string) => Promise<void>
-  readonly liveView?: boolean
   readonly startedAt?: number
   readonly followChild?: (id: string, options: CodexChildOptions) => ChildFollower
   readonly transcriptSources: (session: string, rollout?: string) => TranscriptSources
@@ -47,8 +45,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const control = controlSubscription({
     connection: options.connection,
     session: () => session,
-    ...(options.admitted === undefined ? {} : { admitted: options.admitted }),
-    ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
     answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),

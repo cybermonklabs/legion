@@ -81,8 +81,6 @@ export interface AgentStreamOptions {
     readonly discover?: typeof waitForTranscript
   }
   readonly followsSessionId: boolean
-  readonly admitted?: (session: string) => Promise<void>
-  readonly liveView?: boolean
   readonly isPane?: boolean
   readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
   readonly turnStop?: ClaudeStop
@@ -151,8 +149,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const control = controlSubscription({
     connection,
     session: () => session,
-    ...(options.admitted === undefined ? {} : { admitted: options.admitted }),
-    ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
     answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
@@ -252,7 +248,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
   })
   const childPages =
-    options.transcript === undefined || options.liveView === false
+    options.transcript === undefined
       ? undefined
       : new ClaudeChildPages({
           appendMessages: stream.appendMessages,
@@ -277,13 +273,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     restoredKeys = undefined
     restoring = undefined
     nativeTranscript = undefined
-    if (
-      options.transcript === undefined ||
-      runtimeSession === undefined ||
-      options.liveView === false
-    ) {
-      return
-    }
+    if (options.transcript === undefined || runtimeSession === undefined) return
     if (!options.followsSessionId) {
       publisher.setConversation(agentStreamFramesSubject(session), runtimeSession, changed)
     }
@@ -546,7 +536,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   }
 
   function publishTurn(): void {
-    if (control.stopped || options.liveView === false) return
+    if (control.stopped) return
     const reason = unavailableReason()
     const running =
       turn?.running === true
@@ -772,13 +762,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     moveTo(next)
   })
   follow()
-  if (!isPane && options.liveView !== false) {
+  if (!isPane) {
     link.onConnected(() => {
       turn = undefined
       publishTurn()
     })
   }
-  const unwatchTurn = options.liveView === false ? undefined : turnStop?.watchTurns?.(reportTurn)
+  const unwatchTurn = turnStop?.watchTurns?.(reportTurn)
   publishTurn()
 
   const reading = (async (): Promise<void> => {
@@ -790,7 +780,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
-      if (!isPane && options.liveView !== false) observeTurnEvent(event)
+      if (!isPane) observeTurnEvent(event)
       const paneCard =
         control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
       const named: ModEvent =

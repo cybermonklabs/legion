@@ -18,8 +18,6 @@ const RESUBSCRIBE_MS = 1_000
 export interface ControlSubscriptionOptions {
   readonly connection: ChannelConnection
   readonly session: () => string
-  readonly admitted?: (session: string) => Promise<void>
-  readonly liveView?: boolean
   readonly warn: (text: string) => void
   readonly answer: (
     request: AgentStreamControlMessage,
@@ -117,13 +115,13 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     subscription = undefined
     const retry = setTimeout(() => {
       if (stopped || options.session() !== forSession || subscription !== undefined) return
-      subscribeWhenAdmitted(forSession)
+      subscribe()
     }, RESUBSCRIBE_MS)
     retry.unref()
   }
 
   function subscribe(): void {
-    if (stopped || options.liveView === false || connection.isClosed()) return
+    if (stopped || connection.isClosed()) return
     subscription?.unsubscribe()
     const forSession = options.session()
     const taken = connection.subscribe(agentStreamControlSubject(forSession))
@@ -131,37 +129,24 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     void pump(taken, forSession, connection)
   }
 
-  function subscribeWhenAdmitted(forSession: string): void {
-    const admitted = options.admitted?.(forSession)
-    if (admitted === undefined) {
-      subscribe()
-      return
-    }
-    void admitted.then(() => {
-      if (!stopped && options.session() === forSession && subscription === undefined) subscribe()
-    })
-  }
-
   return {
     get stopped(): boolean {
       return stopped
     },
     publish,
-    start(): void {
-      subscribeWhenAdmitted(options.session())
-    },
+    start: subscribe,
     moved(): void {
       sessionEpoch += 1
       subscription?.unsubscribe()
       subscription = undefined
-      subscribeWhenAdmitted(options.session())
+      subscribe()
     },
     useConnection(next: ChannelConnection): void {
       connection = next
       if (stopped) return
       subscription?.unsubscribe()
       subscription = undefined
-      subscribeWhenAdmitted(options.session())
+      subscribe()
     },
     stop(): void {
       if (stopped) return

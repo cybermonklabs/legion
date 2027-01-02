@@ -1,30 +1,19 @@
 import { expect, test } from "bun:test"
 import type { Envelope } from "@legion/contracts"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json"
-import { deliveryIdentity } from "../src/channel-topics"
 import {
   type ChannelSession,
   type ChannelToolRuntime,
   executeEnvoyTool,
-  startChannelSession,
 } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
-import {
-  FakeNats,
-  FakeNotifier,
-  openDelivery,
-  sessionOptions,
-  useScratchState,
-  waitFor,
-} from "./channel-session-harness"
+import { startNative } from "./native-session"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { SESSION } from "./stopped-session"
 
 isolatePaneEnvironment()
 
-const scratchState = useScratchState()
-const SESSION = "ses_claude"
 const AGENT = `notifications.agent.${SESSION}`
 const ROLE = "legion-legion-legion-1-architect"
 const ROLE_TOPIC = `notifications.role.${ROLE}`
@@ -36,123 +25,45 @@ const withoutRole = {
 } satisfies Omit<Envelope, "role">
 const withRole = { ...withoutRole, role: ROLE }
 
-test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the inbox entry, the notification): a frame with the role field is written and listed as without it", async () => {
-  const written = async (envelope: object) => {
-    const notifier = new FakeNotifier()
-    const replies: DispatchDelivery[] = []
-    const delivery = createChannelDelivery({
-      identity: new SessionIdentity(SESSION, "/tmp"),
-      notifier,
-      reply: async (target) => {
-        replies.push(target)
-      },
-      stderr: (line) => void process.stderr.write(line),
-    })
-    expect(
-      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
-    ).toBe(true)
-    return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
-  }
-  const before = await written(withoutRole)
+const { holder_epoch: _epoch, ...withoutEpoch } = withRole
+const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
 
-  expect(await written(withRole)).toEqual(before)
-  expect(before.notifications).toHaveLength(1)
-  expect(before.notifications[0]?.eventId).toBe(withoutRole.event_id)
-  expect(before.notifications[0]?.content).toContain(`to: you (${SESSION})`)
-  expect(before.notifications[0]?.content).toContain("message: Review the plan before noon.")
-  expect(before.inbox).toEqual([
+test.each([
+  { what: "the role field", before: withoutRole, after: withRole },
+  { what: "the holder epoch", before: withoutEpoch, after: withEpoch },
+])("a message with $what is written and listed as without it, and a copy with it is the same message", async ({
+  before,
+  after,
+}) => {
+  const id = withoutRole.event_id
+  const written = async (...envelopes: readonly object[]) => {
+    const run = await startNative()
+    const words: unknown[] = []
+    for (const envelope of envelopes) {
+      words.push(await run.envoy.library.give(id, JSON.stringify(envelope)))
+    }
+    const cards = (await run.machine.texts()).filter((text) => text.includes("envoy:"))
+    return { words, cards, inbox: run.process.session.delivery.inbox() }
+  }
+  const without = await written(before)
+
+  expect(await written(after)).toEqual(without)
+  expect(await written(before, after)).toEqual({ ...without, words: ["handled", "handled-before"] })
+  expect(without.cards).toHaveLength(1)
+  expect(without.cards[0]).toContain(`to: you (${SESSION})`)
+  expect(without.cards[0]).toContain("message: Review the plan before noon.")
+  expect(without.inbox).toEqual([
     {
-      event_id: withoutRole.event_id,
+      event_id: id,
       at: "2026-11-18T09:00:00Z",
       from: "ses_sender (Planner)",
       summary: "Review the plan",
     },
   ])
-  expect(before.replies).toEqual([])
-})
-
-test("deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a frame with the role field has the identity it has without it", () => {
-  const before = deliveryIdentity(JSON.stringify(withoutRole))
-
-  expect(deliveryIdentity(JSON.stringify(withRole))).toStrictEqual(before)
-  expect(before).toStrictEqual({
-    event_id: withoutRole.event_id,
-    dedupe_key: withoutRole.dedupe_key,
-    source: "agent",
-    source_event_id: withoutRole.source_event_id,
-    topic: AGENT,
-  })
-})
-
-const { holder_epoch: _epoch, ...withoutEpoch } = withRole
-const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
-
-test("createChannelDelivery and deliveryIdentity: a role frame with the holder epoch is written, listed and identified as without it", async () => {
-  const written = async (envelope: object) => {
-    const notifier = new FakeNotifier()
-    const replies: DispatchDelivery[] = []
-    const delivery = createChannelDelivery({
-      identity: new SessionIdentity(SESSION, "/tmp"),
-      notifier,
-      reply: async (target) => {
-        replies.push(target)
-      },
-      stderr: (line) => void process.stderr.write(line),
-    })
-    expect(
-      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
-    ).toBe(true)
-    return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
-  }
-  const before = await written(withoutEpoch)
-
-  expect(await written(withEpoch)).toEqual(before)
-  expect(before.notifications).toHaveLength(1)
-  expect(deliveryIdentity(JSON.stringify(withEpoch))).toStrictEqual(
-    deliveryIdentity(JSON.stringify(withoutEpoch)),
-  )
-})
-
-test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-delivery.ts parseIdentity): a copy of a written frame that carries the role field is the same message, written once", async () => {
-  const nats = new FakeNats()
-  const notifier = new FakeNotifier(nats.order)
-  const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
-      connection: nats,
-      notifier,
-    }),
-  )
-
-  try {
-    nats.emitRelay(SESSION, {
-      subject: AGENT,
-      seq: 1,
-      raw: JSON.stringify(withoutRole),
-      reply: "_INBOX.1",
-    })
-    nats.emitRelay(SESSION, {
-      subject: AGENT,
-      seq: 2,
-      raw: JSON.stringify(withRole),
-      reply: "_INBOX.2",
-    })
-    await waitFor(
-      async () =>
-        nats.repliesOn("_INBOX.1").includes("done") && nats.repliesOn("_INBOX.2").includes("done"),
-      "both frames answered",
-    )
-
-    expect(notifier.notifications).toHaveLength(1)
-    expect(notifier.notifications[0]?.eventId).toBe(withoutRole.event_id)
-    expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
-    expect(nats.repliesOn("_INBOX.2")).toEqual(["received", "done"])
-  } finally {
-    await session.shutdown()
-  }
 })
 
 const toolSession: ChannelSession = {
-  delivery: { enqueue: async () => true, inbox: () => [] },
+  delivery: { inbox: () => [] },
   topics: () => [AGENT],
   role: () => "none",
   follow: async () => ({ added: [], already: [], refused: [], warnings: [] }),
