@@ -17,6 +17,7 @@ import {
   borderDefault,
   dangerText,
   pageMutedText,
+  pressClearanceCompact,
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
@@ -122,7 +123,7 @@ export function RewriteInstructionsBox({
           value={text}
         />
       </PaletteScope>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={`flex flex-wrap items-center gap-2 ${pressClearanceCompact}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
             hooks={{ "data-rewrite-instructions-choice": choice.id }}

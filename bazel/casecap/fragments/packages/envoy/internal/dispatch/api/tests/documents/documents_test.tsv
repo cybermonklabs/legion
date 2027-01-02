@@ -122,7 +122,6 @@
 ["TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten"]	300
 ["TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds"]	300
 ["TestAReferencesReadOfADecisionTheOwedVersionDroppedIsRefused"]	300
-["TestARefusalSendsBackNoNul"]	300
 ["TestARefusedFileUploadLeavesNoObjectInTheFileStore"]	300
 ["TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows"]	300
 ["TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation"]	300

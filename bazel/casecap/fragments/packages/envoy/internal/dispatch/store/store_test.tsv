@@ -404,7 +404,6 @@
 ["TestTheIssueCreateMigrationKeepsStoredScopesAndAdmitsIssueCreate"]	1800
 ["TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders"]	1800
 ["TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables"]	1800
-["TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt"]	1800
 ["TestTheItemBlockMigrationsOweEveryStoredItem"]	1800
 ["TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt"]	1800
 ["TestTheKeywordRelationAnswersTheContractColumns"]	1800

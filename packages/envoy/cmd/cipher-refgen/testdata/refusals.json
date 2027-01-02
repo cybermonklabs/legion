@@ -13,6 +13,7 @@
       "400 bad_request",
       "400 bad_signature",
       "403 not_operator",
+      "403 service_ended",
       "409 below_floor",
       "409 gen_mismatch",
       "409 hold_mismatch",
@@ -89,6 +90,7 @@
     "GET /v1/nats-hold": [
       "400 bad_request",
       "403 not_operator",
+      "403 service_ended",
       "404 no_row",
       "409 bad_signature",
       "409 below_floor",
@@ -98,6 +100,7 @@
     ],
     "GET /v1/nats-hold/cutover": [
       "403 not_operator",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
@@ -105,6 +108,7 @@
     "GET /v1/nats-hold/records": [
       "400 bad_request",
       "403 not_operator",
+      "403 service_ended",
       "409 below_floor",
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
@@ -113,6 +117,7 @@
     "GET /v1/nats/sessions": [
       "400 invalid",
       "403 not_operator",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "503 issuer_unavailable",
       "503 try_again"
@@ -120,6 +125,7 @@
     "GET /v1/nats/sessions/{session}/path": [
       "400 invalid",
       "403 not_operator",
+      "403 service_ended",
       "429 RATE_LIMITED",
       "503 issuer_unavailable",
       "503 try_again"
@@ -505,6 +511,7 @@
       "400 bad_signature",
       "400 bad_transition",
       "403 not_operator",
+      "403 service_ended",
       "409 below_floor",
       "409 clock_skew",
       "409 gen_mismatch",
@@ -513,6 +520,17 @@
       "413 too_large",
       "429 RATE_LIMITED",
       "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
+    "POST /v1/nats/ends": [
+      "400 bad_request",
+      "400 kubernetes_account",
+      "403 not_operator",
+      "403 service_ended",
+      "409 cut_off",
+      "413 too_large",
+      "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
     ],
@@ -784,6 +802,7 @@
       "400 bad_signature",
       "400 bad_transition",
       "403 not_operator",
+      "403 service_ended",
       "404 no_row",
       "409 below_floor",
       "409 clock_skew",
@@ -799,6 +818,7 @@
       "400 bad_request",
       "400 bad_signature",
       "403 not_operator",
+      "403 service_ended",
       "409 below_floor",
       "409 hold_mismatch",
       "413 too_large",
@@ -811,6 +831,7 @@
       "400 bad_request",
       "400 bad_signature",
       "403 not_operator",
+      "403 service_ended",
       "409 below_floor",
       "409 gen_mismatch",
       "409 hold_mismatch",
@@ -823,6 +844,7 @@
     "PUT /v1/nats/sessions/{session}/path": [
       "400 invalid",
       "403 not_operator",
+      "403 service_ended",
       "404 no_path",
       "409 change_open",
       "409 not_offered",
@@ -922,6 +944,13 @@
       "message",
       "restore_gen"
     ],
+    "cut_off": [
+      "current",
+      "error",
+      "hold_id",
+      "message",
+      "restore_gen"
+    ],
     "gen_mismatch": [
       "current",
       "error",
@@ -945,6 +974,13 @@
       "path"
     ],
     "issuer_unavailable": [
+      "current",
+      "error",
+      "hold_id",
+      "message",
+      "restore_gen"
+    ],
+    "kubernetes_account": [
       "current",
       "error",
       "hold_id",
@@ -1008,6 +1044,17 @@
       "error",
       "hold_id",
       "message",
+      "restore_gen"
+    ],
+    "service_ended": [
+      "change",
+      "current",
+      "error",
+      "from_path_ended",
+      "from_path_ends",
+      "hold_id",
+      "message",
+      "path",
       "restore_gen"
     ],
     "too_large": [

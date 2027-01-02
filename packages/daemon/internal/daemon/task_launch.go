@@ -832,8 +832,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		byCommand = processByCommand
 	}
 	noDelivery = byCommand
+	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
+	if err != nil {
+		return err
+	}
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
-		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch})
 	if err != nil {
 		return err
 	}

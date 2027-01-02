@@ -105,7 +105,7 @@ func callListener(t *testing.T, cfg config.Config, credential listenerCredential
 	var inFlight sessionStopsInFlight
 	cleanSessionStop(&inFlight, cfg.EnvoyURL, credential, quietLogger())("ses-role")
 	inFlight.wait()
-	if got := controllerProber(cfg, plan{project: "example", listener: credential}, quietLogger()).Probe(ctx, "ses-controller"); got != controller.Live {
+	if got := controllerProber(cfg, plan{project: "example", listener: credential}, nil, quietLogger()).Probe(ctx, "ses-controller"); got != controller.Live {
 		t.Fatalf("the controller sweep's probe = %s, want live", got)
 	}
 }
@@ -298,7 +298,7 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 		requireDPoP(t, listener.URL, request, daemonBrokerToken)
 	}
 	requests := dispatchServer.received()
-	want := []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon"}
+	want := []string{"GET /api/v1/whoami", "GET /api/v2/projects/EXAMPLE/legion/daemon"}
 	if len(requests) != len(want) {
 		t.Fatalf("Dispatch received %+v, want the boot's whoami and project read", requests)
 	}

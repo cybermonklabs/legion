@@ -307,6 +307,7 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + [
         "package.json",
+        "tests/failing-store.ts",
         "tests/pending-fixture.ts",
         "tests/pending-raw.ts",
         "tsconfig.json",

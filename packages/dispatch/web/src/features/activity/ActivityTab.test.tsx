@@ -334,7 +334,7 @@ async function withOlderRead(
       fail: () => act(async () => older.reject(new Error("offline"))),
       land: (...rows) => act(async () => older.resolve([...rows])),
       pinOf: (seq) =>
-        document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-pressed]`),
+        document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-label="Pin"]`),
       user,
     });
   } finally {
@@ -389,7 +389,7 @@ test("Load older pressed without a connection hands the focus to the first row i
     await pressWithoutConnection(userEvent.setup(), older, "Load older");
     await waitFor(() => expect(older).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(document.querySelector('[data-event-seq="0"] button[aria-pressed]')).toHaveFocus();
+    expect(document.querySelector('[data-event-seq="0"] button[aria-label="Pin"]')).toHaveFocus();
   } finally {
     view.unmount();
     getIssueEvents.mockRestore();

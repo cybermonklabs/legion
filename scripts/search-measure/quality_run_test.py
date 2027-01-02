@@ -18,6 +18,7 @@ from measure_test import FakeClock
 from quality_run import read_saved_run, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
+from stand_in_dispatch import refusal
 
 DOC = "00000000-0000-0000-0000-000000000001"
 
@@ -33,7 +34,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         self.server.requests.append((time.monotonic(), url.path, parse_qs(url.query),
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
-        status, body = self.server.answers.pop(0)
+        status, body = refusal(self.path) or self.server.answers.pop(0)
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/unexpected")
@@ -66,13 +67,13 @@ class RunnerTest(unittest.TestCase):
     def test_retry_pace_saved_shape_and_scores(self):
         write_rows(self.set_path, self.meta, self.a, self.b)
         self.server.answers = [
-            (500, {"error": "find a parcel", "results": [{"id": "ACME-9", "kind": "issue"}]}),
-            (200, {"results": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
+            (500, {"error": "find a parcel", "items": [{"id": "ACME-9", "kind": "issue"}]}),
+            (200, {"items": [{"id": "ACME-1", "kind": "issue", "owner": {"key": "ACME-1"},
                                 "rank": 2.25, "snippet": "private result text"},
                                {"id": DOC, "kind": "document", "owner": {"project": "ACME"},
                                 "rank": 0.75, "block_id": "b-parcel"}], "took_ms": 15, "degraded": "no vectors",
                     "rerank_fallback": "timed_out"}),
-            (200, {"results": [], "took_ms": 9}),
+            (200, {"items": [], "took_ms": 9}),
         ]
         clock = FakeClock()
         origin = datetime.fromisoformat("2026-01-01T00:00:00+00:00")
@@ -115,7 +116,7 @@ class RunnerTest(unittest.TestCase):
         self.assert_utc(live.header["ended_at"])
         self.assertEqual(len(self.server.requests), 3)
         for _, path, query, agent, bearer in self.server.requests:
-            self.assertEqual(path, "/api/v1/search/results")
+            self.assertEqual(path, "/api/v2/search-results")
             self.assertEqual(query["limit"], ["12"])
             self.assertNotIn("keywords_only", query)
             self.assertEqual(agent, SEARCH_USER_AGENT)
@@ -150,7 +151,7 @@ class RunnerTest(unittest.TestCase):
         wording = "synthetic query wording mistaken for a block ID"
         write_rows(self.set_path, {"meta": {"version": 3}}, *(self.a | {"id": qid} for qid in ids))
         results = [{"kind": "document", "id": DOC, "owner": {"project": "ACME"}, "block_id": wording}]
-        self.server.answers = [(200, {"results": results}) for _ in ids]
+        self.server.answers = [(200, {"items": results}) for _ in ids]
         run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
         raw = gzip.decompress(self.out.read_bytes())
         answers = [json.loads(row) for row in raw.splitlines()[1:]]
@@ -164,7 +165,7 @@ class RunnerTest(unittest.TestCase):
         marker = "synthetic private capture wording"
         for field in ("label", "settings", "degraded", "rerank_fallback", "took_ms"):
             with self.subTest(field=field):
-                body = {"results": [{"id": "ACME-1", "kind": "issue"}],
+                body = {"items": [{"id": "ACME-1", "kind": "issue"}],
                         "degraded": "meaning_timeout", "rerank_fallback": "timed_out", "took_ms": 12}
                 if field in body:
                     body[field] = marker
@@ -183,10 +184,19 @@ class RunnerTest(unittest.TestCase):
 
     def test_a_redirect_is_recorded_and_not_followed(self):
         write_rows(self.set_path, self.meta, self.a)
-        self.server.answers = [(302, {}), (200, {"results": []})]
+        self.server.answers = [(302, {}), (200, {"items": []})]
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
-        self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v1/search/results"] * 2)
+        self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v2/search-results"] * 2)
         self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [302, 200])
+
+    def test_a_blank_project_filter_is_left_out_of_the_search(self):
+        blanks = ("", "  ", None)
+        write_rows(self.set_path, self.meta,
+                   *(self.b | {"id": f"Q{row}", "filters": {"project": blank}} for row, blank in enumerate(blanks)))
+        self.server.answers = [(200, {"items": []}) for _ in blanks]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+        self.assertEqual([query for _, _, query, *_ in self.server.requests],
+                         [{"q": ["a box"], "limit": ["50"]}] * len(blanks))
 
     def assert_utc(self, text):
         self.assertTrue(text.endswith("Z"), text)

@@ -858,7 +858,6 @@ test.each([1024, 1279])(
     const hidden = (control: HTMLElement) =>
       control.querySelector<HTMLElement>("[aria-hidden='true']");
     const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
-    const tick = () => doneItem().querySelector('svg[data-icon="check"]')?.parentElement;
     try {
       const waiting = await screen.findByRole("button", { name: "Blocked on you" });
       expect(waiting.textContent).toBe("You");
@@ -877,11 +876,11 @@ test.each([1024, 1279])(
       if (more === undefined) throw new Error("the bar drew no More");
       await user.click(more);
       expect(doneItem()).toHaveAttribute("aria-checked", "false");
-      expect(tick()).toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeNull();
 
       await user.click(doneItem());
       await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
-      expect(tick()).not.toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeVisible();
     } finally {
       unmount();
       listMyReplies.mockRestore();

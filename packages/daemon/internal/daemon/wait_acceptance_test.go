@@ -97,7 +97,7 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	if err != nil {
 		t.Fatal(err)
 	}
-	walk.client = daemonDispatchClient(cfg, transport, "", quietLogger())
+	walk.client = daemonDispatchClient(cfg, transport, "")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

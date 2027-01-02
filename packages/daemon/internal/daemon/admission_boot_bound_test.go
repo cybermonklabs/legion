@@ -143,7 +143,7 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 			key := project + "-1"
 			w.Header().Set("Content-Type", "application/json")
 			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+project+"/legion/daemon":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
 				caller, minted := sharedScratchBroker().presented(r)
 				if !minted || caller.Person != scratchBrokerOperator {
 					t.Error("project read did not carry the daemon's broker credential")
@@ -157,7 +157,7 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 					"key": key, "title": "Labelled triage root", "status": "triage", "last_seq": 1,
 					"labels": []string{"legion"},
 				}})
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events":
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"ISSUE_NOT_FOUND","error":"issue not found"}`))
 			case servedBootCall(t, w, r, project):
@@ -210,7 +210,7 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 			cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
-					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+project+"/legion/daemon":
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
 						w.Header().Set("Content-Type", "application/json")
 						if projectReads.Add(1) <= tc.unavailable {
 							w.WriteHeader(http.StatusServiceUnavailable)

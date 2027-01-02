@@ -1412,7 +1412,7 @@ proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-o
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
 or the test binary itself, with its exit status. A `requests-*.patch`, and a
-`nats-session-path-*.patch`, `nats-session-list-*.patch` or `nats-daemon-projects-*.patch`, need the
+`nats-session-path-*.patch`, `nats-session-list-*.patch`, `nats-cut-*.patch` or `nats-daemon-projects-*.patch`, need the
 Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.
@@ -1446,7 +1446,7 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
-`internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
+`internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
 `internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`, `internal/catchup/mailrules`,
 `scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
@@ -3250,13 +3250,17 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 
 The file is production data: it is written with mode 600 and never committed.
 
-Both exports, this one and `near-copy-replay.sh`, read each spec version through
-`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
-attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
-stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
-version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
-fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run it as
-`dispatch_export_test`, and `cd packages/envoy && bash scripts/dispatch-export.test.sh` runs it locally.
+Both exports, this one and `near-copy-replay.sh`, read `/api/v2` through
+`lib/dispatch-export.sh`. An export stops, naming the read, and writes no file when an answer breaks
+off, is no whole JSON or is an attachment (`Content-Disposition: attachment`, a stored file's
+bytes), and when a version has no `markdown` string. A version whose markdown is `""` is exported as
+`""`.
+
+`list_rows` reads a list whole, 200 rows a page, and each page begins with the last row of the page
+before it. The export also stops when the list changed between two pages: the two are not the same
+row, the `total` differs, or a row comes twice. The issue list is sorted by status and rank, so a new
+issue, a changed status or a changed rank can stop the export at its start: run it again. An issue's
+events are read up to the `last_seq` that the issue's own read gave.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 

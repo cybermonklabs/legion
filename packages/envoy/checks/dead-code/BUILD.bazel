@@ -61,8 +61,6 @@ _PENDING = [
     "internal/dispatch/refs",
     # keep: mergewindow
     "internal/dispatch/mergebot",
-    "internal/dispatch/mergebot/mergebotstore",
-    "internal/dispatch/mergebot/runner",
     "internal/dispatch/mergewindow",
     "internal/dispatch/mergewindow/conflicts",
     # keep: server-command

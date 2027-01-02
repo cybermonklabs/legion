@@ -218,10 +218,12 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 	after := ciConnectFailures(store.ReaderLog(t))
 	store.Settle(t)
 	jobs.Check(t, store)
-	testwait.Span(t, 5*time.Second, "the reader's CI input retries its connect in Redpanda Connect's own process, at least once a second while it fails, and no state of this test reaches that loop: five seconds with no new failed connect in its log is the proof it stopped")
+	for range 2 {
+		store.AwaitCIPullAfter(t, time.Now())
+	}
 	log := store.ReaderLog(t)
 	if later := ciConnectFailures(log); later != after {
-		t.Errorf("the reader's CI input failed %d more connects in the 5 s after it read the stream, want none", later-after)
+		t.Errorf("the reader's CI input failed %d more connects after it read the stream, in which it asked its durable for a message twice more, want none", later-after)
 	}
 	for line := range strings.Lines(log) {
 		if strings.Contains(line, readerConnectFailure) && strings.Contains(line, "clickhouse_ci") {

@@ -1725,16 +1725,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
 	}
-	eager, filled := !set, []storetest.Filled{restoreTemplate}
-	if lazyTemplates == "filled" {
-		eager, filled = true, nil
-	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
 		}
 	}
 	flag.Parse()
+	eager := !set || lazyTemplates == "filled"
+	var filled []storetest.Filled
+	if !set {
+		filled = selectedTemplates()
+	}
 	storetest.LetStoresSitIdle()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()

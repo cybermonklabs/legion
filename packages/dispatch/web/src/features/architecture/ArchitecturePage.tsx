@@ -51,6 +51,7 @@ import {
   linkHoverText,
   linkText,
   pressClearance,
+  pressClearanceCompact,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -393,7 +394,9 @@ function ArchitectureTreeView({
   const path = levelId === null ? [] : componentPath(index, levelId);
   return (
     <div className="space-y-4" data-testid="architecture-pane">
-      <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
+      <header
+        className={`flex flex-col gap-y-1 text-sm ${pressClearanceCompact} ${textSecondaryOnCanvas}`}
+      >
         {sources.map((source) => (
           <SourceLine
             key={source.repo}
@@ -403,7 +406,10 @@ function ArchitectureTreeView({
             source={source}
           />
         ))}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="architecture-scope">
+        <p
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${pressClearanceCompact}`}
+          data-testid="architecture-scope"
+        >
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>

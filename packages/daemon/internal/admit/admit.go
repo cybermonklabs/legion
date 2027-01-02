@@ -1924,7 +1924,8 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 // KeepStaleApproval decides, for a root that is admitted again as root, on the approval of each gated step
 // that has a gate: it keeps one that a person gave below its document's latest version for the new run, and
 // drops one that the gate no longer bears out. A step without a gate says nothing about its approval, so
-// the one that an earlier run owes stays owed. ClearTreeGeneration clears the gates after it.
+// the one that an earlier run owes stays owed. Where steps is empty, the deployment has no gated step, so it
+// decides on every step and drops the approval. ClearTreeGeneration clears the gates after it.
 func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) error {
 	decided := record.DesignSteps()
 	var stale *record.KeptApproval

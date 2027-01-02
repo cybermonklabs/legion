@@ -802,7 +802,7 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 
 // The CONNECT user check takes the users a service presents beside its platform token: service,
 // stepdown, capture-read, role-service, audit-drill, audit-drill-control, catchup-store and
-// catchup-answer, the hold's census user, and an operator user, operator- and one account word of
+// catchup-answer, the hold's census user, connection-cut, and an operator user, operator- and one account word of
 // lower-case letters, digits and '_'. It takes no other name, ClickHouse's user among them, so a
 // client naming another user never reaches the service entries. Which entry and which account admit a
 // user is the auth service's to decide: a well-formed operator user that no step declares is refused
@@ -822,6 +822,8 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"audit-read":              false,
 		"audit-drill-":            false,
 		"hold-census":             true,
+		"connection-cut":          true,
+		"connection-cut-":         false,
 		"catchup-store":           true,
 		"catchup-answer":          true,
 		"catchup":                 false,

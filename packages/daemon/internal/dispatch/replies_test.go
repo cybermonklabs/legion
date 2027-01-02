@@ -130,12 +130,12 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/asks/a-1" {
-			t.Fatalf("request = %s %s, want GET /api/v1/asks/a-1", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v2/asks/a-1?include=thread" {
+			t.Fatalf("request = %s %s, want GET /api/v2/asks/a-1?include=thread", r.Method, r.URL.RequestURI())
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ask":{"id":"a-1","issue_key":"LEGION-9","author":{"kind":"session","id":"ses_architect"},"question":"Which?"},` +
-			`"replies":[{"id":"c-1","author":{"kind":"user","id":"p@example.com"},"body":"Why?"}],"edits":[],"answers":[],"followers":[]}`))
+		_, _ = w.Write([]byte(`{"id":"a-1","issue_key":"LEGION-9","author":{"kind":"session","id":"ses_architect"},"question":"Which?",` +
+			`"thread":{"replies":[{"id":"c-1","author":{"kind":"user","id":"p@example.com"},"body":"Why?"}],"edits":[],"answers":[],"followers":[]}}`))
 	}))
 	defer server.Close()
 	ask, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).AskThread(context.Background(), "a-1")
@@ -151,12 +151,12 @@ func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 func TestACommentReadsWithItsThread(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/comments/c-1" {
-			t.Fatalf("request = %s %s, want GET /api/v1/comments/c-1", r.Method, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/comments/c-1" {
+			t.Fatalf("request = %s %s, want GET /api/v2/comments/c-1", r.Method, r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"comment":{"id":"c-1","issue_key":"LEGION-9","artifact_id":null,"author":{"kind":"session","id":"ses_tester"},` +
-			`"body":"Tested: plum.","reply_to":null,"answers":null,"ask_id":null,"created_at":"2026-10-26T12:00:00.123456Z","mentions":[],"body_tree":{}},` +
+		_, _ = w.Write([]byte(`{"id":"c-1","issue_key":"LEGION-9","artifact_id":null,"author":{"kind":"session","id":"ses_tester"},` +
+			`"body":"Tested: plum.","reply_to":null,"answers":null,"ask_id":null,"created_at":"2026-10-26T12:00:00.123456Z","mentions":[],"body_tree":{},` +
 			`"replies":[{"id":"c-2","author":{"kind":"user","id":"p@example.com"},"body":"Why plum?","reply_to":"c-1","answers":"c-1",` +
 			`"created_at":"2026-10-26T12:01:00Z"},{"id":"c-3","author":{"kind":"session","id":"ses_reviewer"},"body":"Because.",` +
 			`"reply_to":"c-1","answers":"c-2","created_at":"2026-10-26T12:02:00Z"}]}`))

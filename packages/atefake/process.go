@@ -3,6 +3,7 @@ package atefake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ var ErrFreezeTimeout = status.Error(codes.DeadlineExceeded, "actor process tree 
 
 type process struct {
 	cmd     *exec.Cmd
+	log     *os.File
 	group   cgroup
 	done    chan struct{}
 	frozen  bool
@@ -31,7 +33,10 @@ type process struct {
 	reaped  bool
 }
 
-var killGroup = func(pgid int, sig syscall.Signal) error { return syscall.Kill(-pgid, sig) }
+var (
+	killGroup  = func(pgid int, sig syscall.Signal) error { return syscall.Kill(-pgid, sig) }
+	waitExited = waitForExit
+)
 
 func metadataDir(root, execution string) string {
 	return filepath.Join(root, "run", "ate"+execution)
@@ -56,13 +61,13 @@ func startProcess(root, activation string, command []string, paths Paths, timeou
 	if err != nil {
 		return nil, err
 	}
-	defer log.Close()
 	cmd.Stdout, cmd.Stderr = log, log
 	group, err := startInCgroup(cmd, root, activation)
 	if err != nil {
+		_ = log.Close()
 		return nil, err
 	}
-	return &process{cmd: cmd, group: group, done: make(chan struct{}), timeout: timeout}, nil
+	return &process{cmd: cmd, log: log, group: group, done: make(chan struct{}), timeout: timeout}, nil
 }
 
 func (p *process) freeze(ctx context.Context, stop bool) error {
@@ -175,7 +180,15 @@ func (p *process) stopGroup(ctx context.Context) error {
 
 func (p *process) reap() {
 	defer close(p.done)
+	defer p.log.Close()
 	if err := waitExited(p.cmd.Process.Pid); err != nil {
+		rest := "the fake does not kill the rest of its process group"
+		p.signals.Lock()
+		if p.group != "" {
+			rest = "the fake kills the rest of its cgroup when it stops the process"
+		}
+		p.signals.Unlock()
+		_, _ = fmt.Fprintf(p.log, "atefake: wait for process %d to exit failed: %v; %s\n", p.cmd.Process.Pid, err, rest)
 		_ = p.cmd.Wait()
 		p.signals.Lock()
 		p.reaped = true

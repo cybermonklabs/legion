@@ -36,6 +36,55 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 
 ## Install
 
+### Start the message server, listener and Dispatch in one update
+
+On Amazon, define `aws:NatsService` with `authorization`.
+Give `configPath` a writable path such as `/tmp/nats-server.conf` and give `configHeader` a line such as `Managed by Pulumi`.
+Configure the server's Tailscale OAuth client in `tailnetClientSecretArn` with permission to register a node with the specified `tailnetTags`.
+Put the message server, listener, and Dispatch in the same Virtual Private Cloud (VPC).
+Allow the listener and Dispatch task security groups to connect to port 4222 on the message server.
+Give each caller its own NATS user and grant.
+Register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
+Pass the operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn` and the listener's separate seed ARN in `seedSecretArn`.
+When the same update creates the secrets, pass each `SecretVersion` resource's `secretArn` output so the task waits for the value.
+Give the listener the explicit `aws` and `command` providers.
+Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs, and take `natsUrls` from its `internalUrl`.
+Run Pulumi on a machine with Bash, the AWS CLI, and standard shell utilities.
+The AWS CLI uses its own credentials. It needs `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks`, `ecs:RunTask`, and `iam:PassRole` for the services and roles involved.
+Give the AWS CLI credentials enough lifetime for the bucket provisioning command, which can take up to 115 minutes.
+The command waits up to 100 minutes for the current NATS task definition to have a healthy primary deployment in Amazon Elastic Container Service (ECS).
+The provisioning task connects to the first address in `natsUrls`.
+The listener's one-off task creates missing copied buckets at the listener's replica count before its service starts.
+The update fails before starting the listener if an existing bucket has a different replica count or configuration.
+
+Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
+Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
+The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
+For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
+Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
+Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
+The static bucket grant is for hubs without `privateProjects`.
+For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
+Include the Dispatch namespace in the hub's `clientNamespaces`.
+If the stack creates the Secret, make the hub depend on it.
+The hub runs the bucket creation Job after its three message servers are ready and before its listener starts.
+On an existing hub, the Job can retry for up to ten minutes while the running servers reload the operator's grant.
+For in-cluster Dispatch, set `natsInCluster: true` and use the hub's `serviceUrl` as `natsUrl`.
+Pass the hub component in Dispatch's Pulumi `dependsOn` option so the bucket Job and listener finish starting first.
+Set `natsReplicas: 3` and give each listener and Dispatch its own credential.
+
+Use an Envoy image that includes `envoy-infra` for the listener and the provisioning task.
+Apply the components and their credentials with one `pulumi up`.
+On upgrades, check the preview for replacement of a database, disk or store before applying.
+Before upgrading an existing Amazon deployment, check whether its message server already enforces authorization.
+Plan for the Amazon message server to be unavailable during its first restart after the upgrade while it loads the existing store.
+Configure a credential for every caller before applying the upgrade to a server that currently accepts anonymous traffic.
+If the server has an anonymous fallback, make each publish and subscribe allow start with a literal subject token.
+Keep JetStream administration on authenticated users.
+
 ### The AWS provider for `aws:NatsService`
 
 #### The consumer contract
@@ -116,58 +165,6 @@ It exits 2 for a flag that it cannot use.
   A server that still loads its stores reports only a part of them, so run the command when each server's `/healthz` is good.
 - On a hub with an account layout, a store that moves to another account is compared only where it is now.
   A store that no account has yet is compared in every account.
-
-## `envoy-infra roles generation`
-
-### How the commands are proved
-
-`rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
-They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is refused as a refused write and never sent.
-CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration_test`, which runs under the race detector.
-
-The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
-Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
-The tests check that missing or malformed flags fail before any request, that `show` prints
-`object_generation` above 2^53 without rounding, and that `advance` does not store that field.
-`TestRolesGenerationCommandNeedsNoNATS` runs the built binary's create, advance and show commands
-against the local storage fake. Both `NATS_URL` and `NATS_URLS` point at a loopback listener, and the
-test requires it to receive zero connections. The credential tests check that an unusable
-credentials file causes exit 1 without printing its contents, and an invalid `--object` causes
-exit 2 before the client reads that file.
-
-### The released command
-
-`scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
-It runs in a Kubernetes Job in namespace `builds`, after `release-envoy-infra.yaml` has published a release that contains the change, and never in CI.
-It reaches Cloud Storage with the Job's Application Default Credentials and GitHub with no token.
-Its three inputs, all required, come from the environment: `GENERATION_TEST_RELEASE`, the release's tag, `envoy-infra-v<version>`; `GENERATION_TEST_OBJECT`, a new object `gs://<bucket>/<name>` for this run; and `GENERATION_TEST_MERGE_COMMIT`, the full 40-hex commit the release must contain.
-
-Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
-It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
-Then it verifies the archive's provenance with `--repo cybermonklabs/legion`, `--cert-identity` set to this repository's `release-envoy-infra.yaml` read from `main`, `--source-ref refs/heads/main` and `--deny-self-hosted-runners`, plus `--source-digest` set to the tag's commit.
-`gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
-Each attestation of that answer holds its bundle inline or names a `bundle_url` in its place; for the latter the script downloads the bundle with no token, at most 16 MiB of raw Snappy, and decodes it with `python3`, which only that form needs.
-A failed download, bytes that do not decode, or a decoded bundle that is not one JSON object fails the check before anything is extracted; the downloaded bundle is verified like an inline one.
-It extracts the binary alone, requires `--version` to print the tag's version, and builds nothing from source.
-
-The object must not exist yet.
-gcloud, not the command, reads the object for each comparison: its generation, then the bytes of exactly that generation.
-The sequence:
-
-1. `advance --object <object> --recovery-id A --create-at 1` exits 0 and prints `1`.
-
-2. `advance --object <object> --recovery-id B` exits 0 and prints `2`.
-
-3. `show --object <object>` prints one JSON object of exactly the six keys: `generation` 2, `recovery_id` `B`, `state` `moving`, `from` and `stamp` null, and `object_generation` a decimal string.
-   The bytes gcloud then reads hold exactly the five fields, equal to `show`'s, and `object_generation` equals the generation gcloud read.
-
-4. `advance --object <object> --recovery-id B` again exits 0 and prints `2`, and a second `show` passes the same checks; gcloud reads the same generation and identical bytes (`cmp`), and `object_generation` still equals that generation.
-
-5. `advance --object <object> --create-at 1 --recovery-id C` exits 0 and prints `2`; gcloud reads the same generation and bytes, and a last `show` still reports `recovery_id` `B` and that generation.
-
-It prints an evidence block: the merge commit, the tag and its commit, the archive's SHA-256, the verified certificates, the binary's version, the object, every command with its exit status, stdout and stderr, each read's generation and bytes, and each comparison's result.
-It prints no credential and no token.
-It exits 0 when every step held, 1 with `generation-release-check: FAIL: <reason>` when one did not, and 2 on a missing or malformed input, a missing tool or a platform with no archive.
 
 ## Writer hold recovery
 
@@ -268,7 +265,7 @@ it names; a live hold's done record deleted; an ended hold's `released` entry de
 back under any hold's entries while that hold's journal stays; or an entry from another history
 put back above a live hold. Every `released` restore is then refused, and a `held` one too unless
 the log's latest entry is that hold's own and its done record is there; with
-`BROKER_NATS_HOLD_READ=true` every client but the operator is refused meanwhile. No route can tell
+`BROKER_NATS_HOLD_READ=true` every client but the operator and the `connection-cut` login is refused meanwhile. No route can tell
 such a record from a live hold's journal a writer broke, and skipping it would free every client
 mid-hold. The refusal names the rows: 409 `below_floor` naming the hold whose done record does not
 verify, is older than one the broker saw, or holds an entry whose hold row the log does not hold
@@ -369,7 +366,7 @@ takes any write a listed key signs. So a rotation goes in this order:
    ```
 
    When the read listed the hold row, deleting it leaves the auth service's view unknown, so with
-   `BROKER_NATS_HOLD_READ=true` every client but the operator is refused from that delete until the
+   `BROKER_NATS_HOLD_READ=true` every client but the operator and the `connection-cut` login is refused from that delete until the
    restore; the hold step 2 runs under the new key re-signs the row, and then the read lists no
    hold row to delete. The read lists a cutover row only when step 2's re-signing was skipped, or
    for a leaked key, whose cutover rows are deleted, not re-signed. A deleted family has no cutover

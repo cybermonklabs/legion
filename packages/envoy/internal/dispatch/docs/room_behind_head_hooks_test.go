@@ -47,8 +47,8 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 		}
 		setSettleFailures(pair.taskA, artifactID, maxSettleFailures-1)
 		go func() { _ = pair.taskA.srv.CloseRoom(artifactID, true) }()
-		if !testwait.Holds(wait, testwait.Poll, func() bool { return pair.taskA.srv.GetDoc(artifactID) != room }) {
-			t.Error("task A's room was never closed")
+		if err := testwait.InHelper(t.Name(), "task A's room to close", func() bool { return pair.taskA.srv.GetDoc(artifactID) != room }); err != nil {
+			t.Error(err)
 		}
 	}
 	pair.taskA.settle = 20 * time.Millisecond

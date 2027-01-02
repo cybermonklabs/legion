@@ -824,6 +824,55 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 	})
 }
 
+// An issue's architect selects f1 and f2, which start at once, and f3, which joins them and merges.
+// Before f3 runs, the architect's next version adds two merges whose checks wait, through each
+// other's consumers, on each other's delivery. Dispatch refuses the version, names each task of the
+// cycle in its order, and keeps the selected plan.
+func TestAPlanVersionWhoseChecksWaitOnEachOthersDeliveryIsRefusedNamingTheCycle(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	selected := []map[string]any{
+		{"id": "f1", "role": "implementer"},
+		{"id": "f2", "role": "implementer"},
+		{"id": "f3", "role": "joiner", "needs": []string{"f1", "f2"}, "merges": true},
+	}
+	rig.SetPlan(t, selected...)
+	before := rig.Snapshot(t)
+	ready := make(map[string]bool, len(before.Tasks))
+	for _, task := range before.Tasks {
+		ready[task.ID] = task.Ready
+	}
+	if !ready["f1"] || !ready["f2"] || ready["f3"] {
+		t.Fatalf("selected plan readiness = %v, want f1 and f2 ready at once and f3 waiting for them", ready)
+	}
+	cycle := []map[string]any{
+		{"id": "f4", "role": "implementer"},
+		{"id": "m4", "role": "implementer", "needs": []string{"f4"}, "merges": true},
+		{"id": "u4", "role": "implementer", "needs": []string{"m4"}},
+		{"id": "ft4", "role": "reviewer", "attests": []string{"f4"}, "needs": []string{"u5"}},
+		{"id": "f5", "role": "implementer"},
+		{"id": "m5", "role": "implementer", "needs": []string{"f5"}, "merges": true},
+		{"id": "u5", "role": "implementer", "needs": []string{"m5"}},
+		{"id": "ft5", "role": "reviewer", "attests": []string{"f5"}, "needs": []string{"u4"}},
+	}
+	response := rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": append(slices.Clone(selected), cycle...),
+	})
+	apitest.WantStatus(t, "refuse the version whose checks wait on each other's delivery", response, http.StatusBadRequest)
+	const want = "cycle of task dependencies through merge delivery: " +
+		"u4 (ready) needs m4 (delivered) needs ft4 (ready) needs u5 (ready) needs m5 (delivered) needs ft5 (ready) needs u4 (ready)"
+	if code := apitest.ResponseCode(t, response); code != "PLAN_INPUT" || !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("refusal = %s %s, want PLAN_INPUT naming the cycle %q", code, response.Body.String(), want)
+	}
+	after := rig.Snapshot(t)
+	kept := make([]string, 0, len(after.Plan.Tasks))
+	for _, task := range after.Plan.Tasks {
+		kept = append(kept, task.ID)
+	}
+	if after.Revision != before.Revision || !slices.Equal(kept, []string{"f1", "f2", "f3"}) {
+		t.Fatalf("refusing the cycle changed the selected plan: revision %d -> %d, tasks %v", before.Revision, after.Revision, kept)
+	}
+}
+
 func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
 	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true

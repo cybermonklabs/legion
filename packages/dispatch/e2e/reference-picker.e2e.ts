@@ -104,9 +104,9 @@ test("the three triggers select their own kinds and keyword search answers first
     for (const label of [PERSON_LOGIN, SESSION_TITLE, ROLE_TOKEN]) {
       await expect(parties.getByRole("option", { name: label }).first()).toBeVisible();
     }
-    expect((await pickerRows(parties)).every((row) => /^(People|Agents|Roles): /u.test(row))).toBe(
-      true
-    );
+    expect(
+      (await pickerRows(parties)).every((row) => /^(People|Agents|Roles|Dates): /u.test(row))
+    ).toBe(true);
     await expect(parties.getByRole("option", { name: COMPONENT_TITLE })).toHaveCount(0);
     await expect(parties.getByRole("group")).toHaveCount(0);
     await field.fill(`@${SESSION_TITLE}`);

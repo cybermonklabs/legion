@@ -16,6 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
+			"A pull request that an issue of a project the caller cannot see holds or links, or that names one in its title, branch or rank, keeps its number, head and verdict: its rank says only whether it has an issue, its check is empty and its test null. A run's tests are empty when its members or the pull requests that its cause names hold such a one or an entry without a number, or when its members are unknown. " +
 			"Runs are merge-group runs of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call. " +
 			"Each run's members come from the first queue read that holds its merge group and whose entry positions neither repeat nor skip, on that day or a neighbouring day. " +
 			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +
@@ -35,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A missing record or unknown verdict leaves the cause unknown. " +
 			"The proposal inherits a verdict only when its base commit, ordered member numbers and heads match the run's group. Otherwise it is not_tested. " +
 			"Outcomes are read through six hours after the day, for runs that end after midnight. " +
-			"bot_runs lists ci.yaml push and workflow_dispatch runs on automation/merge-bot/ branches created on the day. " +
+			"bot_runs lists ci.yaml push and workflow_dispatch runs on automation/merge-bot/ branches created on the day, and leaves head_branch empty for a caller who does not see every project where the branch is not one that the merge bot names. " +
 			"failures lists only no_group, no_run, memberships_unknown, bot_ran_ci, stage_day or day_not_over. " +
 			"diagnostics separately lists groups_not_tested or no_known_cause, with fixed codes and explanations. They do not fail the day. " +
 			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, no CI run on the bot's staging branches, and no recorded stage or land group (stage_day). " +

@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -2188,7 +2189,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		board := newLiveDispatch(t, project)
 		board.storedPlansOnly = true
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("after") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("after") {
 				w.Header().Set("Content-Type", "application/json")
 				board.logAfter(key, r, w)
 				return
@@ -2196,7 +2197,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("ids") {
 				readsMu.Lock()
 				reads = append(reads, r.URL.Query().Get("ids"))
 				readsMu.Unlock()
@@ -2448,10 +2449,7 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		if !ofIssue {
-			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
-		}
-		issue, id, step := strings.Cut(key, "/steps/")
+		issue, id, step := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
@@ -2564,11 +2562,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/api/v2/repositories/") && strings.HasSuffix(r.URL.Path, "/app-installation"):
 		body = map[string]bool{"installed": true}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&
-		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v2/artifacts/") &&
+		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/"):
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
-		body = []any{}
+	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
+		body = dispatchtest.Page(r.URL.Query(), []any{})
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
 	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":

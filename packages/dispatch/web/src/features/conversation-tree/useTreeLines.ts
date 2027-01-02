@@ -34,6 +34,7 @@ export interface TreeLines {
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
+  holdDatePicker(key: string, open: boolean): void;
   setNegative(key: string, text: string): void;
   setKind(key: string, kind: LineKind, text: string, place?: LiftPlace): void;
   move(key: string, place: LinePlace): void;
@@ -73,7 +74,8 @@ export function useTreeLines({
     );
     return (neverSent.at(-1) ?? waiting.at(-1))?.key ?? null;
   });
-  const now: LinesPage = { client, live, onCreated, readAgain, readAt, treeNow };
+  const datePicker = useRef<string | null>(null);
+  const now: LinesPage = { client, datePicker, live, onCreated, readAgain, readAt, treeNow };
   const page = useRef(now);
   page.current = now;
 
@@ -106,8 +108,18 @@ export function useTreeLines({
 
   const reopen = useCallback((key: string) => showLive(() => key), [showLive]);
 
+  const holdDatePicker = useCallback(
+    (key: string, open: boolean) => {
+      if (!open && datePicker.current !== key) return;
+      datePicker.current = open ? key : null;
+      store.restartPause(key);
+    },
+    [store]
+  );
+
   const leave = useCallback(
     (key: string) => {
+      if (datePicker.current === key) datePicker.current = null;
       showLive((now) => (now === key ? null : now));
       store.leave(key);
     },
@@ -116,6 +128,7 @@ export function useTreeLines({
 
   const remove = useCallback(
     (key: string) => {
+      if (datePicker.current === key) datePicker.current = null;
       store.remove(key);
       showLive((now) => (now === key ? null : now));
     },
@@ -125,6 +138,7 @@ export function useTreeLines({
   return useMemo(
     () => ({
       drop: store.drop,
+      holdDatePicker,
       leave,
       live,
       lines: shown.lines,
@@ -137,6 +151,6 @@ export function useTreeLines({
       setNegative: store.setNegative,
       type: store.type,
     }),
-    [leave, live, open, remove, reopen, shown, store]
+    [holdDatePicker, leave, live, open, remove, reopen, shown, store]
   );
 }

@@ -145,18 +145,6 @@ func (c *claimResponse) holder() string {
 	return c.claim().Holder()
 }
 
-type issueEventResponse struct {
-	Seq       int64     `json:"seq"`
-	Type      string    `json:"type"`
-	CreatedAt time.Time `json:"created_at"`
-	Actor     struct {
-		actor
-		Owner  *string `json:"owner,omitempty"`
-		Proven bool    `json:"proven,omitempty"`
-	} `json:"actor"`
-	Payload json.RawMessage `json:"payload"`
-}
-
 type artifactResponse struct {
 	IssueKey *string           `json:"issue_key"`
 	Slug     string            `json:"slug"`
@@ -165,18 +153,8 @@ type artifactResponse struct {
 	Approval *approvalResponse `json:"approval"`
 }
 
-type issueArtifactResponse struct {
-	ID       string `json:"id"`
-	Slug     string `json:"slug"`
-	Kind     string `json:"kind"`
-	Primary  bool   `json:"primary"`
-	Role     string `json:"role"`
-	Versions []struct {
-		Number int `json:"number"`
-	} `json:"versions"`
-}
-
 type reviewResponse struct {
+	ID             string          `json:"id"`
 	Version        int             `json:"version"`
 	State          string          `json:"state"`
 	Kind           json.RawMessage `json:"kind"`
@@ -261,41 +239,13 @@ func DecodeCarriesVersion(raw json.RawMessage) (version *int, known bool, err er
 }
 
 type askReadResponse struct {
-	Ask struct {
-		State  string `json:"state"`
-		Answer *struct {
-			User string `json:"user"`
-		} `json:"answer"`
-		Resolution *struct {
-			Actor actor `json:"actor"`
-		} `json:"resolution"`
-	} `json:"ask"`
-}
-
-type handoffResponse struct {
-	ID          string `json:"id"`
-	IssueKey    string `json:"issue_key"`
-	Phase       string `json:"phase"`
-	Version     int    `json:"version"`
-	Author      actor  `json:"author"`
-	Body        string `json:"body"`
-	StepSession string `json:"step_session"`
-}
-
-func (r handoffResponse) handoff() Handoff {
-	return Handoff{
-		ID:          r.ID,
-		IssueKey:    r.IssueKey,
-		Phase:       r.Phase,
-		Version:     r.Version,
-		Author:      HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
-		StepSession: r.StepSession,
-	}
-}
-
-type handoffWriteBody struct {
-	StepSession string `json:"step_session"`
-	Body        string `json:"body"`
+	State  string `json:"state"`
+	Answer *struct {
+		User string `json:"user"`
+	} `json:"answer"`
+	Resolution *struct {
+		Actor actor `json:"actor"`
+	} `json:"resolution"`
 }
 
 type actor struct {
@@ -313,15 +263,9 @@ type daemonWrite struct {
 }
 
 type artifactUpload struct {
-	Name         string              `json:"name"`
-	Content      string              `json:"content"`
-	Actor        actor               `json:"actor"`
-	Precondition *uploadPrecondition `json:"precondition,omitempty"`
-	DeleteCount  *int64              `json:"delete_count,omitempty"`
-}
-
-type uploadPrecondition struct {
-	Document string `json:"document"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Actor   actor  `json:"actor"`
 }
 
 type gatedStepsWrite struct {

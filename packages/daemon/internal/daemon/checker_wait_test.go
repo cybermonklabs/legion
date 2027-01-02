@@ -260,12 +260,6 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	} else {
 		r.board.place(issue.key, status, issue.tree, false)
 	}
-	r.board.mu.Lock()
-	if r.board.unreadChecks == nil {
-		r.board.unreadChecks = map[string]bool{}
-	}
-	r.board.unreadChecks[issue.key] = standing == "verifying"
-	r.board.mu.Unlock()
 	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, linger_until = $4 where key = $1`, issue.key, string(at), status, until); err != nil {
 		t.Fatal(err)
 	}

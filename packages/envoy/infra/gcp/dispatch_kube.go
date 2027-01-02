@@ -169,7 +169,7 @@ const (
 	dispatchProxyStartupTimeoutSeconds = 5
 	dispatchProxyStartupFailures       = 60
 	dispatchAppStartupPeriodSeconds    = 10
-	dispatchAppStartupFailures         = 180
+	dispatchAppStartupFailures         = core.DispatchStartupBudgetSeconds / dispatchAppStartupPeriodSeconds
 	dispatchStepStartupSeconds         = 2
 	dispatchStepStartupFailures        = 30
 	providerDeploymentAwaitSeconds     = 10 * 60
@@ -752,7 +752,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_IAP_AUDIENCE"), Value: dispatchIAPAudience(args.IapAudience, dispatch)},
 			valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_SERVER_URL", s.serverURL()))
+	appEnv = append(appEnv, valueEnv(core.EnvDispatchServerURL, s.serverURL()))
 	if len(s.servedOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SERVED_ORIGINS", strings.Join(s.servedOrigins, ",")))
 	}
@@ -806,7 +806,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_PREWARM_SESSIONS", strconv.Itoa(*s.meaningPrewarmSessions)))
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
-		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
+		corev1.EnvVarArgs{Name: pulumi.String(core.EnvNATSURLs), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	if s.ownReplyInbox {
 		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
 	}
@@ -855,7 +855,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_MOVE_CONSUMERS", s.sessionMoveConsumers))
 	}
 	if s.projectOwnerFallback != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_PROJECT_OWNER_FALLBACK", s.projectOwnerFallback))
+		appEnv = append(appEnv, valueEnv(core.EnvDispatchProjectOwnerFallback, s.projectOwnerFallback))
 	}
 	if s.appClientID != "" {
 		appEnv = append(appEnv, valueEnv("DISPATCH_APP_CLIENT_ID", s.appClientID), valueEnv("DISPATCH_APP_ID", s.appID), secretEnv("DISPATCH_APP_PEM_B64", s.appKeySecretName, s.appKeySecretKey))

@@ -5,6 +5,7 @@ import {
   choiceLabel,
   controlTarget,
   expectedRoles,
+  forceColours,
   measureOwnLookTargets,
   measureTargets,
   openControls as open,
@@ -1030,12 +1031,6 @@ for (const scheme of SCHEMES) {
   });
 }
 
-async function forceColours(page: Page): Promise<void> {
-  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
-  const forced = await page.evaluate(() => matchMedia("(forced-colors: active)").matches);
-  expect(forced, "UNKNOWN: (forced-colors: active) does not match").toBe(true);
-}
-
 test("focus stays visible under forced colours", async ({ page }) => {
   await open(page, 1440);
   await forceColours(page);
@@ -1134,4 +1129,21 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
     }
   }
   expect(outside).toEqual([]);
+});
+
+test("the Colour roles page draws each role in the value the package expects, light and dark", async ({
+  page,
+}) => {
+  for (const scheme of SCHEMES) {
+    await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
+    const drawn = await page.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll<HTMLElement>("[data-role]")].map((swatch) => [
+          swatch.getAttribute("data-role"),
+          getComputedStyle(swatch).backgroundColor,
+        ])
+      )
+    );
+    expect(drawn, `the roles in ${scheme}`).toEqual(await expectedRoles(page, scheme));
+  }
 });

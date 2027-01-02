@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -424,7 +423,7 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 
 func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
 	keys = make([]string, 0, len(tokens))
-	bindings := make([]statetoken.Binding, 0, len(tokens))
+	bindings := make([]string, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
@@ -440,9 +439,9 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
 		}
 		keys = append(keys, token.Project)
-		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
+		bindings = append(bindings, token.Project+"="+stateURL)
 	}
-	return keys, statetoken.Format(bindings), nil
+	return keys, strings.Join(bindings, ","), nil
 }
 
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -1616,13 +1615,6 @@ func refuseDispatchWorkspaceDomains(domains []string) error {
 
 var negNameRule = regexp.MustCompile(`^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$`)
 
-func refuseDispatchAccessValues(args *DispatchArgs) error {
-	if fallback := args.ProjectOwnerFallback; fallback != "" && principal.CheckPersonLogin(fallback) != nil {
-		return core.InputErrorf("projectOwnerFallback", "projectOwnerFallback must be a lowercase email, the one a full member signed in with")
-	}
-	return nil
-}
-
 func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	for _, in := range []dispatchInput{
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
@@ -2158,7 +2150,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			return dispatchSettings{}, err
 		}
 	}
-	if err := refuseDispatchAccessValues(args); err != nil {
+	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
 	}
 	var appSet, appMissing []string

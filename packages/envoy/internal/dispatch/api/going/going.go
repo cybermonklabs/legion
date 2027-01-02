@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -74,9 +75,9 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at, card_person)
-		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6, $7)
-	`, run.ID, stored, project, words, run.At, run.EndsAt, shortCardPerson(run.Author)); err != nil {
+		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
+		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6, $7, nullif($8, ''))
+	`, run.ID, stored, project, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -85,10 +86,21 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}, nil
 }
 
-func (s *Server) ReadGoingRequest(ctx context.Context, id string) (GoingRequest, error) {
+// ReadGoingRequest reads question id for a caller whom GoingRunIsTheCallers then holds to the author. Once a project is
+// private, it leaves out a question of a project that the caller does not see, and one that another personal token of
+// the same author asked, or that no row says which one did.
+func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.Actor) (GoingRequest, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return GoingRequest{}, err
+	}
 	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
-		select `+goingRequestColumns+` from going_requests where id = $1::uuid
-	`, id))
+		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
+		select `+goingRequestColumns+` from going_requests, reading where id = $1::uuid
+			and (not `+access.ViewerFlag("reading.viewer", "private")+` or (($3::text is null or asked_by = $3)
+				and not `+access.ProjectKeyHiddenClause("going_requests.project", "reading.viewer")+`))
+	`, id, credential, access.TokenMark(caller)))
 }
 
 // readLiveGoingRun is the run id names as a write made for it reads it (withinGoingRun): its

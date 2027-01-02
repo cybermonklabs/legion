@@ -20,10 +20,11 @@ import (
 
 // TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames: VAULT is private and names one of two full
 // members. The other one is answered, byte for byte, what GitHub answers for what it does not have: for
-// an issue of GitHub's or a pull request that an issue of VAULT's links, or that names a key of VAULT's
-// in its title or branch, whichever issue it is stored under, and also where GitHub alone knows it and
-// the listed member's read is kept, or where only the answer as an issue still names VAULT's key; for the checks and the workflow runs of a commit that is, or was,
-// the head of such pull requests alone; for a repository that only VAULT names, by an issue or as its
+// an issue of GitHub's or a pull request that an issue of VAULT's links, also beside a link of HUB's, or
+// that names a key of VAULT's in its title or branch, whichever issue it is stored under, and also
+// where GitHub alone knows it and the listed member's read is kept, or where only the answer as an
+// issue still names VAULT's key; for the checks and the workflow runs of a commit that is, or was, the
+// head of such pull requests alone; for a repository that only VAULT names, by an issue or as its
 // default; and, as GitHub's own 404, for any of these numbers under the name that its repository had
 // before. Beside each stands what both members go on reading: a number that an issue of HUB's holds or
 // links, in VAULT's own repository too, one whose title names a key of HUB's or of no project, a commit
@@ -74,7 +75,8 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		"https://github.com/Acme/Web/issues/807": "VAULT-1", "https://github.com/acme/web/pull/808": "VAULT-1", "https://github.com/acme/web/issues/809": "HUB-1",
 		"https://github.com/acme/web/pull/816": "HUB-1", "https://github.com/acme/vault/issues/903": "HUB-1", "https://github.com/acme/vault/pull/905": "HUB-1",
 		"https://github.com/acme/vault/pull/906": "HUB-1", "https://github.com/acme/vault/pull/907": "HUB-1",
-		"http://github.com/acme/web/pull/822": "VAULT-1",
+		"http://github.com/acme/web/pull/822": "VAULT-1", "https://github.com/acme/web/pull/807": "HUB-1", "https://github.com/acme/web/issues/808": "HUB-1",
+		"https://github.com/acme/vault/issues/902": "VAULT-1", "https://github.com/acme/vault/pull/902": "HUB-1",
 	} {
 		proxyExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
 	}
@@ -114,6 +116,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	}
 	missing[proxyRead{number(oldWeb, "issues", proxyTransferred), ""}] = number(oldWeb, "issues", 888)
 	missing[proxyRead{number(web, "issues", 823), ""}] = number(web, "issues", 888)
+	missing[proxyRead{number(web, "issues", 824), ""}] = number(web, "issues", 888)
 	for _, commit := range []string{hiddenHead, hiddenFormer, hiddenHead[:9], strings.ToUpper(hiddenHead[:9])} {
 		missing[proxyRead{checks(web, commit), ""}] = checks(web, proxyNoCommit[:len(commit)])
 	}

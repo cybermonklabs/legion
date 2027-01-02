@@ -345,6 +345,14 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 			}, nil,
 		},
 		{
+			"the source of a rebuild", []string{"the read of the row", "the end of the rows", "the merging of the guarded parts"},
+			func(ctx context.Context) error {
+				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update, 3: guarded.later}}
+				_, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base}), cuts)
+				return err
+			}, nil,
+		},
+		{
 			"the state with its guarded part", []string{"the decoding of the state", "the restoring of the guarded part"},
 			withGuarded(guarded.base, guarded.update), steps{
 				"the decoding of the state":         withGuarded(cut(guarded.base), guarded.update),

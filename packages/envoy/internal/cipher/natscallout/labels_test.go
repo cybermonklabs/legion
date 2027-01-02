@@ -252,6 +252,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 		cid, err := nc.GetClientID()
 		require.NoError(t, err)
 		for _, record := range right.records {
+			require.True(t, IsLabelKind(record[0]), "a connection of %s carries a label of the kind %q, which IsLabelKind does not know", right.name, record[0])
 			want := label(record[0], record[1])
 			holders[want] = append(holders[want], cid)
 			carried[cid] = append(carried[cid], want)

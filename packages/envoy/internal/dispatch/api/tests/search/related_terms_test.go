@@ -365,8 +365,8 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 	if _, counted := ndoc["astrolab"]; counted {
 		t.Fatalf("statistics %v count 'astrolab', which only the older version holds", ndoc)
 	}
-	if ndoc["sextant"] != 2 || ndoc["altitud"] != 2 || ndoc["instrument"] != 1 {
-		t.Fatalf("statistics %v, want 'sextant' and 'altitud' in the issue and the one latest version, and 'instrument' in the issue alone", ndoc)
+	if ndoc["sextant"] != 1 || ndoc["altitud"] != 1 || ndoc["instrument"] != 1 {
+		t.Fatalf("statistics %v, want 'sextant' and 'altitud' in the one latest version alone, and 'instrument' in the issue alone", ndoc)
 	}
 }
 

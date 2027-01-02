@@ -24,7 +24,9 @@ function elementOf(node: Node): Element | null {
 
 function isDrawn(node: Node, offset: number): boolean {
   const length = node instanceof CharacterData ? node.length : node.childNodes.length;
-  return node.isConnected && offset <= length && elementOf(node)?.checkVisibility?.() !== false;
+  if (!node.isConnected || offset > length) return false;
+  const element = elementOf(node);
+  return element?.closest("[hidden]") === null && element.checkVisibility?.() !== false;
 }
 
 function wordsBetween({ anchorNode, anchorOffset, focusNode, focusOffset }: SelectionEnds): string {

@@ -2,6 +2,7 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -14,13 +15,14 @@ import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
 import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
+import { focusOnDocument } from "./roving";
 import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
+const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds";
 
 interface NavigateEvent extends Event {
   readonly destination: { readonly sameDocument: boolean; readonly url: string };
@@ -49,11 +51,8 @@ export async function deploymentChanged(): Promise<boolean> {
   } finally {
     endRead(read, utf8Bytes(body));
   }
-  const { live } = JSON.parse(body) as { live?: unknown };
-  if (!Array.isArray(live) || live.length !== 1) {
-    return false;
-  }
-  const [newest] = live;
+  const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
+  const newest = total === 1 ? items?.[0]?.entry : undefined;
   return (
     typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
   );
@@ -343,9 +342,9 @@ export function DeploymentResilience(): ReactNode {
               aria-label="Dismiss update notice"
               onClick={() => {
                 const modal = innermostModal();
-                if (modal !== null && bannerRef.current?.contains(document.activeElement)) {
-                  focusOwnStop(modal);
-                }
+                const focusHere =
+                  focusOnDocument() || bannerRef.current?.contains(document.activeElement);
+                if (modal !== null && focusHere) focusOwnStop(modal);
                 dismissed.current = true;
                 setUpdateAvailable(false);
               }}

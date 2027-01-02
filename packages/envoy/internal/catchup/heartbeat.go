@@ -115,8 +115,16 @@ func (s *Service) write(p *logins, sid string, request native.HeartbeatRequest) 
 	if request.Presence == nil {
 		return presence.End(ctx, p.store.Conn, sid, request.End)
 	}
-	_, err := presence.Write(ctx, p.store.Conn, sid, *request.Presence)
-	return err
+	asked := s.clock.Now()
+	if _, err := presence.Write(ctx, p.store.Conn, sid, *request.Presence); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if elapsed(s.presenceStoredAt, asked) > 0 {
+		s.presenceStoredAt = asked
+	}
+	return nil
 }
 
 func (s *Service) failed(err error) {

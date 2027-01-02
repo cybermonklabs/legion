@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
@@ -100,7 +99,7 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		WriteThreadRootless(w, r, id)
 		return
 	}
-	followers, err := readCommentThreadFollowers(ctx, pool, root)
+	followers, err := s.readCommentThreadFollowers(ctx, pool, root)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -115,7 +114,7 @@ const commentIssueReachQuery = `
 	where c.id = $1
 `
 
-func readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]commentThreadFollower, error) {
+func (s *Server) readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]commentThreadFollower, error) {
 	followers := []commentThreadFollower{}
 	left := map[string]bool{}
 	var issueKey, claimant string
@@ -158,7 +157,7 @@ func readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string
 	for index, follower := range followers {
 		sessions[index] = follower.SessionID
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
+	titles, err := s.SeenSessionTitles(ctx, q, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
 	}

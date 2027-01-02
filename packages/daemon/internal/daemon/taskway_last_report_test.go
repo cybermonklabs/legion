@@ -162,7 +162,7 @@ func (d *reportingDispatch) SubmitRunReportBody(_ context.Context, issue, run, _
 	}
 	d.events = append(d.events, fmt.Sprintf("report of launch %d: %s", sent.Launch, receipt.Status))
 	answer, err := json.Marshal(receipt)
-	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Echoed: true}, err
+	return dispatch.ReportAnswer{Status: http.StatusOK, Body: answer, Receipt: receipt, Echoed: true}, err
 }
 
 func (d *reportingDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {

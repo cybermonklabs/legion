@@ -489,6 +489,22 @@ test("with no project picked, Add source files nothing and says to choose a proj
   }
 });
 
+function heldRead(server: ReturnType<typeof sourceServer>, held: string) {
+  const asked = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<void>();
+  return {
+    asked: asked.promise,
+    list: async (project: string) => {
+      if (project === held) {
+        asked.resolve();
+        await read.promise;
+      }
+      return server.list(project);
+    },
+    read,
+  };
+}
+
 async function sourcesOf(
   list: typeof api.listProjectArchitectureSources,
   put: typeof api.putArchitectureSource,
@@ -853,36 +869,25 @@ test.each([
   "a new project whose sources are out, then %s, puts nothing above the table and keeps the box in use",
   async (_end, failure) => {
     const server = sourceServer([architectureSource, opsSource]);
-    const opsAsked = Promise.withResolvers<void>();
-    const opsRead = Promise.withResolvers<void>();
-    const page = await sourcesOf(
-      async (project) => {
-        if (project === "OPS") {
-          opsAsked.resolve();
-          await opsRead.promise;
-        }
-        return server.list(project);
-      },
-      server.put,
-      server.remove
-    );
+    const held = heldRead(server, "OPS");
+    const page = await sourcesOf(held.list, server.put, server.remove);
     try {
       const box = await page.section.findByRole("textbox", { name: "Source repository" });
       await userEvent.setup().type(box, "acme/wid");
       page.listProjects.mockResolvedValue([core, ops]);
       await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
-      await act(() => opsAsked.promise);
+      await act(() => held.asked);
       expect(page.section.queryByText("Loading architecture sources…")).not.toBeInTheDocument();
       expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
       expect(box).toHaveFocus();
 
       if (failure === undefined) {
-        opsRead.resolve();
+        held.read.resolve();
         expect(
           await page.section.findByRole("cell", { name: "acme/runbooks" })
         ).toBeInTheDocument();
       } else {
-        opsRead.reject(failure);
+        held.read.reject(failure);
         const alert = await page.section.findByRole("alert");
         expect(alert).toHaveTextContent("Couldn't load architecture sources.");
         const table = page.section.getByRole("table", { name: "Architecture sources" });
@@ -902,24 +907,15 @@ test.each([
 
 test("the sources show although the project list, once read, could not be read again before them", async () => {
   const server = sourceServer([architectureSource]);
-  const asked = Promise.withResolvers<void>();
-  const read = Promise.withResolvers<void>();
-  const page = await sourcesOf(
-    async (project) => {
-      asked.resolve();
-      await read.promise;
-      return server.list(project);
-    },
-    server.put,
-    server.remove
-  );
+  const held = heldRead(server, "CORE");
+  const page = await sourcesOf(held.list, server.put, server.remove);
   try {
-    await act(() => asked.promise);
+    await act(() => held.asked);
     page.listProjects.mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "boom" }));
     await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
     expect(page.queryClient.getQueryState(projectsQuery().queryKey)?.status).toBe("error");
 
-    read.resolve();
+    held.read.resolve();
     expect(await page.section.findByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
     expect(page.section.getByRole("textbox", { name: "Source repository" })).toBeInTheDocument();
   } finally {
@@ -959,28 +955,17 @@ test("Retry of a failed first read says the sources are loading, not that there 
 
 test("a new project whose first read is out says the sources are loading where no project has one", async () => {
   const server = sourceServer([]);
-  const opsAsked = Promise.withResolvers<void>();
-  const opsRead = Promise.withResolvers<void>();
-  const page = await sourcesOf(
-    async (project) => {
-      if (project === "OPS") {
-        opsAsked.resolve();
-        await opsRead.promise;
-      }
-      return server.list(project);
-    },
-    server.put,
-    server.remove
-  );
+  const held = heldRead(server, "OPS");
+  const page = await sourcesOf(held.list, server.put, server.remove);
   try {
     await page.section.findByText("No architecture sources yet.");
     page.listProjects.mockResolvedValue([core, ops]);
     await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
-    await act(() => opsAsked.promise);
+    await act(() => held.asked);
     expect(page.section.getByText("Loading architecture sources…")).toBeInTheDocument();
     expect(page.section.queryByText("No architecture sources yet.")).not.toBeInTheDocument();
 
-    opsRead.resolve();
+    held.read.resolve();
     expect(await page.section.findByText("No architecture sources yet.")).toBeInTheDocument();
   } finally {
     page.restore();

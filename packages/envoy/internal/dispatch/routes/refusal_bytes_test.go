@@ -144,6 +144,7 @@ func routerAdmissionRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 	rows.record(t, "no-route/api/v2/x", "NO_ROUTE", 404, get(handler, refusalOrigin+"/api/v2/x"))
 	rows.record(t, "no-route/api/v1/x", "API_V1_ENDED", 410, get(handler, refusalOrigin+"/api/v1/x"))
+	rows.record(t, "no-route/api/v1/x from a page", "API_V1_ENDED", 410, serveAPage(handler, http.MethodGet, "/api/v1/x"))
 	rows.record(t, "no-route/auth/start-former-host", "NOT_FOUND", 404, get(handler, "http://former.dispatch.test/auth/start"))
 
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice@d.example", 0, testSigningKey, false))

@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_LOGIN_CHANGED,
+  IDEMPOTENCY_KEY_TTL_MS,
+} from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -777,45 +780,91 @@ test("an upload's file survives a reload and the upload resumes with it", async 
   });
 });
 
-test("a kept upload whose file is read after another person signed in is dropped unsent, and after a lapse it waits", async () => {
-  await onFakeClock(async () => {
-    const send = spyOn(api, "send").mockResolvedValue({ artifact: {}, version: {} } as never);
-    const left: unknown[] = [];
-    try {
-      for (const next of ["bob", undefined]) {
-        const tab = keptTab();
-        const files = memoryFiles();
-        const read = Promise.withResolvers<File | undefined>();
-        const before = new Writes(signedIn(), tab.page(), files);
-        void uploadWrite(before, spec, () => Promise.withResolvers<never>().promise).catch(
-          () => {}
-        );
-        await settle();
-        const key = row(before)?.key ?? "";
-
-        const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
-        after.signedIn("alice");
-        after.resume("alice");
-        after.signedIn(next);
+test.each([
+  { during: "another person's sign-in", steps: (writes: Writes) => writes.signedIn("bob") },
+  {
+    during: "another person's sign-in and a lapse",
+    steps: (writes: Writes) => {
+      writes.signedIn("bob");
+      writes.signedIn(undefined);
+    },
+  },
+  {
+    during: "another person's sign-in and the return of its own",
+    steps: (writes: Writes) => {
+      writes.signedIn("bob");
+      writes.signedIn("alice");
+    },
+  },
+  { during: "this page's sign-out", steps: (writes: Writes) => writes.signedOut("alice") },
+  { during: "another tab's sign-out", steps: (writes: Writes) => writes.dropLogin("alice") },
+  {
+    during: "a refusal that says another person is signed in",
+    steps: (writes: Writes) =>
+      statusWrite(writes, () =>
+        Promise.reject(new ApiError(409, { code: DISPATCH_LOGIN_CHANGED, error: "bob is here" }))
+      ).catch(() => undefined),
+  },
+])(
+  "a kept upload whose file is read during $during is dropped, and its person's next sign-in does not send it",
+  async ({ steps }) => {
+    await onFakeClock(async () => {
+      const { after, files, key, read, send, tab } = await uploadBeingRead();
+      try {
+        await steps(after);
         read.resolve(spec);
         await settle();
-        left.push([
-          next,
-          after.rows().map((write) => [write.login, write.status]),
-          tab.kept(key) !== undefined,
-        ]);
+        expect(after.rows()).toEqual([]);
+        expect(tab.kept(key)).toBeUndefined();
+        expect(files.rows.has(key)).toBe(false);
+        after.signedIn("alice");
+        await settle();
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        send.mockRestore();
         tab.close();
       }
-      expect(left).toEqual([
-        ["bob", [], false],
-        [undefined, [["alice", "queued"]], true],
+    });
+  }
+);
+
+test("a kept upload whose file is read during a lapse waits, and its person's next sign-in sends it", async () => {
+  await onFakeClock(async () => {
+    const { after, key, read, send, tab } = await uploadBeingRead();
+    try {
+      after.signedIn(undefined);
+      read.resolve(spec);
+      await settle();
+      expect(after.rows().map((write) => [write.login, write.status])).toEqual([
+        ["alice", "queued"],
       ]);
+      expect(tab.kept(key)).toBeDefined();
       expect(send).not.toHaveBeenCalled();
+      after.signedIn("alice");
+      await settle();
+      expect(send).toHaveBeenCalledTimes(1);
     } finally {
       send.mockRestore();
+      tab.close();
     }
   });
 });
+
+async function uploadBeingRead() {
+  const send = spyOn(api, "send").mockResolvedValue({ artifact: {}, version: {} } as never);
+  const tab = keptTab();
+  const files = memoryFiles();
+  const read = Promise.withResolvers<File | undefined>();
+  const before = new Writes(signedIn(), tab.page(), files);
+  void uploadWrite(before, spec, () => Promise.withResolvers<never>().promise).catch(() => {});
+  await settle();
+  const key = row(before)?.key ?? "";
+  expect(tab.kept(key)).toBeDefined();
+  const after = new Writes(signedIn(), tab.page(), { ...files, get: () => read.promise });
+  after.signedIn("alice");
+  after.resume("alice");
+  return { after, files, key, read, send, tab };
+}
 
 function sentDeleteCount(body: unknown): unknown {
   if (body instanceof FormData) return body.get("delete_count");

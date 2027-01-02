@@ -16,10 +16,14 @@ _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 _DOWN_FILE_PARTS = 6
 
 # keep
-RANKERS = {
+_BY_SERVICE = {
     "postgres": (
         "store_bm25_ranker_test",
         ["TestACreationOfPgTextsearchWaitsForAnotherSessions"],
+    ),
+    "postgres_autovacuum": (
+        "store_autovacuum_test",
+        ["TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum"],
     ),
     "postgres17": (
         "store_builtin_ranker_test",
@@ -107,7 +111,7 @@ go_test(
         "-test.skip",
         anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + [
             test
-            for _, tests in RANKERS.values()
+            for _, tests in _BY_SERVICE.values()
             for test in tests
         ]),
     ],  # keep
@@ -166,6 +170,7 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
@@ -262,11 +267,11 @@ go_test_part(
         ],
         deadline = 60,
         services = [service],
-        shared = service == "postgres",
+        shared = service != "postgres17",
         shared_inner = service == "postgres17",
         tags = ["cpu:3"],
     )
-    for service, (name, tests) in RANKERS.items()
+    for service, (name, tests) in _BY_SERVICE.items()
 ]
 
 # keep

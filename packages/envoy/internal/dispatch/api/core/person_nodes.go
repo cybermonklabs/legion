@@ -102,7 +102,7 @@ func personNodesShowing(hides bool) string {
 	if hides {
 		body = refs.StatusCommentBodySQL("c.body", "c.author", "$6")
 		commentSight = " and " + access.ItemClause("c", "$6")
-		nodeSight = " and " + access.StoreNodeClause("n.project_key", "n.parties", "$6")
+		nodeSight = " and " + access.StoreNodeClause("n", "$6")
 		issueSight = " and " + access.IssueProjectClause("stored.issue_key", "$6")
 	}
 	return personNodeTies + `, related as (

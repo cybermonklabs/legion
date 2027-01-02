@@ -188,7 +188,7 @@ test("a decline refused after its row left keeps its refusal and note for the as
   try {
     await refusedAfterRowLeft(user, list, client);
     shown.unmount();
-    shown = renderPlainInbox("/", { client });
+    shown = renderInbox("/", { client });
     list.back();
     await settle(client);
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -355,7 +355,7 @@ test("on a card outside any Inbox, as the issue page draws it, Retry in Pending 
   try {
     await refusedAfterRowLeft(user, list, client);
     shown.unmount();
-    shown = renderPlainInbox("/", {
+    shown = renderInbox("/", {
       beside: (
         <>
           <PendingWritesIndicator />

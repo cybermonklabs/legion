@@ -47,7 +47,15 @@ type reportTaker struct {
 
 func (r *reportTaker) SubmitRunReportBody(_ context.Context, issue, run, key string, body []byte) (dispatch.ReportAnswer, error) {
 	r.sent = append(r.sent, sentBody{issue, run, key, string(body)})
-	return r.answer, r.err
+	answer := r.answer
+	if answer.Status/100 == 2 {
+		_ = json.Unmarshal(answer.Body, &answer.Receipt)
+	} else {
+		var said struct{ Code, Error string }
+		_ = json.Unmarshal(answer.Body, &said)
+		answer.Refusal = &dispatch.Error{Status: answer.Status, Code: said.Code, Message: said.Error}
+	}
+	return answer, r.err
 }
 
 type savedReportRig struct {

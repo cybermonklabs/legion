@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -199,37 +200,48 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	}
 	receipts := hold(`lock table release_pass_receipts in access exclusive mode`)
 	queue := hold(`lock table search_items_queue in share mode`)
-	released := make(chan struct{})
+	receiptsHolder := receipts.Conn().PgConn().PID()
+	released, returned := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(released)
 		unheld := context.WithoutCancel(ctx)
 		defer queue.Rollback(unheld)
 		defer receipts.Rollback(unheld)
-		var waits bool
-		for until := time.Now().Add(30 * time.Second); !waits && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
-			if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and query like '%release_pass_receipts%'
-				  and pid <> pg_backend_pid())`).Scan(&waits); err != nil {
-				t.Errorf("read whether the requeue waits for the receipt's lock: %v", err)
-				return
+		var waits, early bool
+		var unread error
+		if err := testwait.InHelper(t.Name(), "the requeue to wait for the receipt's lock", func() bool {
+			select {
+			case <-returned:
+				early = true
+				return true
+			default:
 			}
-		}
-		if !waits {
-			t.Error("the requeue was never seen waiting for the receipt's lock")
+			unread = database.Pool.QueryRow(ctx, waitingBehind("$1::integer")+`select exists (select 1 from waiting)`, int32(receiptsHolder)).Scan(&waits)
+			return waits || unread != nil
+		}); err != nil || unread != nil {
+			t.Errorf("the requeue was never seen waiting for the receipt's lock: %v", errors.Join(err, unread))
 			return
 		}
+		if early {
+			t.Error("the requeue returned while the receipt's lock was held, and was never seen waiting for it")
+			return
+		}
+		const heldFor = "the requeue's bound runs on the server's clock, so each lock is held for the part of it that the test gives that statement"
 		seen := time.Now()
-		time.Sleep(600 * time.Millisecond)
+		testwait.Span(t, 600*time.Millisecond, heldFor)
 		if err := receipts.Rollback(unheld); err != nil {
 			t.Errorf("release the receipt's lock: %v", err)
 		}
-		time.Sleep(time.Until(seen.Add(1400 * time.Millisecond)))
+		testwait.Span(t, time.Until(seen.Add(1400*time.Millisecond)), heldFor)
 		if err := queue.Rollback(unheld); err != nil {
 			t.Errorf("release the queue's lock: %v", err)
 		}
 	}()
 	started := time.Now()
-	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
+	queued, err := func() (int64, error) {
+		defer close(returned)
+		return requeueSlashNamesIn(t, ctx, database, "build-a")
+	}()
 	<-released
 	if err == nil || queued != 0 {
 		t.Fatalf("a requeue that waited %v in all queued %d rows (%v), want none and an error", time.Since(started), queued, err)

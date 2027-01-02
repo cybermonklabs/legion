@@ -22,10 +22,12 @@ import (
 const dispatchType = "envoy-infra:aws:Dispatch"
 
 type DispatchArgs struct {
-	Image   string `pulumi:"image"`
-	WebDist string `pulumi:"webDist,optional"`
+	Image                string `pulumi:"image"`
+	WebDist              string `pulumi:"webDist,optional"`
+	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
+	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
@@ -275,6 +277,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			"with ownReplyInbox, Dispatch runs as the machine id <name> (ENVOY_MACHINE_ID), and a Dispatch that reads the setting refuses such an id at startup", name)
 	}
 	if err := seededPlainInput(*args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
@@ -532,6 +537,14 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	}
 	checked := *args
 	refuseSeedInputs(&checked, dispatchType+" "+name)
+	if checked.NatsSeedSecretArn != nil {
+		checked.NatsSeedSecretArn = checked.NatsSeedSecretArn.ToStringOutput().ApplyT(func(arn string) (string, error) {
+			if !natsSeedSecretArnShape.MatchString(arn) {
+				return "", core.InputErrorf("natsSeedSecretArn", "natsSeedSecretArn must be the full Secrets Manager ARN of Dispatch's NATS seed secret")
+			}
+			return arn, nil
+		}).(pulumi.StringOutput)
+	}
 	args = &checked
 
 	comp := &Dispatch{}
