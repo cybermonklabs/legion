@@ -65,16 +65,27 @@ export function timeTitle(at: Date): string {
   return at.toLocaleString();
 }
 
-export function useTimestampWords(at: string | undefined): {
+export function useTimestampWords(
+  at: string | undefined,
+  {
+    now,
+    shortened = false,
+  }: { readonly now?: number | undefined; readonly shortened?: boolean } = {}
+): {
+  readonly short: string | undefined;
   readonly title: string | undefined;
   readonly words: string;
 } {
   const tooltips = useTooltips();
   const date = new Date(at ?? "");
-  const readWords = () => relativeTimeLabel(date, Date.now()) ?? at ?? "";
-  const words = useSyncExternalStore(at === undefined ? noTick : subscribe, readWords, readWords);
+  const readWords = () => wordsAt(date, now ?? Date.now(), shortened);
+  const ticks = at !== undefined && now === undefined;
+  const drawn = useSyncExternalStore(ticks ? subscribe : noTick, readWords, readWords);
+  if (Number.isNaN(date.getTime())) return { short: undefined, title: undefined, words: at ?? "" };
+  const [words = "", short = words] = drawn.split(FORM_BREAK);
   return {
-    title: tooltips && !Number.isNaN(date.getTime()) ? timeTitle(date) : undefined,
+    short: short === words ? undefined : short,
+    title: tooltips ? timeTitle(date) : undefined,
     words,
   };
 }
@@ -106,8 +117,10 @@ export function Timestamp({
   const tooltips = useTooltips();
   const page = usePageWords();
   const date = new Date(at);
-  const readWords = () => wordsAt(date, now ?? Date.now(), shortUnder !== undefined);
-  const words = useSyncExternalStore(now === undefined ? subscribe : noTick, readWords, readWords);
+  const { short, title, words } = useTimestampWords(at, {
+    now,
+    shortened: shortUnder !== undefined,
+  });
   const shownClassName =
     page === null
       ? className
@@ -126,7 +139,6 @@ export function Timestamp({
       </time>
     );
   }
-  const [long, short = long] = words.split(FORM_BREAK);
   return (
     <time
       className={shownClassName}
@@ -134,15 +146,15 @@ export function Timestamp({
       data-list-form="relative"
       dateTime={at}
       {...{ elementtiming: elementTiming }}
-      title={tooltips ? timeTitle(date) : undefined}
+      title={title}
       {...page?.authorText}
     >
-      {shortUnder === undefined || short === long ? (
-        long
+      {shortUnder === undefined || short === undefined ? (
+        words
       ) : (
         <>
           <span className={SHORT_FORM_UNDER[shortUnder].long} data-time-form="long">
-            {long}
+            {words}
           </span>
           <span className={SHORT_FORM_UNDER[shortUnder].short} data-time-form="short">
             {short}

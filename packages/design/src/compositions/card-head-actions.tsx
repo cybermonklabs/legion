@@ -262,6 +262,7 @@ export function ActionsPlace({
           ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-card-head-tight/cardhead:not-any-pointer-coarse:gap-x-1 md:shrink-0 md:flex-nowrap ${room} ${ofThread}`
           : "ml-auto flex shrink-0 items-center gap-2 @max-card-head-tight/cardhead:not-any-pointer-coarse:gap-x-1"
       }
+      data-place="actions"
     >
       {assign === undefined ? null : (
         <GivesWay marks={marks} place="assign">

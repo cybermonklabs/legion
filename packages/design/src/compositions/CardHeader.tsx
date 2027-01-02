@@ -1,6 +1,5 @@
 import { type RefObject, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Button } from "../ui/Button";
-import { PaletteScope } from "../ui/PaletteScope";
+import { RefusalNote } from "../ui/RefusalNote";
 import { ActionsPlace } from "./card-head-actions";
 import type { CardHeaderMarks, CardHeaderNote, CardHeaderProps, Palette } from "./card-head-data";
 import type { Drawn, MovedPart } from "./card-head-drawn";
@@ -92,8 +91,8 @@ function NoteWords({
   readonly note: CardHeaderNote;
   readonly palette: Palette;
 }) {
-  const failed = palette === undefined ? "text-danger" : "text-page-failed";
   if (note.kind === "uncopied") {
+    const failed = palette === undefined ? "text-danger" : "text-page-failed";
     return (
       <span
         aria-live="polite"
@@ -105,39 +104,15 @@ function NoteWords({
       </span>
     );
   }
-  const { discard, retry } = note;
-  const role = note.alert ? "alert" : undefined;
+  const { alert, discard, retry, words } = note;
   return (
-    <PaletteScope name={palette ?? null}>
-      <div
-        className="flex min-w-0 flex-wrap items-center gap-3 text-sm"
-        role={palette === undefined ? role : undefined}
-      >
-        <p
-          className={`min-w-0 wrap-anywhere whitespace-pre-line ${failed}`}
-          role={palette === undefined ? undefined : role}
-        >
-          {note.words}
-        </p>
-        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
-          {retry === undefined ? null : (
-            <Button
-              {...marks.noteRetry}
-              onClick={retry.onPress}
-              pending={retry.held ?? false}
-              variant="link"
-            >
-              {retry.label}
-            </Button>
-          )}
-          {discard === undefined ? null : (
-            <Button onClick={discard.onPress} variant="link">
-              {discard.label}
-            </Button>
-          )}
-        </span>
-      </div>
-    </PaletteScope>
+    <RefusalNote
+      alert={alert}
+      discard={discard === undefined ? undefined : { ...discard, look: "link" }}
+      palette={palette}
+      retry={retry === undefined ? undefined : { ...retry, marks: marks.noteRetry }}
+      words={words}
+    />
   );
 }
 

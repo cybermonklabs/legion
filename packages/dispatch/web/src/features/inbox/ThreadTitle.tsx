@@ -7,7 +7,7 @@ import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { EditedMark } from "../refs/PostMarks";
-import { type PlainHeadlineReads, PlainText, usePlainHeadline } from "../refs/plain-text";
+import { type PlainHeadlineReads, usePlainHeadline } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -51,20 +51,12 @@ export function ThreadLine({
   children: (line: string | undefined) => ReactNode;
   thread: MyReplyRow;
 }): ReactNode {
-  const text = useAgentText(thread.deleted_at, thread.deleted_by);
-  const deleted = postDeletion(thread);
-  return deleted === null ? (
-    <PlainText
-      taskComments={EMPTY_CUT}
-      markdown={thread.subject}
-      source={threadSubjectSource(thread)}
-      surface="inbox-thread-title"
-      tree={thread.subject_tree}
-    >
-      {(_, label) => children(label)}
-    </PlainText>
-  ) : (
-    children(deletedLineText(deleted, text))
+  const { line, reads } = useThreadLine(thread);
+  return (
+    <>
+      {reads}
+      {children(line)}
+    </>
   );
 }
 

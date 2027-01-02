@@ -21,6 +21,7 @@ export const ROW_SNOOZE_MARKS: ListMarks = { trigger: { [ROW_SNOOZE_ATTRIBUTE]: 
 export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
 
 interface SnoozePicking {
+  readonly drawn?: boolean;
   readonly held: boolean;
   readonly label: string;
   readonly marks: ListMarks;
@@ -28,8 +29,16 @@ interface SnoozePicking {
   readonly onTriggerFocus?: (from: Element | null) => void;
 }
 
-export function useSnoozePick({ held, label, marks, onPick, onTriggerFocus }: SnoozePicking) {
+export function useSnoozePick({
+  drawn = true,
+  held,
+  label,
+  marks,
+  onPick,
+  onTriggerFocus,
+}: SnoozePicking) {
   const [open, setOpen] = useState(false);
+  if (open && !drawn) setOpen(false);
   return {
     ariaDisabled: held,
     emptyMessage: "No snooze time matches that.",

@@ -1,24 +1,35 @@
 import { Tooltip } from "../ui/Tooltip";
 import type { PriorityLevel, PriorityValue, UrgencyLevel } from "./types";
 
-const URGENCY: Readonly<Record<UrgencyLevel, { word: string; tone: string }>> = {
-  blocking: { word: "Blocking", tone: "text-danger" },
-  high: { word: "High", tone: "text-text" },
-  medium: { word: "Medium", tone: "text-text-muted" },
-  low: { word: "Low", tone: "text-text-muted" },
+const URGENCY: Readonly<
+  Record<UrgencyLevel, { readonly app: string; readonly page: string; readonly word: string }>
+> = {
+  blocking: { app: "text-danger", page: "text-page-failed", word: "Blocking" },
+  high: { app: "text-text", page: "text-page-ink", word: "High" },
+  medium: { app: "text-text-muted", page: "text-page-muted", word: "Medium" },
+  low: { app: "text-text-muted", page: "text-page-muted", word: "Low" },
 };
 
 export interface UrgencyProps {
   readonly value: UrgencyLevel;
   readonly className?: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>> | undefined;
+  readonly named?: boolean;
+  readonly palette?: "app" | "page";
 }
 
-export function Urgency({ value, className, dataAttributes }: UrgencyProps) {
-  const { word, tone } = URGENCY[value];
+export function Urgency({
+  value,
+  className,
+  dataAttributes,
+  named = false,
+  palette = "app",
+}: UrgencyProps) {
+  const { [palette]: tone, word } = URGENCY[value];
   return (
     <span
       {...dataAttributes}
+      {...(named ? { "aria-label": `Urgency: ${word}`, role: "img" } : {})}
       className={`shrink-0 text-xs font-semibold ${tone} ${className ?? ""}`}
     >
       {word}

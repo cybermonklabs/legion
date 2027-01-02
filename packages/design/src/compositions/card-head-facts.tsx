@@ -1,6 +1,5 @@
 import { IssueStatus } from "../forms/IssueStatus";
-import { PriorityMark } from "../forms/Priority";
-import type { UrgencyLevel } from "../forms/types";
+import { PriorityMark, Urgency } from "../forms/Priority";
 import { Icon } from "../ui/Icon";
 import { Sign } from "../ui/Sign";
 import { useTooltipsOn } from "../ui/TooltipsOff";
@@ -91,33 +90,15 @@ export function PriorityPlace({
   );
 }
 
-const URGENCY_TONE: Readonly<Record<UrgencyLevel, string>> = {
-  blocking: "text-page-failed",
-  high: "text-page-ink",
-  low: MUTED,
-  medium: MUTED,
-};
-
-const URGENCY_WORD: Readonly<Record<UrgencyLevel, string>> = {
-  blocking: "Blocking",
-  high: "High",
-  low: "Low",
-  medium: "Medium",
-};
-
 export function UrgencyPlace({ marks, urgency }: Pick<Drawn, "marks" | "urgency">) {
-  if (urgency === undefined) return null;
-  const word = URGENCY_WORD[urgency];
-  return (
-    <span
-      {...marks.urgency}
-      aria-label={`Urgency: ${word}`}
-      className={`inline-flex ${HEIGHT} shrink-0 items-center text-xs font-semibold ${URGENCY_TONE[urgency]}`}
-      data-place="urgency"
-      role="img"
-    >
-      {word}
-    </span>
+  return urgency === undefined ? null : (
+    <Urgency
+      className={`inline-flex ${HEIGHT} items-center`}
+      dataAttributes={{ ...marks.urgency, "data-place": "urgency" }}
+      named
+      palette="page"
+      value={urgency}
+    />
   );
 }
 

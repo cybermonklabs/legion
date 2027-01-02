@@ -704,3 +704,104 @@ test.describe("the head's press areas with a finger", () => {
     }
   });
 });
+
+const SNOOZES = ["Snoozing", "Snoozed", "Un-snoozing"];
+const CHANGES = [
+  ["Rewriting", "Rewriting…"],
+  ["Rewritten", "Rewritten"],
+  ["Original", "Original"],
+  ["Rewrite failed", "Rewrite failed"],
+  ["Snoozing", "Snoozing…"],
+  ["Snoozed", "Un-snooze"],
+  ["Un-snoozing", "Un-snoozing…"],
+  ["Not snoozed", "Could not snooze Ship it?"],
+  ["Saved", "Snooze"],
+] as const;
+const PLACES_OF_CARD = [
+  "issue",
+  "urgency",
+  "kind",
+  "who",
+  "time",
+  "status",
+  "actions",
+  "priority",
+  "replied",
+  "assign",
+  "snooze",
+  "dismiss",
+  "pin",
+  "more",
+] as const;
+
+type Edges = Readonly<Record<"bottom" | "left" | "right" | "top", number>>;
+
+async function placesOf(card: Locator): Promise<Readonly<Record<string, Edges>>> {
+  return card.evaluate((root, names) => {
+    const from = root.getBoundingClientRect();
+    const parts: [string, Element | null][] = [
+      ...names.map((name): [string, Element | null] => [
+        name,
+        root.querySelector(`[data-place="${name}"]`),
+      ]),
+      ["the badge's room", root.querySelector("[data-card-badge-room]")],
+      ["the question", root.querySelector('[data-testid="card-question"]')],
+    ];
+    return Object.fromEntries(
+      parts.flatMap(([name, part]) => {
+        if (part === null || part.getClientRects().length === 0) return [];
+        const { bottom, left, right, top } = part.getBoundingClientRect();
+        const edges = {
+          bottom: bottom - from.top,
+          left: left - from.left,
+          right: right - from.left,
+          top: top - from.top,
+        };
+        return [[name, edges]];
+      })
+    );
+  }, PLACES_OF_CARD);
+}
+
+function movedEdges(
+  before: Readonly<Record<string, Edges>>,
+  after: Readonly<Record<string, Edges>>
+): readonly string[] {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap((name) => {
+    const [was, is] = [before[name], after[name]];
+    if (was === undefined || is === undefined) return [`${name} drawn`];
+    return (["bottom", "left", "right", "top"] as const)
+      .filter((edge) => Math.abs(was[edge] - is[edge]) > 1)
+      .map((edge) => `${name} ${edge}`);
+  });
+}
+
+for (const { grows, width } of [
+  {
+    grows: ["issue right", "actions left", "assign left", "assign right", "snooze left"],
+    width: 1440,
+  },
+  { grows: ["issue right", "actions left", "snooze left"], width: 1024 },
+  { grows: [], width: 390 },
+]) {
+  test(`a change of state moves no other place of the card at ${width} px`, async ({ page }) => {
+    const card = await open(page, width, "dismiss");
+    await expect(place(card, "assign")).toBeVisible({ visible: width === 1440 });
+    const before = await placesOf(card);
+    expect(Object.keys(before)).toEqual(
+      expect.arrayContaining(["issue", "urgency", "kind", "who", "time", "status", "actions"])
+    );
+    const moved: Record<string, readonly string[]> = {};
+    for (const [change, words] of CHANGES) {
+      await page.getByRole("button", { name: "Next change" }).click();
+      await expect(page.getByRole("status", { name: "Change" })).toHaveText(change);
+      await expect(
+        card.getByText(words, { exact: words !== CHANGES[7][1] }).first()
+      ).toBeAttached();
+      moved[change] = movedEdges(before, await placesOf(card));
+    }
+    expect(moved).toEqual(
+      Object.fromEntries(CHANGES.map(([change]) => [change, SNOOZES.includes(change) ? grows : []]))
+    );
+  });
+}

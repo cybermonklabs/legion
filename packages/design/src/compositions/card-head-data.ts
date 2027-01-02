@@ -12,6 +12,7 @@ export const CARD_HEADER_PLACES = [
   "status",
   "replied",
   "issue",
+  "actions",
   "assign",
   "snooze",
   "dismiss",
@@ -19,6 +20,8 @@ export const CARD_HEADER_PLACES = [
   "more",
   "kind",
   "note",
+  "who",
+  "time",
 ] as const;
 export type CardHeaderPlace = (typeof CARD_HEADER_PLACES)[number];
 
@@ -46,7 +49,6 @@ export type CardHeaderPart =
   | "snoozed"
   | "source"
   | "sourceLink"
-  | "time"
   | "unsnooze"
   | "until";
 
@@ -103,6 +105,7 @@ export interface CardHeaderPriority {
 
 export interface CardHeaderTime {
   readonly dateTime: string;
+  readonly short?: string | undefined;
   readonly title?: string | undefined;
   readonly words: string;
 }

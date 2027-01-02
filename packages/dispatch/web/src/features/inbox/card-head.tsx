@@ -11,6 +11,7 @@ import {
 import { type ReactNode, useContext } from "react";
 import { useHref, useLinkClickHandler } from "react-router-dom";
 
+import { heldPress } from "../../components/held-press";
 import { usePriorityPick } from "../../components/list/priority";
 import { statusIconTestId } from "../../components/list/status-glyph";
 import { ListPanel, type ListPanelFacts, useListControl } from "../../components/MultiSelect";
@@ -245,7 +246,7 @@ export function CardHead({
               ? undefined
               : {
                   label: pin.pinned ? "Unpin" : "Pin",
-                  onPress: pin.toggle,
+                  onPress: heldPress(false, pin.toggle).onClick,
                   pressed: pin.pinned,
                 },
           snooze: snooze.snooze,

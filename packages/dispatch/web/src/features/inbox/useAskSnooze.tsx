@@ -210,7 +210,7 @@ export function useAskSnooze(askId: string | undefined): AskSnoozeWrite {
   const { kept, keptPending, keptPendingRequest } = useInboxSubject(
     writes ?? NO_INBOX,
     askId ?? "",
-    { drawnFor: snoozeSubject(askId ?? "") },
+    { drawnFor: askId === undefined ? undefined : snoozeSubject(askId) },
     false
   );
   const write = askId === undefined ? NO_SNOOZE : (writes?.of(askId) ?? NO_SNOOZE);

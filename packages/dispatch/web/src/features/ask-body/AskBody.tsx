@@ -1,10 +1,10 @@
 import type { Ask } from "@legion/contracts";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { CardByline } from "@legion/design/compositions";
 import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
-  type ComponentProps,
   type ReactNode,
   useCallback,
   useContext,
@@ -21,12 +21,12 @@ import { whoAmIQuery } from "../../api/queries";
 import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { Timestamp } from "../../components/list/age";
+import { useTimestampWords } from "../../components/list/age";
 import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton, refusableLook } from "../../components/RefusableButton";
 import { KindBullet } from "../../components/RowMarks";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useMediaQuery } from "../../hooks/useDialog";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -46,7 +46,6 @@ import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pageQuietText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButton,
@@ -72,11 +71,16 @@ import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
 import { heldPressWords } from "../inbox/held-press-words";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
-import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
+import {
+  REWRITE_WORDS,
+  ReasonPanel,
+  type RewriteBadgeProps,
+  useRewriteBadge,
+} from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
-import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
+import { AgentName, useAgentText, useAvatar } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -164,8 +168,6 @@ function AnswerBox({
 const NAME_PRESS_DOWN =
   "any-pointer-coarse:[&_a]:relative any-pointer-coarse:[&_a]:-mb-2 any-pointer-coarse:[&_a]:pb-2!";
 
-const BYLINE_BADGE_BOX = "ml-1 flex h-(--byline-box) shrink-0 items-center";
-
 function AskByline({
   agentNames,
   author,
@@ -177,87 +179,57 @@ function AskByline({
   author: Ask["author"];
   at: string;
   marks?: TextMarks;
-  rewrite?: ComponentProps<typeof RewriteBadge>;
+  rewrite?: RewriteBadgeProps;
 }): ReactNode {
   const tooltips = useTooltips();
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const agentText = useAgentText(author);
-  const askerTitle =
-    author.kind === "session"
-      ? `${agentText.label(author)} · ${author.id}`
-      : agentText.label(author);
-  const named =
-    agentNames !== "live" ? (
-      <span className="min-w-0 truncate">
-        <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
-      </span>
-    ) : author.kind === "session" ? (
-      <AgentName
-        actor={author}
-        className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) ${inReadingView ? NAME_PRESS_DOWN : ""} ${tooltips ? "[&_a]:no-underline" : ""}`}
-        inline
-      />
-    ) : (
-      <AgentName actor={author} className="min-w-0 truncate" inline />
-    );
+  const authorText = usePageWords()?.authorText;
+  const avatar = useAvatar(author);
+  const { badge, panel } = useRewriteBadge(
+    rewrite === undefined ? undefined : { ...rewrite, reasonPanel: true }
+  );
+  const time = useTimestampWords(at, { shortened: tooltips });
+  const label = agentText.label(author);
+  const title = author.kind === "session" ? `${label} · ${author.id}` : label;
   return (
-    <div
-      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[1.25rem_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
-      data-ask-byline=""
-      data-quote-skip=""
-    >
-      {author.id === "" ? null : (
-        <span className="flex h-(--byline-box) items-center">
-          <Avatar actor={author} size="small" />
-        </span>
-      )}
-      <span
-        className="flex min-h-(--byline-box) min-w-0 flex-wrap items-center gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1"
-        data-byline-line=""
+    <>
+      <CardByline
+        asked={ASK_LINE_WORDS.asked}
+        badge={badge}
+        badgeWords={rewrite === undefined ? undefined : REWRITE_WORDS}
+        marks={{
+          asked: { ...marks?.pageChrome, "data-byline-asked": "" },
+          badge: { "data-byline-badge": "" },
+          badgeRoom: { "data-byline-badge-room": "" },
+          byline: { "data-ask-byline": "", "data-quote-skip": "" },
+          clock: { ...authorText, "data-list-form": "relative", "data-list-part": "age" },
+          lead: { "data-byline-lead": "" },
+          line: { "data-byline-line": "" },
+          time: { ...marks?.authorText, "data-byline-time": "" },
+          who: { "data-byline-name": "" },
+        }}
+        palette={tooltips ? undefined : "page"}
+        place={inReadingView ? "reading" : "card"}
+        time={{ ...time, dateTime: at }}
+        who={author.id === "" ? undefined : { avatar, title: tooltips ? title : undefined }}
       >
-        <span
-          className="contents touch-floor:flex touch-floor:min-w-0 touch-floor:max-w-full touch-floor:items-center touch-floor:gap-x-2 touch-floor:@max-[24rem]/ask-body:gap-x-1"
-          data-byline-lead=""
-        >
-          <span className="flex min-w-0 max-w-max shrink grow basis-36 items-center gap-x-2 touch-floor:basis-auto @max-[24rem]/ask-body:gap-x-1">
-            {author.id === "" ? null : (
-              <span
-                className="flex min-w-0 items-center font-medium"
-                data-byline-name=""
-                title={tooltips ? askerTitle : undefined}
-              >
-                {named}
-              </span>
-            )}
-            <span className="shrink-0" data-byline-asked="" {...marks?.pageChrome}>
-              {author.id === "" ? null : (
-                <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
-                  ·
-                </span>
-              )}
-              {ASK_LINE_WORDS.asked}
-            </span>
+        {agentNames !== "live" ? (
+          <span className="min-w-0 truncate">
+            <AskAgent actor={author} agentNames={agentNames} inline marks={marks} />
           </span>
-          <span className="shrink-0" data-byline-time="" {...marks?.authorText}>
-            <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
-          </span>
-        </span>
-        {rewrite === undefined ? null : (
-          <span
-            className="pointer-events-none relative grid w-max [&_button]:pointer-events-auto"
-            data-byline-badge-room=""
-          >
-            <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
-            <span
-              className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}
-              data-byline-badge=""
-            >
-              <RewriteBadge {...rewrite} reasonPanel />
-            </span>
-          </span>
+        ) : author.kind === "session" ? (
+          <AgentName
+            actor={author}
+            className={`${BYLINE_NAME} [&>span:not([role=img])]:truncate touch-floor:[&_a]:leading-(--byline-box) ${inReadingView ? NAME_PRESS_DOWN : ""} ${tooltips ? "[&_a]:no-underline" : ""}`}
+            inline
+          />
+        ) : (
+          <AgentName actor={author} className="min-w-0 truncate" inline />
         )}
-      </span>
-    </div>
+      </CardByline>
+      <ReasonPanel panel={panel} />
+    </>
   );
 }
 

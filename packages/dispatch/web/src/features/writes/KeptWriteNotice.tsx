@@ -1,44 +1,43 @@
-import { Button } from "@legion/design/ui";
+import { RefusalNote } from "@legion/design/ui";
 import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 
-import { armHeldClick } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
-import { PagePalette } from "../../components/tooltips";
+import { heldPress, useReadPress } from "../../components/held-press";
+import { usePageWords } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
 export function KeptWriteNotice({
   alert = false,
-  className,
   message,
   onDiscard,
   onRetry,
   retrying = false,
   ...line
-}: Omit<ComponentProps<"div">, "children"> & {
+}: Omit<ComponentProps<"div">, "children" | "role"> & {
   readonly alert?: boolean;
   readonly message: string;
   readonly onDiscard: () => void;
   readonly onRetry?: () => void;
   readonly retrying?: boolean;
 }): ReactNode {
+  const words = usePageWords();
+  const { onClick: readAgain } = useReadPress(retrying, () => onRetry?.());
   return (
-    <div
-      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`}
+    <RefusalNote
       {...line}
-    >
-      <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
-      <PagePalette>
-        <Button
-          onClick={(event) => {
-            armHeldClick(event);
-            onDiscard();
-          }}
-          variant="secondary-compact"
-        >
-          {DISCARD_LABEL}
-        </Button>
-      </PagePalette>
-    </div>
+      alert={alert}
+      discard={{
+        label: DISCARD_LABEL,
+        look: "button",
+        onPress: heldPress(false, () => onDiscard()).onClick,
+      }}
+      palette={words === null ? undefined : "page"}
+      retry={
+        onRetry === undefined
+          ? undefined
+          : { held: retrying, label: "Retry", marks: words?.pageChrome, onPress: readAgain }
+      }
+      words={message}
+    />
   );
 }
 

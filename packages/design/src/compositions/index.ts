@@ -1,3 +1,5 @@
+export { CardBadge, CardBadgeSizes, type CardBadgeValue } from "./CardBadge";
+export { CardByline, type CardBylineProps } from "./CardByline";
 export { CardHeader } from "./CardHeader";
 export {
   CARD_HEADER_PLACES,
@@ -15,7 +17,6 @@ export {
   type CardHeaderSnooze,
   type CardHeaderTime,
 } from "./card-head-data";
-export { useFittedTitle } from "./card-head-fit";
 export { CardHeaderIssueTitle } from "./card-head-issue";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
 export type {

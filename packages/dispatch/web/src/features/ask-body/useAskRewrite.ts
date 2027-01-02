@@ -1,7 +1,7 @@
 import type { Ask, TextRewrite, TextWording } from "@legion/contracts";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ComponentProps, useState } from "react";
+import { useState } from "react";
 import { api, type WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import { sameRead } from "../../api/read-purpose";
@@ -12,7 +12,7 @@ import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
-import type { RewriteBadge } from "../inbox/RewriteBadge";
+import type { RewriteBadgeProps } from "../inbox/RewriteBadge";
 import { doubtedNote } from "../writes/keyed-write";
 import { useCardReadHold } from "../writes/read-hold";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -58,7 +58,7 @@ async function runGoesOn(askId: string, run: string): Promise<boolean> {
 }
 
 export interface AskRewrite {
-  readonly badge: ComponentProps<typeof RewriteBadge>;
+  readonly badge: RewriteBadgeProps;
   readonly draft: string | undefined;
   readonly blockDraft: string | null | undefined;
   readonly instructions: RewriteInstructions | undefined;

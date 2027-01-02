@@ -13,7 +13,7 @@ function backAt(
   words: ReturnType<typeof useTimestampWords>
 ): "cleared" | CardHeaderTime | null {
   if (until === null) return null;
-  return isIndefinite(until) ? "cleared" : { dateTime: until, ...words };
+  return isIndefinite(until) ? "cleared" : { ...words, dateTime: until };
 }
 
 export function useHeadSnooze(facts: HeadSnooze | undefined): {
@@ -31,6 +31,7 @@ export function useHeadSnooze(facts: HeadSnooze | undefined): {
   );
   const pick = `Snooze ${label}`;
   const list = useSnoozePick({
+    drawn: !left && !unsnoozes,
     held,
     label: pick,
     marks: ROW_SNOOZE_MARKS,

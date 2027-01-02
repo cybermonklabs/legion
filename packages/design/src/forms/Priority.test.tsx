@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
-import { Priority } from "./Priority";
+import { Priority, Urgency } from "./Priority";
 
 test.each([
   [0, "P0"],
@@ -30,6 +30,21 @@ test.each([
   );
   expect(urgencyWord.closest(".text-danger") !== null).toBe(danger);
 });
+
+test.each([
+  ["blocking", "Blocking", "text-page-failed"],
+  ["high", "High", "text-page-ink"],
+  ["medium", "Medium", "text-page-muted"],
+  ["low", "Low", "text-page-muted"],
+] as const)(
+  "in the page's palette %s urgency is the word %s, named as an urgency, in %s",
+  (urgency, word, tone) => {
+    render(<Urgency named palette="page" value={urgency} />);
+    const mark = screen.getByRole("img", { name: `Urgency: ${word}` });
+    expect(mark.textContent).toBe(word);
+    expect(mark.classList.contains(tone)).toBe(true);
+  }
+);
 
 test("an inherited priority names its source without replacing the level", () => {
   render(<Priority value={{ level: 2, inheritedFrom: "CORE-42" }} />);

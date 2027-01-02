@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   CARD_HEADER_PLACES,
+  CardByline,
+  type CardBylineProps,
   CardHeader,
   type CardHeaderPlace,
   type CardHeaderProps,
@@ -49,9 +51,30 @@ const values = {
   urgency: "high",
 } satisfies CardHeaderProps;
 
-test("CardHeader draws every value it is given", () => {
-  const { container } = render(<CardHeader {...values} />);
+const byline = {
+  asked: "asked",
+  time: {
+    dateTime: "2027-01-02T09:00:00Z",
+    short: "2h ago",
+    title: "2 January 2027, 09:00",
+    words: "2 hours ago",
+  },
+  who: { avatar: { kind: "person", name: "Alice" }, title: "Alice" },
+} satisfies CardBylineProps;
+
+function Card() {
+  return (
+    <>
+      <CardHeader {...values} />
+      <CardByline {...byline}>Alice</CardByline>
+    </>
+  );
+}
+
+test("the card's head and its second line draw every value they are given", () => {
+  const { container } = render(<Card />);
   const expected = {
+    actions: /Assign to me.*Dismiss/,
     assign: /^Assign to me$/,
     dismiss: /^Dismiss$/,
     issue: /CORE-1\s+Review the plan/,
@@ -64,7 +87,9 @@ test("CardHeader draws every value it is given", () => {
     replied: /Rae replied/,
     snooze: /Snooze/,
     status: /Answered/,
+    time: /^2 hours ago2h ago$/,
     urgency: /^High$/,
+    who: /^Alice$/,
   } satisfies Record<CardHeaderPlace, RegExp>;
   for (const [name, text] of Object.entries(expected)) {
     expect(container.querySelector(`[data-place="${name}"]`)?.textContent, name).toMatch(text);
@@ -94,8 +119,8 @@ test("a head without a value draws no place for it", () => {
   expect(drawn).toEqual(["controls", "note"]);
 });
 
-test("the head draws its places in the card's order, the kind last", () => {
-  const { container } = render(<CardHeader {...values} />);
+test("the head draws its places in the card's order, and who asked and when after them", () => {
+  const { container } = render(<Card />);
   const places: readonly string[] = CARD_HEADER_PLACES;
   const drawn = [...container.querySelectorAll("[data-place]")]
     .map((place) => place.getAttribute("data-place") ?? "")
