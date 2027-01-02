@@ -735,7 +735,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `token_unchecked` | 503 | The token's check failed, and neither the token nor the broker is known to be at fault (a spent-proof store that did not answer, for one) |
 | `identity_unchecked` | 503 | An identity token whose issuer's discovery or key set could not be read |
 | `BROKER_UNAVAILABLE` | 503 | The broker's answer that the token's person is not held has lapsed |
-| `BROKER_TOKEN_NOT_ACTIVE` | 401 | The broker says the token is not live |
+| `BROKER_TOKEN_NOT_ACTIVE` | 401 | The broker says the token is not live; nothing was done for the call, so the client sends it once more with a new token |
 | `MEMBERSHIP_HELD` | 401 | Dispatch holds the token's person |
 | `DELEGATION_ONLY_TOKEN` | 403 | A delegated token asked for more than its policy permits |
 | `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |

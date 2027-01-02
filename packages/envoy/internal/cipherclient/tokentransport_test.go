@@ -194,6 +194,9 @@ func TestARefusedTradeLeavesTheServersRefusal(t *testing.T) {
 		t.Errorf("the request was answered %d %q, want the server's 401 %q", status, body, notActive)
 	}
 	server.checkSeen(t, "GET token-0")
+	if trades := len(broker.Requests()); trades != 2 {
+		t.Errorf("the client traded %d times, want 2: once for the first token, and once after its refusal", trades)
+	}
 }
 
 func TestAnInactiveTokenFromAFileIsNotPresentedTwice(t *testing.T) {

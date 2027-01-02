@@ -809,7 +809,10 @@ export function stopHandBack(
   return handBacks.get(client) ?? ((input) => client.unsubscribe(input));
 }
 
+type DeadToken = { refusal?: Answered };
+
 type RequestOptions = {
+  readonly deadToken?: DeadToken;
   readonly timeoutMs?: number;
   readonly retry?: boolean;
   readonly registrationProof?: string;
@@ -918,11 +921,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       ) {
         return { notSent: unminted };
       }
-      if (
-        refused !== undefined &&
-        presented?.["Authorization"] === refused.presented?.["Authorization"]
-      ) {
-        return refused;
+      if (refused !== undefined) {
+        const token = presented?.["Authorization"];
+        if (token === undefined || token === refused.presented?.["Authorization"]) return refused;
       }
       if (unminted instanceof TradeUnansweredError && !lastWord) return { notSent: unminted };
       sent.note(presented);
@@ -983,7 +984,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let lastEnd: (() => unknown) | undefined;
     let saidMaybeStored = false;
     let reachedNothingOnly = options.afterReached !== true;
-    let toldStale = false;
+    const deadToken: DeadToken = options.deadToken ?? {};
     const attemptMs = options.timeoutMs ?? timeoutMs;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
@@ -991,7 +992,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       const standing = options.unansweredStands === true && unanswered ? lastEnd : undefined;
       const ended = (retry: RetryEnd, end: () => unknown): (() => unknown) =>
         standing === undefined ? end : () => outlasting(standing(), retry, end());
-      const send = (deadlineMs: number, refused?: Answered): Promise<AttemptOutcome> =>
+      const send = (deadlineMs: number): Promise<AttemptOutcome> =>
         attemptOnce(
           url,
           init,
@@ -999,22 +1000,22 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           options.actingSession,
           refusedByStop,
           lastAttempt && options.lastWord !== false,
-          refused
+          deadToken.refusal
         );
       const startedAt = performance.now();
       let outcome = await send(attemptMs);
       if (
-        !toldStale &&
+        deadToken.refusal === undefined &&
         "response" in outcome &&
         outcome.notLive &&
         outcome.presented !== undefined &&
         credential?.stale !== undefined
       ) {
-        toldStale = true;
+        deadToken.refusal = outcome;
         reachedNothingOnly = false;
         credential.stale(options.actingSession, outcome.presented);
         const leftMs = Math.ceil(attemptMs - (performance.now() - startedAt));
-        outcome = await send(Math.max(1, leftMs), outcome);
+        outcome = await send(Math.max(1, leftMs));
       }
       if ("stopping" in outcome) {
         if (sent && lastEnd !== undefined) throw lastEnd();
@@ -1383,6 +1384,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const ROUND_MS = 5_000;
           const ROUND_WAIT_MAX_MS = 2_000;
           const deadline = performance.now() + 30_000;
+          const deadToken: DeadToken = {};
           let wait = 250;
           let afterReached = false;
           let afterUnanswered = retryState.unanswered === true;
@@ -1399,6 +1401,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                   actingSession: input.sessionID,
                   signal: input.signal,
                   retry: false,
+                  deadToken,
                   afterUnanswered,
                   afterReached,
                   timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
@@ -1426,6 +1429,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 raw = await post("setRole", "/v1/roles/set", body, {
                   actingSession: input.sessionID,
                   signal: input.signal,
+                  deadToken,
                   afterReached,
                   afterUnanswered,
                 });

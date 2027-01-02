@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import { settled } from "@legion/test-fixtures/wait";
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
@@ -234,10 +235,15 @@ describe("a token that the broker ended", () => {
     expect(credential.told).toEqual([[SESSION, "DPoP token-1"]]);
   });
 
-  test("takes one repeat for each call, also when a retry meets another dead token", async () => {
+  test.each([
+    ["when a retry", {}],
+    ["when a later round of a role claim", { retryUnansweredConditionally: true }],
+  ])("takes one repeat for each call, also %s meets another dead token", async (_, rounds) => {
     const { url, asked } = listener(dead, busy, dead);
 
-    const error = await refusalOf(claim(clientOf(url, numbered())));
+    const error = await refusalOf(
+      clientOf(url, numbered()).setRole({ sessionID: SESSION, role: ROLE, ...rounds })
+    );
 
     expect(error).toMatchObject({ code: "BROKER_TOKEN_NOT_ACTIVE" });
     expect(asked.map(({ token }) => token)).toEqual(["token-1", "token-2", "token-2"]);
@@ -372,21 +378,54 @@ describe("no second request goes out", () => {
     expect(asked.map(({ token }) => token)).toEqual(["file-token"]);
   });
 
-  test("without a credential where the new trade is refused", async () => {
-    const { url, asked } = listener(dead);
+  const onlyOnce = (later: (trades: number) => Readonly<Record<string, string>>) => {
     let trades = 0;
-    const credential = numbered({
+    return numbered({
       headers: () => {
         trades += 1;
-        if (trades > 1) throw new Error("no entry lists this account");
-        return { Authorization: "DPoP token-1" };
+        return trades === 1 ? { Authorization: "DPoP token-1" } : later(trades);
       },
     });
+  };
+  const noEntry = () => {
+    throw new Error("no entry lists this account");
+  };
+  const silence = () => {
+    throw new TradeUnansweredError("the broker did not answer");
+  };
 
-    const error = await refusalOf(claim(clientOf(url, credential, { retry: false })));
+  test.each([
+    ["the new trade is refused, at the only try", noEntry, false, /^no entry lists/],
+    ["the new trade is refused, at any try", noEntry, true, /^no entry lists/],
+    ["the broker does not answer, at any try", silence, true, /^the broker did not answer/],
+    ["the credential gives nothing, at any try", () => ({}), true, /BROKER_TOKEN_NOT_ACTIVE/],
+  ])("without a credential where %s", async (_, later, retry, said) => {
+    const { url, asked } = listener(dead);
 
-    expect(error.message).toBe("no entry lists this account");
-    expect(asked).toHaveLength(1);
+    const error = await refusalOf(claim(clientOf(url, onlyOnce(later), { retry })));
+
+    expect(error.message).toMatch(said);
+    expect(asked.map(({ token }) => token)).toEqual(["token-1"]);
+  });
+
+  test("without a credential in a later round of a role claim", async () => {
+    const { url, asked } = listener(dead);
+    const ended = new AbortController();
+    const credential = onlyOnce((trades) => {
+      if (trades > 3) ended.abort();
+      return noEntry();
+    });
+
+    await refusalOf(
+      clientOf(url, credential).setRole({
+        sessionID: SESSION,
+        role: ROLE,
+        retryUnansweredConditionally: true,
+        signal: ended.signal,
+      })
+    );
+
+    expect(asked.map(({ token }) => token)).toEqual(["token-1"]);
   });
 
   const closing = (close: () => void): Answer => {
