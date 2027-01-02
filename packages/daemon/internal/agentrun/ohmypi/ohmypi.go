@@ -197,6 +197,33 @@ func (o *OhMyPi) Capabilities() acp.ClientCapabilities {
 	return acp.ClientCapabilities{Meta: acp.Meta{"omp": json.RawMessage(`{"agentTurns":true,"agentMessageCalls":true}`)}}
 }
 
+// Forks is true for an Oh My Pi that can answer a side question aside. An older one offers session/fork too, and opens
+// a whole second agent with it.
+func (o *OhMyPi) Forks(offered *acp.SessionForkCapabilities) bool {
+	return offered != nil && aside(offered.Meta)
+}
+
+// Fork gives an aside, which answers as /btw does in the terminal: the same model, with tools that only read. Oh My Pi
+// saves nothing of it.
+func (o *OhMyPi) Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error) {
+	meta, err := acp.NewMeta(map[string]any{"omp": map[string]any{"aside": true}})
+	if err != nil {
+		return nil, acp.UnstableForkSessionResponse{}, err
+	}
+	copied, answer, err := session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: o.settings.Directory, McpServers: []acp.McpServer{}, Meta: meta})
+	if err != nil || aside(answer.Meta) {
+		return copied, answer, err
+	}
+	return nil, answer, errors.Join(errors.New("Oh My Pi opened a whole session for a side question"), copied.Close(ctx))
+}
+
+func aside(meta acp.Meta) bool {
+	var omp struct {
+		Aside bool `json:"aside"`
+	}
+	return meta.Get("omp", &omp) == nil && omp.Aside
+}
+
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.
 func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
@@ -217,6 +244,11 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // it right behind that prompt. After a command of its own, it asks the model with it at once, and sends no client the
 // answer.
 func (o *OhMyPi) Keeps() bool { return true }
+
+// Joins is true: Oh My Pi keeps one text of each request, and its pictures behind that. Under session/load it gives each
+// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not. One with cursors then still says
+// which message it is, by its row (SentAt), except for a message that went into a turn that ran: that has no cursor.
+func (o *OhMyPi) Joins() bool { return true }
 
 // Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
