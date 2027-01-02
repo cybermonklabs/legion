@@ -3838,6 +3838,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
 			}
+			if claim.IsTreeArchitect(current.Role, current.Issue, current.Tree) && supervise.BudgetRanOut(current.Failure) {
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
 			again := startRetry(token, payload, work, row.ID)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			restartCounted = supervise.RestartCounts(current, again)
