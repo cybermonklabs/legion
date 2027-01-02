@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { everyRow, WHOLE_LIST_PAGE } from "./whole-list";
+import { everyRow, rowsOfEveryPage, WHOLE_LIST_PAGE } from "./whole-list";
 
 interface Row {
   readonly id: string;
@@ -102,3 +102,20 @@ test.each([[null], [{}], [{ items: [] }], [{ items: "none", total: 0 }], [[]]])(
     );
   }
 );
+
+test("a list whose pages name the next one is read by those names until a page names none", async () => {
+  const pages: Record<string, { items: Row[] | null; next: string | null }> = {
+    "/rows?limit=2": { items: named(0, 2), next: "/rows?limit=2&page_token=a" },
+    "/rows?limit=2&page_token=a": { items: named(2, 2), next: "/rows?limit=2&page_token=b" },
+    "/rows?limit=2&page_token=b": { items: null, next: null },
+  };
+  const read: string[] = [];
+
+  const rows = await rowsOfEveryPage("/rows?limit=2", async (address) => {
+    read.push(address);
+    return pages[address] ?? { items: [], next: null };
+  });
+
+  expect(rows).toEqual(named(0, 4));
+  expect(read).toEqual(Object.keys(pages));
+});
