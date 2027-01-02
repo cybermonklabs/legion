@@ -16,6 +16,7 @@ import type {
   AskVerdict,
   AskWithTrees,
   CarryCheckResultInput,
+  CheckBlock,
   CheckResultDryRun,
   CheckResultRecorded,
   CheckResultRetracted,
@@ -141,11 +142,13 @@ import {
   type AskWriteV2,
   type CheckInReminderRecord,
   type CheckInView,
+  type CheckV2,
   type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
   type DispatchLimitSet,
   type FinishedIssue,
+  type IssueChecksV2,
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
@@ -743,6 +746,14 @@ export interface DocumentRead extends AsOfRead {
 interface RequestRead extends DocumentRead {
   readonly noRouteStands?: boolean;
 }
+
+export type IssueCheck = Omit<CheckBlock, "compared_nothing"> & {
+  readonly compared_nothing?: CheckBlock["compared_nothing"] | CheckV2["compared_nothing"];
+};
+
+export type IssueResults = Omit<IssueCheckResults, "checks"> & {
+  readonly checks: readonly IssueCheck[] | null;
+};
 
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
@@ -2638,12 +2649,28 @@ export class DispatchClient {
     return this.#writingNothing("POST", path, WRITE_ROWS.dryRunCarryResult, input);
   }
 
-  async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
-      at === undefined ? undefined : { at },
-      read
+  async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueResults> {
+    const key = await this.#resolveIssue(issue, read);
+    const asked = at === undefined ? {} : { at };
+    if (read.asOf !== undefined) {
+      return this.#read(["api", "v1", "issues", key, "results"], asked, read);
+    }
+    const path = ["api", "v2", "issues", key, "checks"];
+    let around = { issue: key, verification_artifact_id: "" };
+    const checks = await everyRow(
+      async (page) => {
+        const answer = await this.#json<IssueChecksV2>("GET", path, undefined, {
+          ...asked,
+          ...page,
+        });
+        around = answer;
+        return answer;
+      },
+      ({ block_id }) => block_id,
+      listMoved(path)
     );
+    const { issue: shown, verification_artifact_id } = around;
+    return { checks, issue: shown, verification_artifact_id };
   }
 
   async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<{ deploy: Deploy }>> {

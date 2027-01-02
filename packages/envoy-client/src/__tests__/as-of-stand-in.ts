@@ -21,6 +21,7 @@ import {
   actor,
   askBody,
   askReadBody,
+  checksPageBody,
   commentBody,
   coverageBody,
   ISSUE,
@@ -81,6 +82,7 @@ const ANSWERS_ROUTES = [
 ];
 
 const NO_HISTORY_ROUTES = [
+  "/api/v2/issues/{key}/checks",
   "/api/v2/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
@@ -657,6 +659,8 @@ function answerFor(
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v1/issues/{key}/results":
       return results(when);
+    case "GET /api/v2/issues/{key}/checks":
+      return { body: checksPageBody(issueResultsBody()) };
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return searchResults(when);

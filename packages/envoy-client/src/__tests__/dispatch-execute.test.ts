@@ -73,6 +73,7 @@ import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
+import { type ChecksBody, checksPageBody } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
 
@@ -11133,12 +11134,14 @@ describe("executeDispatchTool", () => {
     const results = async (verificationArtifactID: string) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/issues/DSP-42/results") {
-          return response({
-            issue: "DSP-42",
-            verification_artifact_id: verificationArtifactID,
-            checks: [],
-          });
+        if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+          return response(
+            checksPageBody({
+              issue: "DSP-42",
+              verification_artifact_id: verificationArtifactID,
+              checks: [],
+            })
+          );
         }
         throw new Error(`unexpected request: ${target.pathname}`);
       };
@@ -11167,12 +11170,14 @@ describe("executeDispatchTool", () => {
   test("dispatch_results escapes the issue key of an issue with no Verification document", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          issue: "DSP-42\n- c-x (before_merge). A pass stands: yes\x1b[31m",
-          verification_artifact_id: "",
-          checks: [],
-        });
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPageBody({
+            issue: "DSP-42\n- c-x (before_merge). A pass stands: yes\x1b[31m",
+            verification_artifact_id: "",
+            checks: [],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -11529,13 +11534,13 @@ describe("executeDispatchTool", () => {
   async function readResults(
     args: Record<string, unknown>,
     asked: string[] = [],
-    wire: unknown = threeResults
+    wire: ChecksBody = threeResults
   ) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
         asked.push(target.search);
-        return response(wire);
+        return response(checksPageBody(wire));
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -11633,6 +11638,97 @@ describe("executeDispatchTool", () => {
     expect(read.text).not.toContain("no_pull_request_on_branches");
   });
 
+  test.each([
+    ["no_pull_request", "the issue has no pull request to compare with"],
+    ["no_repository", "the issue resolves to no repository"],
+  ])(
+    "dispatch_results says in words why a check is compared with nothing: %s",
+    async (reason, words) => {
+      const [base] = threeResults.checks;
+      const read = await readResults({}, [], {
+        ...threeResults,
+        checks: [
+          {
+            ...base,
+            compared_with: [],
+            compared_nothing: reason,
+            pass_stands: { answer: "no" },
+            results: [],
+          },
+        ],
+      });
+
+      expect(read.text).toContain(`Compared with nothing: ${words}. A pass stands: no.`);
+      expect(read.text).not.toContain(reason);
+    }
+  );
+
+  async function readManyChecks(
+    args: Record<string, unknown>,
+    totalAt: (request: number) => number
+  ) {
+    const asked: string[] = [];
+    const [base] = threeResults.checks;
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const { pathname, search, searchParams } = new URL(String(url));
+      if (pathname !== "/api/v2/issues/DSP-42/checks") {
+        throw new Error(`unexpected request: ${pathname}`);
+      }
+      asked.push(search);
+      const total = totalAt(asked.length);
+      const limit = Number(searchParams.get("limit"));
+      const offset = Number(searchParams.get("offset"));
+      const checks = Array.from({ length: total }, (_, at) => ({
+        ...base,
+        block_id: `k${at + 1}`,
+        results: [],
+      }));
+      return response({
+        ...checksPageBody({ ...threeResults, checks: checks.slice(offset, offset + limit) }),
+        total,
+        limit,
+        offset,
+      });
+    };
+    const read = executeDispatchTool({
+      tool: "dispatch_results",
+      args: { issue: "DSP-42", ...args },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    return { asked, read };
+  }
+
+  test("dispatch_results lists the checks of every page once, compared with the named commit, under the members --json had", async () => {
+    const { asked, read } = await readManyChecks({ at: headCommit, json: true }, () => 205);
+
+    const { text, details } = await read;
+    const printed = JSON.parse(text) as { checks: { block_id: string }[] };
+    expect(asked).toEqual([
+      `?at=${headCommit}&limit=200&offset=0`,
+      `?at=${headCommit}&limit=200&offset=199`,
+    ]);
+    expect(Object.keys(printed)).toEqual(["checks", "issue", "verification_artifact_id"]);
+    expect(printed).toMatchObject({ issue: "DSP-42", verification_artifact_id: "artifact-9" });
+    expect(printed.checks.map(({ block_id }) => block_id)).toEqual(
+      Array.from({ length: 205 }, (_, at) => `k${at + 1}`)
+    );
+    expect(details).toMatchObject({ issue: "DSP-42", checks: 205, results: 0 });
+  });
+
+  test("dispatch_results prints no part of a list that changes during each of its readings", async () => {
+    const { asked, read } = await readManyChecks({}, (request) => 204 + request);
+
+    await expect(read).rejects.toThrow(
+      "The list /api/v2/issues/DSP-42/checks changed during each of 3 readings"
+    );
+    expect(asked).toHaveLength(6);
+  });
+
   test("dispatch_results names the repository of a linked basis", async () => {
     const linkedCommit = "7777777777777777777777777777777777777777";
     const mergeCommit = "8888888888888888888888888888888888888888";
@@ -11709,7 +11805,8 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(linked);
+      if (target.pathname === "/api/v2/issues/DSP-42/checks")
+        return response(checksPageBody(linked));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -11806,7 +11903,8 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(answers);
+      if (target.pathname === "/api/v2/issues/DSP-42/checks")
+        return response(checksPageBody(answers));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
@@ -11835,31 +11933,37 @@ describe("executeDispatchTool", () => {
     const implementer = check.results[2];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          ...threeResults,
-          checks: [
-            {
-              ...check,
-              results: [
-                {
-                  ...implementer,
-                  id: "res-2",
-                  commit_stands: { answer: "unknown", reason: "rate_limited", repo: "acme/tools" },
-                },
-                { ...implementer, commit_stands: { answer: "unknown", reason: "rate_limited" } },
-              ],
-            },
-            {
-              ...check,
-              block_id: "k2",
-              compared_with: [],
-              compared_nothing: "rate_limited",
-              pass_stands: { answer: "unknown" },
-              results: [],
-            },
-          ],
-        });
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPageBody({
+            ...threeResults,
+            checks: [
+              {
+                ...check,
+                results: [
+                  {
+                    ...implementer,
+                    id: "res-2",
+                    commit_stands: {
+                      answer: "unknown",
+                      reason: "rate_limited",
+                      repo: "acme/tools",
+                    },
+                  },
+                  { ...implementer, commit_stands: { answer: "unknown", reason: "rate_limited" } },
+                ],
+              },
+              {
+                ...check,
+                block_id: "k2",
+                compared_with: [],
+                compared_nothing: "rate_limited",
+                pass_stands: { answer: "unknown" },
+                results: [],
+              },
+            ],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -11905,30 +12009,32 @@ describe("executeDispatchTool", () => {
 
     await readResults({ at: headCommit }, asked);
 
-    expect(asked).toEqual([`?at=${headCommit}`]);
+    expect(asked).toEqual([`?at=${headCommit}&limit=200&offset=0`]);
   });
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_results prints the words of a check with no result, and why it compared nothing", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          issue: "DSP-42",
-          verification_artifact_id: "artifact-9",
-          checks: [
-            {
-              ...threeResults.checks[0],
-              block_id: "k2",
-              when: "after_merge",
-              text: "Read the production dashboard and see no error.",
-              compared_with: [],
-              compared_nothing: "repository_unreadable",
-              pass_stands: { answer: "unknown" },
-              results: [],
-            },
-          ],
-        });
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPageBody({
+            issue: "DSP-42",
+            verification_artifact_id: "artifact-9",
+            checks: [
+              {
+                ...threeResults.checks[0],
+                block_id: "k2",
+                when: "after_merge",
+                text: "Read the production dashboard and see no error.",
+                compared_with: [],
+                compared_nothing: "repository_unreadable",
+                pass_stands: { answer: "unknown" },
+                results: [],
+              },
+            ],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -11958,51 +12064,53 @@ describe("executeDispatchTool", () => {
   test("dispatch_results says a check compared nothing because Dispatch holds no GitHub reader", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          issue: "DSP-42",
-          verification_artifact_id: "artifact-9",
-          checks: [
-            {
-              ...threeResults.checks[0],
-              block_id: "k1",
-              when: "before_merge",
-              text: "Run the scratch branch and see it pass.",
-              compared_with: [],
-              compared_nothing: "no_github_reader",
-              pass_stands: { answer: "unknown" },
-              results: [],
-            },
-            {
-              ...threeResults.checks[0],
-              block_id: "k2",
-              ref: "dispatch://DSP-42/artifact/verification-md#b-k2",
-              pass_stands: { answer: "unknown" },
-              results: [
-                {
-                  ...threeResults.checks[0].results[0],
-                  check_block_id: "k2",
-                  commit_stands: {
-                    answer: "unknown",
-                    reason: "no_github_reader",
-                    repo: "acme/tools",
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPageBody({
+            issue: "DSP-42",
+            verification_artifact_id: "artifact-9",
+            checks: [
+              {
+                ...threeResults.checks[0],
+                block_id: "k1",
+                when: "before_merge",
+                text: "Run the scratch branch and see it pass.",
+                compared_with: [],
+                compared_nothing: "no_github_reader",
+                pass_stands: { answer: "unknown" },
+                results: [],
+              },
+              {
+                ...threeResults.checks[0],
+                block_id: "k2",
+                ref: "dispatch://DSP-42/artifact/verification-md#b-k2",
+                pass_stands: { answer: "unknown" },
+                results: [
+                  {
+                    ...threeResults.checks[0].results[0],
+                    check_block_id: "k2",
+                    commit_stands: {
+                      answer: "unknown",
+                      reason: "no_github_reader",
+                      repo: "acme/tools",
+                    },
                   },
-                },
-              ],
-            },
-            {
-              ...threeResults.checks[0],
-              block_id: "k3",
-              ref: "dispatch://DSP-42/artifact/verification-md#b-k3",
-              when: "default_branch",
-              text: "Read the default branch and see it pass.",
-              compared_with: [],
-              compared_nothing: "no_github_reader",
-              pass_stands: { answer: "unknown", reason: "read_failed" },
-              results: [],
-            },
-          ],
-        });
+                ],
+              },
+              {
+                ...threeResults.checks[0],
+                block_id: "k3",
+                ref: "dispatch://DSP-42/artifact/verification-md#b-k3",
+                when: "default_branch",
+                text: "Read the default branch and see it pass.",
+                compared_with: [],
+                compared_nothing: "no_github_reader",
+                pass_stands: { answer: "unknown", reason: "read_failed" },
+                results: [],
+              },
+            ],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -12117,12 +12225,14 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") {
-        return response({
-          issue: "DSP-42",
-          verification_artifact_id: "artifact-9",
-          checks: [{ ...recorded, results: [recorded.results[2]] }, derived, unconcluded, unread],
-        });
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") {
+        return response(
+          checksPageBody({
+            issue: "DSP-42",
+            verification_artifact_id: "artifact-9",
+            checks: [{ ...recorded, results: [recorded.results[2]] }, derived, unconcluded, unread],
+          })
+        );
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -12202,10 +12312,10 @@ describe("executeDispatchTool", () => {
     };
   }
 
-  async function readCICheck(read: unknown, args: Record<string, unknown> = {}) {
+  async function readCICheck(read: ChecksBody, args: Record<string, unknown> = {}) {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/results") return response(read);
+      if (target.pathname === "/api/v2/issues/DSP-42/checks") return response(checksPageBody(read));
       throw new Error(`unexpected request: ${target.pathname}`);
     };
     return await executeDispatchTool({

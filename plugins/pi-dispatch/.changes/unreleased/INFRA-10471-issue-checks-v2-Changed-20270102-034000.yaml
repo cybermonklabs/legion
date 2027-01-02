@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  `dispatch results --issue`, with `--at` too, reads `GET /api/v2/issues/{key}/checks`, page by page to
+  the last one, in place of `GET /api/v1/issues/{key}/results`. It prints the same checks and results as
+  before, with these differences:
+  - Where a check is compared with nothing because its issue holds no pull request, or because its issue
+    resolves to no repository, the text names which of the two it is. `--json` gives `no_pull_request` or
+    `no_repository` in `compared_nothing`, where it gave `no_pull_request_or_branch`.
+  - `--json` no longer gives `currency` on a result. Read `commit_stands`, `check_words_moved` and
+    `retracted`.
+  - For an issue with 200 or more checks, the command exits 1 and says so if the list changes during
+    each of three readings.
+
+  With `--as-of`, the command reads `GET /api/v1/issues/{key}/results` as before.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-10471
