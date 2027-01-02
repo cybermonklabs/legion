@@ -49,8 +49,10 @@ func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verifi
 		AppID:  gitHub.AppID(),
 		Pool:   pool,
 		Reader: apidelivery.NewVerificationReader(state.appCtx.APIDeps()),
+		// No LogPrefix: the publisher logs each post under its own prefix, and the writer logs the
+		// post with its repository and pull request; the writer's prefix there would log it twice.
 		Publisher: &mergewindow.CheckPublisher{Pool: pool, GitHub: gitHub, CheckName: checknames.DispatchVerificationCheck,
-			Tables: mergewindow.CheckRunTables, LogPrefix: "dispatch: verification:", Log: log, Clock: clk},
+			Tables: mergewindow.CheckRunTables, Log: log, Clock: clk},
 		Repos: boot.VerificationRepos,
 		Log:   log,
 		Clock: clk,

@@ -147,9 +147,13 @@ func TestTheVerificationWriterStartsOnlyWithItsEntries(t *testing.T) {
 		}
 		publisher, ok := writer.Publisher.(*mergewindow.CheckPublisher)
 		if !ok || publisher.Pool != database.Pool || publisher.GitHub != gitHub || publisher.CheckName != checknames.DispatchVerificationCheck ||
-			publisher.Tables != mergewindow.CheckRunTables || publisher.LogPrefix != "dispatch: verification:" || publisher.Log == nil || publisher.Clock == nil {
+			publisher.Tables != mergewindow.CheckRunTables || publisher.Log == nil || publisher.Clock == nil {
 			t.Errorf("the writer's publisher is %#v; want the named check publisher of %q on the primary App client and the check run tables",
 				writer.Publisher, checknames.DispatchVerificationCheck)
+		}
+		if ok && publisher.LogPrefix != "" {
+			t.Errorf("the publisher logs under %q; want its own prefix, since the writer logs each post with its pull request and the writer's prefix there logs the post twice",
+				publisher.LogPrefix)
 		}
 		if writer.AppID != 5341305 || writer.Pool != database.Pool || writer.Reader == nil || !slices.Equal(writer.Repos, entries) ||
 			writer.Log == nil || writer.Clock == nil {

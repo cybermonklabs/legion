@@ -56,8 +56,9 @@ Dispatch lowercases the names and ignores duplicates.
 A window that reads GitHub through the broker instead of a GitHub App is set up in
 "Broker-backed GitHub reads" below, which also gives the rules that reader puts on this list.
 
-`verificationRepos` is an optional list of the repositories where Dispatch is to write its own check run, `Dispatch verification`, as the GitHub App `DISPATCH_APP_ID` names.
-Dispatch reads and checks the list at startup, and no part of Dispatch writes that check: an item changes only what startup accepts.
+`verificationRepos` is an optional list of the repositories where Dispatch writes its own check run, `Dispatch verification`, as the GitHub App `DISPATCH_APP_ID` names.
+With `verification` on, the verification writer of a worker process decides each owed pull request of these repositories again, stores each changed decision and posts one finished run of the check at each head; it starts only where the App's key and id are set.
+Dispatch reads and checks the list at startup.
 Each item is one `owner/name=PROJECT` entry, such as `acme/widgets=WIDG`: the repository is one `mergeWindowRepos` names, compared without regard to case, and `PROJECT` is the Dispatch project key that owns the repository's pull requests no issue owns.
 The component renders the items in `DISPATCH_VERIFICATION_REPOS`, in order and separated by commas, and Dispatch keeps the first entry of a repository named more than once.
 An empty list is the default: the component omits the variable.
@@ -66,10 +67,10 @@ A non-empty list is refused with `clusterOnly`.
 
 `verification`, `false` by default, renders `DISPATCH_VERIFICATION=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
-With it on, Dispatch serves `GET /api/v2/verification`, Dispatch verification's decision for a pull request at its stored head,
-which reads Dispatch's records and writes nothing.
-While it is off, that route answers `404 FEATURE_OFF`.
-The input is independent of `verificationRepos`.
+With it on, Dispatch serves `GET /api/v2/verification`, Dispatch verification's decision for a pull request:
+the newest decision the verification writer stored, or a decision made for the read.
+While it is off, that route answers `404 FEATURE_OFF`, and no writer runs.
+The route needs no `verificationRepos`; the writer needs both.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
 An image that predates the setting ignores it.
 

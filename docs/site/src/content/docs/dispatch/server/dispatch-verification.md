@@ -4,8 +4,9 @@ title: Dispatch verification
 
 ## Repository settings
 
-`DISPATCH_VERIFICATION_REPOS` names the repositories where Dispatch is to write its own check run, `Dispatch verification`, as the GitHub App that `DISPATCH_APP_ID` names.
-Dispatch reads and checks the setting at startup, and no part of Dispatch writes that check: an entry changes only what startup accepts.
+`DISPATCH_VERIFICATION_REPOS` names the repositories where Dispatch writes its own check run, `Dispatch verification`, as the GitHub App that `DISPATCH_APP_ID` names.
+With `DISPATCH_VERIFICATION` on, the [verification writer](#the-verification-writer) of a worker process posts that check on these repositories.
+Dispatch reads and checks the setting at startup.
 It is a comma-separated list of `owner/name=PROJECT` entries, such as `example/widgets=ACME`.
 Each repository must also be in `DISPATCH_MERGE_WINDOW_REPOS`; Dispatch compares the names without regard to case and keeps the first entry of a repository named more than once.
 `PROJECT` is the Dispatch project key that owns the repository's pull requests that no issue owns.
@@ -18,19 +19,22 @@ An entry does not change the merge window's approval settings.
 
 ## The decision for a pull request
 
-`GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request at the head that Dispatch stores for it, and `dispatch verification --repo <owner/name> --pr <n>` prints it.
-Dispatch makes the decision for each read and stores it nowhere, so its `revision` is 0.
-Each read of a decision is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived.
-The route stores nothing, so its next read decides again.
-A writer that stores or posts a decision must hold it by the merge gate's rule for a write (`lockMergeEvidence`): take the locks of the owners of the decision's evidence, read the workflow again under them, and write only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
+`GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request, and `dispatch verification --repo <owner/name> --pr <n>` prints it, with its `revision` on the first line.
+With no other key, the answer is the newest decision that the verification writer stored of the pull request, the one of the highest `revision`, as it was stored: its `head` is the head it was decided at, which can be an earlier head than the pull request's head now until the writer decides the new one.
+Where the writer stored no decision of the pull request, the route makes a decision for the read at the head that Dispatch stores for the pull request, and its `revision` is 0.
+`revision=<r>` (`--revision <r>`) answers the stored decision of that revision, and `404 NOT_FOUND` where that revision is no stored decision of this pull request.
+`live=true` (`--live`) answers a decision made for the read, with `revision` 0, whatever the writer stored.
+A `revision` below 1, or `revision` beside `live=true`, answers `400 INVALID_QUERY`, and the command refuses both before it sends a request.
+Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived; the route stores nothing of it, so its next read decides again.
+The writer stores a decision only as the merge gate's rule for a write (`lockMergeEvidence`) holds it: it takes the locks of the owners of the decision's evidence, reads the workflow again under them, and writes only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
 A request with no `number`, or a number below 1 or above 2147483647, answers `400 INVALID_QUERY` before the setting below is read.
-The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record.
+The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record, and no writer runs.
 Any other value refuses startup.
 The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification` input.
 
 The pull request's issue is the one that its stored head row names, else the least issue key of another repository that links the pull request, where that row was not read through another repository.
 The SQL function `verification_pr_issue(repo, number)` holds that rule, so each reader of the decision finds the same issue.
-A pull request with no open or merged stored head, or that no issue owns, answers `404 NOT_FOUND`.
+A pull request with no open or merged stored head, or that no issue owns, answers `404 NOT_FOUND`, whether or not the writer stored a decision of it.
 
 The decision passes when nothing is missing.
 Each before-merge check that applies to the pull request needs a standing pass at the head, as the merge gate reads it.
@@ -55,8 +59,23 @@ On any other pull request, the assignee's acceptance step record must accept the
 
 Each counted record names its source: a check result its recording session and role, or its CI job, run, result and repository, and the App where one run made the result; an attestation its task, step and session, or a task's report its session, attempt and report; the acceptance its writer and the session it acted through, or an acceptance task's report its session, attempt and report.
 Each missing item names what is missing, such as `the plan records no attesters for task a` or `no acceptance names #12`.
-To a caller who cannot see the issue's project, `issue` is null, each item gives its kind alone, and a counted item also its commit.
+To a caller who cannot see the project of the decision's issue, `issue` is null, each item gives its kind alone, and a counted item also its commit; for a stored decision, that issue is the one it was stored with.
 A decision that fails to read answers that caller `500 INTERNAL` and no detail of the failure.
+
+## The verification writer
+
+A worker process runs the verification writer where `DISPATCH_VERIFICATION` is `on` and `DISPATCH_VERIFICATION_REPOS` names at least one repository.
+With the setting off, or no entry, it starts no writer and listens on no channel of it.
+The writer posts as the merge window's primary GitHub App, the one that `DISPATCH_APP_PEM_B64` and `DISPATCH_APP_ID` give, and keys each post it stores by that App's id.
+Where that App's private key or id is missing, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
+Otherwise it logs `dispatch: verification writer on` with the repositories, the check and the App's id.
+
+The writer's job first catches up: in one transaction it drops each mark of another App, each mark of an issue that owns no open pull request of its repositories, and each mark of an issue but its newest, and it marks owed each issue that owns an open pull request whose head has no stored decision, or whose confirmed run of `Dispatch verification` is another App's.
+A catch-up that fails is logged as `dispatch: verification writer catch-up failed` and runs again after 1 second, then after twice the wait before, up to 1 minute, until one succeeds; only then does the writer run.
+It runs under the lease `verification-writer`, so one process of a deployment writes at a time, on a lease-pool connection of its own.
+It makes a pass at its start, on each notification of the channel `dispatch_verification_owed`, and when its earliest kept mark falls due.
+Each pass decides each owed issue's open pull requests of its repositories again, stores each changed decision in `verification_decisions` with a new `revision`, and posts one finished run of `Dispatch verification` at each head through the merge window's named check publisher.
+Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which names the repository, pull request and head; the publisher logs its own lines under `dispatch: check publisher:`.
 
 ## Checks that prove no check
 

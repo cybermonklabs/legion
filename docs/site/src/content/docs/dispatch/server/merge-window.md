@@ -279,6 +279,7 @@ Until a ruleset or a branch protection rule requires it, GitHub shows the check 
 ### The named check publisher
 
 Each run the publisher creates has the check's own name, so give each named check a name distinct from `merge-window` and from the App's other checks: the publisher does not refuse a name in use.
+The [verification writer](/legion/dispatch/server/dispatch-verification/#the-verification-writer) calls the named check publisher for `Dispatch verification`, the one check a Dispatch server process posts through it.
 
 ### The one removal of a queue's tail
 
