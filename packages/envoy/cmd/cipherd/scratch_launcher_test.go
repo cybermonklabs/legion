@@ -20,6 +20,12 @@ import (
 
 const launcherSession = "conversation-1"
 
+const (
+	updateMessageState = "_message_state"
+	updateUserMessage  = "user_message_chunk"
+	keySources         = legionacp.Namespace + "/sources"
+)
+
 type fakeLauncher struct {
 	t testing.TB
 
