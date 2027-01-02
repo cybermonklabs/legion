@@ -40,6 +40,7 @@ interface Given {
   readonly eventId?: string | undefined
   readonly messageId?: string | undefined
   readonly isTurn?: boolean
+  isSentTwice?: boolean
   text: string
 }
 
@@ -78,12 +79,34 @@ function createClaudeMailHarness(
     await runtime.handOver(identity)
   }
 
+  const open = new Set<Given>()
+  const opens = <Effect>(given: Given, placed: Placed<Effect>): Placed<Effect> => {
+    const { messageId } = given
+    for (const other of open) {
+      if (messageId === undefined || other.messageId !== messageId) continue
+      other.isSentTwice = true
+      given.isSentTwice = true
+    }
+    open.add(given)
+    const ends = (): void => void open.delete(given)
+    placed.effect.then(ends, ends)
+    return {
+      ...placed,
+      async takeBack(forStop) {
+        const word = await placed.takeBack(forStop)
+        if (word === "taken" || (forStop && word !== "seen")) ends()
+        return word
+      },
+    }
+  }
+
   const takeOut = async (given: Given, forStop: boolean): Promise<TakenBack> => {
     const { eventId, identity, isTurn, messageId, text } = given
     if (forStop && messageId !== undefined) {
       const named = await host.stopEnds()
       if (named === undefined) return "seen"
-      if (named.includes(messageId)) return "taken"
+      const isNamed = isTurn === true || given.isSentTwice !== true
+      if (isNamed && named.includes(messageId)) return "taken"
     }
     const { sessionId } = identity
     const end = await mod
@@ -131,8 +154,8 @@ function createClaudeMailHarness(
     write: (text: string, mayWrite: MayWrite) => Promise<Shown>,
     message?: HostMessage,
     owe?: SaveCard,
-  ): Placed<DurableEffect> =>
-    place<DurableEffect>(
+  ): Placed<DurableEffect> => {
+    const placed = place<DurableEffect>(
       async (work) => {
         given.text = await runtime.card(given.identity, await prepare())
         const mayWrite =
@@ -160,6 +183,8 @@ function createClaudeMailHarness(
       },
       (forStop) => takeOut(given, forStop),
     )
+    return opens(given, placed)
+  }
 
   const card: MailHarnessWays["card"] = (message, text, owe) => {
     const { identity, rendered } = message
@@ -202,7 +227,7 @@ function createClaudeMailHarness(
         isTurn: true,
         text: delivery.body,
       }
-      return place<PersonEnd>(
+      const placed = place<PersonEnd>(
         async (work) => {
           const turns = host.turns()
           if (turns?.carryOut === undefined) {
@@ -214,6 +239,7 @@ function createClaudeMailHarness(
           ? async () => "seen"
           : (forStop) => takeOut(given, forStop),
       )
+      return opens(given, placed)
     },
     knowsHandOver: (identity) => openCard(identity) !== undefined,
     isUnread: (line) => runtime.isUnread(line),

@@ -1459,3 +1459,39 @@ test("a closed conversation ends its waits at once, and is closed once its runni
   }
   await closing
 })
+
+test("a Stop does not name a message whose next sending may still run on the native path, and tells its person of this one", async () => {
+  const f = await fixture()
+  const preparing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const told: (string | undefined)[] = []
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => f.runtime,
+    notifier: { notification: async () => undefined },
+    router: () => ({
+      async prepareRecorded() {
+        preparing.resolve()
+        await release.promise
+        return undefined
+      },
+      observe: () => undefined,
+      idle: async () => undefined,
+    }),
+    reply: async (_, { error }) => {
+      told.push(error)
+    },
+    stderr: () => undefined,
+  })
+  const question = renderInbound(attemptOfPost(2).raw, sessionId, subject).delivery
+  if (question === undefined) throw new Error("the next sending is no person's message")
+  const first = delivery.enqueue(attemptOfPost(1), openDelivery)
+  await preparing.promise
+  const withdrawn = delivery.markWaitingPersonMessages().finish([question.id])
+  release.resolve()
+  const onNative = Promise.resolve([{ delivery: question, end: "not-known" as const }])
+  expect(await delivery.savedWithdrawals(withdrawn, onNative)).toEqual([])
+  expect(await first).toBe(true)
+  await until("the person to hear", () => told.length > 0)
+  expect(told).toEqual([STOP_WITHDREW])
+})

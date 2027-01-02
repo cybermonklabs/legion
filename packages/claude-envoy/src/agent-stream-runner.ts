@@ -128,6 +128,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     !options.followsSessionId &&
     options.transcript !== undefined &&
     runtimeSession !== options.transcript.sessionId
+  let namedSession: string | undefined
   let lastStepTurn: string | undefined
   let lastStepIndex: number | undefined
   let connection = options.connection
@@ -801,7 +802,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       options.observe?.(named, paneCard !== undefined)
       if (control.stopped) continue
       if (event.kind === "hello" || event.kind === "session-id") {
-        awaitsSessionEvent = event.sessionId !== runtimeSession
+        namedSession = event.sessionId
+        awaitsSessionEvent = namedSession !== runtimeSession
         continue
       }
       if (awaitsSessionEvent) continue
@@ -881,7 +883,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     },
     sessionAdopted(previous: string, next: string): void {
       if (options.followsSessionId && session === previous) {
-        awaitsSessionEvent = false
+        awaitsSessionEvent = namedSession !== undefined && namedSession !== next
         moveTo(next)
       }
     },

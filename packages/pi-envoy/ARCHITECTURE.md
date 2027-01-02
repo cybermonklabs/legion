@@ -356,6 +356,7 @@ claude-envoy is the same design for Claude Code.
   A card written during a run is not counted, because its line is written where the run makes its next request.
 
 - A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
+  On the native path no other attempt of it may have an unknown end at that Stop either, such as a side question that still runs (`namedByStop` in pi-shared's `src/stop-told.ts`).
   Dispatch marks only that attempt, so once the withdrawals are saved and the Stop is answered, the plugin tells the person of each earlier attempt that it took back that the stop withdrew it.
   Where Dispatch does not take those words, the next start sends the same ones, once, and saves nothing more.
   The same possible-repeat fact that adds the warning to a recovered card or typed Retry makes its Stop outcome `stop-not-known`.
@@ -366,7 +367,8 @@ claude-envoy is the same design for Claude Code.
   Every copy of an attempt that a Stop took back shares one report to Dispatch (`#reportStop` in `src/unwritten-frames.ts`): a refused report is sent again once for all of them, and one that Dispatch took is not sent again, also where the save after it failed.
   The report's key comes from the attempt and its text (`stopNoticePoster` in `extensions/envoy.ts`), so Dispatch stores it once where its answer was lost or another process sends it again.
   After a refusal the next try has a new key, since Dispatch keeps a refusal under the key that it refused.
-  The answer waits at most `STOP_SAVE_WAIT_MS` for those records and for the report to Dispatch, both together, and the person of each message that it leaves out is told that the outcome is not known, which the record then says too (`stop-not-known`).
+
+- A Stop's answer waits at most `STOP_SAVE_WAIT_MS` for the records of its withdrawals and for the report to Dispatch, both together, and the person of each message that it leaves out is told that the outcome is not known, which the record then says too (`stop-not-known`).
   Where Dispatch gives no answer to that question, or refuses the session's sign-in, the message goes back, and the log gets one line for each session and cause (`returnsLog` in pi-shared's `src/stop-told.ts`).
   Where Dispatch refuses to say what a Stop told the person, nobody knows it, so the message neither runs nor shows and counts as a failed delivery, and after the last try the agent gets the notice of a message that was not shown.
   On a host without `withdrawQueued` a Stop takes no message back: it aborts the turn, and keeps a shell command from its start while that start is still being saved.
@@ -375,7 +377,7 @@ claude-envoy is the same design for Claude Code.
   That Stop is saved on the attempt before its person is told and before it is answered, since the session can be left before the row could come, and the message would then show on its return.
   Only a save that takes longer than `STOP_SAVE_WAIT_MS` ends later: the person is told and the Stop is answered before it.
   An idle heartbeat neither tells nor releases such a turn while its Stop is still being saved, and the save has the same limit as every other save of a Stop.
-  It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
+  The answer names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
   Each one past that number is saved as withdrawn too, so it does not run, and its person is told that the stop withdrew it.
   Where Dispatch does not take those words, the next start tells its person that the outcome is not known, as after a Stop whose answer was lost, because the records do not say what the answer named.
 
