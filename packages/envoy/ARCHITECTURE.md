@@ -1203,7 +1203,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A save copies no large text (`text_links_large`), because its commit would wait for every link: it marks the text, and the job copies a part of it in each step.
   One commit can change many texts, such as each question of a document, so their copies share half a second, and the save marks each further text.
   A commit can take longer by the text that it was copying when the time ran out.
-  The triggers of every copy count the time in one setting of the transaction (`dispatch.table_copies_spent`), so two new tables share the same half second.
+  The triggers of `text_links` and of `text_editions` count the time in one setting of the transaction (`dispatch.table_copies_spent`), so the two tables share the same half second.
   A save also waits for a step of the job that holds its text, so a step writes a fixed number of rows at most and stops a statement that takes too long.
   The comparison (`refs.TextLinks.Compare`) states by itself what a row holds and shares no text with the function, because it has to find the function's mistakes.
 

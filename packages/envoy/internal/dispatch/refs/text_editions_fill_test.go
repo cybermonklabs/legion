@@ -90,6 +90,13 @@ func TestTextEditionsFill(t *testing.T) {
 		expect("an edition whose words nobody kept", "comment", id,
 			at(`1 e1 here b1:1/1="A" until bob`, third), `2 e2 lost b1:1/2=?`, at(`3 e3 item b1:1/3="C"`, third))
 
+		first = created("A")
+		second = edit("B\n\nD")
+		third = edit("C")
+		w.exec(`delete from post_body_history where comment_id = $1 and body = E'B\n\nD'`, id)
+		expect("a part that only an edition had whose words nobody kept", "comment", id,
+			at(`1 e1 here b1:1/1="A" until bob`, first), at(`2 e2 lost b1:1/2=? b2:2/2=?`, second), at(`3 e3 item b1:1/3="C"`, third))
+
 		first = created("A\n\nB")
 		w.save(func(s *editionsSave) {
 			s.exec(`update comment_block_state set revision = 2 where comment_id = $1`, id)
