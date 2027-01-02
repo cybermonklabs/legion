@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -32,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -262,6 +263,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		{Source: "/api/v2/search-results", CallerKind: "broker-token", CallerID: "alice", Client: "Bun/1.3.0", Fallback: "embed_failed", Status: "timed_out"},
 		{Source: "/api/v1/search/results", CallerKind: "session", CallerID: "session-0123456789abcdef", Client: "dispatch/0.0.0-dev (source)", KeywordsOnly: true, Status: "failed"},
 		{Source: "/api/v1/search", CallerKind: "token", CallerID: "bob", Client: "claude-envoy/0.3.0", Fallback: "meaning_timeout"},
+		{Source: "/api/v2/search", CallerKind: "session", CallerID: "session-0123456789abcdef", Client: "dispatch/1.5.0 (example-plugin)"},
 	}
 	started := time.Now().Add(-time.Hour)
 	for index := range records {
@@ -289,7 +291,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		rows = append(rows, row{"client_prefix " + start, url.Values{"client_prefix": {start}},
 			func(record apitest.SeededSearchRecord) bool { return strings.HasPrefix(record.Client, start) }})
 	}
-	for _, source := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", "answerer"} {
+	for _, source := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", "/api/v2/search", "answerer"} {
 		rows = append(rows, row{"source " + source, url.Values{"source": {source}},
 			func(record apitest.SeededSearchRecord) bool { return record.Source == source }})
 	}
@@ -325,6 +327,22 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The sources that the table takes are those that the list's filter names: each address that searches, and the answer
+// runs. So no search is stored under a source that the list cannot find, and the list offers none that no row can hold.
+func TestTheTableOfSearchRecordsTakesTheSourcesThatItsListNames(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	now := time.Now().UTC()
+	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Format(time.RFC3339Nano)}}
+	named := func(source string) bool {
+		window.Set("source", source)
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-records?"+window.Encode(), nil, "bob").Code == http.StatusOK
+	}
+	storetest.HoldCheckRows(t, database, "search_records_source_check", storetest.StringCheckRows("source", named,
+		searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String(), searchorigin.V2Search.String(),
+		searchorigin.AnswererSource, "/api/v2/search/", "/api/v2/searches", "Answerer"))
 }
 
 // A reader who may see a record reads its words, filters, caller and client, and each result and
@@ -890,18 +908,13 @@ func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t
 func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDelegationAPIRig(t)
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, ciphertest.DelegationProject, "Quillmarsh survey", "Notes on the survey.")
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, testserver.DelegationProject, "Quillmarsh survey", "Notes on the survey.")
 	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Vault roster", "Notes on the roster.")
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
-	fixture, subject := rig.BrokerFixture, rig.BrokerFixture.Subject
-	ordinary := ciphertest.TokenForm(t, fixture.Broker.URL, subject.Key,
-		ciphertest.PodExchangeForm(fixture.Broker.MintSubjectToken(t, subject.Account, subject.PodUID), subject.Session))
-	if ordinary.Status != http.StatusOK || ordinary.AccessToken == "" {
-		t.Fatalf("the session's own pod token = %d %s, want 200 and an access token", ordinary.Status, ordinary.Body)
-	}
+	own, subject := rig.SubjectsOwnToken(t)
 	delegated := holderOf(t, rig.BrokerTokenRig, rig.Caller, rig.Token)
-	session := holderOf(t, rig.BrokerTokenRig, testserver.DelegationCaller(t, subject.Key), ordinary.AccessToken)
-	daemon := holderOf(t, rig.BrokerTokenRig, rig.Caller, fixture.Daemon.AccessToken)
+	session := holderOf(t, rig.BrokerTokenRig, subject, own)
+	daemon := holderOf(t, rig.BrokerTokenRig, rig.Caller, rig.DaemonToken)
 	search, page := searchPageAs(t, rig.BrokerTokenRig, delegated, "/api/v1/search?q=quillmarsh")
 	rank := rankOnPage(t, page, "issue", issue.Key)
 	var maker *string

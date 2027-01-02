@@ -774,11 +774,12 @@ func momentCells() []momentCell {
 
 // TestNetHTTPsMomentsEndWithinTheirAnswersBound serves each kind of answer, ending and client
 // behaviour on a real http.Server, whose connections record each deadline net/http and the boundary
-// set. A cell whose client reads the answer or holds back the body's last byte runs on an in-memory
-// connection in a bubble, whose clock stands while the server works, so a machine that stops for a
-// moment spends none of its bound. That bubble ends a margin after its cell, since net/http can
-// wait half a second before it closes a connection. The others need a socket: its send queue fills,
-// or its client resets it or sends while the server closes. Each cell's connection closes within
+// set. A cell whose client only reads the answer or holds back the body's last byte runs on an
+// in-memory connection in a bubble, whose clock stands while the server works, so a machine that
+// stops for a moment spends none of its bound. That bubble ends a margin after its cell, since
+// net/http can wait half a second before it closes a connection. The others need a socket: its send
+// queue fills, or its client resets it or sends while the server closes, as the client that sends its
+// body slowly and then reads its answer does. Each cell's connection closes within
 // the bound that its kind, its abort or its inner layer gives it, plus a margin, and no earlier
 // than a discard's due. Its access-log row, where its mount writes one, holds its one outcome;
 // net/http writes a chunk terminator after that row, so a terminator cut at its deadline leaves the

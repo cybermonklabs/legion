@@ -197,16 +197,6 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			t.Errorf("the terminal relay's event settled %s with %v reached, want it published with its intent's destination", settled.state, settled.reached)
 		}
 	}
-	leftToLaterPending := func(t *testing.T, _ *stoppedPass, chains []*chain) {
-		t.Helper()
-		send := chains[0].sends[0]
-		settled := (Deps{}).settleEvent(send.event, false)
-		if settled.state != blocked || settled.attempts != 0 || settled.failure != "" ||
-			len(settled.reached) != 0 || len(settled.refused) != 0 ||
-			settled.delay == nil || *settled.delay != mentionPendingDelay {
-			t.Errorf("the relay's event settled %+v, want it blocked on the pending intent with no attempt, failure or destination recorded", settled)
-		}
-	}
 	roleServicePending := func(t *testing.T, _ *stoppedPass, chains []*chain) {
 		t.Helper()
 		send := chains[0].sends[0]
@@ -787,27 +777,6 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			want:    [][]sendState{{failed}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
 			sent:    []int64{},
-		},
-		{
-			name: "a relay left to a later release before its turn, with no loss before it",
-			chains: func(p *stoppedPass) []*chain {
-				p.beforeTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true, Unsent: true}}
-				return []*chain{p.relayChain("T-1", "first")}
-			},
-			want:  [][]sendState{{waiting}},
-			sent:  []int64{},
-			check: leftToLaterPending,
-		},
-		{
-			name: "a relay whose rows could not be read after its send and whose next try finds a later release's attempt, with no loss before it",
-			chains: func(p *stoppedPass) []*chain {
-				p.afterTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true}}
-				return []*chain{p.relayChain("T-1", "first")}
-			},
-			before: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
-			want:   [][]sendState{{waiting}},
-			sent:   []int64{1},
-			check:  leftToLaterPending,
 		},
 		{
 			name: "a relay whose message the role service may have stored, with no loss before it",

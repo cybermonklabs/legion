@@ -240,7 +240,7 @@ func (s *Server) readOwnLogPage(ctx context.Context, who model.Actor, owner Owne
 		})
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return events, nil
+		return []model.Event{}, nil
 	}
 	if err != nil {
 		return nil, err

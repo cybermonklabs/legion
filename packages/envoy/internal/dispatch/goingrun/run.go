@@ -45,9 +45,9 @@ var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
 	), conversation as (
-		select r.continues, r.context, r.copied_project_keys, r.shape, true as stored
+		select r.continues, r.context->>'project' as project, r.context->>'issue' as issue, r.copied_project_keys, r.shape, true as stored
 		union all
-		select earlier.continues, earlier.context, earlier.copied_project_keys, earlier.shape, earlier.id is not null
+		select earlier.continues, earlier.context->>'project', earlier.context->>'issue', earlier.copied_project_keys, earlier.shape, earlier.id is not null
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
 	)
@@ -55,8 +55,8 @@ var visibleRun = keptRun + ` and (
 			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
 		select 1 from conversation where not conversation.stored
 			or (conversation.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + `) is not true
-			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
-			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `
+			or ` + access.ProjectKeyHiddenClause("conversation.project", "reading.viewer") + `
+			or ` + access.IssueKeyHiddenClause("conversation.issue", "reading.viewer") + `
 			or exists (select 1 from unnest(conversation.copied_project_keys) as noted(key)
 				where noted.key is not null and not ` + access.ProjectClause("noted.key", "reading.viewer") + `)))
 	from reading)`
