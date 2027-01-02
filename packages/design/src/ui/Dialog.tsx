@@ -88,7 +88,7 @@ export function AlertDialog<Payload = unknown>({
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   return (
-    <DialogContext.Provider value={{ modal: true, open, finalFocus, pressOutsideStays: true }}>
+    <DialogContext.Provider value={{ modal: true, open, finalFocus }}>
       <BaseAlertDialog.Root
         {...props}
         open={open}

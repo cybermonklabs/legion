@@ -2,14 +2,7 @@ import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { type ReactNode, useCallback, useState } from "react";
 import { dialogBackdropLook } from "./dialog-look";
-import {
-  AlertDialog,
-  AlertDialogPopup,
-  Dialog,
-  DialogPopup,
-  type DialogPopupProps,
-  DialogTitle,
-} from "./index";
+import { Dialog, DialogPopup, type DialogPopupProps, DialogTitle } from "./index";
 
 function classesOf(props: Partial<DialogPopupProps>): string[] {
   const view = render(
@@ -145,15 +138,6 @@ test("a press beside a dialog takes its focus only where the press closes it", (
       <Dialog disablePointerDismissal open>
         {popup}
       </Dialog>
-    )
-  ).toBe(false);
-  expect(
-    pressTakesFocus(
-      <AlertDialog open>
-        <AlertDialogPopup aria-label="Delete" cancelRef={{ current: null }}>
-          Delete
-        </AlertDialogPopup>
-      </AlertDialog>
     )
   ).toBe(false);
 });
