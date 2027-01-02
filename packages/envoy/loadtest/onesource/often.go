@@ -115,7 +115,6 @@ func oftener(before, after Often) bool {
 	return before.Of > 0 && after.Of > 0 && after.Runs*before.Of > before.Runs*after.Of && atLeast(before.Runs, before.Of, after.Runs, after.Of) <= oneOfAHundred
 }
 
-// atLeast is how likely the later side has so many of all the hits, or more, where both sides have the same share.
 func atLeast(hits, of, hitsLater, ofLater int) (chance float64) {
 	ways := func(n, k int) float64 {
 		a, _ := math.Lgamma(float64(n + 1))
@@ -132,8 +131,6 @@ func atLeast(hits, of, hitsLater, ofLater int) (chance float64) {
 	return chance
 }
 
-// onAverage is an item by the mean of its runs in place of their middle, so that a statement counts as often as the
-// build sends it. Rounds are the same pages in each round.
 func (i Item) onAverage(other Item) (Item, []float64) {
 	taken := Taken{Calls: map[string]float64{}, Alone: map[string]Cost{}, Within: i.Takes.Within}
 	var rounds []float64
@@ -163,11 +160,6 @@ const (
 	oneOfEighty  = 1.0 / 80
 )
 
-// readsMore says whether an item reads over a tenth and over ten pages more with the later build: in the middle of
-// its runs, in the middle of those with one kept set of statistics, or on average. Once the item had its additional
-// rounds, chance is no reason. All rounds together have to tell the builds apart, or each later round with one set
-// of statistics has to be over the limit against each earlier one, or the later build has to send a statement in more
-// requests than chance explains. What is over the limit and passes by this stands in the result by name.
 func readsMore(before, after Item, pages func(Sends) float64) (loss Loss, more, chance bool) {
 	loss, more = inTheMiddle(before, after, pages)
 	var was, is Item
@@ -203,8 +195,6 @@ func pagesOf(item Item) []float64 {
 	return pages
 }
 
-// eachRoundOver looks at each set of statistics alone. A build whose own rounds with one set differ by more than the
-// limit changes its plan from round to round, so two or three rounds say nothing about a set.
 func eachRoundOver(before, after Item) (over bool) {
 	was, is := leastAndMost(before), leastAndMost(after)
 	for _, side := range []map[int][2]float64{was, is} {
@@ -234,8 +224,6 @@ func leastAndMost(item Item) map[int][2]float64 {
 	return sets
 }
 
-// toldApart says that the later rounds read more than the earlier ones so clearly that less than one of eighty ways to
-// deal the same numbers to the two builds does it as well.
 func toldApart(before, after []float64) bool {
 	all := slices.Concat(before, after)
 	beats := func(later uint) (wins float64) {

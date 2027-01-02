@@ -232,6 +232,9 @@ func WentEarly(ctx context.Context, k *Keep, change func()) ([]Word, error) {
 	return v.wrong, err
 }
 
+// FollowsInTurn is one round after the other of a session that follows a question and leaves it.
+func FollowsInTurn(a *Acts) func(ctx context.Context) error { return a.followsInTurn() }
+
 // WrongActs gives what the check has to say about the acts beside a migration.
 func WrongActs(k *Keep, acts []Act, began, ended time.Time) []Word {
 	v := &verdict{log: k.Log}

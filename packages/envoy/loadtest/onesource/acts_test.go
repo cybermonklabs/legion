@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,39 @@ func TestAnAnswerCountsOnlyWithItsTimeAndTheSessionThatGaveIt(t *testing.T) {
 		if one.good && (given.Selected != "First" || given.At == "" || (given.Session != "") != one.agent) {
 			t.Errorf("%s: it counts as %+v", one.name, given)
 		}
+	}
+}
+
+func TestNoSessionFollowsOneQuestionMoreOftenThanProductionShows(t *testing.T) {
+	t.Parallel()
+	asked, facts, last := 0, map[string]int{}, ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			asked++
+			_, _ = fmt.Fprintf(w, `{"id": "00000000-0000-4000-8000-%012d"}`, asked)
+			return
+		}
+		last = r.Method + " " + r.URL.Path
+		facts[r.URL.Path]++
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(server.Close)
+	acts := &onesource.Acts{Client: onesource.NewClient(server.URL, "a token", &signin.People{}), Issue: "KEPT-1", Changed: [2]string{"an old question"}}
+	round := onesource.FollowsInTurn(acts)
+	for range 40 {
+		if err := round(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	questions := map[string]bool{}
+	for path, n := range facts {
+		if n > 32 {
+			t.Errorf("%s got %d facts; want at most 32", path, n)
+		}
+		questions[strings.Split(path, "/followers/")[0]] = true
+	}
+	if asked != 2 || len(questions) != 3 || len(facts) != 3 || !strings.HasPrefix(last, "DELETE ") {
+		t.Errorf("40 rounds made %d questions, with %d sessions, and ended with %s: %v", asked, len(facts), last, facts)
 	}
 }
 

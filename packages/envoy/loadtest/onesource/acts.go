@@ -454,6 +454,27 @@ func (a *Acts) streams() (loops []func(ctx context.Context) error) {
 	return loops
 }
 
+const followsOfOne = 16
+
+func (a *Acts) followsInTurn() func(ctx context.Context) error {
+	followed, rounds := a.Changed[0], 0
+	return func(ctx context.Context) error {
+		if rounds > 0 && rounds%followsOfOne == 0 {
+			id, err := a.ask(ctx, onIssue(a.Issue, "asks"))
+			if err != nil {
+				return err
+			}
+			followed = id
+		}
+		session := fmt.Sprintf("follows-%d", rounds/followsOfOne)
+		rounds++
+		if err := a.follow(ctx, followed, session, true); err != nil {
+			return err
+		}
+		return a.follow(ctx, followed, session, false)
+	}
+}
+
 func (a *Acts) loops() []func(ctx context.Context) error {
 	return append(a.streams(), []func(ctx context.Context) error{
 		func(ctx context.Context) error {
@@ -485,12 +506,7 @@ func (a *Acts) loops() []func(ctx context.Context) error {
 			}
 			return a.answer(ctx, id, "Second", false)
 		},
-		func(ctx context.Context) error {
-			if err := a.follow(ctx, a.Changed[0], "follows", true); err != nil {
-				return err
-			}
-			return a.follow(ctx, a.Changed[0], "follows", false)
-		},
+		a.followsInTurn(),
 		func(ctx context.Context) error {
 			who := a.someone("cancels")
 			id, err := a.short(ctx, who)

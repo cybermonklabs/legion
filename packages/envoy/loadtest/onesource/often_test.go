@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
-// aWriteIn is a write whose statement "1" comes in each request and reads pages in each round, and whose statement
-// "2" comes in so many of the ten requests of each round.
 func aWriteIn(pages []float64, sets bool, sent []int, each float64, aside bool) []onesource.Item {
 	const runs = 10
 	one := onesource.Item{Subject: "a write", Item: "#1", Write: true, Runs: runs * len(pages), More: runs * (len(pages) - 3), Pages: onesource.Median(pages), Median: 1}
