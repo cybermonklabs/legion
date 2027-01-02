@@ -107,6 +107,9 @@ func Agree(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker Make
 	r := thing.row()
 	const stored = `token_id, session, agreed_at, coalesce(text_sha256, ''), coalesce(changed_version, 0)`
 	agreement.Login = login
+	if _, err := tx.Exec(ctx, `delete from agreements where login <> $1 and `+strings.NewReplacer("$4", "$2", "$5", "$3").Replace(r.thing), append([]any{login}, r.key[:2]...)...); err != nil {
+		return Agreement{}, false, err
+	}
 	err = tx.QueryRow(ctx, `
 		with written as (
 			insert into agreements as held (login, token_id, session, agreed_at, `+r.columns+`)
