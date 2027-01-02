@@ -241,13 +241,22 @@ func TaskWaitReleaseAllowed(ctx context.Context, tx pgx.Tx, issue string, cleare
 }
 
 func (s *Store) PendingTaskTake(ctx context.Context, issue, task string) (SavedTaskTake, bool, error) {
+	return s.pendingTaskTake(ctx, issue, "", issue, task)
+}
+
+func (s *Store) PendingOutsideTaskTake(ctx context.Context, teamIssue, teamRun, issue, task string) (SavedTaskTake, bool, error) {
+	return s.pendingTaskTake(ctx, teamIssue, teamRun, issue, task)
+}
+
+func (s *Store) pendingTaskTake(ctx context.Context, teamIssue, teamRun, issue, task string) (SavedTaskTake, bool, error) {
 	saved, err := ReadOnly(ctx, s.pool, "read the pending task take", func(ctx context.Context, tx pgx.Tx) (SavedTaskTake, error) {
 		saved := SavedTaskTake{Issue: issue, Task: task}
 		err := tx.QueryRow(ctx, `select c.team_run::text, r.request_id::text, r.readiness_revision,
 			coalesce(r.take_basis::text, ''), coalesce(r.return_basis::text, '')
 			from task_take_requests r join task_issue_custody c on c.team_run = r.team_run
-			where c.issue = $1 and r.issue = $1 and r.task_key = $2 and r.attempt is null and not r.refused`,
-			issue, task).Scan(&saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis, &saved.ReturnBasis)
+			where c.issue = $1 and r.issue = $2 and r.task_key = $3 and ($4 = '' or c.team_run::text = $4)
+				and r.attempt is null and not r.refused`,
+			teamIssue, issue, task, teamRun).Scan(&saved.TeamRun, &saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis, &saved.ReturnBasis)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return SavedTaskTake{}, nil
 		}
@@ -297,10 +306,11 @@ func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, 
 		err = tx.QueryRow(ctx, `select request_id::text, readiness_revision, coalesce(attempt::text, ''),
 			coalesce(take_basis::text, ''), coalesce(return_basis::text, ''), refused
 			from task_take_requests where issue = $1 and task_key = $2 and team_run = $3::uuid
-			  and (attempt is null and not refused or readiness_revision = $4
+			  and (attempt is null and not refused or not superseded and readiness_revision = $4
 			       and return_basis is not distinct from nullif($6, '')::jsonb
-			       and ($6 <> '' or coalesce(take_basis, 'null'::jsonb) = coalesce(nullif($5, '')::jsonb, 'null'::jsonb)))
-			order by (attempt is null and not refused) desc limit 1`, issue, task, saved.TeamRun, revision, basis, evidence).
+			       and ($6 <> '' or case when $7 then take_basis - 'architect_session' = nullif($5, '')::jsonb - 'architect_session'
+			           else coalesce(take_basis, 'null'::jsonb) = coalesce(nullif($5, '')::jsonb, 'null'::jsonb) end))
+			order by (attempt is null and not refused) desc limit 1`, issue, task, saved.TeamRun, revision, basis, evidence, teamIssue != issue).
 			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.Attempt, &saved.TakeBasis, &saved.ReturnBasis, &refused)
 		if refused {
 			return ErrTaskCustodyChanged
@@ -404,6 +414,18 @@ func (s *Store) RecordTaskTake(ctx context.Context, saved SavedTaskTake, attempt
 
 func (s *Store) RefuseTaskTake(ctx context.Context, saved SavedTaskTake) error {
 	return s.settleTaskTake(ctx, saved, "", true)
+}
+
+func (s *Store) RefuseSupersededOutsideTake(ctx context.Context, saved SavedTaskTake) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update task_take_requests r set refused = true, superseded = true
+			where r.issue = $1 and r.task_key = $2 and r.team_run = $3::uuid and r.request_id = $4::uuid and r.readiness_revision = $5
+			  and r.attempt is null and r.return_basis is null`, saved.Issue, saved.Task, saved.TeamRun, saved.RequestID, saved.ReadinessRevision)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
+		return err
+	})
 }
 
 func (s *Store) settleTaskTake(ctx context.Context, saved SavedTaskTake, attempt string, refused bool) error {

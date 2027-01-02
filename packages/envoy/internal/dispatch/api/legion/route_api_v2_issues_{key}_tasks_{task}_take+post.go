@@ -28,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoRequestKey: true, NoCommand: "program-only:task-workflow",
 		Refusals: core.StoredVersionRefusals(core.SelectedPlanRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
 			legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal, taskNeedsFleetBehindRefusal,
+			{Condition: apicode.OrdinaryTakeSuperseded, Code: apicode.TaskTakeSuperseded},
 			core.ProjectNotCoveredRefusal}...)...),
 	}
 })

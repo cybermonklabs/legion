@@ -296,6 +296,9 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	switch result := answer.(type) {
+	case *workflowstore.TaskTakeSuperseded:
+		s.WriteHandlerError(w, r, core.Errorf(apicode.TaskTakeSuperseded, "%s", result.Reason))
+		return
 	case taskReturnRefusal:
 		code, ok := apicode.ByName(result.Code)
 		if !ok {
@@ -358,6 +361,10 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		} else {
 			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession, team.absentWhenLocked)
 		}
+		var superseded *workflowstore.TaskTakeSuperseded
+		if errors.As(err, &superseded) {
+			return superseded, false, nil
+		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -388,6 +395,9 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
+		if errors.As(err, &superseded) {
+			return nil, false, core.Errorf(apicode.TaskTakeSuperseded, "%s", superseded.Reason)
+		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale

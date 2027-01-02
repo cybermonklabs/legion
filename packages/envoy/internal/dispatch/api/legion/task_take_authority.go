@@ -50,9 +50,9 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	if err != nil {
 		return authority, err
 	}
-	repository := workflow.TaskSourceRepository(task)
-	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
-		return authority, core.Errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
+	repository := workflow.TaskTakeRepository(task)
+	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || input.Capability.Repository == "" {
+		return authority, errTaskTakeCapability
 	}
 	if task.TaskKey() == workflowstore.PlanningTaskKey &&
 		workflow.PlanCustody.Attempt == "" && workflow.PlanCustody.ReleaseID == "" &&
@@ -65,8 +65,28 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 			return authority, core.Errorf(apicode.RunReportConflict, "the original source architect still holds its plan")
 		}
 	}
+	var native *workflowstore.TaskWorkflow
 	if attempt == "" {
-		attempt, err = takeNativeTeamPlan(ctx, tx, writer, input)
+		native, err = readyNativeTeamPlan(ctx, tx, writer, input.TeamIssue)
+		if err != nil {
+			return authority, err
+		}
+	}
+	if !strings.EqualFold(repository, input.Capability.Repository) {
+		if input.ArchitectSession == "" {
+			return authority, errTaskTakeCapability
+		}
+		answer, err := workflow.SettleOutsideTake(ctx, tx, task.TaskKey(), writer.CallerProject.Key(), attempt, input.ArchitectSession, input, true)
+		if err != nil {
+			return authority, err
+		}
+		if answer.Refusal == "" {
+			return authority, errTaskTakeCapability
+		}
+		return authority, &workflowstore.TaskTakeSuperseded{Reason: answer.Refusal}
+	}
+	if native != nil {
+		attempt, err = takeNativeTeamPlan(ctx, tx, native, input.TeamRun)
 		if err != nil {
 			return authority, err
 		}
@@ -74,6 +94,8 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	}
 	return workflowstore.TaskAuthority{TeamIssue: input.TeamIssue, TeamPlanAttempt: attempt, Capability: input.Capability}, nil
 }
+
+var errTaskTakeCapability = core.Errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
 
 func (s *Server) requiresOutsideTaskArchitectSession(r *http.Request) bool {
 	if !s.Deps.AllowOmittedArchitectSession {
@@ -107,20 +129,25 @@ func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowsto
 	return attempt, err
 }
 
-func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, input workflowstore.TaskTake) (string, error) {
-	if err := core.RequireActiveTaskIssue(ctx, tx, input.TeamIssue); err != nil {
-		return "", err
+func readyNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, teamIssue string) (*workflowstore.TaskWorkflow, error) {
+	if err := core.RequireActiveTaskIssue(ctx, tx, teamIssue); err != nil {
+		return nil, err
 	}
-	team, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, input.TeamIssue)
+	team, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, teamIssue)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	slot, definition := team.MatchTask(workflowstore.PlanningTaskKey)
 	if !writer.ProvesProjectDaemon(team.Project) || slot == nil || definition == nil || !slot.Ready {
-		return "", core.Errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+		return nil, core.Errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
 	}
+	return team, nil
+}
+
+func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, team *workflowstore.TaskWorkflow, teamRun string) (string, error) {
+	slot, definition := team.MatchTask(workflowstore.PlanningTaskKey)
 	grant, changed, err := team.Take(ctx, tx, slot.Key, team.Project, workflowstore.TaskTake{
-		TeamRun: input.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+		TeamRun: teamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
 	}, workflowstore.TaskAuthority{}, false, nil, func() error {
 		return legionkit.RequireTaskSourceApproval(ctx, tx, team, *definition)
 	})

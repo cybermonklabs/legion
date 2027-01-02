@@ -120,6 +120,19 @@ func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptIn
 	return w.CurrentInputs(task)
 }
 
+func (w *TaskWorkflow) canRetakeCorrectedOutsideTask(slot *TaskSlot, task PlanTask, a *TaskAttempt) bool {
+	if a == nil || !a.Current || a.TeamIssue == "" || a.TeamIssue == w.Issue ||
+		!w.usesIssueRepository(task) || !w.usesIssueRepository(PlanTask(a.Definition)) {
+		return false
+	}
+	capability, launch := a.Authority.Capability, a.LatestLaunch()
+	repository := w.TaskTakeRepository(task)
+	return capability != nil && capability.Role == task.Role && repository != "" &&
+		!strings.EqualFold(capability.Repository, repository) && len(w.retiredOutsideLaunchesWithoutEnd(slot)) == 0 &&
+		(launch == nil || launch.ScopeEndedAt != nil && launch.Placement != nil &&
+			strings.EqualFold(launch.Placement.Repository, capability.Repository))
+}
+
 func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput) bool {
 	if w.InputsHeld(slot.Key, "", inputs) || slot.Attempt == "" && w.byTaskKey[slot.Key].failedWhenClosed {
 		return false
@@ -136,11 +149,16 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return true
 	}
 	latest := a.LatestLaunch()
+	_, task := w.MatchTask(slot.Key)
+	corrected := slot.Attempt == a.ID && task != nil && w.canRetakeCorrectedOutsideTask(slot, *task, a)
 	// A report does not establish that a confirmed outside launch and its work have ended.
-	if a.TeamIssue != "" && a.TeamIssue != w.Issue && slot.Attempt == a.ID && latest != nil && !latest.Retired {
+	if a.TeamIssue != "" && a.TeamIssue != w.Issue && slot.Attempt == a.ID && latest != nil && !latest.Retired && !corrected {
 		return false
 	}
 	if a.Report == nil {
+		if corrected {
+			return true
+		}
 		return (latest == nil || latest.Retired || latest.Session == "") &&
 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
 	}

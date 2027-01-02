@@ -1,0 +1,46 @@
+{
+  "properties": {
+    "architect_session": {
+      "type": "string"
+    },
+    "capability": {
+      "$ref": "#/components/schemas/TaskCapability"
+    },
+    "current_architect_session": {
+      "type": "string"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
+    },
+    "held_attempt": {
+      "type": "string"
+    },
+    "readiness_revision": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "retry": {
+      "$ref": "#/components/schemas/TaskRetry"
+    },
+    "team_issue": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "team_run",
+    "request_id",
+    "readiness_revision",
+    "current_architect_session"
+  ],
+  "type": "object"
+}

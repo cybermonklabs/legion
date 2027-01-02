@@ -25,6 +25,20 @@ type TaskTake struct {
 	Retry             *TaskRetry             `json:"retry,omitempty"`
 }
 
+// TaskTakeSettlementRequest keeps the saved Take separate from the architect
+// who is asking what happened to it.
+type TaskTakeSettlementRequest struct {
+	TaskTake
+	CurrentArchitectSession string `json:"current_architect_session" required:"true"`
+}
+
+// TaskTakeSettlement has no grant or refusal when the request is still unanswered.
+type TaskTakeSettlement struct {
+	RequestID string     `json:"request_id"`
+	Grant     *TaskGrant `json:"grant,omitempty"`
+	Refusal   string     `json:"refusal,omitempty"`
+}
+
 // TaskRetry compares the failed attempt and the evidence on which its holder decided to return it.
 type TaskRetry struct {
 	Attempt  string            `json:"attempt" required:"true"`

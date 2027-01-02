@@ -26,6 +26,10 @@ var (
 	ErrTaskHandbackMismatch = errors.New("the task's held attempt, launches or binding differ from the hand back")
 )
 
+type TaskTakeSuperseded struct{ Reason string }
+
+func (e *TaskTakeSuperseded) Error() string { return e.Reason }
+
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
 const PlanningTaskKey = "@plan"
 
@@ -40,10 +44,11 @@ type (
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
-	CustodyPrevious *string            `json:"custody_previous,omitempty"`
-	LaunchRoleTypes map[int64]string   `json:"launch_role_types,omitempty"`
-	RevokedByFold   bool               `json:"revoked_by_fold,omitempty"`
-	TestedFailure   *testedTaskFailure `json:"tested_failure,omitempty"`
+	CustodyPrevious      *string            `json:"custody_previous,omitempty"`
+	LaunchRoleTypes      map[int64]string   `json:"launch_role_types,omitempty"`
+	RevokedByFold        bool               `json:"revoked_by_fold,omitempty"`
+	TestedFailure        *testedTaskFailure `json:"tested_failure,omitempty"`
+	CorrectionRepository string             `json:"correction_repository,omitempty"`
 }
 
 // RevokeFoldedTaskAttempts fences the source issue's selected attempts while leaving their release grants in place.
@@ -69,6 +74,92 @@ func taskTeamMatches(savedRun, savedProject, run, project string) bool {
 	return savedRun == run && savedProject == project
 }
 
+type taskTakeAnswer struct {
+	task, team, project, attempt, refusal    string
+	revision                                 int64
+	returned, refused, sameBody, legacyFence bool
+}
+
+func (w *TaskWorkflow) readTaskTakeAnswer(ctx context.Context, tx pgx.Tx, take report.TaskTake) (taskTakeAnswer, error) {
+	var answer taskTakeAnswer
+	err := tx.QueryRow(ctx, `select coalesce(r.task_key, ''), coalesce(r.team_run::text, ''), coalesce(r.team_project, ''),
+			coalesce(r.return_readiness_revision, r.readiness_revision, 0), coalesce(r.attempt::text, ''),
+			r.return_digest is not null, r.refusal is not null or f.refusal is not null,
+			r.take_body is null or r.take_body = $3::jsonb or
+				(r.attempt is not null and not ($3::jsonb ? 'architect_session')
+					and r.take_body - 'architect_session' = $3::jsonb),
+			coalesce(r.refusal->>'reason', ''),
+			coalesce(r.attempt is null and not (r.take_body ? 'architect_session')
+				and r.take_body = $3::jsonb - 'architect_session', false)
+		from (values ($1::text, $2::uuid)) wanted(issue_key, request_id)
+		left join workflow_task_take_requests r using (issue_key, request_id)
+		left join workflow_task_return_refusals f using (issue_key, request_id)
+		where r.request_id is not null or f.request_id is not null`, w.Issue, take.RequestID, take).
+		Scan(&answer.task, &answer.team, &answer.project, &answer.revision, &answer.attempt, &answer.returned,
+			&answer.refused, &answer.sameBody, &answer.refusal, &answer.legacyFence)
+	return answer, err
+}
+
+func (a taskTakeAnswer) matches(task, project string, take report.TaskTake) bool {
+	return a.task == task && taskTeamMatches(a.team, a.project, take.TeamRun, project) &&
+		a.revision == take.ReadinessRevision
+}
+
+// SettleOutsideTake reads or refuses a request under the same owner lock as Take.
+// It never grants custody, even when the old repository is current again.
+func (w *TaskWorkflow) SettleOutsideTake(ctx context.Context, tx pgx.Tx, taskKey string,
+	project, plan, architect string, take report.TaskTake, requireReady bool) (report.TaskTakeSettlement, error) {
+	settlement := report.TaskTakeSettlement{RequestID: take.RequestID}
+	slot, task := w.MatchTask(taskKey)
+	if slot != nil {
+		taskKey = slot.Key
+	}
+	answer, err := w.readTaskTakeAnswer(ctx, tx, take)
+	switch {
+	case err == nil:
+		if !answer.matches(taskKey, project, take) || !answer.sameBody || answer.returned {
+			return settlement, ErrTaskStale
+		}
+		if answer.refused {
+			settlement.Refusal = answer.refusal
+			return settlement, nil
+		}
+		saved := w.Attempt(answer.attempt)
+		authority := TaskAuthority{TeamIssue: take.TeamIssue, TeamPlanAttempt: plan, Capability: take.Capability}
+		if saved == nil || !taskAuthorityMatches(saved.Authority, authority) ||
+			!slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
+			return settlement, ErrTaskStale
+		}
+		settlement.Grant = &report.TaskGrant{Task: answer.task, TeamRun: answer.team, Attempt: answer.attempt}
+		return settlement, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return settlement, err
+	}
+	if slot == nil || task == nil || taskKey != task.TaskKey() {
+		return settlement, ErrTaskMissing
+	}
+	repository := w.TaskTakeRepository(*task)
+	if repository == "" || take.Capability.Role != task.Role || !w.Open || slot.Cancelled || slot.ClosedAt != nil {
+		return settlement, ErrTaskStale
+	}
+	if requireReady && (!slot.Ready || slot.ReadinessRevision != take.ReadinessRevision || !slices.Equal(slot.DependencyInputs, take.DependencyInputs)) {
+		return settlement, nil
+	}
+	switch {
+	case !strings.EqualFold(repository, take.Capability.Repository):
+		settlement.Refusal = "the task requires a different repository"
+	case take.ArchitectSession != "" && take.ArchitectSession != architect:
+		settlement.Refusal = "the architect that reserved the task no longer holds its role"
+	default:
+		return settlement, nil
+	}
+	_, err = tx.Exec(ctx, `insert into workflow_task_take_requests
+		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, take_body, refusal)
+		values ($1, $2, $3, $4, $5, $6, $7::jsonb, jsonb_build_object('reason', $8::text))`,
+		w.Issue, take.RequestID, slot.Key, take.TeamRun, project, take.ReadinessRevision, take, settlement.Refusal)
+	return settlement, err
+}
+
 // Take grants one team the selected ready slot, or recovers its exact current grant.
 func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority,
 	legacy bool, legacyRetry *report.TaskRetry, authorizeGrant func() error,
@@ -81,23 +172,17 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if w.RevokedByFold(previous) {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	var keptTask, keptTeam, keptProject, attempt string
-	var revision int64
-	var returned, refused bool
-	err := tx.QueryRow(ctx, `select coalesce(r.task_key, ''), coalesce(r.team_run::text, ''), coalesce(r.team_project, ''),
-			coalesce(r.return_readiness_revision, r.readiness_revision, 0), coalesce(r.attempt::text, ''),
-			r.return_digest is not null, r.refusal is not null or f.refusal is not null
-		from (values ($1::text, $2::uuid)) wanted(issue_key, request_id)
-		left join workflow_task_take_requests r using (issue_key, request_id)
-		left join workflow_task_return_refusals f using (issue_key, request_id)
-		where r.request_id is not null or f.request_id is not null`, w.Issue, take.RequestID).
-		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt, &returned, &refused)
+	answer, err := w.readTaskTakeAnswer(ctx, tx, take)
 	switch {
 	case err == nil:
-		saved := w.Attempt(attempt)
-		if refused || saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
-			keptTask != slot.Key || returned && (!legacy || revision <= 0) ||
-			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
+		if !answer.matches(slot.Key, project, take) || answer.returned && (!legacy || answer.revision <= 0) {
+			return report.TaskGrant{}, false, ErrTaskStale
+		}
+		if answer.refused && (answer.sameBody || answer.legacyFence) && answer.refusal != "" {
+			return report.TaskGrant{}, false, &TaskTakeSuperseded{Reason: answer.refusal}
+		}
+		saved := w.Attempt(answer.attempt)
+		if answer.refused || saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != answer.attempt ||
 			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
 			return report.TaskGrant{}, false, ErrTaskStale
 		}
@@ -114,13 +199,22 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		} else if !w.Open && !w.HeldRetro(saved) {
 			return report.TaskGrant{}, false, ErrTaskStale
 		}
-		return report.TaskGrant{Task: slot.Key, Attempt: attempt, TeamRun: keptTeam}, false, nil
+		return report.TaskGrant{Task: slot.Key, Attempt: answer.attempt, TeamRun: answer.team}, false, nil
 	case !errors.Is(err, pgx.ErrNoRows):
 		return report.TaskGrant{}, false, err
 	}
-	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
-		!taskAuthorityMatches(previous.Authority, authority)) {
-		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+	corrected := w.canRetakeCorrectedOutsideTask(slot, *task, previous)
+	if previous != nil {
+		sameCustody := taskAuthorityMatches(previous.Authority, authority)
+		if corrected {
+			sameCustody = previous.TeamIssue == authority.TeamIssue &&
+				previous.Authority.TeamPlanAttempt == authority.TeamPlanAttempt &&
+				authority.Capability != nil && authority.Capability.Role == task.Role &&
+				strings.EqualFold(authority.Capability.Repository, w.TaskTakeRepository(*task))
+		}
+		if !taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) || !sameCustody {
+			return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+		}
 	}
 	if legacyRetry != nil {
 		take.Retry = legacyRetry
@@ -154,6 +248,13 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if err := authorizeGrant(); err != nil {
 		return report.TaskGrant{}, false, err
 	}
+	if corrected {
+		if launch := previous.LatestLaunch(); launch != nil && !launch.Retired {
+			if err := RetireRunLaunch(ctx, tx, w.Issue, previous.ID, launch.Number, report.RepositoryCorrected); err != nil {
+				return report.TaskGrant{}, false, err
+			}
+		}
+	}
 	if slot.Key == PlanningTaskKey {
 		if _, err := tx.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id)
 			values ($1, $2, $2) on conflict (issue_key, task_key) do nothing`, w.Issue, PlanningTaskKey); err != nil {
@@ -162,7 +263,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	taskForAttempt := *task
 	taskForAttempt.DependencyInputs = dependencies
-	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, take.TeamRun, project, inputs, fix, authority)
+	selected := storedTaskDefinition{PlanTask: taskForAttempt, TaskAuthority: authority}
+	if corrected {
+		selected.CorrectionRepository = authority.Capability.Repository
+	}
+	id, err := w.insertTaskAttempt(ctx, tx, slot, selected, take.TeamRun, project, inputs, fix)
 	if err != nil {
 		return report.TaskGrant{}, false, err
 	}
@@ -182,9 +287,13 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 }
 
 func (w *TaskWorkflow) recordTaskTake(ctx context.Context, tx pgx.Tx, project string, take report.TaskTake, grant report.TaskGrant) error {
+	var basis *report.TaskTake
+	if take.Retry == nil && take.TeamIssue != "" && take.TeamIssue != w.Issue {
+		basis = &take
+	}
 	_, err := tx.Exec(ctx, `insert into workflow_task_take_requests
-		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt)
-		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, grant.Task, take.TeamRun, project, take.ReadinessRevision, grant.Attempt)
+		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, take_body)
+		values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`, w.Issue, take.RequestID, grant.Task, take.TeamRun, project, take.ReadinessRevision, grant.Attempt, basis)
 	return err
 }
 
@@ -228,7 +337,9 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 		if unsettled {
 			fix = a.FixCheck
 		}
-		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, fix)
+		selected := w.taskAttemptDefinition(*task, a.Authority)
+		selected.CorrectionRepository = corrected
+		next, err := w.insertTaskAttempt(ctx, tx, slot, selected, a.TeamRun, a.TeamProject, a.Inputs, fix)
 		if err != nil {
 			return err
 		}
@@ -252,8 +363,7 @@ func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *Task
 	if previous := w.Attempt(slot.Attempt); previous != nil {
 		authority = previous.Authority
 	}
-	task.DependencyInputs, _ = w.DependencyInputs(task)
-	return w.insertTaskAttempt(ctx, tx, slot, task, team, project, inputs, fix, authority)
+	return w.insertTaskAttempt(ctx, tx, slot, w.taskAttemptDefinition(task, authority), team, project, inputs, fix)
 }
 
 // RetryTask checks the holder's exact return decision and opens its next attempt under the task take lock.
@@ -312,7 +422,8 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	}
 	taskForAttempt := *task
 	taskForAttempt.DependencyInputs = dependencies
-	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, source.TeamRun, source.TeamProject, source.Inputs, fix, source.Authority)
+	selected := storedTaskDefinition{PlanTask: taskForAttempt, TaskAuthority: source.Authority}
+	id, err := w.insertTaskAttempt(ctx, tx, slot, selected, source.TeamRun, source.TeamProject, source.Inputs, fix)
 	if err != nil {
 		return report.TaskGrant{}, err
 	}
@@ -382,7 +493,12 @@ func sameFailureRound(a, b TaskFailureRound) bool {
 		slices.Equal(a.Failed, b.Failed) && slices.Equal(a.Reports, b.Reports) && slices.Equal(a.Released, b.Released)
 }
 
-func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string, authority TaskAuthority) (string, error) {
+func (w *TaskWorkflow) taskAttemptDefinition(task PlanTask, authority TaskAuthority) storedTaskDefinition {
+	task.DependencyInputs, _ = w.DependencyInputs(task)
+	return storedTaskDefinition{PlanTask: task, TaskAuthority: authority}
+}
+
+func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, stored storedTaskDefinition, team, project string, inputs []AttemptInput, fix string) (string, error) {
 	planID := ""
 	version := 0
 	if w.Plan != nil {
@@ -391,7 +507,7 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 			version = w.Plan.Document.Version
 		}
 	}
-	stored := storedTaskDefinition{PlanTask: task, TaskAuthority: authority}
+	task, authority := stored.PlanTask, stored.TaskAuthority
 	if authority.TeamIssue != "" && authority.TeamIssue != w.Issue {
 		if slot.Attempt == "" {
 			stored.CustodyPrevious = new("")
@@ -408,6 +524,9 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 				break
 			}
 		}
+	}
+	if stored.CorrectionRepository == "" && previous != "" && w.usesIssueRepository(task) {
+		stored.CorrectionRepository = w.byAttempt[previous].correctionRepository
 	}
 	var id string
 	if err := tx.QueryRow(ctx, `insert into workflow_task_attempts

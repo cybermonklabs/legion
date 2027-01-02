@@ -217,16 +217,32 @@ func callerTaskWrite(_ *testing.T, w *CallerWorld, mount CallerMount) func(*test
 	return w.WritesBuild(mount, func(t *testing.T) CallerSend {
 		t.Helper()
 		issue := w.Tour.Issue(t)
+		project := core.LegionProjectOfForTest(issue.Key)
 		rig := testserver.TaskWorkflowRig{RouteTour: w.Tour, Issue: issue,
-			Daemon: testserver.OutageByItsDaemon(t, w.Tour, core.LegionProjectOfForTest(issue.Key), nil).As}
-		const task = "write-probe"
-		rig.SetPlan(t, map[string]any{"id": task, "role": "implementer"})
+			Daemon: testserver.OutageByItsDaemon(t, w.Tour, project, nil).As}
+		const task, repo = "write-probe", "acme/source"
+		definition := map[string]any{"id": task, "role": "implementer"}
+		if mount.Name() == "POST /api/v2/issues/{key}/tasks/{task}/take-settlement" {
+			definition["repository"] = repo
+		}
+		rig.SetPlan(t, definition)
 		team := uuid.NewString()
 		send := CallerSend{Method: mount.Method, Target: "/api/v2/issues/" + issue.Key}
 		switch mount.Name() {
 		case "POST /api/v2/issues/{key}/tasks/{task}/take":
 			send.Target += "/tasks/" + task + "/take"
 			send.Body = apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, task))
+		case "POST /api/v2/issues/{key}/tasks/{task}/take-settlement":
+			created := apitest.WantStatus(t, "create the executing team's issue", apitest.DispatchRequest(t, w.Tour.Handler,
+				http.MethodPost, "/api/v2/issues", map[string]string{
+					"project": project, "title": "Executing team's issue", "spec": "# Spec\n\nA team taking work on another issue.",
+				}, "alice"), http.StatusCreated)
+			taker := testserver.TaskWorkflowRig{RouteTour: w.Tour, Issue: apitest.DecodeBody[apitest.TourIssue](t, created), Daemon: rig.Daemon}
+			testserver.ActivateTaskTeamRun(t, taker, team)
+			take := apitest.OutsideTaskTakeBody(taker.Issue.Key, team, rig.Revision(t, task), repo, "implementer")
+			take["current_architect_session"] = take["architect_session"]
+			send.Target += "/tasks/" + task + "/take-settlement"
+			send.Body = take
 		case "POST /api/v2/issues/{key}/tasks/{task}/release/close":
 			send.Target += "/tasks/" + task + "/release/close"
 			send.Body = map[string]any{"team_run": team, "attempt": rig.Take(t, task, team)}

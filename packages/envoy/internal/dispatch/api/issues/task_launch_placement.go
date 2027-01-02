@@ -88,6 +88,23 @@ func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 	return strings.ToLower(requested), nil
 }
 
+func taskReviewLaunchRepository(requested, issueRepository string) (string, error) {
+	if issueRepository == "" {
+		return requested, nil
+	}
+	if !launchRepositoryMatches(requested, issueRepository, "", "") {
+		return "", core.ErrReportStale
+	}
+	return issueRepository, nil
+}
+
+func checkTaskCorrectionRepository(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string) error {
+	if corrected, requires := workflow.TaskCorrectionRepository(attempt); requires && !strings.EqualFold(repository, corrected) {
+		return core.ErrReportStale
+	}
+	return nil
+}
+
 func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, requested string) (string, error) {
 	capability := attempt.Authority.Capability
 	if capability == nil {
@@ -95,7 +112,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	}
 	_, task := workflow.MatchTask(attempt.TaskKey)
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
-		!strings.EqualFold(workflow.TaskSourceRepository(*task), capability.Repository) ||
+		!strings.EqualFold(workflow.TaskTakeRepository(*task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
 		return "", core.ErrReportStale
 	}
@@ -179,6 +196,28 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		assigned = &report.ResultPullRequest{Repository: delivery.Repository, Number: delivery.Number,
 			RepositoryID: delivery.RepositoryID, PullID: delivery.PullID}
 		requested = delivery.Repository
+	}
+	var inheritedReview *workflowstore.TaskPull
+	if assigned == nil {
+		assignment := workflow.ResolveReviewPullAssignment(a)
+		if assignment.RequiresInherited {
+			pull := assignment.Inherited
+			repositoryHint := requested
+			if input.PullRequest == 0 && workflow.Repository != nil && strings.EqualFold(requested, *workflow.Repository) {
+				repositoryHint = ""
+			}
+			if pull == nil || !launchRepositoryMatches(repositoryHint, pull.Repository, "", "") ||
+				input.PullRequest != 0 && input.PullRequest != pull.Number ||
+				input.Revision != "" && input.Revision != pull.Head {
+				return nil, core.ErrReportStale
+			}
+			inheritedReview, requested = pull, pull.Repository
+		} else {
+			requested, err = taskReviewLaunchRepository(requested, assignment.IssueRepository)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	if capabilityRepository != "" && (assigned == nil && !launchRepositoryMatches(requested, capabilityRepository, "", "") ||
 		assigned != nil && !strings.EqualFold(assigned.Repository, capabilityRepository)) {
@@ -376,6 +415,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	place := &report.Placement{Workspace: workspace, PlaceKey: workflow.Issue, Repository: repo,
 		Revision: input.Revision, PullRequest: input.PullRequest}
+	provedReviewPull := false
 	if assigned != nil {
 		if input.PullRequest != 0 && input.PullRequest != assigned.Number ||
 			!commitid.Valid(currentHead) || input.Revision != "" && input.Revision != currentHead {
@@ -384,18 +424,27 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		place.Repository, place.PullRequest, place.Revision = placementRepository, assigned.Number, currentHead
 		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
 	} else if reviewInputs {
-		pull := workflow.ReviewInputPull(a, place)
+		pull := inheritedReview
+		if pull == nil {
+			pull = workflow.ReviewInputPull(a, place)
+		}
 		if input.PullRequest != 0 && (pull == nil || input.PullRequest != pull.Number) {
 			return nil, core.ErrReportStale
 		}
 		if pull != nil {
 			place.PullRequest, place.Revision = pull.Number, pull.Head
+			provedReviewPull = true
 		}
 	} else if pull := workflow.Pull(place.Repository, place.PullRequest); pull != nil {
 		if place.Revision != "" && place.Revision != pull.Head {
 			return nil, core.ErrReportStale
 		}
 		place.Revision = pull.Head
+	}
+	if assigned == nil && !provedReviewPull {
+		if err := checkTaskCorrectionRepository(workflow, a, place.Repository); err != nil {
+			return nil, err
+		}
 	}
 	if workspace != "issue" {
 		if place.Revision == "" && defaultHead.repository == place.Repository {

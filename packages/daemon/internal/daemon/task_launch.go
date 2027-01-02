@@ -1089,7 +1089,7 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 	}
 	launch.ImportedWorktree = name
 	if launch.Outside && w.defaultBranches != nil {
-		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
+		repo, err := outsideTaskRepository(snapshot, attempt.Definition, placement.Repository)
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
@@ -1307,6 +1307,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	if opening != nil {
 		b.Repository, b.PullRequest = opening.Repository, opening.Number
 	}
+	b.Repository = cmp.Or(b.Repository, slot.TakeRepository)
 	if b.Repository == "" && snapshot.Repository != nil {
 		b.Repository = *snapshot.Repository
 	}

@@ -2078,6 +2078,15 @@ The six share one module, which pins their dependency versions, and one image; t
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
 
+- A replacement after a repository correction resolves the task's inherited repository at confirmation, including changes to a parent or project default.
+  A review follows the original pull named by its attested producer result.
+  When the pull is in another repository, Dispatch checks the GitHub repository ID, pull request ID and head before confirming the launch.
+  An outside team can replace its own grant after a repository correction when no launch was confirmed or each superseded launch's scope has ended.
+  The new grant requires current access to the resolved repository and leaves the previous launch and reports attached to their original attempt.
+  Before it replaces an unanswered Take, Dispatch settles that request under the same owner lock that grants custody.
+  Settlement returns the recorded answer, or refuses an obsolete request without granting another.
+  The daemon keeps its reserved outbox position until it can record that exact answer.
+
 - A merger that the import converted from the older workflow waits for the producer whose result binds its pull request.
   At each of its launches that producer's pass must stand, and no task whose result binds the pull request may be under way again or released with no result: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, a release can leave the producer's fix to the next take, and two writers must not work on one branch.
   While that is not so, the merger's task says that it cannot launch, so the daemon waits for the producer and does not launch the merger again.

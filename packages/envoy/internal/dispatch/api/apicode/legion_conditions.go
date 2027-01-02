@@ -9,6 +9,7 @@ var (
 	RunReportPullUnproved   = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
 	NoTaskIsReady           = Condition{"the session has no open launch that is ready"}
 	NewestLaunchTaken       = Condition{"the session's newest launch was taken from it"}
+	OrdinaryTakeSuperseded  = Condition{"Dispatch already refused the exact ordinary Take as obsolete"}
 	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
 	WorkflowWaitAbsent      = shared("this issue does not hold the wait", WorkflowWaitMissing)
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}

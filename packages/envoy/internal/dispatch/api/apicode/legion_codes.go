@@ -80,6 +80,7 @@ var (
 	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch lacks a required pull request observation or evidence establishing the repository. Retry the same request once Dispatch has that evidence. If a rename leaves the launch's repository ID unknown, a new launch can name the current repository.")
 	NoTaskReady                      = internalOnly("NO_TASK_READY", http.StatusNotFound, "No task is ready for the session: it has no open launch left, or the text or an input of its open launch is not ready.")
 	TaskLaunchTaken                  = internalOnly("TASK_LAUNCH_TAKEN", http.StatusConflict, "The session's newest launch was taken from it: it was retired, or its task was stopped, changed, released or given to another agent. The answer names the launch in attempt and launch.")
+	TaskTakeSuperseded               = v2Only("TASK_TAKE_SUPERSEDED", http.StatusConflict, "Dispatch already refused this exact ordinary Take as obsolete. Replaying it cannot grant custody.")
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound, "The issue has no workflow wait with the id the request names.")
 
 	// TaskHandbackMismatch refuses a hand back whose held attempt, launches or binding differ from

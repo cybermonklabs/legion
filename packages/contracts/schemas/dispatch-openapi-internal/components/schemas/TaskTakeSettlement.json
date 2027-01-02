@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "grant": {
+      "$ref": "#/components/schemas/TaskGrant"
+    },
+    "refusal": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "request_id"
+  ],
+  "type": "object"
+}

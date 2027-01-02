@@ -506,9 +506,16 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	if retryReturns != nil {
 		defer func() { result = errors.Join(result, retryReturns) }()
 	}
-	outside, err := q.rememberOutsideTeams(ctx, snapshot)
+	outside, recoverTakes, err := q.rememberOutsideTeams(ctx, snapshot)
 	if err != nil {
 		return withReconcileErrors(err)
+	}
+	var retryTakes error
+	for _, grant := range recoverTakes {
+		retryTakes = errors.Join(retryTakes, q.recoverOutsideTake(ctx, grant))
+	}
+	if retryTakes != nil {
+		defer func() { result = errors.Join(result, retryTakes) }()
 	}
 	if snapshot.Project != q.work.dispatchProject {
 		if outside {
@@ -1035,22 +1042,29 @@ func (q *taskIssueQueue) wakeOutsideIssue(issue string) {
 	}
 }
 
-func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, []store.OutsideTaskGrant, error) {
 	teams := make(map[string]struct{})
 	grants := outsideTaskGrantsIn(q.work.dispatchProject, snapshot)
 	for _, grant := range grants {
 		teams[grant.Team] = struct{}{}
 	}
+	var recoverTakes []store.OutsideTaskGrant
 	if q.work.bootStore != nil && (len(teams) != 0 || q.tracksOutsideIssue(snapshot.Issue)) {
 		if err := q.work.bootStore.RememberOutsideTaskGrants(ctx, grants); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		pending, err := store.OutstandingOutsideTasks(ctx, q.work.pool, q.work.dispatchProject, snapshot.Issue)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		for _, take := range pending {
 			teams[take.Team] = struct{}{}
+		}
+		recoverTakes = grants[:0]
+		for _, grant := range grants {
+			if slices.ContainsFunc(pending, func(take store.OutstandingOutsideTask) bool { return take.Team == grant.Team }) {
+				recoverTakes = append(recoverTakes, grant)
+			}
 		}
 	}
 	q.mu.Lock()
@@ -1065,7 +1079,46 @@ func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot disp
 	for _, team := range released {
 		q.wakeOutsideIssue(team)
 	}
-	return len(teams) != 0, nil
+	return len(teams) != 0, recoverTakes, nil
+}
+
+func (q *taskIssueQueue) recoverOutsideTake(ctx context.Context, grant store.OutsideTaskGrant) error {
+	saved, pending, err := q.work.bootStore.PendingOutsideTaskTake(ctx, grant.Team, grant.TeamRun, grant.Issue, grant.Task)
+	if err != nil || !pending || saved.ReturnBasis != "" {
+		return err
+	}
+	local, err := store.ReadTaskTeam(ctx, q.work.pool, q.work.dispatchProject, grant.Team, grant.TeamRun)
+	if err != nil || !local.Admitted {
+		return err
+	}
+	architect, err := store.ReadOnly(ctx, q.work.pool, "read the executing team's architect for Take recovery", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		token, err := claim.NewToken(q.work.projectID, grant.Team, claim.RoleArchitect)
+		if err != nil {
+			return "", err
+		}
+		holders, err := q.work.records.RoleHolders(ctx, tx, grant.Team)
+		if err != nil {
+			return "", err
+		}
+		for _, holder := range holders {
+			if holder.Claim == token && holder.Role == claim.RoleArchitect {
+				return holder.Session, nil
+			}
+		}
+		return "", nil
+	})
+	if err != nil || architect == "" {
+		return err
+	}
+	take, err := savedOutsideTake(saved, grant.Team)
+	if err != nil {
+		return err
+	}
+	_, err = q.settleOutsideTake(ctx, saved, take, architect)
+	if dispatch.NoRoute(err) {
+		return nil
+	}
+	return err
 }
 
 func outsideTaskGrantOf(source string, attempt dispatch.WorkflowAttempt) store.OutsideTaskGrant {
@@ -4330,7 +4383,7 @@ func (w *workflowRuntime) returnSelectedTask(ctx context.Context, snapshot dispa
 	var ordinary any
 	if teamIssue != snapshot.Issue {
 		take := dispatch.TaskTake{TeamIssue: attempt.TeamIssue, DependencyInputs: slot.DependencyInputs}
-		if repo, err := outsideTaskRepository(snapshot, attempt.Definition); err == nil {
+		if repo, err := outsideTaskRepository(snapshot, attempt.Definition, slot.TakeRepository); err == nil {
 			take.Capability = &dispatch.TaskCapability{Repository: repo.String(), Role: attempt.Definition.Role}
 		}
 		ordinary = take
