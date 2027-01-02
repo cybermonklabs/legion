@@ -4,18 +4,24 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -26,85 +32,162 @@ const (
 	checksReviewAttempt = "c4f1a9e2-0b3d-4e5f-8a7b-6c5d4e3f2a1b"
 )
 
-// TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision gives a test and a review of one
-// reported implementation the same agent key. The review waits while the test's turn runs, before
-// and after the test reports, and starts on the same session once that turn ends. Both checks are
-// confirmed at the implementation's reported commit.
-func TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision(t *testing.T) {
+// TestTwoChecksOfOneKeyTakeTurnsAndAChangeOfRoleStartsASessionOfItsOwn gives a test and a review
+// of one reported implementation the same agent key. The review waits while the test's turn runs,
+// before and after the test reports, and reserves nothing then. Once that turn ends, a review of
+// the tester's own role is delivered on the test's session, in the one process. A review of role
+// reviewer runs with the reviewer's prompt, so it starts on the same claim in a session of its
+// own, in a second process started as role reviewer, and the architect is told once why the test's
+// session was replaced. Both checks are confirmed at the implementation's reported commit.
+func TestTwoChecksOfOneKeyTakeTurnsAndAChangeOfRoleStartsASessionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	checkTasksTakeTurnsOnAgent(t, "checker")
 }
 
 func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 	t.Helper()
-	ctx := t.Context()
-	c := newChecksRig(t, agent, agent)
-	c.launch("test")
-	worker := c.saved("test").Claim
-	conn := fake.NewConn()
-	c.r.conns.Register(worker, conn)
-	m := c.machine(worker)
-	c.r.sayReady(worker, m)
-	c.confirmed("test")
-	c.launch("test")
-	testwait.Returns(t, "the test's delivery to settle", m.Wait)
-	test := c.saved("test")
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != test.BindingID || test.Session == "" {
-		t.Fatalf("the keyed worker holds %d prompts and the test launch %+v, want the test delivered to its session", len(prompts), test)
-	}
-	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
-		t.Fatal(err)
-	}
-	if state := m.View().State; state != supervise.StateWorking {
-		t.Fatalf("the keyed worker is %s after the test's turn started, want working", state)
-	}
-
-	held := func(when string) {
-		t.Helper()
-		c.launch("review")
-		testwait.Returns(t, "the review's pass to settle", m.Wait)
-		if review, found := c.find("review"); found {
-			t.Fatalf("%s the review reserved launch %+v on the key", when, review)
-		}
-		if bound := c.client.bindings(checksReviewAttempt); len(bound) != 0 {
-			t.Fatalf("%s Dispatch was asked to confirm the review on %+v", when, bound)
-		}
-		if spawns, prompts := len(c.r.rt.CallsOf("Spawn")), len(conn.Prompts()); spawns != 1 || prompts != 1 {
-			t.Fatalf("%s the key ran %d processes and holds %d prompts, want the one process with the test's prompt alone", when, spawns, prompts)
-		}
-		if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != test.TaskLaunch {
-			t.Fatalf("%s the keyed worker holds %+v, want the test's delivery", when, p)
-		}
-	}
-	held("while the test's turn runs before its report,")
-	c.passed("test", test.Session)
-	held("while the test's turn runs after its report,")
-
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnEnd{Claim: worker},
-		supervise.StreamPromptResult{Claim: worker, DeliveryID: test.BindingID, AgentInvoked: true, Status: "completed"},
+	for _, tc := range []struct {
+		name, role, roleType string
+		fresh                bool
+	}{
+		{name: "a review of role reviewer", role: "reviewer", roleType: "review", fresh: true},
+		{name: "a review of the tester's own role", role: "tester", roleType: "testing"},
 	} {
-		if err := m.Handle(ctx, ev); err != nil {
-			t.Fatalf("end the test's turn with %T: %v", ev, err)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			c := newChecksRig(t, agent, agent)
+			c.attempt("review").Definition.Role, c.attempt("review").Definition.Type = tc.role, tc.roleType
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: c.r.project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			c.w.records, c.w.log, c.w.handlers = records, quietLogger(), []intake.Handler{engine}
+			c.r.sup.deps.SessionLost = c.w.sessionLost
+			c.launch("test")
+			worker := c.saved("test").Claim
+			conn := fake.NewConn()
+			c.r.conns.Register(worker, conn)
+			m := c.machine(worker)
+			c.r.sayReady(worker, m)
+			c.confirmed("test")
+			c.launch("test")
+			testwait.Returns(t, "the test's delivery to settle", m.Wait)
+			test := c.saved("test")
+			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != test.BindingID || test.Session == "" {
+				t.Fatalf("the keyed worker holds %d prompts and the test launch %+v, want the test delivered to its session", len(prompts), test)
+			}
+			if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
+				t.Fatal(err)
+			}
+			if state := m.View().State; state != supervise.StateWorking {
+				t.Fatalf("the keyed worker is %s after the test's turn started, want working", state)
+			}
+
+			held := func(when string) {
+				t.Helper()
+				c.launch("review")
+				testwait.Returns(t, "the review's pass to settle", m.Wait)
+				if review, found := c.find("review"); found {
+					t.Fatalf("%s the review reserved launch %+v on the key", when, review)
+				}
+				if bound := c.client.bindings(checksReviewAttempt); len(bound) != 0 {
+					t.Fatalf("%s Dispatch was asked to confirm the review on %+v", when, bound)
+				}
+				if spawns, prompts := len(c.r.rt.CallsOf("Spawn")), len(conn.Prompts()); spawns != 1 || prompts != 1 {
+					t.Fatalf("%s the key ran %d processes and holds %d prompts, want the one process with the test's prompt alone", when, spawns, prompts)
+				}
+				if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != test.TaskLaunch {
+					t.Fatalf("%s the keyed worker holds %+v, want the test's delivery", when, p)
+				}
+			}
+			held("while the test's turn runs before its report,")
+			c.passed("test", test.Session)
+			held("while the test's turn runs after its report,")
+
+			for _, ev := range []supervise.Event{
+				supervise.StreamTurnEnd{Claim: worker},
+				supervise.StreamPromptResult{Claim: worker, DeliveryID: test.BindingID, AgentInvoked: true, Status: "completed"},
+			} {
+				if err := m.Handle(ctx, ev); err != nil {
+					t.Fatalf("end the test's turn with %T: %v", ev, err)
+				}
+			}
+			testwait.Returns(t, "the test's turn to end", m.Wait)
+			c.launch("review")
+			testwait.Returns(t, "the review's pass to settle", m.Wait)
+			if tc.fresh {
+				reviewInItsOwnSession(t, c, m, conn, test)
+			} else {
+				review, found := c.find("review")
+				prompts := conn.Prompts()
+				if !found || review.Claim != worker || review.Session != test.Session || review.ProcessGeneration != test.ProcessGeneration ||
+					len(prompts) != 2 || prompts[1].DeliveryID != review.BindingID || len(c.r.rt.CallsOf("Spawn")) != 1 {
+					t.Fatalf("after the test's turn the review of role %s launched %+v (found %t) with %d prompts and %d processes; want it delivered on %s's session %s",
+						tc.role, review, found, len(prompts), len(c.r.rt.CallsOf("Spawn")), worker, test.Session)
+				}
+				if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != review.TaskLaunch {
+					t.Fatalf("the keyed worker holds %+v once the review is delivered, want the review's delivery alone", p)
+				}
+				if bound := c.client.bindings(checksReviewAttempt); len(bound) == 0 || bound[0].Session != test.Session {
+					t.Fatalf("Dispatch confirmed the review on %+v, want the test's session %s", bound, test.Session)
+				}
+			}
+			c.wantRevision("test")
+			c.wantRevision("review")
+		})
+	}
+}
+
+func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, conn *fake.Conn, test store.SavedTaskLaunch) {
+	t.Helper()
+	const reviewSession = "ses-reviewer"
+	worker := test.Claim
+	review, found := c.find("review")
+	spawns := c.r.rt.CallsOf("Spawn")
+	if !found || review.Claim != worker || review.Session != "" || review.ProcessGeneration == test.ProcessGeneration ||
+		len(spawns) != 2 || spawns[1].Spec.Role != claim.RoleReviewer || spawns[1].Spec.Generation != review.ProcessGeneration ||
+		spawns[1].Spec.ResumeSessionID != "" || spawns[1].Spec.ResumeSession != "" || spawns[1].Spec.ResumeSessionFile != "" ||
+		len(conn.Prompts()) != 1 {
+		t.Fatalf("after the test's turn the review launched %+v (found %t), the key started %s and the test's session holds %d prompts; "+
+			"want the review bound to a second process of %s, started as role reviewer with no session to resume, and the test's prompt alone on session %s",
+			review, found, roleSessionStarts(spawns), len(conn.Prompts()), worker, test.Session)
+	}
+	if now := m.Claim(); now.Role != claim.RoleReviewer || now.Abandoned.Session != test.Session {
+		t.Fatalf("after the review's start the claim runs as role %s and abandoned session %q, want role %s and the test's session %s abandoned",
+			now.Role, now.Abandoned.Session, claim.RoleReviewer, test.Session)
+	}
+	fresh := fake.NewConn()
+	c.r.conns.Register(worker, fresh)
+	for _, ev := range []supervise.Event{
+		supervise.RequestRegister{Claim: worker, Generation: review.ProcessGeneration, Session: reviewSession,
+			SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestReady{Claim: worker, Generation: review.ProcessGeneration, Session: reviewSession},
+	} {
+		if err := m.Handle(t.Context(), ev); err != nil {
+			t.Fatalf("handle %T for the reviewer's process: %v", ev, err)
 		}
 	}
-	testwait.Returns(t, "the test's turn to end", m.Wait)
+	c.confirmed("review")
 	c.launch("review")
 	testwait.Returns(t, "the review's delivery to settle", m.Wait)
-	review, found := c.find("review")
-	prompts := conn.Prompts()
-	if !found || review.Claim != worker || review.Session != test.Session || review.ProcessGeneration != test.ProcessGeneration ||
-		len(prompts) != 2 || prompts[1].DeliveryID != review.BindingID || len(c.r.rt.CallsOf("Spawn")) != 1 {
-		t.Fatalf("after the test's turn the review launched %+v (found %t) with %d prompts and %d processes; want it delivered on %s's session %s",
-			review, found, len(prompts), len(c.r.rt.CallsOf("Spawn")), worker, test.Session)
+	review = c.saved("review")
+	if prompts := fresh.Prompts(); review.Session != reviewSession || review.ProcessGeneration != spawns[1].Spec.Generation ||
+		len(prompts) != 1 || prompts[0].DeliveryID != review.BindingID || len(conn.Prompts()) != 1 || len(c.r.rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("the ready reviewer's process took the review launch %+v with %d prompts, the test's session holds %d and the key started %d processes; want the review on session %s alone",
+			review, len(prompts), len(conn.Prompts()), len(c.r.rt.CallsOf("Spawn")), reviewSession)
 	}
 	if p := m.View().Claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != review.TaskLaunch {
 		t.Fatalf("the keyed worker holds %+v once the review is delivered, want the review's delivery alone", p)
 	}
-	c.wantRevision("test")
-	c.wantRevision("review")
-	if bound := c.client.bindings(checksReviewAttempt); len(bound) == 0 || bound[0].Session != test.Session {
-		t.Fatalf("Dispatch confirmed the review on %+v, want the test's session %s", bound, test.Session)
+	if bound := c.client.bindings(checksReviewAttempt); len(bound) == 0 || slices.ContainsFunc(bound, func(b report.Binding) bool { return b.Session == test.Session }) {
+		t.Fatalf("Dispatch confirmed the review on %+v, want none on the test's session %s", bound, test.Session)
+	}
+	testwait.Eventually(t, "the architect's notice of the replaced session", func() bool {
+		return len(noticesOfKind(t, c.st.Pool(), custodyTestIssue, "session-lost")) != 0
+	})
+	const why = "the task runs as role reviewer and the previous session ran as tester"
+	if notices := noticesOfKind(t, c.st.Pool(), custodyTestIssue, "session-lost"); len(notices) != 1 ||
+		!strings.Contains(notices[0].Reason, test.Session) || !strings.Contains(notices[0].Reason, why) {
+		t.Fatalf("the architect was told %+v, want one session-lost notice that names the test's session %s and says %q", notices, test.Session, why)
 	}
 }
 
