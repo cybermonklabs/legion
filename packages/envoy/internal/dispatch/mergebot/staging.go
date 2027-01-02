@@ -118,6 +118,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		}
 		var moved bool
 		if !ok {
+			b.buildPassFailed.Delete(repo)
 			moved, err = b.startStaging(ctx, repo, &budget)
 		} else {
 			moved, err = b.advanceStaging(ctx, s, dbNow, &cache)
@@ -360,6 +361,8 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if errors.Is(err, errPeerReadPending) {
 		return false, nil
 	}
+	sentBuild := s.Tester == TesterBuild && s.SHA != "" && len(s.Pushes) > 0 && !s.Pushes[len(s.Pushes)-1].SentAt.IsZero()
+	b.buildPassFailed.Store(s.Repo, sentBuild && err != nil)
 	if moved {
 		return moved, err
 	}
@@ -369,7 +372,37 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		}
 		return b.endRun(ctx, s, GroupResult{At: dbNow, Stalled: reason})
 	}
+	if err == nil {
+		return false, nil
+	}
+	if reason := buildStallReason(s, dbNow); reason != "" {
+		ended, endErr := b.endStalledBuild(ctx, s, reason, err)
+		if ended {
+			b.buildPassFailed.Delete(s.Repo)
+			return true, nil
+		}
+		if endErr != nil {
+			err = endErr
+		}
+	}
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
+		if lost, lossErr := b.loseUnendedTest(ctx, s, dbNow); lost || lossErr != nil {
+			return lost, lossErr
+		}
+	}
 	return false, err
+}
+
+func (b *Bot) endStalledBuild(ctx context.Context, s Staging, reason string, passErr error) (bool, error) {
+	ended, err := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
+	b.retireBuild(s, ended, err)
+	if err != nil {
+		return false, errors.Join(passErr, err)
+	}
+	if ended {
+		b.log().Warn("dispatch: merge bot: build staging ended stalled", "repo", s.Repo, "staging", s.ID, "reason", reason, "error", passErr)
+	}
+	return ended, nil
 }
 
 func endsStagingEarly(reason LeftOutReason) bool {
@@ -687,6 +720,12 @@ func (b *Bot) endMode(s Staging) string {
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1), Reason: reason}))
+}
+func (b *Bot) runAgainAfterLoss(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
+	if noResultRuns(s, push.N) >= CancelLimit {
+		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, memberNumbers(s.Members), LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
+	}
+	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

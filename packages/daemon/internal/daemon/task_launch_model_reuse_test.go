@@ -498,6 +498,26 @@ func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) 
 			t.Fatalf("the retry changed the kept session or process: %+v", stored)
 		}
 		if tc.restart {
+			loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker,
+				Incarnation: runtime.SandboxIncarnation("prepared-pod", stored.Generation),
+				Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "prepared", PodUID: "prepared-pod",
+					Container: runtime.IssuePodContainer, Generation: stored.Generation}}
+			if err := st.BindPreparedTaskPod(ctx, saved, loc); err != nil {
+				t.Fatal(err)
+			}
+			releaseTaskBindingAsV51(t, st, stored, saved)
+			abandoned := saved
+			abandoned.Session = stored.Abandoned.Session
+			if err := st.EndLostTaskSession(ctx, abandoned, stored.Abandoned.At); !errors.Is(err, store.ErrTaskCustodyChanged) {
+				t.Fatalf("retiring the confirmed session with an unproved prepared start returned %v", err)
+			}
+			prepared, err := st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+			if err != nil || prepared.ProcessGeneration != 0 || prepared.PreparedPod == nil || prepared.EndedAt != nil {
+				t.Fatalf("the rollback receipt was lost: launch %+v, error %v", prepared, err)
+			}
+			if err := st.ClearUnstartedTaskProcess(ctx, prepared, stored.Generation); err != nil {
+				t.Fatal(err)
+			}
 			r.sup.stop()
 			r = newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st

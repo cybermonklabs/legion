@@ -79,6 +79,11 @@ func (s *buildStagings) IntendPush(_ context.Context, repo string, staging uuid.
 	return true, nil
 }
 
+// RecordBuildRead keeps no stamp: the build rig's bot steps its tester directly, with no stall.
+func (s *buildStagings) RecordBuildRead(context.Context, string, uuid.UUID, int) error {
+	return nil
+}
+
 const buildRigWindowInput = "build-rig-window-input"
 
 func (s *buildStagings) StagingWindowInput(context.Context, string) (string, error) {
