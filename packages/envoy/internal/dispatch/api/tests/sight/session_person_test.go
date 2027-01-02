@@ -569,8 +569,8 @@ func TestATokenReadsNoDirectConversationAsAnotherPersonsSession(t *testing.T) {
 		apitest.WantStatus(t, "alice's token reads, at "+posts+", as her own session",
 			apitest.AgentRequest(t, handler, http.MethodGet, read, nil, alice.Token), http.StatusOK)
 		for _, project := range []string{"OWN", "NOSUCH"} {
-			apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token reads, in "+version+", as the daemon of "+project, apitest.AgentRequest(t, handler, http.MethodGet,
-				"/api/"+version+"/messages/"+message+"?session="+core.LegionDaemonSessionPrefixForTest+project, nil, bob.Token))
+			apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token reads, at "+posts+", as the daemon of "+project, apitest.AgentRequest(t, handler, http.MethodGet,
+				posts+message+"?session="+core.LegionDaemonSessionPrefixForTest+project, nil, bob.Token))
 		}
 	}
 }
