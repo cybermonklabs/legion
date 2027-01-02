@@ -77,7 +77,7 @@ var mixItems = map[string]struct {
 	"artifacts/{id}": {list: `select id::text from artifacts where issue_key is not null or project_key is not null order by created_at, id`},
 	"asks/{id}":      {list: `select id::text from asks order by created_at, id`},
 	"comments/{id}":  {list: `select id::text from comments order by created_at, id`},
-	"messages/{id}":  {list: `select id::text from messages order by created_at, id`},
+	"messages/{id}":  {list: `select id::text from comments order by created_at, id`},
 	"issues/{key}/artifacts/{slug}": {of: []string{"key"},
 		list: `select slug from artifacts where issue_key = $1 order by created_at, id`},
 	"projects/{key}/artifacts/{slug}": {of: []string{"key"},
@@ -91,7 +91,7 @@ var mixItems = map[string]struct {
 	"me/documents/{id}": {list: `select id::text from artifacts where issue_key is not null or project_key is not null order by created_at, id`},
 	"handoffs/{id}":     {list: `select id::text from handoffs order by created_at, id`},
 	"issues/{key}/messages/{id}": {of: []string{"key"},
-		list: `select id::text from messages where issue_key = $1 order by created_at, id`},
+		list: `select id::text from comments where issue_key = $1 order by created_at, id`},
 	"issues/{key}/handoffs/{phase}": {of: []string{"key"},
 		list: `select phase from handoffs where issue_key = $1 group by phase order by min(created_at), phase`},
 	"definitions/{id}": {list: `select id::text from definitions where person = 'alice' order by id`},
@@ -101,8 +101,7 @@ var mixItems = map[string]struct {
 	"/ws/doc/{room}": {list: `select id::text from artifacts where kind = 'doc' and (issue_key is not null or project_key is not null) order by created_at, id`},
 	"agents/{session_id}": {list: `select session from (
 		select author ->> 'id' as session, created_at from comments where author ->> 'kind' = 'session'
-		union all select author ->> 'id', created_at from asks where author ->> 'kind' = 'session'
-		union all select author ->> 'id', created_at from messages where author ->> 'kind' = 'session') written group by session order by min(created_at), session`},
+		union all select author ->> 'id', created_at from asks where author ->> 'kind' = 'session') written group by session order by min(created_at), session`},
 }
 
 var mixUnlisted = map[string]string{
