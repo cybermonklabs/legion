@@ -1,4 +1,13 @@
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DisclosureButton } from "@legion/design/ui";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation } from "react-router-dom";
 
 import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
@@ -28,6 +37,7 @@ import { useBlockWords } from "./block-words";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanSteps, usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey } from "./plan-tasks";
+import { useRunsFold } from "./runs-fold";
 
 function BlockLink({
   reference,
@@ -85,20 +95,15 @@ function RunDisclosure({
   placement: "loading" | "before-text" | "ready";
   onOpen: () => void;
 }): ReactNode {
-  const disclosure = useRef<HTMLDetailsElement>(null);
+  const disclosure = useRef<HTMLDivElement>(null);
   const placed = useRef<{
     addressPosition: RunAddress | undefined;
     readerMoved: boolean;
   } | null>(null);
-  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(null);
-  const expanded = openedBy !== null && !(openedBy === "address" && addressReplaced);
+  const { expanded, openedBy, press } = useRunsFold(addressPosition, addressReplaced);
   useEffect(() => {
-    if (addressReplaced) setOpenedBy((source) => (source === "address" ? null : source));
-  }, [addressReplaced]);
-  useEffect(() => {
-    if (addressPosition === undefined) return;
-    setOpenedBy((source) => source ?? "address");
-  }, [addressPosition]);
+    if (expanded) onOpen();
+  }, [expanded, onOpen]);
   useLayoutEffect(() => {
     const previous = placed.current;
     const container = disclosure.current;
@@ -140,23 +145,19 @@ function RunDisclosure({
     };
   }, [addressPosition, addressedTask, expanded, openedBy, placement]);
   return (
-    <details
+    <div
       // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above the steps, such as the task's name, when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
-      open={expanded}
-      onToggle={({ currentTarget }) => {
-        if (currentTarget.open) {
-          setOpenedBy((source) => source ?? (addressPosition === undefined ? "reader" : "address"));
-          onOpen();
-        } else {
-          setOpenedBy(null);
-        }
-      }}
+      data-testid="plan-runs"
       ref={disclosure}
     >
-      <summary className="w-fit cursor-pointer text-sm font-medium">{label}</summary>
+      <div className="flex text-sm font-medium">
+        <DisclosureButton onClick={press} open={expanded} size="page">
+          {label}
+        </DisclosureButton>
+      </div>
       {expanded ? children : null}
-    </details>
+    </div>
   );
 }
 
@@ -294,7 +295,7 @@ function Tasks({
     issueKey,
     active && (runsRequested || legacy || addressed !== undefined)
   );
-  const receiveRuns = () => setRunsRequested(true);
+  const receiveRuns = useCallback(() => setRunsRequested(true), []);
   const { all, entries, kept, targets } = steps;
   const tasks = steps.failed ? NO_TASKS : steps.own;
 
@@ -465,7 +466,7 @@ export function PlanTab({
   const steps = usePlanSteps(issueKey, artifact, active);
   if (artifact === undefined) {
     return (
-      <div data-testid="plan-empty">
+      <div className="space-y-4" data-testid="plan-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
           label="Plan empty state"

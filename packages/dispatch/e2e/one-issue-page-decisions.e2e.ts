@@ -456,3 +456,10 @@ test("a late first decision after a reader act and a live focus loss keeps focus
 }) => {
   await lateParts(browser, "first");
 });
+
+test("an address whose record no view draws says so in the place of Verification, Decisions and Plan", () => {
+  test.skip(
+    true,
+    "The line of a record that a view does not draw lands with the addresses of an item"
+  );
+});

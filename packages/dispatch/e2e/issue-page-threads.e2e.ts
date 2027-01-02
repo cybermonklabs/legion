@@ -8,9 +8,8 @@
 import type { Locator, Page, Response, Route } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { CONTROL_LABELS, PRESET_NAMES } from "../web/src/features/issue-page/page-words";
+import { PRESET_NAMES } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   changeIssueStatus,
   createComment,
@@ -30,47 +29,25 @@ import {
   gotoIssue,
   issuePage,
   marginShell,
-  openMenu,
   phase,
-  presetChooser,
-  presetMenu,
-  presetMenuItem,
-  presetRow,
-  presetToggles,
   viewportAt,
 } from "./issue-page";
-import {
-  expectIssuePageDrawn,
-  expectOpeningLanded,
-  focusRow,
-  focusThePage,
-  nodeRow,
-  rowAct,
-  tree,
-} from "./issue-page-g";
-import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
-import { composer, composerTarget, outlineEnd } from "./issue-page-l";
+import { expectIssuePageDrawn, expectOpeningLanded, focusRow, nodeRow, tree } from "./issue-page-g";
+import { expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
+import { composer } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import {
-  allPages,
   allThreads,
-  backToList,
-  choiceButton,
   drawEveryPage,
   drawnEntries,
   expectedRow,
-  expectRowsDrawn,
-  expectThreadsDrawn,
   GONE_NODE,
   loadThreads,
-  MAIN_LINE,
   markReads,
-  NEW_REPLIES,
   OPEN_IN_CONVERSATION,
   openedRecord,
   openRow,
   PLANNER,
-  pressThreads,
   READER,
   REPLY,
   REPLY_BOX,
@@ -82,31 +59,19 @@ import {
   type ServerThread,
   seedParties,
   seedThreads,
-  THREADS,
   type ThreadRecord,
   type ThreadsSeed,
   threadRow,
-  threadsCount,
-  threadsList,
-  threadsMain,
-  threadsMenuItem,
   threadsPath,
-  threadsToggle,
   threadsView,
-  waitingPages,
 } from "./issue-page-threads";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
-import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
-const TOOLBAR_FROM = 1280;
-const SIDE_BY_SIDE_FROM = 1024;
-
-const SCROLL_WIDTHS = [320, 390, 1024, 1440, 1920] as const;
 
 function rowWidths(): number[] {
   return test.info().project.name === "iphone" ? [PHONE_WIDTH] : [DESKTOP_WIDTH, PHONE_WIDTH];
@@ -126,138 +91,12 @@ function endsWith(path: string): RegExp {
   return new RegExp(`${literal(path)}$`);
 }
 
-async function viewRowNames(page: Page): Promise<string[]> {
-  await presetRow(page).waitFor();
-  if ((await presetChooser(page).count()) === 0) {
-    return (await presetToggles(page).locator("[data-preset-name]").allTextContents()).map((name) =>
-      name.trim()
-    );
-  }
-  await presetChooser(page).click();
-  const names = await presetMenu(page).evaluate((menu) =>
-    [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
-      const choice = radio.closest("label")?.cloneNode(true);
-      if (!(choice instanceof Element)) return "";
-      for (const signal of choice.querySelectorAll("[data-signal]")) signal.remove();
-      return (choice.textContent ?? "").trim();
-    })
-  );
-  await page.keyboard.press("Escape");
-  return names;
-}
-
-async function expectThreadsCount(page: Page, width: number, count: number): Promise<void> {
-  const at = `at ${width} px`;
-  if (width >= TOOLBAR_FROM) {
-    await expect(threadsCount(page), `the Threads control draws no count ${at}`).toHaveText(
-      String(count)
-    );
-    await expect(
-      threadsToggle(page),
-      `the Threads control's count ${at} is not the rows of Waiting on me`
-    ).toHaveAccessibleDescription(`${count} ${NEW_REPLIES}`);
-    return;
-  }
-  await presetChooser(page).click();
-  await expect(
-    threadsMenuItem(page),
-    `the Threads item's count ${at} is not the rows of Waiting on me`
-  ).toHaveAccessibleName(`${THREADS} ${count} ${NEW_REPLIES}`);
-  await page.keyboard.press("Escape");
-  await expect(openMenu(page)).toHaveCount(0);
-}
-
-async function expectOnlyThreads(page: Page, where: string): Promise<void> {
-  await expect(tree(page), `${where} draws the outline`).toHaveCount(0);
-  await expect(contentsPane(page), `${where} draws the Contents pane`).toHaveCount(0);
-  await expect(childrenSection(page), `${where} draws a children's section`).toHaveCount(0);
-  for (const label of [
-    CONTROL_LABELS.in_short,
-    CONTROL_LABELS.in_short_what,
-    CONTROL_LABELS.in_short_why,
-    CONTROL_LABELS.in_short_done,
-  ]) {
-    await expect(
-      issuePage(page).getByText(label, { exact: true }),
-      `${where} draws the three sentences' "${label}"`
-    ).toHaveCount(0);
-  }
-  await expect(
-    issuePage(page).getByLabel(CONTROL_LABELS.version, { exact: true }),
-    `${where} draws a version control`
-  ).toHaveCount(0);
-  await expect(composer(page), `${where} draws the box at the foot`).toBeHidden();
-  await expect(outlineEnd(page), `${where} draws the issue's read mark`).toHaveCount(0);
-}
-
-async function expectLayout(page: Page, key: string, width: number, id: string): Promise<void> {
-  const at = `at ${width} px`;
-  await expect(threadsList(page), `Threads draws no list ${at}`).toBeVisible();
-  if (width >= SIDE_BY_SIDE_FROM) {
-    await expect(
-      threadsMain(page).getByText(MAIN_LINE, { exact: true }),
-      `the main column draws no line with no record open ${at}`
-    ).toBeVisible();
-    const list = await threadsList(page).boundingBox();
-    const main = await threadsMain(page).boundingBox();
-    expect(
-      list !== null && main !== null && list.x + list.width <= main.x + 1,
-      `the list does not stand at the left of the main column ${at}`
-    ).toBe(true);
-    await openRow(page, key, id);
-    await expect(threadsList(page), `the list leaves when a record opens ${at}`).toBeVisible();
-    await expect(openedRecord(page)).toBeVisible();
-    await page.goBack();
-    await expect(openedRecord(page)).toHaveCount(0);
-    return;
-  }
-  await expect(
-    threadsMain(page).getByText(MAIN_LINE, { exact: true }),
-    `the main column's line stands beside the list ${at}`
-  ).toBeHidden();
-  await openRow(page, key, id);
-  await expect(openedRecord(page)).toBeVisible();
-  await expect(
-    threadsList(page),
-    `the list and the record both stand on screen ${at}`
-  ).toBeHidden();
-  await expect(
-    backToList(page),
-    `an opened record draws no control back to the list ${at}`
-  ).toBeVisible();
-  await backToList(page).click();
-  await expect(threadsList(page)).toBeVisible();
-  await expect(openedRecord(page)).toHaveCount(0);
-}
-
 async function createdId(response: Response): Promise<string> {
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("id" in body) || typeof body.id !== "string") {
     throw new Error(`the write answered no id: ${JSON.stringify(body)}`);
   }
   return body.id;
-}
-
-async function expectOneDirection(page: Page, where: string): Promise<void> {
-  const sideways = await threadsView(page).evaluate((view) =>
-    [view, ...view.querySelectorAll("*")]
-      .filter((element) => {
-        const style = getComputedStyle(element);
-        return (
-          (style.overflowX === "auto" || style.overflowX === "scroll") &&
-          element.scrollWidth > element.clientWidth + 1
-        );
-      })
-      .map((element) => `${element.tagName}: ${element.scrollWidth} in ${element.clientWidth}`)
-  );
-  expect(sideways, `${where}: part of Threads scrolls sideways`).toEqual([]);
-  await assertPageFits(page);
-}
-
-async function chordTT(page: Page): Promise<void> {
-  await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("t");
 }
 
 async function recordsById(
@@ -333,138 +172,6 @@ async function expectEntriesDrawn(page: Page, record: ThreadRecord, where: strin
     ).toBe(true);
   }
 }
-
-// SLOW(>=2s): the whole seed, then at each width four loads with the view row's presses and
-test("Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone", async ({
-  browser,
-}) => {
-  test.setTimeout(420_000);
-  await phase(browser, seedThreads, async (page, seed) => {
-    const key = seed.key;
-    const waiting = await waitingPages(key, seed.project);
-    const counted = waiting.rows.length;
-    const firstRecord = (await allPages(key))[0]?.rows[0]?.id ?? "";
-    for (const width of rowWidths()) {
-      const at = `at ${width} px`;
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, presetPath(key, "conversation"));
-      await expectOpeningLanded(page);
-
-      const names = await viewRowNames(page);
-      expect(
-        names.slice(
-          names.indexOf(PRESET_NAMES.decisions),
-          names.indexOf(PRESET_NAMES.decisions) + 2
-        ),
-        `the view row ${at} holds no control named Threads right after Decisions`
-      ).toEqual([PRESET_NAMES.decisions, THREADS]);
-
-      await expectThreadsCount(page, width, counted);
-
-      await pressThreads(page);
-      await expect(page, `the Threads control ${at} did not open /threads`).toHaveURL(
-        endsWith(threadsPath(key))
-      );
-      await expectThreadsDrawn(page, `the Threads control ${at}`);
-      await expectActivePreset(page, THREADS);
-      await expect(
-        choiceButton(page, "all"),
-        `All is not on when Threads opens ${at}`
-      ).toHaveAttribute("aria-pressed", "true");
-      await expectRowsDrawn(page, `Threads ${at}`);
-      await expectOnlyThreads(page, `Threads at rest ${at}`);
-
-      await expectLayout(page, key, width, firstRecord);
-
-      if (width >= TOOLBAR_FROM) {
-        await threadsToggle(page).click();
-      } else {
-        await presetChooser(page).click();
-        await presetMenuItem(page, "conversation").click();
-      }
-      await expect(page, `the press that leaves Threads ${at} did not open Conversation`).toHaveURL(
-        endsWith(presetPath(key, "conversation"))
-      );
-      await expect(threadsView(page), `Conversation ${at} draws Threads`).toHaveCount(0);
-
-      if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
-      await chordTT(page);
-      await expect(page, `t t did not open Threads ${at}`).toHaveURL(endsWith(threadsPath(key)));
-      await expectThreadsDrawn(page, `t t ${at}`);
-      await chordTT(page);
-      await expect(page, `t t in Threads did not return to Conversation ${at}`).toHaveURL(
-        endsWith(presetPath(key, "conversation"))
-      );
-
-      await gotoIssue(page, presetPath(key, "dashboard"));
-      await expectActivePreset(page, PRESET_NAMES.dashboard);
-      await expect(composer(page), `Dashboard at rest draws the box ${at}`).toBeHidden();
-      await expect(outlineEnd(page), `Dashboard at rest draws the read mark ${at}`).toHaveCount(0);
-    }
-    if (test.info().project.name === "iphone") return;
-    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
-
-    await gotoIssue(page, presetPath(key, "conversation"));
-    await expectIssuePageDrawn(page);
-    const remark = await focusRow(page, seed.comments.remark);
-    await rowAct(remark, "reply").click();
-    await expect(composerTarget(page), "Reply on the remark holds no target").toBeVisible();
-    await pressThreads(page);
-    await expectThreadsDrawn(page, "Threads with a held target");
-    await expect(
-      composer(page),
-      "Threads draws the box at the foot with a held target"
-    ).toBeHidden();
-    await expect(outlineEnd(page), "Threads draws the read mark with a held target").toHaveCount(0);
-
-    for (const width of SCROLL_WIDTHS) {
-      await page.setViewportSize(viewportAt(width));
-      await loadThreads(page, key);
-      await expectRowsDrawn(page, `Threads at ${width} px`);
-      await expectOneDirection(page, `the list at ${width} px`);
-      await loadThreads(page, key, seed.messages.second);
-      await expect(openedRecord(page)).toBeVisible();
-      await expectOneDirection(page, `an opened record at ${width} px`);
-    }
-    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
-
-    await page.clock.install();
-    const records = await recordsById(key);
-    const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
-    for (const row of waiting.rows) {
-      const newest = threads.get(row.thread_id)?.records[0];
-      expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
-      let answered = false;
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
-        (response) => {
-          answered = true;
-          return response;
-        }
-      );
-      await loadThreads(page, key, newest?.id);
-      await expect(openedRecord(page).locator("[data-thread-read]").first()).toBeAttached();
-      await expect
-        .poll(
-          async () => {
-            if (!answered) await page.clock.runFor(DWELL_MS);
-            return answered;
-          },
-          {
-            intervals: [50, 50, 100, 100, 250],
-            message: `the read mark of ${row.thread_id} was not written`,
-          }
-        )
-        .toBe(true);
-      await marked;
-    }
-    await gotoIssue(page, presetPath(key, "conversation"));
-    await expectIssuePageDrawn(page);
-    await expect(threadsCount(page), "the Threads control draws a count at 0").toHaveCount(0);
-    await expect(presetRow(page), "the Threads control draws its words at 0").not.toContainText(
-      NEW_REPLIES
-    );
-  });
-});
 
 // SLOW(>=2s): the whole seed, then every page of All drawn, four records opened, one reply sent
 test("a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark", async ({

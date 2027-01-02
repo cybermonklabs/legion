@@ -15,6 +15,7 @@ import { Timestamp } from "../../components/list/age";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { ListMoreControl } from "../../components/ShowMore";
 import { useUserPreference } from "../../hooks/userPreference";
+import { statusRank } from "../../lib/issue-status";
 import { pageKindTag } from "../../theme/classes";
 import {
   pageInkText,
@@ -25,7 +26,6 @@ import {
 import { ChildLinks } from "../issue/ChildLinks";
 import { keptConversationSwitch } from "../issue/conversation-switch";
 import type { IssueOverPanelsProps } from "../issue/issue-frame";
-import { statusRank } from "../project/board-model";
 import { buildIssuePath, type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { useKeymap } from "../shell/keymap";

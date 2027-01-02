@@ -97,7 +97,11 @@ async function placeOf(field: Locator): Promise<{ marked: string[]; scrolled: nu
   return field.evaluate((element) => {
     const scrolled: number[] = [Math.round(window.scrollY)];
     for (let box = element.parentElement; box !== null; box = box.parentElement) {
-      if (box.scrollHeight > box.clientHeight + 1 && box !== document.documentElement) {
+      if (
+        box !== document.documentElement &&
+        box.scrollHeight > box.clientHeight + 1 &&
+        getComputedStyle(box).overflowY !== "visible"
+      ) {
         scrolled.push(Math.round(box.scrollTop));
       }
     }

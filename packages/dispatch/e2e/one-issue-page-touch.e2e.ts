@@ -8,6 +8,7 @@ import { listedSession, setLiveSessions } from "./agents";
 import { claimIssue, createComment, createIssue, createProject, patchIssue } from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
+import { documentEditor, openMarginCard } from "./editor";
 import { nextFrames } from "./frames";
 import { asSession } from "./inbox-threads";
 import { closeDetails, detailsControl, issuePage, marginShell } from "./issue-page";
@@ -214,6 +215,46 @@ for (const { conversation, key, refused } of [
     });
   });
 }
+
+// SLOW(>=2s): a load of Spec by touch, and an edit whose comment the server does not give
+test("on a touch screen Retry and Save of an edited comment that cannot be read each take a 44 px press that covers no neighbour", async ({
+  browser,
+}) => {
+  await createProject({ key: "TOUCH", name: "By touch" });
+  const quote = "A paragraph with a comment of its reader.";
+  const { key } = await createIssue({
+    project: "TOUCH",
+    spec: `# The edit\n\n${quote}`,
+    title: "A comment that cannot be read",
+  });
+  const { id } = await createComment(key, {
+    anchor: { artifact: "spec", quote },
+    body: "A comment to edit.",
+  });
+  await withAlice(
+    browser,
+    async (page) => {
+      await page.route(`**/api/v2/comments/${id}/body`, (route) =>
+        route.fulfill({
+          json: { code: "UNAVAILABLE", error: "Not now, while comments move." },
+          status: 503,
+        })
+      );
+      await openOnTouch(page, key, "spec");
+      await expect(documentEditor(page)).toContainText(quote);
+      const card = await openMarginCard(page, id);
+      await card.getByRole("button", { exact: true, name: "Edit" }).click();
+      const retry = card
+        .getByRole("alert")
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+      const save = card.getByRole("button", { exact: true, name: "Save" });
+      await expect(retry).toBeVisible();
+      await expect(save).toBeVisible();
+      await expectClearPresses(retry.or(save), "in the card of the edited comment");
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1440 } }
+  );
+});
 
 // SLOW(>=2s): a comment is refused on the page's clock until the page offers to stop it.
 test("on a touch screen a late comment's Stop trying covers no control of the box", async ({

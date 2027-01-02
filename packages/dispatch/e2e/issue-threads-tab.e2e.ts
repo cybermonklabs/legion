@@ -2623,6 +2623,8 @@ test("with a 32 px font the Threads tab's head keeps every control inside its bo
   }
 });
 
+const TALL_PHONE = { height: 932, width: 390 };
+
 // SLOW(>=2s): it seeds twenty threads and loads their Threads tab.
 test("by touch, a swipe on the list shuts More with View open in it, gives More the focus, and leaves the list where the swipe took it", async ({
   browser,
@@ -2630,7 +2632,7 @@ test("by touch, a swipe on the list shuts More with View open in it, gives More 
   const { key } = await seedMirrors(20);
   const alice = await asUser(browser, "alice", {
     hasTouch: true,
-    viewport: { height: 844, width: 390 },
+    viewport: TALL_PHONE,
   });
   try {
     const page = await alice.newPage();
@@ -2652,7 +2654,7 @@ test("by touch, a swipe on the list shuts More with View open in it, gives More 
       throw new Error("SETUP: the list or an open menu has no box");
     }
     const clear = Math.max(more.y + more.height, shown.y + shown.height) + 16;
-    const start = Math.min(830, list.y + list.height - 16);
+    const start = Math.min(TALL_PHONE.height - 14, list.y + list.height - 16);
     expect(start - clear, "SETUP: the list shows below the open menus").toBeGreaterThan(96);
     const x = list.x + list.width / 2;
     await touchDrag(page, { x, y: start }, { x, y: clear }, 0);

@@ -1,13 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import type { Comment, IssueDetails, Message, MessageRead } from "@legion/contracts";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { type QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
+import { issueMessagesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { conversationPage, treeNode } from "../conversation-tree/tree-fixtures";
@@ -98,6 +99,7 @@ const ROOT = message("m-root", 120, {
 });
 
 interface HeldPage {
+  client?: QueryClient;
   pending?: string | null;
   path?: string;
   landing?: string | undefined;
@@ -105,6 +107,7 @@ interface HeldPage {
 
 function PageProbe({ held }: { readonly held: HeldPage }): null {
   const location = useLocation();
+  held.client = useQueryClient();
   held.pending = useTreeReplyPending()?.comment;
   held.path = location.pathname;
   held.landing = landingTurnOf(location.state);
@@ -214,7 +217,7 @@ async function replyOf(turn: HTMLElement, id: string): Promise<HTMLElement> {
 }
 
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "with no outline writer, Reply on a comment the Conversation tree draws hands the comment to the tree and asks the page to show Conversation, though the tab was never drawn (width %i)",
+  "Reply on a comment the Conversation tree draws hands the comment to the tree and asks the page to show Conversation, though the tab was never drawn (width %i)",
   async (width) => {
     const restoreViewport = stubViewport(width);
     const show = mock(() => {});
@@ -252,7 +255,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
 );
 
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "with no outline writer, Reply on an agent's comment the tree does not draw opens a box under its thread; Ctrl+Enter sends the reply to that comment as Threads does, and the page opens the thread in Threads to land on the reply (width %i)",
+  "Reply on an agent's comment the tree does not draw opens a box under its thread; Ctrl+Enter sends the reply to that comment as Threads does, and the page opens the thread in Threads to land on the reply (width %i)",
   async (width) => {
     const restoreViewport = stubViewport(width);
     const words = "A reply to the agent's status, from the history.";
@@ -315,7 +318,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   }
 );
 
-test("with no outline writer, Reply on a turn of the daemon's thread opens a box under the thread with the caret; Ctrl+Enter sends the reply to the agent's session as Threads does, and the reply drawn in the thread takes the focus", async () => {
+test("Reply on a turn of the daemon's thread opens a box under the thread with the caret; Ctrl+Enter sends the reply to the agent's session as Threads does, and the reply drawn in the thread takes the focus", async () => {
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const words = "A reply to the daemon's turn, from the history.";
   let sent: Message | undefined;
@@ -369,6 +372,67 @@ test("with no outline writer, Reply on a turn of the daemon's thread opens a box
     expect(thread.querySelector("[data-history-reply-box]"), "the box stayed open").toBeNull();
   } finally {
     unmount();
+    createMessage.mockRestore();
+    restoreViewport();
+  }
+});
+
+test("a reader who moves to another field before their reply to a turn of the daemon's thread is drawn keeps the focus and the words typed there", async () => {
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const user = userEvent.setup();
+  let sent: Message | undefined;
+  let drawn = false;
+  const createMessage = spyOn(api, "createMessage").mockImplementation(async (_key, input) => {
+    sent = message("m-reply", 0, {
+      author: { id: "alice", kind: "user" },
+      body: input.body,
+      in_reply_to: "m-root",
+    });
+    return sent;
+  });
+  const elsewhere = document.body.appendChild(document.createElement("input"));
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+  const page: HeldPage = {};
+  const unmount = drawHistory({
+    details: {},
+    messages: () => [{ message: ROOT, replies: drawn && sent !== undefined ? [sent] : [] }],
+    page,
+  });
+  try {
+    const root = await turnOf("m-root");
+    await user.click(await replyOf(root, "m-root"));
+    const box = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-history-reply-box="m-root"]');
+      if (found === null) throw new Error("Reply opened no box under the thread");
+      return found;
+    });
+    const field = within(box).getByRole("textbox");
+    await waitFor(() => expect(document.activeElement, "the box took no caret").toBe(field));
+    await user.type(field, "A reply to the daemon's turn.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.querySelector("[data-history-reply-box]")).toBeNull());
+
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    expect(
+      document.querySelector('[data-history-item="m-reply"]'),
+      "the reply was drawn before the reader moved, so the case proves nothing"
+    ).toBeNull();
+    const client = page.client;
+    if (client === undefined) throw new Error("the page holds no query client");
+    drawn = true;
+    await act(() => client.invalidateQueries({ queryKey: issueMessagesQuery(KEY).queryKey }));
+    await turnOf("m-reply");
+
+    expect(
+      document.activeElement,
+      "the read that drew the reader's reply took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere.value).toBe("ab");
+  } finally {
+    unmount();
+    elsewhere.remove();
     createMessage.mockRestore();
     restoreViewport();
   }

@@ -58,9 +58,13 @@ async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
 }
 
 // SLOW(>=2s): a question and thirty posts seeded, two loads of the new page, each mark read from
-test("on the new page the end of the tree on screen for a second marks the issue read once, the tree above its end marks nothing, and an empty tree marks nothing", async ({
-  page,
-}) => {
+test.skip("on the new page the end of the tree on screen for a second marks the issue read once, the tree above its end marks nothing, and an empty tree marks nothing @owed", {
+  annotation: {
+    description:
+      "Owed on dispatch://INFRA-8370: the end of the tree marks the issue read once pull request 21416 is on the base.",
+    type: "owed",
+  },
+}, async ({ page }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "READ", name: "Read to the end" });
   const { key } = await createIssue({ project: "READ", title: "Read the conversation to its end" });

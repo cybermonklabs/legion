@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import type { MessageRead } from "../../api/types";
 import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
-import { newestAttempt } from "../agents/exchange-delivery";
+import { newestAttempt } from "../../lib/newest-attempt";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { MentionComposer } from "../conversation/MentionComposer";

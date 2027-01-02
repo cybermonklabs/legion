@@ -1,12 +1,5 @@
-import type {
-  AgentStateRow,
-  Message,
-  MessageDelivery,
-  MessageRead,
-  MessageWithTrees,
-  MyReplyRow,
-} from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
+import type { AgentStateRow, MessageRead, MessageWithTrees, MyReplyRow } from "../../api/types";
+import { newestAttempt } from "../../lib/newest-attempt";
 import type { ReplyTarget } from "../conversation/composer-model";
 import {
   deliveryCapabilities,
@@ -16,18 +9,6 @@ import {
 } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
 import type { AgentReply } from "./AgentMessageComposer";
-
-export function newestAttempt(
-  items: readonly Pick<Message, "deliveries">[]
-): MessageDelivery | undefined {
-  let last: MessageDelivery | undefined;
-  for (const attempt of items.flatMap((item) => item.deliveries ?? [])) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  return last;
-}
 
 export function exchangeDelivery(
   agent: JudgedRow & Pick<AgentStateRow, "session_id">,

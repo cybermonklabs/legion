@@ -553,7 +553,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/graph-store.e2e.ts",
-            "e2e/issue-page-q.e2e.ts",
         ],
     },
     {

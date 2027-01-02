@@ -199,6 +199,7 @@ a {
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
   --color-link: var(--color-rail-accent);
+  --color-link-hover: var(--color-rail-accent-hover);
 }
 
 [data-palette="icon-rail"] {
@@ -874,6 +875,7 @@ html[data-issue-page-drawn] {
   font-weight: 500;
   line-height: 20px;
   color: var(--color-root-ink);
+  overflow-wrap: anywhere;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-attributes] {

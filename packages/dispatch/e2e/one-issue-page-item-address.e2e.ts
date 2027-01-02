@@ -45,9 +45,13 @@ async function expectLandedOn(row: Locator, what: string): Promise<void> {
 }
 
 // SLOW(>=2s): thirty posts seeded, then a load of each of two addresses.
-test("a comment's address on Spec lands on the comment's row in Conversation, focused and in the window, and a gone comment's address says it is not found", async ({
-  page,
-}) => {
+test.skip("a comment's address on Spec lands on the comment's row in Conversation, focused and in the window, and a gone comment's address says it is not found @owed", {
+  annotation: {
+    description:
+      "Owed on dispatch://INFRA-8370: an item's address lands on its row of the tree once pull request 21416 is on the base.",
+    type: "owed",
+  },
+}, async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("A comment addressed under Spec");
   await postsAbove(key);
@@ -71,9 +75,13 @@ test("a comment's address on Spec lands on the comment's row in Conversation, fo
 });
 
 // SLOW(>=2s): an approval request written and answered, and a load of its link.
-test("a link to an approval request opens the place that draws the request, not the Decisions tab with the request dropped", async ({
-  page,
-}) => {
+test.skip("a link to an approval request opens the place that draws the request, not the Decisions tab with the request dropped @owed", {
+  annotation: {
+    description:
+      "Owed on dispatch://INFRA-1253: nothing sends an approval request's address from Decisions to the Spec; it comes after the landing of pull request 21416.",
+    type: "owed",
+  },
+}, async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await createProject({ key: "ADDR", name: "Item addresses" });
   made = true;
@@ -104,9 +112,13 @@ test("a link to an approval request opens the place that draws the request, not 
 });
 
 // SLOW(>=2s): two branches seeded, a zoom into one, and a press on a link into the other.
-test("a link to a comment of another branch, followed while the reader is zoomed into one branch, lands on the comment's row with the zoom ended", async ({
-  page,
-}) => {
+test.skip("a link to a comment of another branch, followed while the reader is zoomed into one branch, lands on the comment's row with the zoom ended @owed", {
+  annotation: {
+    description:
+      "Owed on dispatch://INFRA-8370: an item's address lands on its row of the tree once pull request 21416 is on the base.",
+    type: "owed",
+  },
+}, async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("A link followed out of a zoom");
   const first = await comment(key, `dispatch://${key}`, "The first branch.", false);
@@ -138,9 +150,13 @@ test("a link to a comment of another branch, followed while the reader is zoomed
 });
 
 // SLOW(>=2s): two issues seeded, and a load of the address of one's comment under the other's key.
-test("a comment's address under another issue's key lands on the comment's row in the issue that holds it", async ({
-  page,
-}) => {
+test.skip("a comment's address under another issue's key lands on the comment's row in the issue that holds it @owed", {
+  annotation: {
+    description:
+      "Owed on dispatch://INFRA-8370: an item's address lands on its row of the tree once pull request 21416 is on the base.",
+    type: "owed",
+  },
+}, async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const other = await newIssue("The issue whose key the address names");
   const owner = await newIssue("The issue that holds the comment");

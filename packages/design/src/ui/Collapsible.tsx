@@ -67,9 +67,7 @@ export function CollapsibleTrigger({
         </>
       ) : (
         <>
-          <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
-            <Icon name="chevron-down" />
-          </span>
+          <Icon name={open ? "chevron-down" : "chevron-right"} />
           {variant === "heading" ? <span className="font-semibold">{label}</span> : label}
         </>
       )}

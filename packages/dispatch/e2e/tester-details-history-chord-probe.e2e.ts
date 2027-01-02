@@ -7,6 +7,7 @@ import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { detailsClose, gotoIssue, marginShell, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
 import { historyHeading } from "./issue-page-m";
+import { pressChord } from "./keyboard";
 import { expect, type Page, test } from "./test";
 
 interface HeldFrames {
@@ -113,8 +114,7 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
       });
       await holdFrames(page);
       try {
-        await page.keyboard.press("t");
-        await page.keyboard.press("v");
+        await pressChord(page, "t", "v");
         await expect(page).toHaveURL(`/issues/${seeded.key}/activity`);
         expect(
           await page.evaluate(() => {

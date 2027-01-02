@@ -3,7 +3,7 @@ import { createComment, patchIssue, publishAgentStreamFrame, uploadIssueFile } f
 import { isApiPath } from "./api-path";
 import { holdFirstRequest } from "./editor";
 import { versionPath } from "./file-kinds";
-import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
+import { offerReload, routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -241,8 +241,7 @@ export function acrossRoom(pass: RoomChange): (page: Page) => Promise<TypedRun> 
     await expect(updateBanner(page)).toHaveCount(0);
     await expect(roomy).toHaveCount(0);
     if (pass !== "takes room") {
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page)).toBeVisible();
+      await offerReload(page);
       await expect(roomy).not.toHaveCount(0);
     }
     await page.evaluate(() => window.scrollTo(0, 0));

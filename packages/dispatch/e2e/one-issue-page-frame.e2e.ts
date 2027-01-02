@@ -31,6 +31,7 @@ import { expectPageLanded } from "./one-issue-page-landed";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { comment } from "./tree-arrivals";
+import { operate } from "./tree-store";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -770,14 +771,30 @@ test("Back after the Inbox chord puts the focus back on Open navigation, not in 
   );
 });
 
+async function seedTreeSpec(): Promise<{ key: string }> {
+  await createProject({ key: "FRM", name: "Frame" });
+  const { key } = await createIssue({ project: "FRM", title: "The one page's frame" });
+  let last = "";
+  for (let line = 1; line <= POSTS; line += 1) {
+    last = await comment(key, `dispatch://${key}`, `Line ${line} of the frame.`, false);
+  }
+  await operate(key, {
+    kind: "requirement",
+    op: "create",
+    text: "The focused row is never under what stays at the top.",
+    under: `dispatch://${key}/comment/${last}`,
+  });
+  return { key };
+}
+
 for (const width of [1440, 800, 390]) {
-  // SLOW(>=2s): forty posts seeded, a row scrolled under what stays at the top, then t s.
+  // SLOW(>=2s): forty posts and a requirement seeded, a row scrolled under the top and focused, then t s.
   test(`at ${width} px a row focused with no scroll, and the row t s focuses, stand below what stays at the top of the page`, async ({
     browser,
   }) => {
     await phase(
       browser,
-      seedFrame,
+      seedTreeSpec,
       async (page, { key }) => {
         await page.setViewportSize(viewportAt(width));
         await gotoIssue(page, conversationAddress(key));
@@ -827,6 +844,136 @@ for (const width of [1440, 800, 390]) {
     );
   });
 }
+
+// SLOW(>=2s): forty posts seeded, then a load at 760 px scrolled to the page's foot.
+test("at 760 px the head scrolls away and the row of tabs stays at the top of a scrolled page", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    seedFrame,
+    async (page, { key }) => {
+      await page.setViewportSize(viewportAt(760));
+      await gotoIssue(page, conversationAddress(key));
+      await expectPageLanded(page);
+      const stays = await tabsRow(page).evaluate((row) => {
+        const style = getComputedStyle(row);
+        return {
+          height: row.getBoundingClientRect().height,
+          position: style.position,
+          top: style.top,
+        };
+      });
+      expect(stays.position, "the row of tabs does not stick at 760 px").toBe("sticky");
+      expect(stays.top, "the row of tabs does not stick at the top of the screen").toBe("0px");
+      expect(stays.height, "the row of tabs is 0 px tall at 760 px").toBeGreaterThan(0);
+      expect(
+        await page
+          .locator("[data-issue-header]")
+          .evaluate((head) => getComputedStyle(head).position),
+        "the head sticks at 760 px"
+      ).not.toBe("sticky");
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect
+        .poll(() => page.evaluate(() => window.scrollY), {
+          message: "the page did not scroll at 760 px",
+        })
+        .toBeGreaterThan(0);
+      expect(
+        Math.round((await boxOf(tabsRow(page), "the row of tabs")).y),
+        "the row of tabs left the top at 760 px"
+      ).toBe(0);
+    },
+    { details: "shut" }
+  );
+});
+
+async function scrollYInTwoFrames(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<number>();
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.scrollY)));
+    return promise;
+  });
+}
+
+// SLOW(>=2s): forty posts seeded, then the tabs' menu, Tab and the Outline sheet on a scrolled page.
+test("at 390 px a focus that enters the row of tabs leaves a scrolled page where it is: Escape in the tabs' menu, Tab and the Outline sheet's Close", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    seedFrame,
+    async (page, { key }) => {
+      await page.setViewportSize(viewportAt(390));
+      await gotoIssue(page, conversationAddress(key));
+      await expectPageLanded(page);
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect
+        .poll(() => page.evaluate(() => window.scrollY), {
+          message: "the page did not scroll at 390 px",
+        })
+        .toBeGreaterThan(0);
+      const from = await scrollYInTwoFrames(page);
+      const padding = await page.evaluate(
+        () => getComputedStyle(document.documentElement).scrollPaddingTop
+      );
+      const control = await boxOf(tabsMenu(page), "the tabs' one control");
+      expect(
+        control.y,
+        `the tabs' one control does not stand in the ${padding} the scroll padding keeps clear`
+      ).toBeLessThan(Number.parseFloat(padding));
+      const stays = async (what: string) =>
+        expect(await scrollYInTwoFrames(page), `${what} moved the page`).toBe(from);
+      const pressControl = () =>
+        page.mouse.click(control.x + control.width / 2, control.y + control.height / 2);
+      const menu = page.getByRole("menu");
+
+      await pressControl();
+      await expect(menu).toHaveCount(1);
+      await stays("opening the tabs' menu");
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(tabsMenu(page), "Escape left the focus off the tabs' control").toBeFocused();
+      await stays("Escape in the tabs' menu");
+
+      await page.keyboard.press("Tab");
+      await expect(outline(page), "Tab did not move on to Outline").toBeFocused();
+      await stays("Tab into Outline");
+      await page.keyboard.press("Shift+Tab");
+      await expect(tabsMenu(page), "Shift+Tab did not move back").toBeFocused();
+      await stays("Shift+Tab into the tabs' control");
+
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await expect(outlineSheet(page)).toBeVisible();
+      await outlineSheet(page).getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(outlineSheet(page)).toHaveCount(0);
+      await expect(outline(page), "the sheet left the focus off Outline").toBeFocused();
+      await stays("closing the Outline sheet");
+
+      const margins = await tabsRow(page).evaluate((row) =>
+        [...row.querySelectorAll("button, a[href], input, select, [tabindex]")].map(
+          (each) => getComputedStyle(each).scrollMarginTop
+        )
+      );
+      expect(margins.length, "the row of tabs holds no control").toBeGreaterThan(0);
+      expect(
+        new Set(margins),
+        "a control of the row of tabs takes no top scroll margin of minus the padding"
+      ).toEqual(new Set([`-${padding}`]));
+      await pressControl();
+      await expect(menu).toHaveCount(1);
+      await stays("opening the tabs' menu again");
+      const items = menu.getByRole("menuitemradio");
+      for (let at = 0; at < (await items.count()); at += 1) {
+        await items.nth(at).focus();
+        await expect(items.nth(at)).toBeFocused();
+        await stays(`a focus on the tabs' menu item ${at + 1}`);
+      }
+    },
+    { details: "shut" }
+  );
+});
 
 const TABLE_COLUMNS = 16;
 

@@ -296,7 +296,7 @@ export function NewThreadPane({
               { label: MESSAGE_WORDS.comment, value: "comment" },
               { label: MESSAGE_WORDS.message, value: "message" },
             ]}
-            size="compact"
+            size="page"
             value={kind}
           />
           {messageOpened ? (

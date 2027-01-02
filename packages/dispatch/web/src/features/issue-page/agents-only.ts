@@ -54,34 +54,6 @@ export function isThreadsOnly(thread: MessageRead): boolean {
   return [thread.message, ...(thread.replies ?? [])].every((one) => one.author.kind !== "user");
 }
 
-const NEW_TURN = "";
-
-const PERSON = { id: "", kind: "user" } as const;
-
-export function historyHoldsReply(
-  under: { readonly id: string; readonly kind: string },
-  comments: readonly CommentTurn[] | undefined,
-  messages: readonly MessageRead[] | undefined,
-  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
-): boolean {
-  const answered =
-    under.kind === "comment" ? comments?.find((one) => one.id === under.id) : undefined;
-  const withComment =
-    answered === undefined
-      ? comments
-      : [
-          ...(comments ?? []),
-          {
-            anchor: null,
-            ask_id: answered.ask_id,
-            author: PERSON,
-            id: NEW_TURN,
-            reply_to: answered.ask_id === null ? (answered.reply_to ?? answered.id) : null,
-          },
-        ];
-  return historyIds(withComment, messages, asks).has(under.id);
-}
-
 export function issueAsks<Open, Read>(
   openAsks: readonly Open[] | null,
   asks: readonly Read[] | undefined
