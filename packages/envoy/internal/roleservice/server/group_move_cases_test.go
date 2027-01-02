@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -27,74 +26,29 @@ import (
 
 const sendPace = 250 * time.Millisecond
 
-func TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack(t *testing.T) {
-	t.Parallel()
-	p := startPrograms(t)
-	second := p.startSecondListener(t)
-	here, there, free := p.newAgent(t, "ses_here"), second.newAgent(t, "ses_there"), p.role(openProject)
-	here.takesRole(t, p.role(openProject))
-	there.takesRole(t, p.role(openProject))
-
-	traffic := newTraffic(t)
-	for _, role := range []string{here.role, there.role, free} {
-		traffic.sends(t, p, role)
-		traffic.sends(t, second, role)
-	}
-	traffic.watches(t, here, p, second)
-	traffic.watches(t, there, p, second)
-	mover := &groupMover{
-		p: p, listeners: []*programs{p, second}, agents: []*agent{here, there}, roles: []string{here.role, there.role, free}, inFlight: traffic.open.Load,
-	}
-
-	for _, side := range []roles.GroupSide{roles.GroupService, roles.GroupListener} {
-		traffic.goesOn(t, here, there)
-		there.leaves(t)
-		mover.awaitNothingUnconfirmed(t)
-		traffic.goesOn(t, here)
-		mover.away = []*agent{there}
-		mover.moves(t, side)
-	}
-	traffic.goesOn(t, here, there)
-	traffic.ends()
-
-	late := second.newAgent(t, "ses_late")
-	late.takesRole(t, free)
-	mover.agents = append(mover.agents, late)
-	traffic.requireEachOnce(t, mover)
-}
-
 func TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain(t *testing.T) {
 	t.Parallel()
-	p := startPrograms(t)
-	second := p.startSecondListener(t)
-	here, there := p.newAgent(t, "ses_here"), second.newAgent(t, "ses_there")
-	here.takesRole(t, p.role(openProject))
-	there.takesRole(t, p.role(openProject))
+	b := startStillBench(t, allOtherRoles)
+	b.helper.listeners = []*programs{b.p}
+	b.traffic.sends(t, b.p, b.here.role)
+	b.traffic.sends(t, b.p, b.there.role)
+	b.traffic.watches(t, b.here, b.p)
 
-	traffic := newTraffic(t)
-	traffic.sends(t, p, here.role)
-	traffic.sends(t, p, there.role)
-	traffic.watches(t, here, p)
-	mover := &groupMover{
-		p: p, listeners: []*programs{p}, agents: []*agent{here, there}, roles: []string{here.role, there.role}, inFlight: traffic.open.Load,
+	for _, goal := range bothWays {
+		b.goesOn(t)
+		b.there.leaves(t)
+		b.helper.awaitNothingUnconfirmed(t)
+		b.second.listener.Terminate(t)
+		b.second.listener.WaitExit(t, "SIGTERM")
+		b.traffic.goesOn(t, b.here)
+		b.finishes(t, b.newMover(t, goal))
+		b.there.listens(t)
+		b.second.startsOnSecondMachine(t)
+		b.there.beats(t, b.second)
+		b.there.isHolder(t, b.second)
 	}
-
-	for _, side := range []roles.GroupSide{roles.GroupService, roles.GroupListener} {
-		traffic.goesOn(t, here, there)
-		there.leaves(t)
-		mover.awaitNothingUnconfirmed(t)
-		second.listener.Terminate(t)
-		second.listener.WaitExit(t, "SIGTERM")
-		traffic.goesOn(t, here)
-		mover.moves(t, side)
-		there.listens(t)
-		second.startsOnSecondMachine(t)
-		there.beats(t, second)
-		there.isHolder(t, second)
-	}
-	traffic.goesOn(t, here, there)
-	traffic.ends()
-	traffic.requireEachOnce(t, mover)
+	b.goesOn(t)
+	b.requireNothingLost(t)
 }
 
 func (p *programs) startSecondListener(t *testing.T) *programs {
@@ -275,7 +229,6 @@ type traffic struct {
 	stop    chan struct{}
 	ended   sync.Once
 	done    sync.WaitGroup
-	open    atomic.Int64
 	again   atomic.Int64
 	longest atomic.Int64
 }
@@ -311,11 +264,9 @@ func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answer
 	pace := time.NewTicker(sendPace)
 	defer pace.Stop()
 	for {
-		f.open.Add(1)
 		asked := time.Now()
 		status, body := do()
 		f.waited(time.Since(asked))
-		f.open.Add(-1)
 		if status != http.StatusServiceUnavailable {
 			return status, body, true
 		}

@@ -28,8 +28,8 @@ SHIFT_CASES = [
 # keep
 MOVE_CASES = {
     "TestAGroupMovesAndComesBack": {
-        "server_group_move_others_test": "all_other_roles",
         "server_group_move_small_test": "the_small_group",
+        "server_group_moves_test": "all_other_roles",
     },
     "TestAMoveBackIsKilledAtEachStep": {
         "server_group_move_back_killed_early_test": "before_the_last_copy",
@@ -43,7 +43,6 @@ MOVE_CASES = {
 
 # keep
 SIDES_CASES = {
-    "server_group_moves_test": "TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack",
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
     "server_listener_signs_in_again_test": "TestASendIsStoredOnceWhenTheListenerSignsInAgain",
     "server_move_record_of_the_rest_lost_test": "TestAListenerWithoutTheRecordOfTheRestServesTheSmallGroupAlone",
@@ -158,7 +157,6 @@ go_test(
         "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testport",

@@ -156,6 +156,27 @@ func (s tokenText) Read() (string, error) { return string(s), nil }
 
 func startMoveBench(t *testing.T, group movedGroup) *moveBench {
 	t.Helper()
+	b := startStillBench(t, group)
+	for _, role := range []string{b.here.role, b.there.role, b.free} {
+		b.traffic.sends(t, b.p, role)
+		b.traffic.sends(t, b.second, role)
+	}
+	b.traffic.watches(t, b.here, b.p, b.second)
+	b.traffic.watches(t, b.there, b.p, b.second)
+	if group == smallGroup {
+		stays := b.p.newAgent(t, "ses_stays")
+		stays.takesRole(t, b.p.role(openProject))
+		b.traffic.sends(t, b.p, stays.role)
+		b.traffic.sends(t, b.second, stays.role)
+		b.traffic.watches(t, stays, b.p, b.second)
+		b.remain = append(b.remain, stays)
+		b.helper.agents = append(b.helper.agents, stays)
+	}
+	return b
+}
+
+func startStillBench(t *testing.T, group movedGroup) *moveBench {
+	t.Helper()
 	p := startHub(t, roles.GroupListener)
 	b := &moveBench{p: p, group: group, free: p.role(openProject), hidden: p.role(privateProject), starts: p.role(openProject), read: p.role(openProject)}
 	here, there := p.role(openProject), p.role(openProject)
@@ -169,20 +190,6 @@ func startMoveBench(t *testing.T, group movedGroup) *moveBench {
 	b.there.takesRole(t, there)
 	b.remain = []*agent{b.here}
 	b.traffic = newTraffic(t)
-	for _, role := range []string{b.here.role, b.there.role, b.free} {
-		b.traffic.sends(t, p, role)
-		b.traffic.sends(t, b.second, role)
-	}
-	b.traffic.watches(t, b.here, p, b.second)
-	b.traffic.watches(t, b.there, p, b.second)
-	if group == smallGroup {
-		stays := p.newAgent(t, "ses_stays")
-		stays.takesRole(t, p.role(openProject))
-		b.traffic.sends(t, p, stays.role)
-		b.traffic.sends(t, b.second, stays.role)
-		b.traffic.watches(t, stays, p, b.second)
-		b.remain = append(b.remain, stays)
-	}
 	login, _ := natscred.RoleMove(tokenText(p.mint(t, roleMoveAccount, hubAudience, "")))
 	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
 	require.NoError(t, err)
@@ -191,9 +198,7 @@ func startMoveBench(t *testing.T, group movedGroup) *moveBench {
 	require.NoError(t, err)
 	t.Cleanup(stores.Close)
 	b.listeners, b.stores = listeners, stores
-	b.helper = &groupMover{
-		p: p, group: group.key, listeners: []*programs{p, b.second}, agents: append([]*agent{b.there}, b.remain...), roles: []string{b.here.role, b.there.role, b.free}, inFlight: b.traffic.open.Load,
-	}
+	b.helper = &groupMover{p: p, group: group.key, listeners: []*programs{p, b.second}, agents: []*agent{b.there, b.here}}
 	return b
 }
 
