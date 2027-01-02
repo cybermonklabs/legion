@@ -1148,3 +1148,45 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "measure_play_live_%d" % n,
+        size = "small",
+        srcs = ["tests/retention-claude-live.test.ts"],
+        bun_args = [
+            "--timeout",
+            "60000",
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            "tests/retention-claude-live.test.ts",
+        ],
+        data = _TEST_DATA,
+        script = None,
+        services = ["nats"],
+        tags = ["cpu:2"],
+        tools = ["claude"],
+    )
+    for n in range(4)
+]
+
+[
+    bun_test(
+        name = "measure_play_waits_%d" % n,
+        size = "small",
+        srcs = ["tests/retention-claude-waits.test.ts"],
+        bun_args = [
+            "--timeout",
+            "60000",
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            "tests/retention-claude-waits.test.ts",
+        ],
+        data = _TEST_DATA,
+        script = None,
+        services = ["nats"],
+        tags = ["cpu:2"],
+        tools = ["claude"],
+    )
+    for n in range(4)
+]
