@@ -4,53 +4,17 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import zlib from "node:zlib";
-import { canonicalJson, createBucketReader, readEngine } from "../buckets.mjs";
-import { STOCK_ROOT, tmpdir } from "./helpers.mjs";
+import { canonicalJson, createBucketReader, readEngine } from "../src/buckets.mjs";
+import { STOCK_ROOT, fakeGcs, tmpdir } from "./helpers.mjs";
 
 const REPO = "github.com/cybermonklabs/legion";
 const ID = 1146927990;
 const CENTRAL = "bases-us-central1";
 const WEST = "bases-us-west1";
 const sha256 = (b) => crypto.createHash("sha256").update(b).digest("hex");
-
-// GCS's JSON API for reads: objects by bucket and name with generations; a bucket in denied answers 403.
-async function fakeGcs({ token = "gcs-token", denied = [] } = {}) {
-  const objects = new Map();
-  let generation = 100;
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, "http://x");
-    requests.push(url.pathname + url.search);
-    const m = url.pathname.match(/^\/(?:download\/)?storage\/v1\/b\/([^/]+)\/o\/(.+)$/);
-    if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(401).end();
-    if (!m || url.searchParams.get("alt") !== "media") return res.writeHead(400).end();
-    const bucket = decodeURIComponent(m[1]);
-    if (denied.includes(bucket)) return res.writeHead(403).end();
-    const versions = objects.get(`${bucket}/${decodeURIComponent(m[2])}`) ?? [];
-    const want = url.searchParams.get("generation");
-    const found = want ? versions.find((v) => String(v.generation) === want) : versions.at(-1);
-    if (!found) return res.writeHead(404).end();
-    res.writeHead(200, { "x-goog-generation": String(found.generation) });
-    res.end(found.data);
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return {
-    endpoint: `http://127.0.0.1:${server.address().port}`,
-    requests,
-    put(bucket, name, data) {
-      const key = `${bucket}/${name}`;
-      const versions = objects.get(key) ?? [];
-      versions.push({ data: Buffer.from(data), generation: ++generation });
-      objects.set(key, versions);
-      return generation;
-    },
-    close: () => new Promise((resolve) => server.close(resolve)),
-  };
-}
 
 let gcs;
 let engine;

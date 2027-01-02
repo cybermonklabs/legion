@@ -2,7 +2,7 @@
 // that could name another directory, another command or a flag the tool never sends.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateArgv } from "../argv.mjs";
+import { validateArgv } from "../src/argv.mjs";
 
 const accepted = [
   ["query", "Foo"],

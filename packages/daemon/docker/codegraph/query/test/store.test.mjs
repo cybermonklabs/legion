@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { createStore } from "../store.mjs";
+import { createStore } from "../src/store.mjs";
 import { tmpdir } from "./helpers.mjs";
 
 const ID = 1146927990;

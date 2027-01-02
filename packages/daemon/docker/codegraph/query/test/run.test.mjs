@@ -6,8 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { runCodegraph } from "../run.mjs";
-import { seal } from "../seal.mjs";
+import { runCodegraph } from "../src/run.mjs";
+import { seal } from "../src/seal.mjs";
 import { GIT_ENV, SOURCES, STOCK_CLI, git, oracleEnv, tmpdir, write } from "./helpers.mjs";
 
 const ARGVS = [

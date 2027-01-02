@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const QUERY_DIR = path.resolve(HERE, "..");
-export const ENTRY = path.join(QUERY_DIR, "codegraph-query.mjs");
+export const ENTRY = path.join(QUERY_DIR, "src", "main.mjs");
 export const NODE = process.execPath;
 export const STOCK_ROOT = process.env.CODEGRAPH_QUERY_TEST_ENGINE || "/opt/codegraph";
 export const STOCK_CLI = fs.existsSync(path.join(STOCK_ROOT, "libexec", "codegraph"))
@@ -290,4 +290,39 @@ export async function fakeMetadata(token = "metadata-token") {
   });
   const base = await listen(server);
   return { host: base.slice("http://".length), calls: () => calls, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+// GCS's JSON API for reads: objects by bucket and name with generations; a bucket in denied answers 403.
+export async function fakeGcs({ token = "gcs-token", denied = [] } = {}) {
+  const objects = new Map();
+  let generation = 100;
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    requests.push(url.pathname + url.search);
+    const m = url.pathname.match(/^\/(?:download\/)?storage\/v1\/b\/([^/]+)\/o\/(.+)$/);
+    if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(401).end();
+    if (!m || url.searchParams.get("alt") !== "media") return res.writeHead(400).end();
+    const bucket = decodeURIComponent(m[1]);
+    if (denied.includes(bucket)) return res.writeHead(403).end();
+    const versions = objects.get(`${bucket}/${decodeURIComponent(m[2])}`) ?? [];
+    const want = url.searchParams.get("generation");
+    const found = want ? versions.find((v) => String(v.generation) === want) : versions.at(-1);
+    if (!found) return res.writeHead(404).end();
+    res.writeHead(200, { "x-goog-generation": String(found.generation) });
+    res.end(found.data);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    endpoint: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    put(bucket, name, data) {
+      const key = `${bucket}/${name}`;
+      const versions = objects.get(key) ?? [];
+      versions.push({ data: Buffer.from(data), generation: ++generation });
+      objects.set(key, versions);
+      return generation;
+    },
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
 }

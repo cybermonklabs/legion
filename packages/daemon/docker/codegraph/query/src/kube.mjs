@@ -1,12 +1,11 @@
-// Build Jobs through the Kubernetes API (https://kubernetes.default.svc by default). auth: "serviceaccount" (the pod's
-// token file, read on each call), "metadata" (the metadata server's Google access token; GKE takes it for the
-// service account's IAM roles), "auto" (the token file while the API takes it, else the metadata token from then on),
-// or "none".
+// Build Jobs through the Kubernetes API (https://kubernetes.default.svc by default). auth: "metadata" (the default: the
+// metadata server's Google access token of engineering-pods@; in theorem-us-central1 only it may create Jobs),
+// "serviceaccount" (the pod's token file, read on each call), "auto" (the token file while the API takes it, else the
+// metadata token from then on), or "none".
 import fs from "node:fs";
 import { json, metadataTokenSource, request } from "./http.mjs";
 
 export const SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";
-export const CODE_DIR = "/opt/codegraph/libexec/codegraph-query";
 
 // cgq-<repository ID>-<40-hex commit>: 55 characters for a 10-digit ID.
 export function jobName(repositoryId, commit) {
@@ -18,32 +17,78 @@ export function jobName(repositoryId, commit) {
 
 export const JOB_LABEL = "app.kubernetes.io/name=codegraph-query-build";
 
-export function jobManifest({ name, namespace, image, repositoryId, commit, buildUrl, buildToken, configMap, podSpec = {} }) {
+// The build Job's start with the code ConfigMap (the server's own archive, as the deploy's server Job unpacks it): check
+// the archive against its SHA-256 and against the server's, unpack it, run the entry's build-job.
+const UNPACK = `v="/code-archive/$(readlink /code-archive/..data)"
+(cd "$v" && printf '%s  code.tar.gz\\n' "$(cat code.sha256)" | sha256sum -c - >/dev/null)
+if [ -n "\${CODEGRAPH_QUERY_CODE_SHA256:-}" ] && [ "$(cat "$v/code.sha256")" != "$CODEGRAPH_QUERY_CODE_SHA256" ]; then
+  echo "codegraph-query build-job: the code ConfigMap is not the server's code" >&2
+  exit 3
+fi
+tar -xzf "$v/code.tar.gz" -C /opt/codegraph-query --no-same-owner
+exec /opt/codegraph/node "$CODEGRAPH_QUERY_ENTRY" build-job
+`;
+
+// The build Job (cluster facts of theorem-us-central1, 2027-01-02): ServiceAccount default with no token, no metadata
+// server (label theorem.dev/metadata: denied), so no credential but the per-build token; the workspace is an 80Gi
+// generic ephemeral volume, since a pod may have at most 10Gi of ephemeral-storage.
+export function jobManifest({
+  name,
+  namespace,
+  image,
+  repositoryId,
+  commit,
+  buildUrl,
+  buildToken,
+  codeConfigMap,
+  entry = "/opt/codegraph-query/src/main.mjs",
+  codeSha256,
+  storageClass = "standard-rwo",
+  podSpec = {},
+}) {
   const labels = {
     "app.kubernetes.io/name": "codegraph-query-build",
     "app.kubernetes.io/managed-by": "codegraph-query",
     "codegraph-query/repository-id": String(repositoryId),
     "codegraph-query/commit": commit,
+    "theorem.dev/metadata": "denied",
   };
+  const env = [
+    { name: "CODEGRAPH_QUERY_BUILD_URL", value: buildUrl },
+    { name: "CODEGRAPH_QUERY_BUILD_TOKEN", value: buildToken },
+    { name: "CODEGRAPH_QUERY_WORKDIR", value: "/work" },
+    { name: "HOME", value: "/work" },
+    { name: "TMPDIR", value: "/work" },
+  ];
   const container = {
     name: "build",
     image,
-    command: configMap ? ["/opt/codegraph/node", `${CODE_DIR}/codegraph-query.mjs`, "build-job"] : ["/opt/codegraph/bin/codegraph-query", "build-job"],
-    env: [
-      { name: "CODEGRAPH_QUERY_BUILD_URL", value: buildUrl },
-      { name: "CODEGRAPH_QUERY_BUILD_TOKEN", value: buildToken },
-      { name: "CODEGRAPH_QUERY_WORKDIR", value: "/work" },
-    ],
+    command: ["/opt/codegraph/bin/codegraph-query", "build-job"],
+    env,
     resources: {
-      requests: { cpu: "8", memory: "24Gi", "ephemeral-storage": "60Gi" },
-      limits: { memory: "24Gi", "ephemeral-storage": "60Gi" },
+      requests: { cpu: "8", memory: "24Gi", "ephemeral-storage": "4Gi" },
+      limits: { memory: "24Gi", "ephemeral-storage": "4Gi" },
     },
+    securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
     volumeMounts: [{ name: "work", mountPath: "/work" }],
   };
-  const volumes = [{ name: "work", emptyDir: { sizeLimit: "60Gi" } }];
-  if (configMap) {
-    container.volumeMounts.push({ name: "code", mountPath: CODE_DIR, readOnly: true });
-    volumes.push({ name: "code", configMap: { name: configMap } });
+  const volumes = [
+    {
+      name: "work",
+      ephemeral: {
+        volumeClaimTemplate: {
+          metadata: { labels: { "app.kubernetes.io/name": "codegraph-query-build" } },
+          spec: { accessModes: ["ReadWriteOnce"], storageClassName: storageClass, resources: { requests: { storage: "80Gi" } } },
+        },
+      },
+    },
+  ];
+  if (codeConfigMap) {
+    container.command = ["sh", "-ec", UNPACK];
+    env.push({ name: "CODEGRAPH_QUERY_ENTRY", value: entry });
+    if (codeSha256) env.push({ name: "CODEGRAPH_QUERY_CODE_SHA256", value: codeSha256 });
+    container.volumeMounts.push({ name: "code", mountPath: "/opt/codegraph-query" }, { name: "code-archive", mountPath: "/code-archive", readOnly: true });
+    volumes.push({ name: "code", emptyDir: { sizeLimit: "256Mi" } }, { name: "code-archive", configMap: { name: codeConfigMap } });
   }
   return {
     apiVersion: "batch/v1",
@@ -56,9 +101,19 @@ export function jobManifest({ name, namespace, image, repositoryId, commit, buil
       template: {
         metadata: { labels },
         spec: {
-          restartPolicy: "Never",
+          serviceAccountName: "default",
           automountServiceAccountToken: false,
           enableServiceLinks: false,
+          restartPolicy: "Never",
+          nodeSelector: { "cloud.google.com/compute-class": "general" },
+          securityContext: {
+            runAsNonRoot: true,
+            runAsUser: 1000,
+            runAsGroup: 1000,
+            fsGroup: 1000,
+            fsGroupChangePolicy: "OnRootMismatch",
+            seccompProfile: { type: "RuntimeDefault" },
+          },
           containers: [container],
           volumes,
           ...podSpec,
@@ -71,7 +126,7 @@ export function jobManifest({ name, namespace, image, repositoryId, commit, buil
 export function createKube({
   api = "https://kubernetes.default.svc",
   namespace = "engineering",
-  auth = "auto",
+  auth = "metadata",
   tokenFile = `${SA_DIR}/token`,
   caFile = `${SA_DIR}/ca.crt`,
   metadataHost = "metadata.google.internal",

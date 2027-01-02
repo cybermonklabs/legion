@@ -6,8 +6,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { createStore } from "../store.mjs";
-import { createTrees } from "../trees.mjs";
+import { createStore } from "../src/store.mjs";
+import { createTrees } from "../src/trees.mjs";
 import { GIT_ENV, fakeGitHub, git, tmpdir, upstream } from "./helpers.mjs";
 
 const REPO = "github.com/cybermonklabs/legion";

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { createAccess, parseRef } from "../access.mjs";
+import { createAccess, parseRef } from "../src/access.mjs";
 import { fakeGitHub, tmpdir, upstream } from "./helpers.mjs";
 
 const REPO = "github.com/cybermonklabs/legion";

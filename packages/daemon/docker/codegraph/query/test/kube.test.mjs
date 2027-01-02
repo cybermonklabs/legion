@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { createKube, jobManifest, jobName } from "../kube.mjs";
+import { createKube, jobManifest, jobName } from "../src/kube.mjs";
 import { fakeKube, fakeMetadata, tmpdir } from "./helpers.mjs";
 
 const ID = 1418087578;
@@ -21,7 +21,7 @@ test("the Job name is a DNS-1123 label of at most 63 characters, fixed by reposi
   assert.throws(() => jobName(ID, "not-a-commit"));
 });
 
-test("the Job runs build-job with the build URL and token only, the resources and limits of the design", () => {
+test("the Job runs build-job with the build URL and token only, with no Kubernetes or Google credential", () => {
   const job = jobManifest({
     name: jobName(ID, COMMIT),
     namespace: "engineering",
@@ -38,11 +38,14 @@ test("the Job runs build-job with the build URL and token only, the resources an
   assert.equal(job.spec.ttlSecondsAfterFinished, 86400);
   const pod = job.spec.template.spec;
   assert.equal(pod.restartPolicy, "Never");
+  assert.equal(pod.serviceAccountName, "default");
   assert.equal(pod.automountServiceAccountToken, false);
+  assert.equal(job.spec.template.metadata.labels["theorem.dev/metadata"], "denied", "no metadata server, so no Google credential");
+  assert.equal(pod.securityContext.fsGroup, 1000);
   const [c] = pod.containers;
   assert.equal(c.image, "ghcr.io/example/worker@sha256:abc");
   assert.deepEqual(c.command, ["/opt/codegraph/bin/codegraph-query", "build-job"]);
-  assert.deepEqual(c.resources.requests, { cpu: "8", memory: "24Gi", "ephemeral-storage": "60Gi" });
+  assert.deepEqual(c.resources.requests, { cpu: "8", memory: "24Gi", "ephemeral-storage": "4Gi" });
   const env = Object.fromEntries(c.env.map((e) => [e.name, e.value]));
   assert.equal(env.CODEGRAPH_QUERY_BUILD_URL, "http://svc:8080/internal/v1/builds/x");
   assert.equal(env.CODEGRAPH_QUERY_BUILD_TOKEN, "build-secret");
@@ -50,7 +53,19 @@ test("the Job runs build-job with the build URL and token only, the resources an
   assert.equal(job.metadata.labels["codegraph-query/commit"], COMMIT);
 });
 
-test("with a ConfigMap of the code, the Job mounts it and runs its entry file with the bundle's node", () => {
+test("the build workspace is an 80Gi generic ephemeral volume: the cluster refuses more than 10Gi of ephemeral-storage", () => {
+  const job = jobManifest({ name: "n", namespace: "engineering", image: "i", repositoryId: ID, commit: COMMIT, buildUrl: "u", buildToken: "t", storageClass: "standard-rwo" });
+  const pod = job.spec.template.spec;
+  const work = pod.volumes.find((v) => v.name === "work");
+  assert.equal(work.ephemeral.volumeClaimTemplate.spec.storageClassName, "standard-rwo");
+  assert.equal(work.ephemeral.volumeClaimTemplate.spec.resources.requests.storage, "80Gi");
+  assert.equal(pod.containers[0].volumeMounts.find((m) => m.name === "work").mountPath, "/work");
+  const env = Object.fromEntries(pod.containers[0].env.map((e) => [e.name, e.value]));
+  assert.equal(env.CODEGRAPH_QUERY_WORKDIR, "/work");
+  for (const r of [pod.containers[0].resources.requests, pod.containers[0].resources.limits]) assert.ok(Number.parseInt(r["ephemeral-storage"], 10) <= 10);
+});
+
+test("with the code ConfigMap, the Job checks and unpacks the server's archive and runs its entry with the bundle's node", () => {
   const job = jobManifest({
     name: "n",
     namespace: "engineering",
@@ -59,13 +74,23 @@ test("with a ConfigMap of the code, the Job mounts it and runs its entry file wi
     commit: COMMIT,
     buildUrl: "u",
     buildToken: "t",
-    configMap: "codegraph-query-code",
+    codeConfigMap: "codegraph-query-code",
+    entry: "/opt/codegraph-query/src/main.mjs",
+    codeSha256: "a".repeat(64),
     podSpec: { nodeSelector: { pool: "big" } },
   });
   const pod = job.spec.template.spec;
-  assert.deepEqual(pod.containers[0].command, ["/opt/codegraph/node", "/opt/codegraph/libexec/codegraph-query/codegraph-query.mjs", "build-job"]);
-  assert.deepEqual(pod.volumes.find((v) => v.name === "code").configMap, { name: "codegraph-query-code" });
-  assert.equal(pod.containers[0].volumeMounts.find((m) => m.name === "code").mountPath, "/opt/codegraph/libexec/codegraph-query");
+  const [c] = pod.containers;
+  assert.deepEqual(c.command.slice(0, 2), ["sh", "-ec"]);
+  assert.match(c.command[2], /sha256sum -c/);
+  assert.match(c.command[2], /tar -xzf/);
+  assert.match(c.command[2], /exec \/opt\/codegraph\/node "\$CODEGRAPH_QUERY_ENTRY" build-job/);
+  const env = Object.fromEntries(c.env.map((e) => [e.name, e.value]));
+  assert.equal(env.CODEGRAPH_QUERY_ENTRY, "/opt/codegraph-query/src/main.mjs");
+  assert.equal(env.CODEGRAPH_QUERY_CODE_SHA256, "a".repeat(64));
+  assert.deepEqual(pod.volumes.find((v) => v.name === "code-archive").configMap, { name: "codegraph-query-code" });
+  assert.equal(c.volumeMounts.find((m) => m.name === "code-archive").mountPath, "/code-archive");
+  assert.equal(c.volumeMounts.find((m) => m.name === "code").mountPath, "/opt/codegraph-query");
   assert.deepEqual(pod.nodeSelector, { pool: "big" });
 });
 

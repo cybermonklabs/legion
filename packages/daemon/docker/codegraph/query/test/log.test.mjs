@@ -2,7 +2,7 @@
 // 145): a field outside that list, or a value of the wrong shape, never reaches the line.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createLogger } from "../log.mjs";
+import { createLogger } from "../src/log.mjs";
 
 function capture() {
   const lines = [];
