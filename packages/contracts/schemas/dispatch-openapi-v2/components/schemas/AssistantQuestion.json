@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "ends_at": {
+      "description": "By when the answer has ended.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "project": {
+      "description": "Empty for a question of every project.",
+      "type": "string"
+    },
+    "withdrawn_at": {
+      "description": "When its asker withdrew it.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "author",
+    "project",
+    "ends_at",
+    "withdrawn_at"
+  ],
+  "type": "object"
+}
