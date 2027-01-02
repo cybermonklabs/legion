@@ -22,7 +22,7 @@ import { compare } from "./method";
 import { type MirrorSnapshot, mirrorPath } from "./mirror";
 import { type ChangePoint, classifyAttempt, placeHead, readEvidence } from "./source";
 import { type MirrorView, mirrorReader, mirrorStep, writeMirror } from "./storage";
-import { origin } from "./test-origin";
+import { origins } from "./test-origin";
 
 // These rows run the surface's own refresh, as the server registers it: the settings come from
 // the environment, git is the production wrapper around the git binary, and the remote is the
@@ -30,6 +30,7 @@ import { origin } from "./test-origin";
 const temp = temporaryDirectories("activity-change-effect-refresh", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
+const origin = origins();
 const gitRowGuardMs = 40_000;
 const signal = new AbortController().signal;
 const empty: Sources = {
@@ -61,22 +62,24 @@ function store(answers: Answers): StoreReader {
   };
 }
 
-const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false): Answers => {
+// Each delivery is received at the refresh's own cut, so it is in that refresh's heads window.
+const refreshAnswers = (heads: string[], targets: string[] = []): Answers => {
   const rows = (revisions: string[]) => (params: Params) =>
     revisions.map((revision) => ({
       repository: "example/project",
       fact: `delivery-${revision}`,
       revision,
-      received_ms: String(leaving ? params.recentFrom : params.to),
+      received_ms: String(params.to),
       windowed: 0,
     }));
   return { heads: rows(heads), "run-heads": [], targets: rows(targets) };
 };
 
 async function productionRefresh(
-  repo: { root: string; remote: string },
+  repo: { root: string; remote: string; path: string },
   database: string,
-  answers: Answers
+  answers: Answers,
+  observedAt = 3
 ) {
   const gitconfig = join(repo.root, "redirect.gitconfig");
   // insteadOf sends the GitHub address to the local repository; with it missing, HTTPS is
@@ -86,8 +89,10 @@ async function productionRefresh(
     `[url "${repo.remote}"]\n\tinsteadOf = https://github.com/example/project.git\n` +
       `[protocol "https"]\n\tallow = never\n[protocol "http"]\n\tallow = never\n`
   );
+  // PATH names the same git as the tests' own git processes.
   const settings: Record<string, string | undefined> = {
     ...versionControlEnvironment(join(repo.root, "refresh-home")),
+    PATH: repo.path,
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_COUNT: undefined,
     ACTIVITY_DB_PATH: database,
@@ -106,7 +111,7 @@ async function productionRefresh(
   try {
     const model = openModel(database, migrations);
     const steps = refresh(store(answers));
-    await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, steps);
+    await model.refresh(empty, { from: 1, to: 2, observedAt }, signal, steps);
     return model;
   } finally {
     apply(saved);
@@ -224,9 +229,10 @@ test(
     (await productionRefresh(repo, join(data, "first.sqlite"), refreshAnswers([]))).close();
     // The pull request is force-pushed: the mirror keeps the old head's commit, and after the
     // next fetch no ref reaches it.
-    await repo.run("switch", "-q", "-c", "repush", repo.merged);
-    await repo.run("update-ref", "refs/pull/7/head", await repo.commit("pull request head, again"));
-    await repo.run("switch", "-q", "main");
+    const [repush = ""] = await repo.importCommits(
+      [{ ref: "refs/heads/repush", message: "pull request head, again", from: repo.merged }],
+      { refs: { "refs/pull/7/head": ":1" }, force: true }
+    );
     const model = await productionRefresh(
       repo,
       join(data, "second.sqlite"),
@@ -253,7 +259,7 @@ test(
     // The refresh stores each branch's tip at the fetch; a read gets the asked branches only.
     expect([...(view?.tips ?? [])].toSorted()).toEqual([
       ["main", repo.merged],
-      ["repush", await repo.run("rev-parse", "repush")],
+      ["repush", repush],
     ]);
     // They are stored with the time the fetch began, before the mirror's own stamp.
     expect(view?.tipsAt).toBeLessThanOrEqual(view?.fetchedAt ?? 0);
@@ -263,75 +269,100 @@ test(
   gitRowGuardMs
 );
 
+/**
+ * An origin whose default branch is rewritten, after a refresh stored the position of `merged`, to
+ * a history that shares no commit with the old one. The later refreshes cut more than sixteen
+ * days after that refresh's delivery of `merged`, so they ask about it only when it is delivered
+ * again.
+ */
+async function rewrittenHistory() {
+  const repo = await origin(await temp());
+  const database = join(await temp(), "activity.sqlite");
+  const model = await productionRefresh(repo, database, refreshAnswers([repo.merged]));
+  const stored = mirrorReader(model.db)("example/project", repo.second, [repo.merged]);
+  model.close();
+  expect(stored?.heads.get(repo.merged)).toMatchObject({ contained: 3, checked: 3, current: true });
+  const rewritten = "refs/heads/rewritten";
+  const [, newSecond, , newTip] = await repo.importCommits(
+    ["new first", "new second", "new third", "new fourth"].map((message) => ({
+      ref: rewritten,
+      message,
+    })),
+    { refs: { "refs/heads/main": ":4" }, discard: [rewritten], force: true }
+  );
+  if (!newSecond || !newTip) throw new Error("Missing revisions in the rewritten history.");
+  const change: ChangePoint = {
+    revision: newSecond,
+    branch: "main",
+    at: 0,
+    number: null,
+    landed: null,
+  };
+  return { repo, database, newTip, change, later: 17 * 24 * 3_600_000 };
+}
+
+// Each pair of refreshes below stays in one row: a new row needs a literal timeout no higher than
+// Bun's default (bazel/casecap/bun_timeouts.py), and on a loaded machine one refresh takes longer.
 test(
   "a position stored before a rewrite of the default branch does not place a head after it",
   async () => {
     useRowGuard(gitRowGuardMs);
-    const repo = await origin(await temp());
-    const database = join(await temp(), "activity.sqlite");
-    (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
-    // main is rewritten to a history that shares no commit with the old one.
-    const rewritten = "refs/heads/rewritten";
-    const [, newSecond, , newTip] = await repo.importCommits(
-      ["new first", "new second", "new third", "new fourth"].map((message) => ({
-        ref: rewritten,
-        message,
-      })),
-      [rewritten]
-    );
-    if (!newSecond || !newTip) throw new Error("Missing revisions in the rewritten history.");
-    await repo.run("update-ref", "refs/heads/main", newTip, repo.merged);
-    const change: ChangePoint = {
-      revision: newSecond,
-      branch: "main",
-      at: 0,
-      number: null,
-      landed: null,
-    };
-
-    let model = await productionRefresh(repo, database, refreshAnswers([newTip]));
-    let view = mirrorReader(model.db)("example/project", newSecond, [repo.merged, newTip]);
+    const { repo, database, newTip, change, later } = await rewrittenHistory();
+    let model = await productionRefresh(repo, database, refreshAnswers([newTip]), later);
+    let view = mirrorReader(model.db)("example/project", change.revision, [repo.merged, newTip]);
+    // The stored position no longer names the same commits.
+    expect(view?.heads.get(repo.merged)).toMatchObject({ contained: 3, current: false });
     expect(place(repo.merged, change, view)).toBe("unknown");
     expect(place(newTip, change, view)).toBe("contains");
     model.close();
 
-    // Asked again, the old head is placed against the new history.
-    model = await productionRefresh(repo, database, refreshAnswers([repo.merged]));
-    view = mirrorReader(model.db)("example/project", newSecond, [repo.merged]);
+    // Asked about again, the old head is placed against the new history.
+    model = await productionRefresh(repo, database, refreshAnswers([repo.merged]), later);
+    view = mirrorReader(model.db)("example/project", change.revision, [repo.merged]);
     expect(place(repo.merged, change, view)).toBe("lacks");
     model.close();
   },
   gitRowGuardMs
 );
 
+/**
+ * An origin whose release branch merged a fix branch, then moved on: the merge and the later
+ * commit are on the release branch only, and main (`merged`) holds neither.
+ */
+async function releaseHistory() {
+  const repo = await origin(await temp());
+  const release = "refs/heads/release";
+  const fix = "refs/heads/fix";
+  const [, , merge, later] = await repo.importCommits(
+    [
+      { ref: release, message: "release work", from: repo.first },
+      { ref: fix, message: "fix", from: ":1" },
+      { ref: release, message: "merge fix into release", from: ":1", merge: ":2" },
+      { ref: release, message: "later release work" },
+    ],
+    { discard: [fix] }
+  );
+  if (!merge || !later) throw new Error("Missing revisions in the release history.");
+  const change: ChangePoint = {
+    revision: merge,
+    branch: "release",
+    at: 0,
+    number: null,
+    landed: null,
+  };
+  return { repo, merge, later, change, heads: [merge, later, repo.merged] };
+}
+
 test(
   "a change merged into a release branch is placed by its own ancestry, not the default branch",
   async () => {
     useRowGuard(gitRowGuardMs);
-    const repo = await origin(await temp());
-    const release = "refs/heads/release";
-    const fix = "refs/heads/fix";
-    const [, , merge, later] = await repo.importCommits(
-      [
-        { ref: release, message: "release work", from: repo.first },
-        { ref: fix, message: "fix", from: ":1" },
-        { ref: release, message: "merge fix into release", from: ":1", merge: ":2" },
-        { ref: release, message: "later release work" },
-      ],
-      [fix]
+    const { repo, merge, later, change, heads } = await releaseHistory();
+    const model = await productionRefresh(
+      repo,
+      join(await temp(), "activity.sqlite"),
+      refreshAnswers(heads, [merge])
     );
-    if (!merge || !later) throw new Error("Missing revisions in the release history.");
-    const change: ChangePoint = {
-      revision: merge,
-      branch: "release",
-      at: 0,
-      number: null,
-      landed: null,
-    };
-    const heads = [merge, later, repo.merged];
-    const database = join(await temp(), "activity.sqlite");
-
-    const model = await productionRefresh(repo, database, refreshAnswers(heads, [merge]));
     const view = mirrorReader(model.db)("example/project", merge, heads);
     expect(place(merge, change, view)).toBe("contains");
     expect(place(later, change, view)).toBe("contains");
@@ -454,17 +485,20 @@ test(
     const minute = 60_000;
     const at = (offset: number) => String(changeMs + offset);
     // Pull request #24 merges into release at 00:00; main takes release at 01:30.
-    await repo.run("switch", "-q", "-c", "release", repo.merged);
-    await repo.commit("release work");
-    await repo.run("switch", "-q", "-c", "fix");
-    await repo.commit("fix");
-    await repo.run("switch", "-q", "release");
-    await repo.run("merge", "-q", "--no-ff", "-m", "merge fix into release", "fix");
-    const change = await repo.run("rev-parse", "HEAD");
-    await repo.run("switch", "-q", "main");
-    await repo.run("merge", "-q", "--no-ff", "-m", "merge release into main", "release");
-    const mainTip = await repo.run("rev-parse", "HEAD");
-    await repo.run("branch", "-q", "-D", "fix");
+    const [, , change = "", mainTip = ""] = await repo.importCommits(
+      [
+        { ref: "refs/heads/release", message: "release work", from: repo.merged },
+        { ref: "refs/heads/fix", message: "fix", from: ":1" },
+        { ref: "refs/heads/release", message: "merge fix into release", from: ":1", merge: ":2" },
+        {
+          ref: "refs/heads/main",
+          message: "merge release into main",
+          from: repo.merged,
+          merge: ":3",
+        },
+      ],
+      { discard: ["refs/heads/fix"] }
+    );
     // Pull request #30 targets main; its head, `pull`, never took the change. The reader asks
     // about the change on main, where it arrived in `mainTip`.
     const comparisonRuns = (created: number) =>
