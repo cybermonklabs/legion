@@ -1,4 +1,4 @@
-import type { WhoamiResponse } from "@legion/contracts";
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { printsJson, readAtCut, withLeftOut } from "./dispatch-commands/as-of";
 import { checkDispatchCall, dispatchServerUrls } from "./dispatch-commands/check";
 import { commandContext } from "./dispatch-commands/command-context";
@@ -40,8 +40,8 @@ export async function executeDispatchTool(
 ): Promise<DispatchToolResult> {
   const now = input.now ?? Date.now;
   const began = now();
-  let identity: Promise<WhoamiResponse> | undefined;
-  const whoami = (): Promise<WhoamiResponse> => {
+  let identity: Promise<MeV2> | undefined;
+  const whoami = (): Promise<MeV2> => {
     identity ??= dispatchClientFor(input)
       .whoami()
       .catch((error: unknown) => {

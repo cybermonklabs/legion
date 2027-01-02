@@ -2168,7 +2168,13 @@ test("API client sends inline artifacts as JSON", async () => {
 });
 
 test("API client reads the text routes under Dispatch-Asks and no other route", async () => {
-  const stub = stubFetch(() => Response.json({ markdown: "", token: "t", version: 1 }));
+  const text = { markdown: "", token: "t", version: 1 };
+  const stub = stubFetch(({ path }) => {
+    const slug = new URLSearchParams(path.split("?")[1]).get("slug");
+    return Response.json(
+      slug === null ? text : { items: [{ id: `id-of-${slug}`, kind: "doc", slug }] }
+    );
+  });
   const api = createApiClient(stub.fetch);
 
   await api.getArtifactText("artifact-1");
@@ -2180,16 +2186,151 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
     "Dispatch-Web-Capabilities",
     "document-delete,send-at-commit,unsubscribe-request",
   ];
-  const readsAsks: [string, string][] = [
-    ["Dispatch-Asks", "1"],
-    ["Dispatch-Trees", "1"],
-    capabilities,
-  ];
+  const readsNoAsks: [string, string][] = [["Dispatch-Trees", "1"], capabilities];
+  const readsAsks: [string, string][] = [["Dispatch-Asks", "1"], ...readsNoAsks];
   expect(stub.requests.map(({ init, path }) => [path, headersBesideThePages(init)])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
-    ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
-    ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v2/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
+    ["/api/v2/issues/CORE-1/artifacts?include_deleted=true&slug=spec", readsNoAsks],
+    ["/api/v2/artifacts/id-of-spec?include=text", readsAsks],
+    ["/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=guide-md", readsNoAsks],
+    ["/api/v2/artifacts/id-of-guide-md?include=text", readsAsks],
+    ["/api/v2/artifacts/artifact-1", readsNoAsks],
+  ]);
+});
+
+const namedRow = (slug: string, name: string, more: object = {}) => ({
+  delete_count: 2,
+  id: `id-of-${slug}`,
+  kind: "doc",
+  markdown: `# ${slug}`,
+  name,
+  slug,
+  token: `sha256:${slug}`,
+  unsettled: false,
+  version: 3,
+  ...more,
+});
+
+function answerNamed(rows: readonly ReturnType<typeof namedRow>[]) {
+  return stubFetch(({ path }) => {
+    const { pathname } = new URL(path, "http://dispatch.test");
+    return Response.json(
+      pathname.startsWith("/api/v2/artifacts/")
+        ? rows.find(({ id }) => pathname.endsWith(`/${id}`))
+        : { items: rows, limit: 50, offset: 0, total: rows.length }
+    );
+  });
+}
+
+test("a document named by its owner is the one at that slug, or else the only one of that file name", async () => {
+  const rows = [namedRow("old-notes", "notes-md"), namedRow("notes-md", "renamed.md")];
+  const api = createApiClient(answerNamed(rows).fetch);
+
+  expect(await api.ownerArtifactText({ issue: "CORE-1" }, "notes-md")).toMatchObject({
+    delete_count: 2,
+    markdown: "# notes-md",
+    token: "sha256:notes-md",
+    version: 3,
+  });
+
+  rows.pop();
+  expect(await api.ownerArtifactText({ issue: "CORE-1" }, "notes-md")).toMatchObject({
+    token: "sha256:old-notes",
+  });
+});
+
+test("a named document's text is read past another one the name can mean that is outside the schema", async () => {
+  const block = { id: "intro", references: { asks: 0, comments: 0 }, token: "sha256:intro" };
+  const named = namedRow("notes-md", "renamed.md", { blocks: [block] });
+  const rows = [namedRow("old-notes", "notes-md"), named];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith(`/api/v2/artifacts/${named.id}?`)) return Response.json(named);
+    return path.includes("include=")
+      ? Response.json({ code: "DOC_SCHEMA", error: "outside the Proof schema" }, { status: 409 })
+      : Response.json({ items: rows, limit: 50, offset: 0, total: rows.length });
+  });
+  const api = createApiClient(stub.fetch);
+
+  const text = { markdown: "# notes-md", token: "sha256:notes-md" };
+  expect(await api.ownerArtifactText({ issue: "CORE-1" }, "notes-md")).toMatchObject(text);
+  expect(await api.getIssueArtifactTextWithBlocks("CORE-1", "notes-md")).toMatchObject({
+    ...text,
+    blocks: [block],
+  });
+});
+
+test("a picture at the slug has no text: it is refused as no document, and nothing more is read", async () => {
+  const stub = answerNamed([namedRow("shot-png", "shot.png", { kind: "image" })]);
+
+  await expect(
+    createApiClient(stub.fetch).ownerArtifactText({ issue: "CORE-1" }, "shot-png")
+  ).rejects.toMatchObject({ code: "NOT_DOCUMENT", status: 400 });
+  expect(stub.requests).toHaveLength(1);
+});
+
+test.each([
+  [
+    "no document",
+    [],
+    {
+      code: "ARTIFACT_NOT_FOUND",
+      message: "No document notes.md on CORE-1.",
+      status: 404,
+    },
+  ],
+  [
+    "two documents of one file name",
+    [namedRow("notes-md", "notes.md"), namedRow("notes-md-2", "notes.md")],
+    {
+      code: "ARTIFACT_REFERENCE_AMBIGUOUS",
+      message:
+        '"notes.md" names 2 documents on CORE-1; use a slug: notes-md (notes.md), notes-md-2 (notes.md)',
+      status: 400,
+    },
+  ],
+  [
+    "a deleted document",
+    [namedRow("notes.md", "Notes", { deleted_at: "2026-12-01T00:00:00Z", markdown: undefined })],
+    {
+      code: "ARTIFACT_DELETED",
+      message: "Notes was deleted.",
+      status: 410,
+    },
+  ],
+])("a name that gives %s is refused, and nothing more is read", async (_given, rows, refusal) => {
+  const stub = answerNamed(rows);
+  const api = createApiClient(stub.fetch);
+
+  await expect(api.ownerArtifactText({ issue: "CORE-1" }, "notes.md")).rejects.toMatchObject(
+    refusal
+  );
+  await expect(api.getIssueArtifact("CORE-1", "notes.md")).rejects.toMatchObject(refusal);
+  expect(stub.requests).toHaveLength(2);
+});
+
+test("a project's document is the row at its name among the documents that no issue holds", async () => {
+  const stub = stubFetch(({ path }) =>
+    Response.json({
+      items: path.includes("slug=design-notes") ? [namedRow("design-notes", "Design notes")] : [],
+      limit: 50,
+      offset: 0,
+      total: 1,
+    })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.getProjectArtifact("CORE", "design-notes")).toMatchObject({
+    name: "Design notes",
+    slug: "design-notes",
+  });
+  await expect(api.getProjectArtifact("CORE", "plan")).rejects.toMatchObject({
+    code: "ARTIFACT_NOT_FOUND",
+    message: "No document plan on CORE.",
+    status: 404,
+  });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=design-notes",
+    "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=plan",
   ]);
 });
 
@@ -2317,7 +2458,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     { content: "# Design notes\n", name: "Design notes" },
     keyed("upload-1")
   );
-  await api.getProjectArtifact("CORE", "design-notes");
   await api.getProjectDocumentSummary("CORE", "design notes.md");
   await api.getIssueSummary("CORE-1");
   await api.listArtifactAsks("artifact-1", "open");
@@ -2332,7 +2472,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200"],
     ["GET", "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=200&offset=0"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
-    ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
@@ -2856,7 +2995,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/projects"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
-    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v2/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
@@ -3051,11 +3190,11 @@ test("listAgentStates against a Dispatch with no states route answers the same r
 test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
   const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
         {
           code: "NOT_FOUND",
-          error: "no route for GET /api/v1/reference-reads",
+          error: "no route for GET /api/v2/reference-reads",
           hint: "GET /api/v1 lists every route",
         },
         { status: 404 }
@@ -3096,7 +3235,7 @@ test("the read of several records against a Dispatch with no such route reads ea
     offset: 0,
     total: 2,
   });
-  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v2/reference-reads"));
   expect(several.length).toBeGreaterThan(0);
   expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
 
@@ -3112,9 +3251,9 @@ test("the reads of each record alone run a few at a time, and answer in the orde
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }
@@ -3141,9 +3280,9 @@ test("the reads of each record alone stay a few at a time across reads of severa
   let most = 0;
   const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
     const path = new URL(String(input), "http://dispatch.test").pathname;
-    if (path.startsWith("/api/v1/reference-reads")) {
+    if (path.startsWith("/api/v2/reference-reads")) {
       return Response.json(
-        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { code: "NOT_FOUND", error: "no route for GET /api/v2/reference-reads" },
         { status: 404 }
       );
     }
@@ -3277,6 +3416,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
   await api.revokeAgentToken("token-1", keyed("press-5"));
+  await api.releaseIssueClaim("CORE-1", keyed("press-6"));
 
   expect(
     stub.requests.map(({ init, path }) => ({
@@ -3300,9 +3440,9 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
     },
     {
       keepalive: true,
-      key: null,
+      key: "press-3",
       method: "DELETE",
-      path: "/api/v1/asks/ask-1/followers/planner%2F1",
+      path: "/api/v2/asks/ask-1/followers/planner%2F1",
     },
     { keepalive: true, key: "press-4", method: "DELETE", path: "/api/v2/me/github-account" },
     {
@@ -3311,6 +3451,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       method: "DELETE",
       path: "/api/v2/tokens/token-1",
     },
+    { keepalive: true, key: null, method: "DELETE", path: "/api/v1/issues/CORE-1/claim" },
   ]);
 });
 

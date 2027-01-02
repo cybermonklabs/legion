@@ -213,7 +213,7 @@ func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	}
 	republishSessionRecord(t, rig, holder, "PRIV")
 	if got := named("after the RePublish"); got != nil {
-		t.Errorf("after a RePublish of %s's record, the 409 names holder %v: namesHolderConfirmed took the cached entry unconfirmed", holder, got)
+		t.Errorf("after a RePublish of %s's record, the 409 names holder %v, want nobody: the cached entry was taken unconfirmed", holder, got)
 	}
 }
 

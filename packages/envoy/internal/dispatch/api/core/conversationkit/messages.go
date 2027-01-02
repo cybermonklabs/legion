@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -151,9 +150,9 @@ func ValidateMessageDelivery(target *string, delivery *string) (*string, string,
 	if delivery == nil || !listenerwire.IsDeliveryMode(*delivery) {
 		return nil, "", core.InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
-	parsed, err := model.ParseRoute(*target)
-	if err != nil || (parsed.Kind != "role" && parsed.Kind != "session") {
-		return nil, "", core.Errorf(apicode.MessageInput, "target must be role:<name> or session:<id>")
+	parsed, err := core.WrittenRoute(*target, apicode.MessageInput, "target must be role:<name> or session:<id>")
+	if err != nil {
+		return nil, "", err
 	}
 	canonical := parsed.Kind + ":" + parsed.ID
 	return &canonical, *delivery, nil

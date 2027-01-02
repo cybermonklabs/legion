@@ -782,6 +782,7 @@ func (s *randomSchedule) judge(listener *randomListener, host *randomHost) {
 func (s *randomSchedule) awaitRead(listener *randomListener, host *randomHost, last uint64, unfinished int) {
 	s.t.Helper()
 	testwait.Until(s.t, fmt.Sprintf("the consumer of %s to hand out its mail through %d and wait for %d answers", host.id, last, unfinished), func() (string, bool) {
+		listener.clock.Advance(expiryWriteWaitMax / 8)
 		info, err := listener.rig.consumers.Info(testwait.Context(s.t), host.id)
 		if err != nil {
 			s.t.Fatalf("read the consumer of %s: %v", host.id, err)

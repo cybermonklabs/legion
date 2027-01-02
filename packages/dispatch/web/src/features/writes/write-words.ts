@@ -24,6 +24,9 @@ export const SAME_KEY_CHANGE_NOTE = `Retry sends it again. If you retry within $
 
 export const EXPIRED_CHANGE_NOTE = `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. Check first that nobody has made a newer change.`;
 
+export const EXPIRED_MUTE_NOTE =
+  "The mute is still unconfirmed. Its request key expired. Check Done before trying again from the current thread.";
+
 export const SECOND_CHANGE_NOTE =
   "A Retry can make this change a second time, so check first that nobody has made a newer change.";
 
