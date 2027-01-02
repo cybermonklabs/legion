@@ -68,9 +68,20 @@ func TestNoReadThroughTimeLeavesTheNumbersAndMarksTheComparison(t *testing.T) {
 		t.Errorf("open %v work %v waiting %v, want 3600000, 1800000 and 1800000", n.OpenMs, n.Parts.Work, n.Parts.Waiting)
 	}
 	f := s.figures(span)
-	if f.WorkMsReason == nil || *f.WorkMsReason != "The time the session records are read through is unknown." ||
-		f.USDReason == nil || *f.USDReason != "The time the model calls are read through is unknown." {
+	if f.WorkMsReason == nil || *f.WorkMsReason != "The session records come with no time of reading." ||
+		f.USDReason == nil || *f.USDReason != "The model calls come with no time of reading." {
 		t.Errorf("reasons %v and %v", f.WorkMsReason, f.USDReason)
+	}
+	if n.ReadShort == nil || n.ReadShort.Reason != reasonReadShort || !strings.Contains(n.ReadShort.Detail, "come with no time of reading") {
+		t.Errorf("read_short %+v, want read_short saying the rows come with no time of reading", n.ReadShort)
+	}
+	s.hours.DataTo = new(span.To)
+	if short := s.numbers(span).ReadShort; short != nil {
+		t.Errorf("rows read through the window's end give read_short %+v, want none", short)
+	}
+	s.hours.DataTo = new(clock(1, 0))
+	if short := s.numbers(span).ReadShort; short == nil || short.Detail != "The session records and the model calls are read only through 2027-01-01T01:00:00Z." {
+		t.Errorf("rows read through 01:00 give read_short %+v", short)
 	}
 	s.hours.DataTo = new(clock(5, 0))
 	if at := s.numbers(span).DataTo; at == nil || !at.Equal(s.cut) {

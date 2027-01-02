@@ -6,9 +6,9 @@
 // The issues and their labels come from Dispatch's own PostgreSQL; the agent time, the tool calls
 // and the model calls come from the store's hour rows of the experiment's span sessions
 // (activity.ExperimentStore), read for each experiment over the window, with the scope checked
-// again before each read. A read the store refuses is made again as two reads of the window's
-// halves, split on a whole hour, down to one hour and at most maxStoreReads reads for each
-// experiment. The merged pull requests come only from the store's merge facts, which the reader
+// again before each read. A read the store refuses for a read limit is made again as two reads of
+// the window's halves, split on a whole hour, down to one hour and at most maxStoreReads reads for
+// each experiment; the rows of all the reads are then checked together. The merged pull requests come only from the store's merge facts, which the reader
 // does not read yet, so they are null beside the reason not_read. The parts of the agent time are the
 // framework's groups of the span states: work is model and tool_work; waiting is message_wait,
 // parked and poll_loop; stalled, interrupted, and outside_classifier (no_spans) are one state
@@ -191,6 +191,13 @@ func readHours(ctx context.Context, read activity.Read, store activity.Experimen
 		}
 		reads := 0
 		hours, err := readSplit(ctx, read, store, sources[i], read.Request.Window, &reads)
+		var recheck *recheckError
+		if errors.As(err, &recheck) {
+			return telemetry, recheck.err
+		}
+		if err == nil {
+			err = checkRows(hours.Rows)
+		}
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return telemetry, errors.Join(ctxErr, err)
@@ -293,18 +300,19 @@ func page(rows []activity.IssueRow, limit, offset int) []activity.IssueRow {
 
 const maxStoreReads = 15
 
+type recheckError struct{ err error }
+
+func (e *recheckError) Error() string { return e.err.Error() }
+
 func readSplit(ctx context.Context, read activity.Read, store activity.ExperimentStore, s labelled, w activity.Window,
 	reads *int) (activity.ExperimentHours, error) {
 	scope, err := read.Recheck(ctx)
 	if err != nil {
-		return activity.ExperimentHours{}, err
+		return activity.ExperimentHours{}, &recheckError{err}
 	}
 	*reads++
 	hours, err := store.ExperimentHours(ctx, scope, s.id, s.issueKeys, w)
-	if err == nil {
-		err = checkRows(hours.Rows)
-	}
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil || !store.IsReadLimit(err) {
 		return hours, err
 	}
 	mid := w.From.Add(w.To.Sub(w.From) / 2).Truncate(hour)
