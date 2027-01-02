@@ -247,8 +247,8 @@ func (r *rhrRun) setUpDispatch() {
 			Key string `json:"key"`
 		}
 		title := fmt.Sprintf("acceptance %s %s %s", randomSuffix(t), randomSuffix(t), randomSuffix(t))
-		r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
-		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+		r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+		r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
 		return created.Key
 	}
 	r.t1, r.u, r.v, r.w, r.x, r.y, r.z = create(), create(), create(), create(), create(), create(), create()
@@ -1242,7 +1242,7 @@ func (d rhrDone) names(l loggedRecord) bool {
 
 func (r *rhrRun) personDone(issue, session string) rhrDone {
 	r.t.Helper()
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"}, http.StatusOK, nil)
 	type logged struct {
 		ID   int64  `json:"id"`
 		Seq  int64  `json:"seq"`
@@ -1251,8 +1251,8 @@ func (r *rhrRun) personDone(issue, session string) rhrDone {
 	const page = 200
 	var closed logged
 	for after := int64(0); ; {
-		var events []logged
-		r.dispatch.agentGet(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", issue, after, page), &events)
+		var events pageRows[logged]
+		r.dispatch.agentGet(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", issue, after, page), &events)
 		for _, e := range events {
 			after = e.Seq
 			if e.Type == "issue.closed" {
@@ -1266,8 +1266,8 @@ func (r *rhrRun) personDone(issue, session string) rhrDone {
 	if closed.ID == 0 {
 		r.t.Fatalf("%s: Dispatch's log holds no issue.closed event after the person's done", issue)
 	}
-	var stored []json.RawMessage
-	r.dispatch.agentGet(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, closed.ID), &stored)
+	var stored wholeList[json.RawMessage]
+	r.dispatch.agentGet(fmt.Sprintf("/api/v2/issues/%s/events?ids=%d", issue, closed.ID), &stored)
 	if len(stored) != 1 {
 		r.t.Fatalf("%s: Dispatch answered %d events for id %d, want its one issue.closed", issue, len(stored), closed.ID)
 	}

@@ -133,7 +133,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Helper()
 		write := r.commandWrite(role, r.environment(role, ""), "set P0", "issue-update", "--issue", issue, "--priority", "0")
 		mutations := write.mutations()
-		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v2/issues/"+issue || mutations[0].Scheme != "DPoP" {
+		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || pathPastVersion(mutations[0].Route) != "/issues/"+issue || mutations[0].Scheme != "DPoP" {
 			t.Fatalf("set P0 as %s: %s, requests %+v, want one broker-authenticated PATCH", role.session, write.outcome, mutations)
 		}
 		request := mutations[0]

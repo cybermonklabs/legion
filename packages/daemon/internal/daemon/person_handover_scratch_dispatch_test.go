@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -172,14 +171,14 @@ func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) 
 func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
 	t.Helper()
 	var read scratchIssue
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 	return read
 }
 
 func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
 	t.Helper()
 	var moved scratchIssue
-	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}, &moved, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}, &moved, asPerson)
 	if moved.Status != status {
 		t.Fatalf("Dispatch answered the person's move of %s to %s with %s", key, status, moved.Status)
 	}
@@ -188,8 +187,8 @@ func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
 
 func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
 	t.Helper()
-	var events []scratchEvent
-	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events, asSession)
+	var events wholeList[scratchEvent]
+	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v2/issues/"+key+"/events", nil, &events, asSession)
 	return events
 }
 
@@ -467,10 +466,10 @@ func (r *personHandoverRig) bootFor(fail *testing.T) {
 
 func (r *personHandoverRig) create(identity scratchIdentity, title string, fields map[string]any) scratchIssue {
 	r.t.Helper()
-	body := map[string]any{"project": r.cfg.Project, "title": title, "spec": personHandoverSpec}
+	body := map[string]any{"project": r.cfg.Project, "title": title, "spec": personHandoverSpec, "force": true}
 	maps.Copy(body, fields)
 	var created scratchIssue
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues", body, &created, identity)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues", body, &created, identity)
 	if created.Key == "" || created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %q as %+v; want a key and a primary document", title, created)
 	}
@@ -485,7 +484,7 @@ func (r *personHandoverRig) issue(key string) scratchIssue {
 func (r *personHandoverRig) patch(key string, identity scratchIdentity, fields map[string]any) scratchIssue {
 	r.t.Helper()
 	var patched scratchIssue
-	dispatchCallAs(r.t, r.baseURL, http.MethodPatch, "/api/v1/issues/"+key, fields, &patched, identity)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPatch, "/api/v2/issues/"+key, fields, &patched, identity)
 	return patched
 }
 
@@ -505,12 +504,12 @@ func (r *personHandoverRig) setStatus(key, status string) scratchIssue {
 
 func (r *personHandoverRig) comment(key, body string) {
 	r.t.Helper()
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": body}, nil)
+	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/comments", map[string]any{"body": body}, nil)
 }
 
 func (r *personHandoverRig) approveDocument(artifactID string, credential func(*http.Request)) (int, []byte, scratchReview) {
 	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews",
+	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews",
 		map[string]any{"state": "approved"}, credential)
 	var review scratchReview
 	if status == http.StatusCreated {
@@ -551,8 +550,8 @@ func (r *personHandoverRig) mintPersonalToken(name string, scopes ...string) str
 
 func (r *personHandoverRig) reviews(artifactID string) []scratchReview {
 	r.t.Helper()
-	var listed []scratchReview
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, &listed)
+	var listed wholeList[scratchReview]
+	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/reviews?limit=200", nil, &listed)
 	return listed
 }
 
@@ -568,7 +567,7 @@ func (r *personHandoverRig) editAs(artifactID string, identity scratchIdentity, 
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, &edited, identity)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, &edited, identity)
 	if edited.Version == nil {
 		r.t.Fatalf("the edit of %s wrote no version", artifactID)
 	}
@@ -592,7 +591,7 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 	if token := r.documentToken(key, name); token != "" {
 		upload["precondition"] = map[string]string{"document": token}
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, &uploaded, asSession)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
@@ -614,7 +613,7 @@ func (r *personHandoverRig) writeDocument(key, name, content string) string {
 	}
 	var last []byte
 	testwait.Eventually(t, "Dispatch to take "+name+" on "+key, func() bool {
-		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, asPerson)
+		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, asPerson)
 		last = answer
 		switch {
 		case status == http.StatusOK || status == http.StatusCreated:
@@ -636,30 +635,18 @@ func (r *personHandoverRig) writeDocument(key, name, content string) string {
 
 func (r *personHandoverRig) documentToken(key, name string) string {
 	r.t.Helper()
-	path := "/api/v1/issues/" + key + "/artifacts/" + url.PathEscape(name) + "/text"
-	status, answer := dispatchAnswerAs(r.t, r.baseURL, http.MethodGet, path, nil, asSession)
-	switch status {
-	case http.StatusOK:
-		var text struct {
-			Token string `json:"token"`
-		}
-		if err := json.Unmarshal(answer, &text); err != nil {
-			r.t.Fatalf("decode the text read of %s's document %s from %s: %v", key, name, answer, err)
-		}
-		if text.Token == "" {
-			r.t.Fatalf("the text read of %s's document %s names no token: %s", key, name, answer)
-		}
-		return text.Token
-	case http.StatusNotFound:
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal(answer, &refusal); err == nil && refusal.Code == "ARTIFACT_NOT_FOUND" {
-			return ""
-		}
+	path := "/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(name) + "&include=text"
+	var documents wholeList[struct {
+		Token string `json:"token"`
+	}]
+	dispatchCallAs(r.t, r.baseURL, http.MethodGet, path, nil, &documents, asSession)
+	if len(documents) == 0 {
+		return ""
 	}
-	r.t.Fatalf("GET %s as %s = %d: %s, want 200 with the document's token or 404 ARTIFACT_NOT_FOUND", path, asSession, status, answer)
-	return ""
+	if len(documents) != 1 || documents[0].Token == "" {
+		r.t.Fatalf("GET %s as %s = %+v, want no document or the one document with its token", path, asSession, documents)
+	}
+	return documents[0].Token
 }
 
 type scratchAsk struct {
@@ -671,8 +658,8 @@ type scratchAsk struct {
 
 func (r *personHandoverRig) asks(key string) []scratchAsk {
 	r.t.Helper()
-	var asks []scratchAsk
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
+	var asks wholeList[scratchAsk]
+	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+key+"/asks?state=all&limit=200", nil, &asks)
 	return asks
 }
 
@@ -698,13 +685,7 @@ func (r *personHandoverRig) blockAsk(key, blockID string) string {
 	r.t.Helper()
 	var found string
 	testwait.Eventually(r.t, "Dispatch to index the ask block "+blockID+" of "+key, func() bool {
-		var asks []struct {
-			ID      string  `json:"id"`
-			BlockID *string `json:"block_id"`
-			State   string  `json:"state"`
-		}
-		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
-		for _, ask := range asks {
+		for _, ask := range r.asks(key) {
 			if ask.BlockID != nil && *ask.BlockID == blockID && ask.State == "open" {
 				found = ask.ID
 				return true
@@ -717,8 +698,8 @@ func (r *personHandoverRig) blockAsk(key, blockID string) string {
 
 func (r *personHandoverRig) answerBlock(askID, selected string) {
 	r.t.Helper()
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
-		map[string]any{"selected": []string{selected}, "expected_edited_at": nil}, nil)
+	dispatchCall(r.t, r.baseURL, http.MethodPut, "/api/v2/asks/"+askID+"/state",
+		map[string]any{"state": "answered", "selected": []string{selected}, "expected_edited_at": nil}, nil)
 }
 
 func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string) int {
@@ -727,7 +708,7 @@ func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string)
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, &text, asPerson)
+	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, &text, asPerson)
 	opening := ":::ask{#" + blockID + " "
 	start := strings.Index(text.Markdown, opening)
 	end := -1
@@ -745,7 +726,7 @@ func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string)
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 		map[string]any{"name": "spec.md", "content": markdown, "precondition": map[string]string{"document": text.Token}}, &uploaded, asPerson)
 	if uploaded.Version.Number == 0 {
 		r.t.Fatalf("the upload of %s's document with its reading wrote no version", key)
