@@ -154,6 +154,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 	programs := []*rigStatic{
 		nativeLogin(l, natsgrant.KindCatchupStore, natscred.CatchupStoreUser, natsgrant.CatchupStore()),
 		nativeLogin(l, natsgrant.KindRoleStorage, natscred.RoleStorageUser, natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)),
+		nativeLogin(l, natsgrant.KindRoleMove, natscred.RoleMoveUser, natsgrant.FamilyDeny(natsgrant.RoleMove(), natsgrant.FamilyGrantRoleMove)),
 		nativeLogin(l, natsgrant.KindFanout, natscred.FanoutUser, natsgrant.Fanout()),
 		nativeLogin(l, natsgrant.KindTopology, natscred.ServiceUser, natsgrant.Topology()),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),

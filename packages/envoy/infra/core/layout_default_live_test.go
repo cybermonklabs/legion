@@ -164,6 +164,12 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 		_, err = sub.NextMsg(testwait.UntilGiveUp(t))
 		require.NoError(t, err, "the session received no delivery")
 	})
+	t.Run("role-move-census", func(t *testing.T) {
+		c, err := service(t, s.url, natsgrant.KindRoleMove, natscred.RoleMoveCensusUser, natsgrant.RoleMoveCensusInbox)
+		require.NoError(t, err)
+		require.Equal(t, natslayout.SystemAccount, s.account(t, c.Conn))
+		answered(t, c.Conn, "$SYS.REQ.SERVER.PING.CONNZ", []byte("{}"))
+	})
 	callout.stop(t)
 	for _, phase := range []string{"released", "prepare", "held"} {
 		t.Run("operator-"+phase, func(t *testing.T) {

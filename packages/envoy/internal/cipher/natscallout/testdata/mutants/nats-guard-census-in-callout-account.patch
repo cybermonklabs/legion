@@ -3,8 +3,8 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/census-in-callout-account
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -395,7 +395,7 @@
- 	if system && natsgrant.IsConnectionCut(d.Grant) {
+@@ -398,7 +398,7 @@
+ 	if system && natsgrant.IsRoleMoveCensus(d.Grant) {
  		return nil
  	}
 -	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {

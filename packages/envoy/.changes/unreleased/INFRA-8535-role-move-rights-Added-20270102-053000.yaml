@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The NATS user `role-move` of the kind `role-move` may read and write what a move of a role group
+  carries: the records of the groups, who holds a role on either side, role mail, and the kept role
+  messages of the notification stream with the marks of their lanes. It also writes the end of a send
+  into its outcome. It makes no consumer, and it deletes nothing but single copies of role mail.
+  Servers with the tag `envoy-layout-native` admit this user too, into the new account `ROLE_MOVE`, and
+  still refuse `role-move-census`. The file of each hub with an account layout step gets new exports,
+  that of the new servers also this account, and a hub takes its file by a restart of its servers.
+  Deploy the hubs and the brokers, in either order, before you add an entry of the kind.
+time: 2027-01-02T05:30:00Z
+custom:
+    Issue: INFRA-8535
