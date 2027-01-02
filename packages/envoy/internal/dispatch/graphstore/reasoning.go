@@ -60,8 +60,6 @@ func AddressKindSQL(kindExpr, idExpr string) string {
 		KindLensBlock + `' else ` + kindExpr + ` end)`
 }
 
-// partKinds is, for each item whose parts text_links calls blocks, the kind that the old tables of links and the facts
-// have for such a part. Its address begins with the item's kind.
 var partKinds = [][2]string{{KindLens, KindLensBlock}, {KindAsk, KindAsk + "_" + blockKind}, {KindComment, KindComment + "_" + blockKind}}
 
 // FactKindSQL is the kind that the old tables of links and the facts have for a target that text_links holds with the

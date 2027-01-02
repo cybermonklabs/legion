@@ -187,9 +187,6 @@ const (
 			select r.created_at, r.created_version, r.source_seq, r.source_event from text_links r where ` + isNamedTextLink + ` limit 1
 		) held on true`
 
-	// isLinkToTheTarget finds the rows b of text_links that lead from the text of p to its target through the index
-	// text_links_to. The planner takes a comparison of rows for one of their first column alone, so the target is
-	// named by equality, and every other index looks worse.
 	isLinkToTheTarget = `b.to_kind = p.to_kind and b.to_id collate "C" = p.to_id
 				and (b.from_kind, b.from_id) >= (p.from_kind, p.from_id) and (b.from_kind, b.from_id) <= (p.from_kind, p.from_id)`
 )

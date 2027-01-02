@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   The kept counts of links into an issue, a document or a question follow `text_links`: the migration
-  `20270102040001_text_links_mark_backlink_counts` gives that table the triggers that mark a count for a
+  `20270102070001_text_links_mark_backlink_counts` gives that table the triggers that mark a count for a
   new count. `envoy-dispatch census --store` compares the links that the texts state with the rows of `text_links`.
 time: 2027-01-02T05:56:00Z
 custom:

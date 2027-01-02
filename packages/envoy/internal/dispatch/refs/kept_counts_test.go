@@ -106,11 +106,10 @@ func keptSQL(text string, args ...string) string {
 	return text
 }
 
-// keptLinks is the statement that writes rows of text_links, each the source, the block, the kind and the
-// target of one link.
 func keptLinks(rows ...string) string {
-	return `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		select link.from_kind, link.from_id::uuid, link.block_id, link.kind, ` + graphstore.StoredLinkKindSQL("link.to_kind") + `, link.to_id, now()
+	return `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		select link.from_kind, link.from_id::uuid, link.block_id, link.kind, ` + graphstore.StoredLinkKindSQL("link.to_kind") + `, link.to_id, now(),
+			case link.from_kind when 'artifact' then 1 end
 		from (values ` + strings.Join(rows, ", ") + `) link (from_kind, from_id, block_id, kind, to_kind, to_id)`
 }
 

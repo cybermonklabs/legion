@@ -13,9 +13,6 @@ func LinkedBlocks(document, refKey string) string {
 		select decided.from_id from (` + decidedBlocks(refKey) + `) decided`
 }
 
-// decidedBlocks reads who decided each decision of the document whose address is refKey. The document's
-// blocks are read before their supertag is asked, because the planner can otherwise read each decision of
-// the database through graph_nodes_supertag.
 func decidedBlocks(refKey string) string {
 	return `select decided.from_id, decided.kind, decided.to_kind, decided.to_id, decided.at, decided.legacy_source_seq
 			from (

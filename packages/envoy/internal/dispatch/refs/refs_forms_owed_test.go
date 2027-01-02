@@ -113,8 +113,6 @@ func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	}
 }
 
-// execAsTheReleaseBefore runs statements that write the old tables as if a transaction of the release before held them
-// alone: none of this build stands before them, and text_links follows at their commit.
 func execAsTheReleaseBefore(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	t.Helper()
 	execAll(t, tx, nil, `select set_config('dispatch.text_links_queued', '', true)`)

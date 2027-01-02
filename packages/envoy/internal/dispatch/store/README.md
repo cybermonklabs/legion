@@ -430,6 +430,10 @@ Its statistics then say that it has pages and no row, so the plan kept for lists
 So a `WriteBatch` queues such a statement with `QueueList`, and a batch of its own plans it with `QueueListPlan`: from 100 entries on, PostgreSQL makes a plan for that list, which knows its length.
 A statement that also writes a column of a foreign key ends its `where` with `EndListPlan`, because PostgreSQL would otherwise plan the check of the key again for each row.
 A read takes each entry's row in a `cross join lateral` with `limit 1` instead, as `respelledBlocks` does: every plan then looks each entry up by itself, by its key or, in a table of a few pages, in the whole table.
+A write of `text_links` finds its rows with such a join too, and then changes each by its place (`placesOf`), so it needs no plan of its own for a long list.
+That is safe only while each writer of the table holds the lock of the text, because a row that another transaction moved in the meantime could be missed.
+A check for one row among many, such as whether a text has a link to a target that many texts name (`isHeldByTheText`), states the order of the index that finds it.
+Without that order PostgreSQL expects to meet such a row soon and reads the table from its start.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
