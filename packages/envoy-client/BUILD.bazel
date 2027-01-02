@@ -95,6 +95,7 @@ _LONG = [
 ]
 
 _NATS_LIVE = [
+    "src/__tests__/gap-purge-nats.test.ts",
     "src/__tests__/nats-auth.test.ts",
     "src/__tests__/session-reply-grant.test.ts",
 ]
@@ -159,6 +160,7 @@ _DELIVERY_TESTS = [
     "src/__tests__/consumer-delivery-admission.test.ts",
     "src/__tests__/consumer-delivery-follows.test.ts",
     "src/__tests__/consumer-delivery-gap.test.ts",
+    "src/__tests__/consumer-delivery-retell.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
     "src/__tests__/delivery.test.ts",
 ]

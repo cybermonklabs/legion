@@ -188,8 +188,8 @@ type TestServerOptions struct {
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
-	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
-	RecipientsAtCommit     bool
+	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
+	RecipientsByLookup     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -345,8 +345,8 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
-	if options.RecipientsAtCommit {
-		broker.RecordRecipients()
+	if options.RecipientsByLookup {
+		broker.LeaveRecipients()
 	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
