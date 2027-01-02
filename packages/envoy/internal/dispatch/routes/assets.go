@@ -12,6 +12,7 @@ import (
 const (
 	MaxRetainedAssetSize      int64 = 8 << 20
 	retainedAssetFetchTimeout       = 3 * time.Second
+	retainedAssetRoomTimeout        = 1400 * time.Millisecond
 	maxRetainedBytesHeld      int64 = 64 << 20
 	maxCachedAssetBytes       int64 = 64 << 20
 )

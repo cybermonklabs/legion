@@ -40,6 +40,9 @@ func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(con
 		readCtx, cancel := context.WithTimeout(shared, FillRecordReadBound)
 		defer cancel()
 		done, err := read(readCtx)
+		if refused := connwait.EndedOnRefusal(readCtx); err != nil && refused != nil {
+			return FillUnread, refused
+		}
 		state := FillNotDone
 		switch {
 		case err != nil:

@@ -105,8 +105,10 @@ func (t *Timing) NoteConnection() {
 	}
 }
 
-// Connected reports whether the request has had a pooled connection.
-func (t *Timing) Connected() bool { return t != nil && t.connected.Load() }
+// Connected reports whether the request, or the one it was sent for, has had a pooled connection.
+func (t *Timing) Connected() bool {
+	return t != nil && (t.connected.Load() || t.outer.Connected())
+}
 
 // AddUnconnectedWait adds one wait of a request that had had no connection until its end, which the
 // waits after it take off their bound, and keeps the longest.

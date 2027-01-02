@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,5 +184,124 @@ func TestALoginThatTheIssuerRefusedIsEndedHoweverLongItWaitsForAConnection(t *te
 	}
 	if membership, _, err := process.people.Membership(t.Context(), revokedPerson); err != nil || membership.RefreshToken != "" {
 		t.Errorf("the login keeps a refresh token (%t) after the issuer refused it (%v), want none", membership.RefreshToken != "", err)
+	}
+}
+
+type heldEnd struct {
+	auth.PeopleStore
+	begun, proceed, ended chan struct{}
+}
+
+func (p heldEnd) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
+	close(p.begun)
+	<-p.proceed
+	defer close(p.ended)
+	return p.PeopleStore.EndJudged(ctx, email, judged)
+}
+
+type ruleWithoutAccount struct{ identity.SignInRule }
+
+func (ruleWithoutAccount) CanRefresh(string) bool { return false }
+
+func TestALoginThatNoIssuerWasAskedAboutStandsAfterItsRequestIsRefused(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
+	process := newRevocationProcess(t, boundedStore(t, bounds))
+	cookie := process.signIn(t, "google-subject-a")
+	lapseConfirmation(t, process)
+	people := heldEnd{process.membership.People, make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	process.membership.People, process.membership.Rule = people, ruleWithoutAccount{process.membership.Rule}
+	answers := answering(func() *httptest.ResponseRecorder { return process.serve(withCookie(cookie)) })
+	testwait.Receive(t, "the end of the login to begin", people.begun)
+	release := storetest.HoldConnections(t, process.served.Pool, 0)
+	close(people.proceed)
+	answer := testwait.Receive(t, "the answer of the request whose login was to end", answers)
+	apitest.RequireTryAgain(t, "the request whose login was to end", answer.response.Result(), apicode.DatabaseBusy)
+	release()
+	testwait.Receive(t, "the end of the login to return", people.ended)
+	if membership, _, err := process.people.Membership(t.Context(), revokedPerson); err != nil || membership.RefreshToken == "" {
+		t.Errorf("the login was ended (%t, %v) after its request was told that nothing is stored", membership.RefreshToken == "", err)
+	}
+}
+
+type heldMembership struct {
+	auth.PeopleStore
+	reads          *atomic.Int32
+	begun, proceed chan struct{}
+}
+
+func (p heldMembership) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
+	if p.reads.Add(1) == 2 {
+		close(p.begun)
+		<-p.proceed
+	}
+	return p.PeopleStore.Membership(ctx, email)
+}
+
+func TestALoginWhoseRequestWasRefusedIsNotRenewed(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
+	lapsed := func(t *testing.T) (*revocationProcess, heldRenewal, *http.Cookie) {
+		process := newRevocationProcess(t, boundedStore(t, bounds))
+		cookie := process.signIn(t, "google-subject-a")
+		lapseConfirmation(t, process)
+		renewal := heldRenewal{process.membership.SignIn, make(chan struct{}, 1), make(chan struct{})}
+		close(renewal.proceed)
+		process.membership.SignIn = renewal
+		return process, renewal, cookie
+	}
+	notRenewed := func(t *testing.T, renewal heldRenewal) {
+		t.Helper()
+		select {
+		case <-renewal.answered:
+			t.Error("the issuer was asked to renew the login of a request that had been refused")
+		case <-time.After(3 * bounds.Later):
+		}
+	}
+	t.Run("at the read of its session", func(t *testing.T) {
+		t.Parallel()
+		process, renewal, cookie := lapsed(t)
+		release := storetest.HoldConnections(t, process.served.Pool, 0)
+		apitest.RequireTryAgain(t, "the request while the pool is held", process.serve(withCookie(cookie)).Result(), apicode.Overloaded)
+		release()
+		notRenewed(t, renewal)
+	})
+	t.Run("at the renewal's own read", func(t *testing.T) {
+		t.Parallel()
+		process, renewal, cookie := lapsed(t)
+		people := heldMembership{process.membership.People, new(atomic.Int32), make(chan struct{}), make(chan struct{})}
+		process.membership.People = people
+		answers := answering(func() *httptest.ResponseRecorder { return process.serve(withCookie(cookie)) })
+		testwait.Receive(t, "the renewal's own read to begin", people.begun)
+		release := storetest.HoldConnections(t, process.served.Pool, 0)
+		close(people.proceed)
+		answer := testwait.Receive(t, "the answer while the pool is held", answers)
+		apitest.RequireTryAgain(t, "the request while the pool is held", answer.response.Result(), apicode.DatabaseBusy)
+		release()
+		notRenewed(t, renewal)
+	})
+}
+
+func TestALoginThatAnotherRequestStillWaitsForIsRenewedOnce(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 2 * time.Second, Later: 2 * time.Second}
+	process := newRevocationProcess(t, boundedStore(t, bounds))
+	process.issuer.RotateRefreshTokens()
+	cookie := process.signIn(t, "google-subject-a")
+	lapseConfirmation(t, process)
+	asked := len(process.issuer.TokenRequests())
+	release := storetest.HoldConnections(t, process.served.Pool, 0)
+	request := func() *httptest.ResponseRecorder { return process.serve(withCookie(cookie)) }
+	first := answering(request)
+	time.Sleep(bounds.First / 2)
+	second := answering(request)
+	refused := testwait.Receive(t, "the first request's answer", first)
+	release()
+	apitest.RequireTryAgain(t, "the first request", refused.response.Result(), apicode.Overloaded)
+	if answer := testwait.Receive(t, "the second request's answer", second); answer.response.Code != http.StatusOK {
+		t.Errorf("the request that still waited: status=%d body=%s, want 200", answer.response.Code, answer.response.Body.String())
+	}
+	if renewals := len(process.issuer.TokenRequests()) - asked; renewals != 1 {
+		t.Errorf("the issuer was asked for %d renewals, want 1", renewals)
 	}
 }

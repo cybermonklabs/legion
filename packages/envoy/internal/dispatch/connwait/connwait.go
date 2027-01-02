@@ -92,7 +92,8 @@ func EndOnRefusal(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithValue(ctx, endOnRefusalKey{}, end), func() { end(nil) }
 }
 
-// EndedOnRefusal is the refused wait that ended ctx, a context that EndOnRefusal gave, or nil.
+// EndedOnRefusal is the refused wait that ended ctx, a context that EndOnRefusal or WhileWanted gave, or
+// nil.
 func EndedOnRefusal(ctx context.Context) error {
 	if refused, held := Refused(context.Cause(ctx)); held {
 		return refused
@@ -350,10 +351,10 @@ func (s *Shared) unbound() {
 	}
 }
 
-// WhileWanted is ctx for a shared read until its first write is stored, which then calls done. It ends,
-// with a *RefusedError as its cause, where each request that still waits for the read was refused before
-// that write was sent: each was told that nothing is stored. A request whose client left ends nothing.
-// A Group begins another read for a request that comes after that.
+// WhileWanted is ctx for a shared read until done is called. It ends, with a *RefusedError as its cause
+// (EndedOnRefusal), where each request that still waits for the read was refused and the read has sent no
+// write: each was told that it stored nothing. A request whose client left ends nothing. A Group begins
+// another read for a request that comes after that. A later call takes the place of an earlier one.
 func WhileWanted(ctx context.Context) (wanted context.Context, done context.CancelFunc) {
 	wanted, stop := context.WithCancelCause(ctx)
 	shared := SharedOf(ctx)
@@ -370,6 +371,7 @@ func WhileWanted(ctx context.Context) (wanted context.Context, done context.Canc
 func (s *Shared) stopWith(stop context.CancelCauseFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.stopUnwantedLocked()
 	s.stop = stop
 	s.stopUnwantedLocked()
 }
@@ -509,7 +511,8 @@ type Group struct {
 
 // DoChan runs read once for the callers that ask for key while it runs, on ctx without its end, and
 // joins the caller of ctx to it (Shared.Join). The caller waits for answers or for the end of joined,
-// and then calls leave.
+// and then calls leave. The read ends early where nobody wants it any more (WhileWanted). One that calls
+// another service whose answer must be kept calls WhileWanted itself, and its done before that call.
 func (g *Group) DoChan(ctx context.Context, key string, read func(context.Context) (any, error)) (answers <-chan singleflight.Result, joined context.Context, leave func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -530,7 +533,13 @@ func (g *Group) DoChan(ctx context.Context, key string, read func(context.Contex
 	}
 	answers = g.calls.DoChan(key, func() (any, error) {
 		defer g.forget(key, shared)
-		return read(shared.Carry(context.WithoutCancel(ctx)))
+		wanted, done := WhileWanted(shared.Carry(context.WithoutCancel(ctx)))
+		defer done()
+		answer, err := read(wanted)
+		if refused := EndedOnRefusal(wanted); err != nil && refused != nil {
+			err = refused
+		}
+		return answer, err
 	})
 	return answers, joined, leave
 }

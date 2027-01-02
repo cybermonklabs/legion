@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -224,6 +225,7 @@ func (s *Server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 		s.RelayBrokerRefusalV2(w, r, err, brokerRevokeGrantCall)
 		return
 	}
+	connwait.Unbound(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -297,6 +299,7 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		s.RelayBrokerRefusalV2(w, r, err, brokerDecisionCall)
 		return
 	}
+	connwait.Unbound(r.Context())
 	core.OutsideWriteMayStand(r.Context())
 	if decision.Code == nil {
 		s.RelayBrokerResponse(w, r, decided, nil)
@@ -335,6 +338,7 @@ func (s *Server) dismissCredentialRequestV2(w http.ResponseWriter, r *http.Reque
 		s.RelayBrokerRefusalV2(w, r, err, brokerDismissalCall)
 		return
 	}
+	connwait.Unbound(r.Context())
 	s.RelayBrokerResponse(w, r, dismissed, nil)
 }
 
@@ -425,6 +429,7 @@ func (s *Server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 		s.RelayBrokerRefusalV2(w, r, err, brokerRevokeMachineLoginCall)
 		return
 	}
+	connwait.Unbound(r.Context())
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -451,6 +456,7 @@ func (s *Server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
 		s.RelayBrokerRefusalV2(w, r, err, brokerRevokeSignInCall)
 		return
 	}
+	connwait.Unbound(r.Context())
 	var revoked cipherwire.PersonSignInRevokedResponse
 	if err := json.Unmarshal(body, &revoked); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the secrets broker's sign-in revoke: %w", err))

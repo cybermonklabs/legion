@@ -531,7 +531,7 @@ func TestAGroupRunsOneReadUnderEachCallersOwnBound(t *testing.T) {
 	})
 }
 
-func TestAReadThatWritesEndsOnceEachRequestThatWaitsForItWasRefused(t *testing.T) {
+func TestASharedReadEndsOnceEachRequestThatWaitsForItWasRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -574,18 +574,16 @@ func TestAReadThatWritesEndsOnceEachRequestThatWaitsForItWasRefused(t *testing.T
 				read := func(ctx context.Context) (any, error) {
 					runs++
 					run := runs
-					wanted, done := connwait.WhileWanted(ctx)
-					defer done()
 					shared := connwait.SharedOf(ctx)
 					shared.Begin(bounds)
 					select {
-					case <-wanted.Done():
+					case <-ctx.Done():
 						shared.End(false)
 					case <-free:
 						shared.End(true)
 						connwait.Unbound(ctx)
 					}
-					return run, connwait.EndedOnRefusal(wanted)
+					return run, ctx.Err()
 				}
 				var answers []<-chan singleflight.Result
 				tc.drive(t, func(ctx context.Context) (context.Context, func()) {

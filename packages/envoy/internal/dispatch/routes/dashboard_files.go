@@ -124,12 +124,15 @@ func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, ke
 		writeRetainedAsset(w, req, key, assetEncodingOf(key, answered), asset)
 		return
 	}
-	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
-	defer cancel()
-	if err := r.retainedHeld.Acquire(ctx, MaxRetainedAssetSize); err != nil {
+	room, stopWaiting := context.WithTimeout(req.Context(), retainedAssetRoomTimeout)
+	err := r.retainedHeld.Acquire(room, MaxRetainedAssetSize)
+	stopWaiting()
+	if err != nil {
 		refuseRetainedAssetAtCap(w, req, key, err)
 		return
 	}
+	ctx, cancel := context.WithTimeout(req.Context(), retainedAssetFetchTimeout)
+	defer cancel()
 	held := MaxRetainedAssetSize
 	defer func() { r.retainedHeld.Release(held) }()
 

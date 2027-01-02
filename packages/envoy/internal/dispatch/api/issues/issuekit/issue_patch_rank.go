@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
@@ -42,7 +43,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		}
 		if !waited {
 			noConnection = time.Time{}
-		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge {
+		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge && !accesslog.TimingOf(ctx).Unbounded() {
 			return IssueWriteResult{}, fmt.Errorf("open the transaction of the close of %s: %w", call.Key, connwait.Refuse(ctx, true))
 		} else {
 			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)

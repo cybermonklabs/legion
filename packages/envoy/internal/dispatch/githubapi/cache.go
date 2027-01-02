@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -51,6 +52,7 @@ type cachedResponse struct {
 }
 
 type pendingResponse struct {
+	shared connwait.Shared
 	done   chan struct{}
 	answer proxyRead
 	err    error
@@ -102,12 +104,14 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 	if pending == nil {
 		pending = &pendingResponse{done: make(chan struct{})}
 		c.pending[key] = pending
-		go c.fetchResponse(context.WithoutCancel(ctx), key, pending, stales, fetch)
+		go c.fetchResponse(pending.shared.Carry(context.WithoutCancel(ctx)), key, pending, stales, fetch)
 	}
 	c.mu.Unlock()
+	joined, leave := pending.shared.Join(ctx)
+	defer leave()
 	select {
-	case <-ctx.Done():
-		return proxyRead{}, ctx.Err()
+	case <-joined.Done():
+		return proxyRead{}, joined.Err()
 	case <-pending.done:
 		return pending.answer, pending.err
 	}

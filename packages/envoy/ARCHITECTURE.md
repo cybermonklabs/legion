@@ -3334,7 +3334,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A read that several requests share runs under no request's limit (`connwait.Shared`, `connwait.Group`).
   Each request that waits for it has its own limit on the read's wait for a connection, so the request that began the read cannot take it from the others.
-  A shared read that writes, as the import of an architecture source does, ends where each request that still waited for it was refused before its first write (`connwait.WhileWanted`): each was told that nothing is stored.
+  The read ends where each request that still waited for it was refused and it has written nothing (`connwait.WhileWanted`), because each was told that nothing is stored, and because its wait would keep a place in the pool's queue that nobody uses.
+  The renewal of a login holds to that until it asks the issuer, and the import of an architecture source until its first write.
   The renewal of a login or of a GitHub link ends the limit once the issuer has answered, because the old token is spent by then and a store that does not happen would sign the person out.
   For the same reason no other time limit holds on that store.
   The store of a GitHub link can so outlast the claim on its refresh, and another process that takes the claim is refused for the spent token and records the link as lost.
