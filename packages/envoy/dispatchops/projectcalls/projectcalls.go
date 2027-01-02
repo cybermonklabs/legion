@@ -44,7 +44,7 @@ var Work = routing.Declare(Operations, routing.Operation[ProjectInput, WorkAnswe
 			"ranks.unread names the issues whose own rank cannot be read either.",
 	},
 	Policy: routing.Policy{
-		Resource: "work", Kind: routing.KindSingleton, Internal: calledBy(routing.LegionDaemon, routing.RankReaders),
+		Resource: "work", Kind: routing.KindSingleton, Internal: calledBy(routing.LegionDaemon),
 		Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:  routing.SightPath, FullMembersOnly: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerReadsProjectRankOrder},
