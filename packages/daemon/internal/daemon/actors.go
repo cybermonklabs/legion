@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -134,12 +135,19 @@ type actorFactory struct {
 	log       *slog.Logger
 	agentRuns *taskwayRuns
 	ownJob    *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
+	dial      func(ctx context.Context, origin, audience string) (substrate.Client, io.Closer, error)
 }
 
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
-	client, conn, err := substrate.DialControl(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
+	dial := f.dial
+	if dial == nil {
+		dial = func(ctx context.Context, origin, audience string) (substrate.Client, io.Closer, error) {
+			return substrate.DialControl(ctx, origin, audience)
+		}
+	}
+	client, conn, err := dial(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
 	if err != nil {
 		return nil, fmt.Errorf("dial Agent Substrate at runtime.actors.api_address %s: %w", f.reads.block.APIAddress, err)
 	}

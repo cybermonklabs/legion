@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 
+	"google.golang.org/api/option"
 	"google.golang.org/api/pubsub/v1"
 	"k8s.io/client-go/kubernetes"
 
@@ -20,6 +21,7 @@ type actorWorkers struct {
 	namespaces   []string
 	subscription string
 	proof        workers.Proof
+	pubsub       []option.ClientOption
 }
 
 func readActorWorkers(block *config.ActorWorkers) (*actorWorkers, error) {
@@ -50,7 +52,7 @@ func (w *actorWorkers) run(ctx context.Context, events workers.Events, log *slog
 		return
 	}
 	go func() {
-		service, err := pubsub.NewService(ctx)
+		service, err := pubsub.NewService(ctx, w.pubsub...)
 		if err != nil {
 			log.Error("actor workers: the Pub/Sub client of the crash events could not be made", "subscription", w.subscription, "error", err)
 			return
