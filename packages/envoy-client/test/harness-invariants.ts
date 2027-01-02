@@ -89,6 +89,7 @@ export interface HostView {
 export interface DurableView {
   readonly state?: LedgerState | undefined;
   readonly saves?: readonly LedgerState[];
+  readonly removals?: readonly string[];
   readonly consumer?: Pick<ConsumerDeliverySnapshot, "follows"> | undefined;
 }
 
@@ -99,6 +100,7 @@ export interface MailView {
     readonly storedAt: number;
   }[];
   readonly cards: readonly { readonly eventID: string; readonly after: number }[];
+  readonly answered?: readonly string[];
 }
 
 export interface Observation {
@@ -580,10 +582,17 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
 }
 
 function settlesWhatWasSent(observation: Observation, report: Report): void {
-  const { log, durable, quiet } = observation;
+  const { log, durable, mail, quiet } = observation;
   const { state } = durable;
   if (!quiet || state === undefined) return;
-  const { acts, alive, undoneByOther } = reading(observation);
+  const { acts, lives, alive, undoneByOther } = reading(observation);
+  const taken = [...(durable.removals ?? []), ...(mail.answered ?? [])];
+  const waitsForTheNextStart = (act: Placed): boolean =>
+    act.kind === "removal" &&
+    act.message !== undefined &&
+    !taken.includes(act.message.eventId) &&
+    !alive(act.process) &&
+    ![...lives].some(([process, { from }]) => from > act.position && alive(process));
   const answers = log.filter(
     (arrival) =>
       arrival.op === "unsubscribe" && arrival.end === "answered" && arrival.status === 200
@@ -600,7 +609,7 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
     return (removal.appliedAt ?? 0) > (lastApplied(before, "subscribe", topic)?.appliedAt ?? 0);
   };
   for (const owed of acts) {
-    if (!owed.owed) continue;
+    if (!owed.owed || waitsForTheNextStart(owed)) continue;
     for (const topic of new Set(owed.topics.map(topicIdentity))) {
       const settled =
         answers.some((arrival) => names(arrival, topic) && arrival.index >= owed.calls) ||

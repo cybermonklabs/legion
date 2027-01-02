@@ -174,6 +174,15 @@ function openRun(run: number): ExploreRun {
     }
   }
 
+  const answered = (): string[] =>
+    schedule
+      .flatMap((entry) => (entry.kind === "removal" ? (entry.message?.eventId ?? []) : []))
+      .filter((eventId) =>
+        [...hosts.values()].some(({ claude }) =>
+          claude.connection.repliesOn(`_INBOX.${eventId}`).includes("done"),
+        ),
+      )
+
   const startProcess = async (handoff: boolean): Promise<void> => {
     started += 1
     const name = `p${started}`
@@ -417,8 +426,13 @@ function openRun(run: number): ExploreRun {
               followed: session.topics(),
             }))
           : [],
-        durable: { state, saves: savedLists(records(sessionID)), consumer: position },
-        mail: { frames: [...frames], cards: [...cards] },
+        durable: {
+          state,
+          saves: savedLists(records(sessionID)),
+          removals: takenRemovals(records(sessionID)),
+          consumer: position,
+        },
+        mail: { frames: [...frames], cards: [...cards], answered: answered() },
         quiet,
         drained,
       }
@@ -508,6 +522,13 @@ describe("the explorer over Claude sessions in simulated processes", () => {
   test("a topic that one process leaves after it was followed does not come back through the other one, since no two steps have the same time", async () => {
     const steps = ["start", "p2:unfollow:team", "p1:unfollow:issue", "p2:mail", "kill:p2"]
     expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
+  test("a person's removal that no process has taken waits for the next one, also where its process is killed before that", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "kill:p1"]
+    for (const next of [[], ["start"]]) {
+      expect(await playSteps(await opening(1), [...steps, ...next])).toEqual([])
+    }
   })
 
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {

@@ -1114,6 +1114,56 @@ describe("settlement covers exactly the keys sent", () => {
     });
   });
 
+  test("a Dispatch removal is owed once a process has saved it or answered its message, and else once a process runs that was given it", () => {
+    const owed = (
+      next: readonly ScheduleEntry[],
+      taken: { readonly removals?: readonly string[]; readonly answered?: readonly string[] } = {},
+      beside: readonly ScheduleEntry[] = []
+    ) =>
+      found({
+        schedule: [
+          start("p1"),
+          ...beside,
+          act("follow", "p1", 0, [T]),
+          {
+            kind: "removal",
+            process: "p1",
+            topics: [T],
+            at: 0,
+            calls: 1,
+            message: { eventId: "removal-1", topics: [T], storedAt: 0 },
+          },
+          ...next,
+        ],
+        log: [call(0, "p1", "subscribe", [T])],
+        row: { topics: [AGENT, T] },
+        durable: { state: { topics: [T] }, removals: taken.removals ?? [] },
+        mail: { frames: [], cards: [], answered: taken.answered ?? [] },
+        drained: false,
+      });
+    const OWED = [["settles-what-was-sent", T]];
+    const ended = [crash("p1")];
+    expect({
+      waits: owed(ended),
+      nextOneEndedToo: owed([...ended, start("p2"), crash("p2")]),
+      besideOneThatWasNotGivenIt: owed(ended, {}, [start("p2")]),
+      running: owed([]),
+      saved: owed(ended, { removals: ["removal-1"] }),
+      answered: owed(ended, { answered: ["removal-1"] }),
+      anotherAnswered: owed(ended, { removals: ["removal-0"], answered: ["removal-2"] }),
+      passedOverByTheNextStart: owed([...ended, start("p2")]),
+    }).toEqual({
+      waits: [],
+      nextOneEndedToo: [],
+      besideOneThatWasNotGivenIt: [],
+      running: OWED,
+      saved: OWED,
+      answered: OWED,
+      anotherAnswered: [],
+      passedOverByTheNextStart: OWED,
+    });
+  });
+
   test("a second live process excuses only a topic it acted on", () => {
     const lost = (other: string) =>
       found({

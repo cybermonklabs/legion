@@ -1995,6 +1995,8 @@ A Dispatch removal goes by its event id and never by its process.
 It may end a follow only where the follow was made at most 2 s after the removal was stored, the session had not saved the removal when the follow was asked for, and an unsubscribe of the topic came after the follow.
 A removal for which the first two hold also excuses a follow that the host left out, whichever of the two reached the session first.
 So a call that a host sends again for a removal it took before excuses nothing, whichever process sends it.
+A Dispatch removal is owed once the session has saved it or answered its message (`removals`, `answered`), and as long as a process runs that was given it.
+Where its process ended before that, the relay gives the message to the next process, so the judge asks for it only after that start.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
 Neither host's search leaves out a loss, and new seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.

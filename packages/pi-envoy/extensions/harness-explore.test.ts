@@ -169,6 +169,13 @@ function openRun(run: number): ExploreRun {
     }
   };
 
+  const answered = (): string[] =>
+    [...hosts.values()].flatMap(({ process: { nats } }) =>
+      nats.published
+        .filter(({ data }) => data === "done")
+        .map(({ subject }) => subject.slice("_INBOX.".length))
+    );
+
   const startProcess = async (controller: boolean): Promise<void> => {
     started += 1;
     const name = `p${started}`;
@@ -399,8 +406,13 @@ function openRun(run: number): ExploreRun {
         log: model.log(),
         row: model.row(sessionID),
         hosts: views,
-        durable: { state, saves: savedListsIn(entries), consumer: position },
-        mail: { frames: [...frames], cards: [...cards] },
+        durable: {
+          state,
+          saves: savedListsIn(entries),
+          removals: takenRemovalsIn(entries),
+          consumer: position,
+        },
+        mail: { frames: [...frames], cards: [...cards], answered: answered() },
         quiet,
         drained,
       };
@@ -523,6 +535,13 @@ describe("the explorer over Pi hosts in simulated processes", () => {
   test("a topic that a second process followed stays once the first one comes back to the session, since it reads the transcript again", async () => {
     const steps = ["start", "p2:follow:github", "kill:p2", "p1:visit"];
     expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a person's removal that no process has taken waits for the next one, also where its process is killed before that", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "kill:p1"];
+    for (const next of [[], ["start"]]) {
+      expect(await playSteps(await opening(1), [...steps, ...next])).toEqual([]);
+    }
   });
 
   test("a follow's answer without an error that names no topic as followed counts as left out", () => {
