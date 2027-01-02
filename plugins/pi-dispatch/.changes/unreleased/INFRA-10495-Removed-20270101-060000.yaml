@@ -3,7 +3,9 @@ body: |-
   The commands `dispatch message`, `dispatch edit-message`, `dispatch delete-message` and
   `dispatch send-to-agent`, and the flag `--message` of `dispatch read`, are removed. Dispatch
   stores each message as a comment with the same id, so these do their work:
-  - `dispatch comment --issue <KEY> --body '…'` posts on an issue.
+  - `dispatch comment --issue <KEY> --body '…'` posts on an issue. An agent's comment that
+    names nobody stands under Agents in the issue's Conversation. To reach the issue's people, name
+    the person with `--mention-person`.
   - `dispatch comment --reply-to <id> --body '…'` answers a post, also a person's direct post.
   - `dispatch comment --session <id> --body '…'` writes to one agent session. It needs a credential
     that holds the person scope, as `dispatch send-to-agent` did.
