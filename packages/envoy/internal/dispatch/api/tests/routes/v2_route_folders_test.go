@@ -85,7 +85,7 @@ func TestEachNewV1RouteIsRefused(t *testing.T) {
 // /api/v2 stay, so TestEachEndedV2RouteNamesAServedSuccessor refuses such an address there at once.
 func TestNoServedRouteAnswersForAnEndedV1Route(t *testing.T) {
 	t.Parallel()
-	stands := endedNames(apptest.New(t, apptest.WithoutTestHooks()))
+	stands := endedNames(apptest.New(t, apptest.WithoutTestHooks()).Composed)
 	deleted := slices.DeleteFunc(listedRoutes(t, v1Ended), func(name string) bool { return stands[name] })
 	for _, fault := range stillServed(deleted, servedRoutes(t, "/api/v1")) {
 		t.Errorf("%s: %s", v1Ended.folder(), fault)
