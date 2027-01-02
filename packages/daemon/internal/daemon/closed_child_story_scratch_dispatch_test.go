@@ -477,4 +477,5 @@ func TestALegionChildClosesOnItsCurrentBasisAndReopensOnlyAsAsked(t *testing.T) 
 	s := newTreeStory(t, "LEGION", "OTHR", scratchDispatchOptions{})
 	s.list(s.listed)
 	checkClosedChildStory(t, s)
+	checkClosedRootStory(t)
 }

@@ -226,178 +226,233 @@ func TestTheParentStatusRuleHoldsForEachWriterOverEachTreeAndClosesAReopenedTree
 		copies = copies[1:]
 		return tr
 	}
-	send := func(writer treeWriter, method, path string, body map[string]any) (string, int, []byte) {
-		t.Helper()
-		target := strings.TrimPrefix(strings.TrimPrefix(path, "/api/v2/issues/"), "/api/v1/issues/")
-		project := keyProject(target)
-		if project == "" || strings.HasPrefix(path, "/api/v1/issues") && method == http.MethodPost {
-			project, _ = body["project"].(string)
-		}
-		status, answer := s.call(writer, project, method, path, body)
-		shown := body
-		if method == http.MethodPost {
-			shown = map[string]any{"parent": body["parent"]}
-		}
-		return fmt.Sprintf("%s %s %v", method, path, shown), status, answer
-	}
 
-	for _, tc := range []struct{ target func(ruleTrees) string }{{func(tr ruleTrees) string { return tr.p }}, {func(tr ruleTrees) string { return tr.v }}} {
+	for n, tc := range []struct{ target func(ruleTrees) string }{{func(tr ruleTrees) string { return tr.p }}, {func(tr ruleTrees) string { return tr.v }}} {
 		tr := next()
-		target := tc.target(tr)
-		request, status, answer := send(asAWorker, http.MethodPatch, "/api/v2/issues/"+target, map[string]any{"status": "done"})
-		if status/100 == 2 || target == tr.v && status != http.StatusForbidden {
-			t.Errorf("the worker's %s: status=%d body=%s, want it refused, 403 where no other rule refuses it", request, status, answer)
-		}
-		s.requireTrees("after the worker's close of "+target, tr, tr.planted(false))
+		t.Run(fmt.Sprintf("write %d as a worker", n+1), func(t *testing.T) {
+			s := s.on(t)
+			target := tc.target(tr)
+			request, status, answer := s.sendAs(asAWorker, http.MethodPatch, "/api/v2/issues/"+target, map[string]any{"status": "done"})
+			if status/100 == 2 || target == tr.v && status != http.StatusForbidden {
+				t.Errorf("the worker's %s: status=%d body=%s, want it refused, 403 where no other rule refuses it", request, status, answer)
+			}
+			s.requireTrees("after the worker's close of "+target, tr, tr.planted(false))
+		})
 	}
 
 	var reopened ruleTrees
 	var reopenedAfter int64
 	for _, writer := range writers {
 		tr := next()
-		request, status, answer := send(writer, http.MethodPatch, "/api/v2/issues/"+tr.p, map[string]any{"status": "done"})
-		if got, err := treeRefusalOf(answer); status != http.StatusConflict || err != nil || got.Code != "PARENT_STATUS_CONFLICT" || !slices.Equal(got.names(), sorted(tr.q, tr.r)) {
-			t.Errorf("PATCH /api/v2/issues/%s: status=%d body=%s (%s as the %s), want 409 naming %s and %s", tr.p, status, answer, request, writer, tr.q, tr.r)
-		}
-		s.requireTrees("write 1 as the "+string(writer), tr, tr.planted(false))
+		t.Run(fmt.Sprintf("write 1 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.p, map[string]any{"status": "done"})
+			if got, err := treeRefusalOf(answer); status != http.StatusConflict || err != nil || got.Code != "PARENT_STATUS_CONFLICT" || !slices.Equal(got.names(), sorted(tr.q, tr.r)) {
+				t.Errorf("PATCH /api/v2/issues/%s: status=%d body=%s (%s as the %s), want 409 naming %s and %s", tr.p, status, answer, request, writer, tr.q, tr.r)
+			}
+			s.requireTrees("write 1 as the "+string(writer), tr, tr.planted(false))
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.v, map[string]any{"status": "done"})
-		want := tr.planted(false)
-		if status != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
-		} else {
-			want[tr.v] = treeWant{"done", ""}
-		}
-		s.requireTrees("write 2 as the "+string(writer), tr, want)
+		t.Run(fmt.Sprintf("write 2 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.v, map[string]any{"status": "done"})
+			want := tr.planted(false)
+			if status != http.StatusOK {
+				t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
+			} else {
+				want[tr.v] = treeWant{"done", ""}
+			}
+			s.requireTrees("write 2 as the "+string(writer), tr, want)
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": s.listed, "title": "An open issue filed under the closed B", "parent": tr.b, "force": true})
-		s.requireConflict(request+" as the "+string(writer), status, answer, tr.b)
-		s.requireWaysOn(request, answer, tr.b)
-		s.requireTrees("write 3 as the "+string(writer), tr, tr.planted(false))
-		if children := s.children(tr.b); !slices.Equal(children, []string{tr.c}) {
-			t.Errorf("after write 3 as the %s %s holds the children %v, want %s alone", writer, tr.b, children, tr.c)
-		}
+		t.Run(fmt.Sprintf("write 3 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": s.listed, "title": "An open issue filed under the closed B", "parent": tr.b, "force": true})
+			s.requireConflict(request+" as the "+string(writer), status, answer, tr.b)
+			s.requireWaysOn(request, answer, tr.b)
+			s.requireTrees("write 3 as the "+string(writer), tr, tr.planted(false))
+			if children := s.children(tr.b); !slices.Equal(children, []string{tr.c}) {
+				t.Errorf("after write 3 as the %s %s holds the children %v, want %s alone", writer, tr.b, children, tr.c)
+			}
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.q, map[string]any{"parent": tr.b})
-		s.requireConflict(request+" as the "+string(writer), status, answer, tr.b)
-		s.requireWaysOn(request, answer, tr.b)
-		s.requireTrees("write 4 as the "+string(writer), tr, tr.planted(false))
+		t.Run(fmt.Sprintf("write 4 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.q, map[string]any{"parent": tr.b})
+			s.requireConflict(request+" as the "+string(writer), status, answer, tr.b)
+			s.requireWaysOn(request, answer, tr.b)
+			s.requireTrees("write 4 as the "+string(writer), tr, tr.planted(false))
+		})
 
 		tr = next()
-		_, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.p, map[string]any{"status": "backlog"})
-		want = tr.planted(false)
-		if status != http.StatusOK {
-			t.Errorf("%s to backlog over children in work: status=%d body=%s (as the %s)", tr.p, status, answer, writer)
-		} else {
-			want[tr.p] = treeWant{"backlog", ""}
-		}
-		s.requireTrees("write 5 as the "+string(writer), tr, want)
+		t.Run(fmt.Sprintf("write 5 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			_, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.p, map[string]any{"status": "backlog"})
+			want := tr.planted(false)
+			if status != http.StatusOK {
+				t.Errorf("%s to backlog over children in work: status=%d body=%s (as the %s)", tr.p, status, answer, writer)
+			} else {
+				want[tr.p] = treeWant{"backlog", ""}
+			}
+			s.requireTrees("write 5 as the "+string(writer), tr, want)
+		})
 
-		tr = s.plantRuleCopies(1, true)[0]
-		s.requireTrees("the fixture of write 6", tr, tr.planted(true))
-		_, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.q, map[string]any{"status": "backlog"})
-		want = tr.planted(true)
-		if status != http.StatusOK {
-			t.Errorf("%s map[status:backlog] under the held %s: status=%d body=%s (as the %s)", tr.q, tr.p, status, answer, writer)
-		} else {
-			want[tr.q] = treeWant{"backlog", tr.p}
-		}
-		s.requireTrees("write 6 as the "+string(writer), tr, want)
-
-		tr = next()
-		before := s.lastEvent()
-		request, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.c, map[string]any{"status": "todo"})
-		if status != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
-		}
-		want = tr.planted(false)
-		want[tr.c], want[tr.b], want[tr.a] = treeWant{"todo", tr.b}, treeWant{"in_progress", tr.a}, treeWant{"in_progress", ""}
-		s.requireTrees("write 7 as the "+string(writer), tr, want)
-		if writer == asThePerson {
-			reopened, reopenedAfter = tr, before
-		}
+		t.Run(fmt.Sprintf("write 6 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			tr := s.plantRuleCopies(1, true)[0]
+			s.requireTrees("the fixture of write 6", tr, tr.planted(true))
+			_, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.q, map[string]any{"status": "backlog"})
+			want := tr.planted(true)
+			if status != http.StatusOK {
+				t.Errorf("%s map[status:backlog] under the held %s: status=%d body=%s (as the %s)", tr.q, tr.p, status, answer, writer)
+			} else {
+				want[tr.q] = treeWant{"backlog", tr.p}
+			}
+			s.requireTrees("write 6 as the "+string(writer), tr, want)
+		})
 
 		tr = next()
-		checkFailedReopen(t, s, writer, tr, send)
+		t.Run(fmt.Sprintf("write 7 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			before := s.lastEvent()
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.c, map[string]any{"status": "todo"})
+			if status != http.StatusOK {
+				t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
+			}
+			want := tr.planted(false)
+			want[tr.c], want[tr.b], want[tr.a] = treeWant{"todo", tr.b}, treeWant{"in_progress", tr.a}, treeWant{"in_progress", ""}
+			s.requireTrees("write 7 as the "+string(writer), tr, want)
+			if writer == asThePerson {
+				reopened, reopenedAfter = tr, before
+			}
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.k, map[string]any{"status": "todo"})
-		if status != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
-		}
-		want = tr.planted(false)
-		want[tr.k], want[tr.m] = treeWant{"todo", tr.m}, treeWant{"in_progress", tr.n}
-		s.requireTrees("write 9 as the "+string(writer), tr, want)
+		t.Run(fmt.Sprintf("write 8 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			checkFailedReopen(t, s, writer, tr, s.sendAs)
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.g, map[string]any{"status": "done"})
-		s.requireConflict(request+" as the "+string(writer), status, answer, tr.h)
-		s.requireTrees("write 10 as the "+string(writer), tr, tr.planted(false))
+		t.Run(fmt.Sprintf("write 9 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.k, map[string]any{"status": "todo"})
+			if status != http.StatusOK {
+				t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
+			}
+			want := tr.planted(false)
+			want[tr.k], want[tr.m] = treeWant{"todo", tr.m}, treeWant{"in_progress", tr.n}
+			s.requireTrees("write 9 as the "+string(writer), tr, want)
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.s2, map[string]any{"status": "done"})
-		want = tr.planted(false)
-		if status != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
-		} else {
-			want[tr.s2] = treeWant{"done", ""}
-		}
-		s.requireTrees("write 11 as the "+string(writer), tr, want)
+		t.Run(fmt.Sprintf("write 10 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.g, map[string]any{"status": "done"})
+			s.requireConflict(request+" as the "+string(writer), status, answer, tr.h)
+			s.requireTrees("write 10 as the "+string(writer), tr, tr.planted(false))
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPatch, "/api/v2/issues/"+tr.t, map[string]any{"status": "todo"})
-		if status != http.StatusOK {
-			t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
-		}
-		want = tr.planted(false)
-		want[tr.t] = treeWant{"todo", tr.s}
-		s.requireTrees("write 12 as the "+string(writer), tr, want)
+		t.Run(fmt.Sprintf("write 11 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.s2, map[string]any{"status": "done"})
+			want := tr.planted(false)
+			if status != http.StatusOK {
+				t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
+			} else {
+				want[tr.s2] = treeWant{"done", ""}
+			}
+			s.requireTrees("write 11 as the "+string(writer), tr, want)
+		})
 
 		tr = next()
-		request, status, answer = send(writer, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": s.listed, "title": "A new listed issue under the closed unlisted S", "parent": tr.s, "force": true})
-		want = tr.planted(false)
-		var filed storyIssue
-		if status != http.StatusCreated || json.Unmarshal(answer, &filed) != nil || filed.Key == "" {
-			t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
-			s.requireTrees("write 13 as the "+string(writer), tr, want)
-		} else {
-			want[filed.Key] = treeWant{"triage", tr.s}
-			s.requireTrees("write 13 as the "+string(writer), tr, want, filed.Key)
-		}
+		t.Run(fmt.Sprintf("write 12 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPatch, "/api/v2/issues/"+tr.t, map[string]any{"status": "todo"})
+			if status != http.StatusOK {
+				t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
+			}
+			want := tr.planted(false)
+			want[tr.t] = treeWant{"todo", tr.s}
+			s.requireTrees("write 12 as the "+string(writer), tr, want)
+		})
+
+		tr = next()
+		t.Run(fmt.Sprintf("write 13 as the %s", writer), func(t *testing.T) {
+			s := s.on(t)
+			request, status, answer := s.sendAs(writer, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": s.listed, "title": "A new listed issue under the closed unlisted S", "parent": tr.s, "force": true})
+			want := tr.planted(false)
+			var filed storyIssue
+			if status != http.StatusCreated || json.Unmarshal(answer, &filed) != nil || filed.Key == "" {
+				t.Errorf("%s: status=%d body=%s, want it taken (as the %s)", request, status, answer, writer)
+				s.requireTrees("write 13 as the "+string(writer), tr, want)
+			} else {
+				want[filed.Key] = treeWant{"triage", tr.s}
+				s.requireTrees("write 13 as the "+string(writer), tr, want, filed.Key)
+			}
+		})
 	}
 
-	checkBottomUpCloses(t, s, reopened, reopenedAfter)
+	t.Run("the reopened tree closes bottom-up", func(t *testing.T) {
+		checkBottomUpCloses(t, s.on(t), reopened, reopenedAfter)
+	})
 
 	tr := next()
-	for _, write := range []struct {
-		method, path string
-		body         map[string]any
-		want         int
-	}{
-		{http.MethodPatch, "/api/v2/issues/" + tr.v, map[string]any{"status": "done"}, http.StatusOK},
-		{http.MethodPatch, "/api/v2/issues/" + tr.t, map[string]any{"status": "todo"}, http.StatusOK},
-		{http.MethodPost, "/api/v1/issues", map[string]any{"project": s.listed, "title": "A new listed issue under S before the restart", "parent": tr.s, "force": true}, http.StatusCreated},
-	} {
-		if request, status, answer := send(asThePerson, write.method, write.path, write.body); status != write.want {
-			t.Fatalf("%s before the restart: status=%d body=%s, want %d", request, status, answer, write.want)
+	t.Run("write 14 on one copy", func(t *testing.T) {
+		s := s.on(t)
+		for _, write := range []struct {
+			method, path string
+			body         map[string]any
+			want         int
+		}{
+			{http.MethodPatch, "/api/v2/issues/" + tr.v, map[string]any{"status": "done"}, http.StatusOK},
+			{http.MethodPatch, "/api/v2/issues/" + tr.t, map[string]any{"status": "todo"}, http.StatusOK},
+			{http.MethodPost, "/api/v1/issues", map[string]any{"project": s.listed, "title": "A new listed issue under S before the restart", "parent": tr.s, "force": true}, http.StatusCreated},
+		} {
+			if request, status, answer := s.sendAs(asThePerson, write.method, write.path, write.body); status != write.want {
+				t.Fatalf("%s before the restart: status=%d body=%s, want %d", request, status, answer, write.want)
+			}
 		}
+		filed := s.children(tr.s)
+		filed = slices.DeleteFunc(filed, func(key string) bool { return key == tr.t })
+		if len(filed) != 1 {
+			t.Fatalf("%s holds %v besides %s, want the one issue filed under it", tr.s, filed, tr.t)
+		}
+		want := tr.planted(false)
+		want[tr.v], want[tr.t], want[filed[0]] = treeWant{"done", ""}, treeWant{"todo", tr.s}, treeWant{"triage", tr.s}
+		s.requireTrees("writes 2, 12 and 13 on one copy", tr, want, filed[0])
+		s.list(s.listed, s.unlisted)
+		want[tr.v], want[tr.s] = treeWant{"in_progress", ""}, treeWant{"in_progress", ""}
+		s.requireTrees("the start that lists "+s.unlisted, tr, want, filed[0])
+
+	})
+}
+
+func (s *treeStory) on(t *testing.T) *treeStory {
+	on := *s
+	on.t = t
+	return &on
+}
+
+func (s *treeStory) sendAs(writer treeWriter, method, path string, body map[string]any) (string, int, []byte) {
+	s.t.Helper()
+	target := strings.TrimPrefix(strings.TrimPrefix(path, "/api/v2/issues/"), "/api/v1/issues/")
+	project := keyProject(target)
+	if project == "" || strings.HasPrefix(path, "/api/v1/issues") && method == http.MethodPost {
+		project, _ = body["project"].(string)
 	}
-	filed := s.children(tr.s)
-	filed = slices.DeleteFunc(filed, func(key string) bool { return key == tr.t })
-	if len(filed) != 1 {
-		t.Fatalf("%s holds %v besides %s, want the one issue filed under it", tr.s, filed, tr.t)
+	status, answer := s.call(writer, project, method, path, body)
+	shown := body
+	if method == http.MethodPost {
+		shown = map[string]any{"parent": body["parent"]}
 	}
-	want := tr.planted(false)
-	want[tr.v], want[tr.t], want[filed[0]] = treeWant{"done", ""}, treeWant{"todo", tr.s}, treeWant{"triage", tr.s}
-	s.requireTrees("writes 2, 12 and 13 on one copy", tr, want, filed[0])
-	s.list(s.listed, s.unlisted)
-	want[tr.v], want[tr.s] = treeWant{"in_progress", ""}, treeWant{"in_progress", ""}
-	s.requireTrees("the start that lists "+s.unlisted, tr, want, filed[0])
+	return fmt.Sprintf("%s %s %v", method, path, shown), status, answer
 }
 
 func sorted(keys ...string) []string {
