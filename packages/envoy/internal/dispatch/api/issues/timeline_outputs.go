@@ -99,9 +99,7 @@ const timelinePulls = `
 			and least(f.first_review_at, cf.first_review_at) is null
 			and (f.repo is not null or cf.repo is not null)
 			and f.review_seen is not true and cf.review_seen is not true
-			and not exists (
-				select 1 from pull_request_reviews r where r.repo = any(array[w.repo, config.repo]) and r.number = w.number
-			), false),
+			and not pull_request_reviewed(w.repo, w.number) and not pull_request_reviewed(config.repo, w.number), false),
 		coalesce(h.merged_at, d.merged_at), h.closed_at, w.credited, archive.ties, archive.titles
 	from wanted w
 	left join lateral (
@@ -123,8 +121,8 @@ const timelinePulls = `
 		select repo from unnest($4::text[]) with ordinality as configured(repo, position)
 		where lower(repo) = w.repo order by position limit 1
 	) config on true
-	left join pull_request_window_facts f on f.repo = w.repo and f.number = w.number
-	left join pull_request_window_facts cf on cf.repo = config.repo and cf.number = w.number and config.repo <> w.repo
+	left join lateral pull_request_window_state(w.repo, w.number) f on h.repo is not null
+	left join lateral pull_request_window_state(config.repo, w.number) cf on config.repo <> w.repo and h.repo is not null
 	where h.repo is not null or d.repo is not null
 	order by w.repo, w.number`
 

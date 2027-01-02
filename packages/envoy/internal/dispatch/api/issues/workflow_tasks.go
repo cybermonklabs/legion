@@ -271,7 +271,7 @@ func (s *Server) prepareTaskReviewBase(write *runReportWrite) {
 			return nil
 		}
 		var outside bool
-		if err := tx.QueryRow(ctx, `select not exists (select from merge_window_repositories where repo = lower($1))`,
+		if err := tx.QueryRow(ctx, `select not exists (select from merge_window_default_branch($1))`,
 			placement.Repository).Scan(&outside); err != nil || !outside {
 			return err
 		}

@@ -235,6 +235,46 @@ func TestIssueTimelineKeepsFirstReviewWhenLatestReviewChanges(t *testing.T) {
 	expectTimelineFirstReview(t, tour, issue, pull, "open", first)
 }
 
+// TestTheTimelineShowsFirstReviewsAsTheRoleOfARequest reads an issue's timeline as the role of a request, which has no right on the
+// tables of the merge window. It gets a reviewed pull request with the time of its first review, and one that waits for its first. Of a
+// pull request that only a record of an earlier delivery tells of, it gets no first review. Control: the read fails once one of the
+// functions that it asks has the rights of its caller.
+func TestTheTimelineShowsFirstReviewsAsTheRoleOfARequest(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{timelineReviewRepo}},
+	})
+	issue := apitest.CreateInteractionIssue(t, handler, "TIME", "Timeline review facts", "# Spec\n").Key
+	requests := testserver.RoutesOnRequests(t, database, served, "GET /api/v2/issues/{key}")
+	tour := &testserver.RouteTour{Handler: requests, Database: database}
+	const reviewed, waiting, recorded = 61, 62, 63
+	first := apitest.DatabaseClock(t, database).Truncate(time.Second).Add(-time.Hour)
+	for _, number := range []int{reviewed, waiting} {
+		apitest.WritePullRequestHeads(t, database, apitest.PullRequestHead{Repo: timelineReviewHeadRepo, Number: number, State: "open", Issue: issue})
+		recordTimelineOpened(t, tour, deps.MergeWindowRepos, number)
+	}
+	apitest.SeedExec(t, database, "a record of an earlier delivery", `
+		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+		values ($1, $2, 'An earlier delivery', '', 'alice', now(), now(), $3)`, timelineReviewHeadRepo, recorded, issue)
+	for _, number := range []int{reviewed, recorded} {
+		recordTimelineReview(t, tour, deps.MergeWindowRepos, number, "alice", 100*number, "approved", first)
+	}
+	expectTimelineFirstReview(t, tour, issue, reviewed, "open", first)
+	outputs := timelineReviewOutputs(t, tour, issue)
+	for number, awaits := range map[int]bool{waiting: true, recorded: false} {
+		if output := outputs[number]; string(output.FirstReviewAt) != "null" || output.AwaitsReview == nil || *output.AwaitsReview != awaits {
+			t.Errorf("pull #%d = %+v, want no first review and awaits_first_review = %t", number, output, awaits)
+		}
+	}
+	for _, function := range []string{"pull_request_window_state(text, integer, text, text)", "pull_request_reviewed(text, integer)"} {
+		apitest.SeedExec(t, database, "give a function the rights of its caller", "alter function public."+function+" security invoker")
+		if refused := tour.Serve(timelineRequest(t, issue, "alice")); refused.Code == http.StatusOK {
+			t.Errorf("the timeline answers 200 while %s has the rights of its caller", function)
+		}
+		apitest.SeedExec(t, database, "give it the owner's rights back", "alter function public."+function+" security definer")
+	}
+}
+
 func expectTimelineFirstReview(t *testing.T, tour *testserver.RouteTour, issue string, pull int, state string, first time.Time) {
 	t.Helper()
 	output := timelineReviewOutputs(t, tour, issue)[pull]

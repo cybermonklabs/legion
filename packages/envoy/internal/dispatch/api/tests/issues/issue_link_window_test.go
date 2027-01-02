@@ -182,6 +182,25 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	}
 }
 
+// TestALinkSavedAsTheRoleOfARequestOwesTheMergeWindowItsRead saves an issue's links as the role of a request, which has no right on the
+// reads that the merge window owes. In both versions the save leaves the read of its pull request due, as the tables' owner.
+func TestALinkSavedAsTheRoleOfARequestOwesTheMergeWindowItsRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{MergeWindowRepos: []string{mergewindowtest.Repo}})
+	issue := testserver.CreateTestIssue(t, handler, "LINK", "An issue whose work is in a pull request")
+	requests := testserver.RoutesOnRequests(t, database, served, "PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}")
+	for number, version := range map[int]string{401: "/api/v1", 402: "/api/v2"} {
+		links := []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", mergewindowtest.Repo, number)}}
+		answer := apitest.DispatchRequest(t, requests, http.MethodPatch, version+"/issues/"+issue, map[string]any{"external_links": links}, "alice")
+		apitest.RequireTaken(t, "link a pull request through "+version, answer, http.StatusOK)
+		var due int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_link_reads where repo = lower($1) and number = $2 and due_at <= clock_timestamp()`,
+			mergewindowtest.Repo, number).Scan(&due); err != nil || due != 1 {
+			t.Errorf("a link saved through %s leaves %d reads of its pull request due (%v), want 1", version, due, err)
+		}
+	}
+}
+
 func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const repo = mergewindowtest.Repo

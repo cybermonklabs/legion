@@ -4,6 +4,8 @@ package store
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -12,11 +14,12 @@ import (
 
 const closedToRequests = `(c.relrowsecurity and not ` + policyServesRequests + `
 	and exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polpermissive
-		and to_regrole('dispatch_app')::oid = any(rule.polroles)))`
+		and to_regrole('dispatch_app')::oid = any(rule.polroles))
+	or not has_any_column_privilege('dispatch_app', c.oid, 'select, insert, update') and not has_table_privilege('dispatch_app', c.oid, 'delete'))`
 
 const withClosedRelations = `with recursive closed as (
 	select c.oid from pg_catalog.pg_class c
-	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and ` + closedToRequests + `
+	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v') and ` + closedToRequests + `
 	union
 	select below.inhrelid from closed join pg_catalog.pg_inherits below on below.inhparent = closed.oid
 )`
@@ -80,17 +83,26 @@ func TestARequestHoldsNoRightOnATableItsPolicyCloses(t *testing.T) {
 	if len(closed) == 0 {
 		t.Fatal("the catalog names no closed table, so the classes are compared with nothing")
 	}
-	policed := readNames(t, database.Pool, `select c.relname::text from pg_catalog.pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity`)
-	for _, name := range policed {
+	if faults := closedClassFaults(t, database.Pool); len(faults) != 0 {
+		t.Errorf("the classes and the catalog close different tables: %q", faults)
+	}
+}
+
+func closedClassFaults(t *testing.T, q Queryer) []string {
+	t.Helper()
+	closed := closedRelations(t, q)
+	judged := append(slices.Collect(maps.Keys(rowSecurityClosed)), closed...)
+	judged = append(judged, readNames(t, q, `select c.relname::text from pg_catalog.pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity`)...)
+	slices.Sort(judged)
+	var faults []string
+	for _, name := range slices.Compact(judged) {
 		table, classed := RowSecurityClasses[name]
-		if !classed {
-			continue
-		}
-		if server := table.Class == RowSecurityServer; server != slices.Contains(closed, name) {
-			t.Errorf("%s has class %s, and its policies close it to requests = %t", name, table.Class, !server)
+		if want := table.Class == RowSecurityServer || table.Closed != ""; classed && want != slices.Contains(closed, name) {
+			faults = append(faults, fmt.Sprintf("%s: class %s, closed by its class %t", name, table.Class, want))
 		}
 	}
+	return faults
 }
 
 func TestARequestsReadOfEveryClosedTableIsRefused(t *testing.T) {
@@ -124,6 +136,8 @@ func TestTheClosedTableProofFindsEachWayOneOpens(t *testing.T) {
 		want         []string
 	}{
 		{"a right given back", `grant select on public.text_tree_rebuild to dispatch_app`, []string{"text_tree_rebuild/SELECT"}},
+		{"a right given back on a table that its class closes", `grant update (repo) on public.merge_bot_stagings to dispatch_app`,
+			[]string{"merge_bot_stagings: class owned, closed by its class true"}},
 		{"a new table that keeps the default rights", `create table public.closed_probe (id bigint primary key);
 			alter table public.closed_probe enable row level security;
 			create policy dispatch_row_security on public.closed_probe to dispatch_app using (false) with check (false)`,
@@ -144,7 +158,7 @@ func TestTheClosedTableProofFindsEachWayOneOpens(t *testing.T) {
 			if _, err := tx.Exec(t.Context(), control.change); err != nil {
 				t.Fatal(err)
 			}
-			if got := closedRelationFaults(t, tx); !slices.Equal(got, control.want) {
+			if got := append(closedRelationFaults(t, tx), closedClassFaults(t, tx)...); !slices.Equal(got, control.want) {
 				t.Errorf("the proof finds %q, want %q", got, control.want)
 			}
 		})

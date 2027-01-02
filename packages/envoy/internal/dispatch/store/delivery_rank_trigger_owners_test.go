@@ -53,7 +53,7 @@ var deliveryRankWrites = []deliveryRankWrite{
 		write: `update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7`, stored: bothOrdersMoved},
 	{name: "a repository changes its default branch", function: "delivery_rank_queue_inputs()",
 		before: `update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7`,
-		write:  `update merge_window_repositories set default_branch = 'trunk' where repo = 'acme/widgets'`, stored: bothOrdersMoved},
+		write:  `update merge_window_repositories set default_branch = 'trunk' where repo = 'acme/widgets'`, stored: bothOrdersMoved, byServer: true},
 	{name: "a merge is finalized", function: "delivery_rank_queue_inputs()",
 		write:  `insert into events (issue_key, seq, type, actor, payload, notify) values ('PUB-1', 9001, 'pull_request.finalized', '@alice', '{"repository": "acme/widgets", "number": 7, "protected": true}', false)`,
 		stored: bothOrdersMoved, byServer: true},

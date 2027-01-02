@@ -171,6 +171,9 @@ type RowSecurityParent struct {
 // through a view or through a trigger. Where no policy judges such a relation, its rows hold keys and states and no words
 // of an item. One that holds words of an item needs ClosedLater as well.
 //
+// Closed says what uses a relation as the tables' owner, where its rows are a project's and the role of a request has no
+// right on it. rowSecurityClosed holds these texts.
+//
 // ClosedLater says which request still uses a relation that no request may use in the end, so that nothing closes it
 // yet. Row security cannot be turned on while RequestRole has a right on it. rowSecurityClosedLater holds these texts.
 //
@@ -299,6 +302,7 @@ type RowSecurityTable struct {
 	EveryProjectReader              bool
 	Holds                           string
 	Requests                        bool
+	Closed                          string
 	ClosedLater                     string
 	Owes                            bool
 	PartitionOf                     string

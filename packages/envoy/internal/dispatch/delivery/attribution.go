@@ -501,7 +501,7 @@ func attributionProjectRecords(repoID string) string {
 // read found private (attributionProjectHeld).
 func attributionPublicCheckHides(repo string) string {
 	return `(not exists (select from projects p where p.key = i.project_key and p.visibility <> 'private')
-		and exists (select from merge_window_repositories w where lower(w.repo) = lower(` + repo + `) and w.private is not true))`
+		and merge_window_checks_publicly(` + repo + `))`
 }
 
 // declaresIssue answers whether picked, the held candidate a verdict credits, is an issue's exact

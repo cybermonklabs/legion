@@ -77,7 +77,7 @@ func (l RowSecurityList) whyOpen(relation unjudgedRelation) string {
 		return "and nobody has decided yet whose they are"
 	case relation.AsItsReader, table.Class == RowSecurityNone, table.Class == RowSecurityServer && table.Requests:
 		return ""
-	case table.Class == RowSecurityServer:
+	case table.Class == RowSecurityServer, table.Closed != "":
 		return "and no request may use them"
 	default:
 		return "and no policy judges whose they are"
