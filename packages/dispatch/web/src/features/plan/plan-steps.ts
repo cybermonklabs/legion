@@ -1,4 +1,4 @@
-import type { Artifact, ReferenceTarget } from "@legion/contracts";
+import type { Artifact, ArtifactBlock, ReferenceTarget } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useLocation } from "react-router-dom";
@@ -15,8 +15,17 @@ import {
 import { childPlanTasks, planTreeQuery } from "./plan-tree";
 import { keptByWords } from "./words";
 
+export interface PlanBlocksRead {
+  readonly data: readonly ArtifactBlock[] | undefined;
+  readonly errorUpdateCount: number;
+  readonly failed: boolean;
+  readonly fetching: boolean;
+  readonly retry: () => void;
+}
+
 export interface PlanSteps {
   readonly all: readonly PlanTask[];
+  readonly blocks: PlanBlocksRead;
   readonly entries: readonly PlanEntry<PlanTask>[];
   readonly failed: boolean;
   readonly kept: ReadonlySet<string> | undefined;
@@ -35,7 +44,7 @@ export function usePlanSteps(
     ...artifactBlocksQuery(artifact?.id ?? ""),
     enabled: artifact !== undefined,
   });
-  const data = blocks.isError ? undefined : blocks.data;
+  const data = blocks.data;
   const own = useMemo(() => planTasks(artifact, data), [artifact, data]);
   const client = useQueryClient();
   const children = useQuery({ ...heldIssueQuery(client, issueKey), enabled: false }).data?.children;
@@ -63,8 +72,22 @@ export function usePlanSteps(
       ),
     [all, targets, words]
   );
+  const { errorUpdateCount, isError, isFetching, refetch } = blocks;
+  const read = useMemo(
+    () => ({
+      data,
+      errorUpdateCount,
+      failed: isError,
+      fetching: isFetching,
+      retry: () => {
+        void refetch();
+      },
+    }),
+    [data, errorUpdateCount, isError, isFetching, refetch]
+  );
   return {
     all,
+    blocks: read,
     entries,
     failed: artifact !== undefined && blocks.isError,
     kept,
