@@ -378,7 +378,7 @@ func TestAttemptInOneRow(t *testing.T) {
 		comment := attemptWithoutKey(t, tx, session)
 		oneRowExec(t, tx, "leave the triggers out", `select set_config('dispatch.attempt_followed', 'on', true)`)
 		olderQueues(t, tx, "message", comment, session, "tried-before")
-		oneRowExec(t, tx, "try the post as the build before #11493 did", `update delivery_intents set first_tried_at = now() where `+oneRowQueued, comment, session)
+		oneRowExec(t, tx, "try the post as an older build did", `update delivery_intents set first_tried_at = now() where `+oneRowQueued, comment, session)
 		oneRowCommit(t, tx)
 		requireSendings(t, pool, "before the copy", comment, sendingOfAttempt{State: "pending"})
 		oneRowExec(t, pool, "copy the row to the attempt", `update comment_deliveries d set send_key = i.dedupe_id, send_event_id = i.event_id,

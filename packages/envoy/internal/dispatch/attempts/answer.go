@@ -102,19 +102,18 @@ func CommandOutcome(ctx context.Context, tx pgx.Tx, attempt Key, outcome model.S
 		where `+thisAttempt+` and command_outcome is null`, outcome)
 }
 
-// Supersede fails an attempt that the sweep finds replaced: a later one delivered the post, and no sender holds this one
-// but the one that claimed it at claimedAt. Its error is untried where no try of it began, and else tried. It answers
-// pgx.ErrNoRows, and stores nothing, where that does not hold.
-func Supersede(ctx context.Context, tx pgx.Tx, attempt Key, claimedAt time.Time, untried, tried string) (model.CommentDelivery, error) {
+// Supersede fails an attempt that the sweep finds replaced: a later one delivered the post, and no sender holds this one.
+// Its error is untried where no try of it began, and else tried. It answers pgx.ErrNoRows, and stores nothing, where
+// that does not hold.
+func Supersede(ctx context.Context, tx pgx.Tx, attempt Key, untried, tried string) (model.CommentDelivery, error) {
 	return writeAttempt(ctx, tx, attempt, nil, `
 		update comment_deliveries
 		set state = 'failed', claimed_at = null,
 		    session_id = `+failedSessionSQL("comment_deliveries", "comment_deliveries.session_id")+`,
-		    error = case when `+UntriedSQL("comment_deliveries")+` then $5 else $6 end
-		where `+thisAttempt+` and state = 'pending'
-		  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
+		    error = case when `+UntriedSQL("comment_deliveries")+` then $4 else $5 end
+		where `+thisAttempt+` and state = 'pending' and `+model.DeliveryClaimFreeSQL+`
 		  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
-		returning `+Columns, claimedAt, untried, tried)
+		returning `+Columns, untried, tried)
 }
 
 // FailUndeliverable fails an attempt that no sender holds with cause, while undeliverable, a condition over the attempt
