@@ -11,10 +11,10 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { dayWords } from "../activity-shell/activity-words";
 import { buildIssuePath } from "../refs/page-routes";
 import { itemsOf, type OpenItem, SUB_ROWS_UP_TO, sectionsOf } from "./open-groups";
 import {
-  dayWords,
   earlierWords,
   emptyRunWords,
   GROUP_LABELS,

@@ -5,10 +5,13 @@ import { type AddressValues, textParam, useAddressFields } from "../../lib/page-
 export const ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export const ACTIVITY_FIELDS = {
+  change: textParam(),
+  exp: textParam(),
   from: textParam(),
   project: textParam(),
   root: textParam(),
   to: textParam(),
+  vs: textParam(),
 } as const;
 
 export type ActivityFields = AddressValues<typeof ACTIVITY_FIELDS>;
@@ -19,6 +22,7 @@ export interface ActivityWindow {
 }
 
 export interface ActivityScope {
+  readonly experiment: ExperimentScope;
   readonly project: string;
   readonly root: string;
   readonly window: ActivityWindow | null;
@@ -52,12 +56,25 @@ export function activityWindowOf(from: string, to: string): ActivityWindow | nul
 
 export type SetActivityScope = (next: Partial<ActivityFields>) => void;
 
+export interface ExperimentScope {
+  readonly change: string;
+  readonly id: string;
+  readonly vs: string;
+}
+
+export const NO_EXPERIMENT_SCOPE: ExperimentScope = { change: "", id: "", vs: "" };
+
 export function useActivityScope(): readonly [ActivityScope, SetActivityScope] {
   const [fields, setFields] = useAddressFields(ACTIVITY_FIELDS);
-  const { from, project, root, to } = fields;
+  const { change, exp, from, project, root, to, vs } = fields;
   const scope = useMemo(
-    () => ({ project, root, window: activityWindowOf(from, to) }),
-    [from, project, root, to]
+    () => ({
+      experiment: { change, id: exp, vs },
+      project,
+      root,
+      window: activityWindowOf(from, to),
+    }),
+    [change, exp, from, project, root, to, vs]
   );
   return [scope, setFields] as const;
 }

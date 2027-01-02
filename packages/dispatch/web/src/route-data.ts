@@ -182,8 +182,8 @@ export const ROUTES = [
   {
     id: "activity",
     paths: ["/activity"],
-    module: "features/activity-open/ActivityOpenPage.tsx",
-    component: "ActivityOpenPage",
+    module: "features/activity-shell/ActivityPage.tsx",
+    component: "ActivityPage",
     load: "lazy",
   },
   {

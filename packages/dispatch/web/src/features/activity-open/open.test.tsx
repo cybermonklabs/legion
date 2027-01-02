@@ -13,7 +13,7 @@ import { MemoryRouter } from "react-router-dom";
 import { answerRequests } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import { ACTIVITY_WINDOW_MS } from "../activity-shell/activity-address";
+import { ACTIVITY_WINDOW_MS, NO_EXPERIMENT_SCOPE } from "../activity-shell/activity-address";
 import { ActivityOpenPage } from "./ActivityOpenPage";
 import {
   BACKLOG_ROW,
@@ -30,6 +30,7 @@ const ADDRESS =
   "/activity?project=ACT&root=ACT-10&from=2026-12-26T05%3A42%3A00.000Z&to=2027-01-02T05%3A42%3A00.000Z";
 
 const SCOPE = {
+  experiment: NO_EXPERIMENT_SCOPE,
   project: "ACT",
   root: "ACT-10",
   window: { from: "2026-12-26T05:42:00Z", to: "2027-01-02T05:42:00Z" },

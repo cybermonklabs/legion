@@ -1,5 +1,7 @@
 import type { OpenPage, OpenRow } from "@legion/contracts/dispatch-api-v2";
 
+import { dayWords } from "../activity-shell/activity-words";
+
 export const OPEN_LOADING = "Loading the open issues…";
 
 export const OPEN_READ_FAILED = "Could not load the open issues.";
@@ -41,25 +43,8 @@ const GROUP_ORDERS: Readonly<Partial<Record<Group, string>>> = {
   still: "longest first",
 };
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
 function nouns(count: number, word: string): string {
   return count === 1 ? word : `${word}s`;
-}
-
-export function dayWords(at: string): string {
-  const time = new Date(at);
-  return Number.isNaN(time.getTime())
-    ? at
-    : `${time.getUTCDate()} ${MONTHS[time.getUTCMonth()] ?? ""}`;
-}
-
-export function clockWords(at: string): string {
-  const time = new Date(at);
-  if (Number.isNaN(time.getTime())) return at;
-  const hours = String(time.getUTCHours()).padStart(2, "0");
-  const minutes = String(time.getUTCMinutes()).padStart(2, "0");
-  return `${dayWords(at)} ${hours}:${minutes}`;
 }
 
 export function shortTitle(title: string): string {

@@ -14,16 +14,11 @@ import {
 } from "../../theme/shell-classes";
 import { ActivityHeader, ActivityShell } from "../activity-shell/ActivityShell";
 import { type ActivityScope, useActivityScope } from "../activity-shell/activity-address";
+import { clockWords } from "../activity-shell/activity-words";
 import { OpenGroups, TONE_TEXT } from "./OpenGroups";
 import { openItems } from "./open-groups";
 import { openPageQuery } from "./open-read";
-import {
-  clockWords,
-  countParts,
-  OPEN_LOADING,
-  OPEN_READ_FAILED,
-  progressWords,
-} from "./open-words";
+import { countParts, OPEN_LOADING, OPEN_READ_FAILED, progressWords } from "./open-words";
 
 function ScopeTitle({ scope, page }: { readonly page: OpenPage; readonly scope: ActivityScope }) {
   const projects = useQuery(projectsQuery());

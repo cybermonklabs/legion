@@ -937,6 +937,31 @@ export const answerChart = {
   ring: "stroke-ink-primary",
 } as const;
 
+export const experimentChart = {
+  model: { fill: "fill-focus", swatch: "bg-focus" },
+  tools: { fill: "fill-link", swatch: "bg-link" },
+  reply: { fill: "fill-warning-line", swatch: "bg-warning-line" },
+  polling: { fill: "fill-dot-warning", swatch: "bg-dot-warning" },
+  parked: { fill: "fill-surface-muted-strong", swatch: "bg-surface-muted-strong" },
+  stalled: { fill: "fill-danger", swatch: "bg-danger" },
+  interrupted: { fill: "fill-dot-danger", swatch: "bg-dot-danger" },
+  unknown: { fill: "fill-dot-unknown", swatch: "bg-dot-unknown" },
+  unsplit: {
+    fill: "fill-surface-muted",
+    swatch:
+      "bg-[repeating-linear-gradient(135deg,var(--color-line-strong)_0_1.5px,var(--color-surface-muted)_1.5px_5px)]",
+  },
+  hatch: "stroke-line-strong",
+  merges: { fill: "fill-success", swatch: "bg-success" },
+  usd: { fill: "fill-accent-soft", swatch: "bg-accent-soft" },
+  proofs: "stroke-success-strong",
+  quiet: "fill-surface-muted",
+  axis: "stroke-line-strong",
+  grid: "stroke-line",
+  change: "stroke-ink-primary",
+  before: "fill-surface-muted",
+} as const;
+
 function isThemeToken(token: string): token is keyof typeof THEME_COLORS {
   return Object.hasOwn(THEME_COLORS, token);
 }

@@ -1,14 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
+import { ApiError } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import { listFieldLabel } from "../../components/list-field-look";
 import { MultiSelect } from "../../components/MultiSelect";
 import { ProjectSelect } from "../../components/ProjectSelect";
+import { experimentListQuery } from "../activity-experiment/experiment-read";
 import type { ActivityScope, SetActivityScope } from "./activity-address";
 import { scopeIssuesQuery } from "./scope-issues";
 
 export const EVERY_ISSUE = "Every issue of the project";
+export const NO_EXPERIMENT = "No experiment: open issues";
+export const EXPERIMENTS_OFF = "Experiments are off on this server.";
+
+const NO_EXPERIMENT_FIELDS = { change: "", exp: "", vs: "" } as const;
 
 export function ActivityScopePicker({
   finishedSince,
@@ -20,6 +26,18 @@ export function ActivityScopePicker({
   readonly scope: ActivityScope;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [experimentOpen, setExperimentOpen] = useState(false);
+  const experiments = useQuery(
+    experimentListQuery(scope, experimentOpen || scope.experiment.id !== "")
+  );
+  const experimentsOff = experiments.error instanceof ApiError && experiments.error.status === 404;
+  const experimentIds = (experiments.data ?? []).map((row) => row.id);
+  const shownExperiment =
+    scope.experiment.id !== "" && !experimentIds.includes(scope.experiment.id)
+      ? [scope.experiment.id]
+      : [];
+  const experimentOptions =
+    experimentOpen && experiments.isPending ? [] : ["", ...shownExperiment, ...experimentIds];
   const projects = useQuery(projectsQuery());
   const issues = useQuery({
     ...scopeIssuesQuery(scope.project, scope.window, finishedSince),
@@ -34,7 +52,7 @@ export function ActivityScopePicker({
         error={projects.isError ? "Could not load the projects." : null}
         label="Project"
         loading={projects.isPending}
-        onChange={(project) => onChange({ project, root: "" })}
+        onChange={(project) => onChange({ ...NO_EXPERIMENT_FIELDS, project, root: "" })}
         projects={projects.data ?? []}
         value={scope.project}
       />
@@ -47,7 +65,7 @@ export function ActivityScopePicker({
           label="Issue tree"
           mode="single"
           onOpenChange={setOpen}
-          onPick={(root) => onChange({ root })}
+          onPick={(root) => onChange({ ...NO_EXPERIMENT_FIELDS, root })}
           open={open}
           optionLabel={(key) =>
             key === "" ? EVERY_ISSUE : `${key} · ${titles.get(key) ?? "Title not read"}`
@@ -59,6 +77,37 @@ export function ActivityScopePicker({
           value={scope.root}
         >
           {scope.root === "" ? EVERY_ISSUE : scope.root}
+        </MultiSelect>
+      </div>
+      <div className={listFieldLabel}>
+        <span aria-hidden="true">Experiment</span>
+        <MultiSelect
+          disabled={scope.project === ""}
+          emptyMessage={
+            experiments.isPending ? "Loading experiments…" : "No experiment label in this window."
+          }
+          error={
+            experimentsOff
+              ? EXPERIMENTS_OFF
+              : experiments.isError
+                ? "Could not load the experiments."
+                : null
+          }
+          label="Experiment"
+          mode="single"
+          onOpenChange={setExperimentOpen}
+          onPick={(exp) =>
+            onChange(exp === "" ? NO_EXPERIMENT_FIELDS : { change: "", exp, root: "", vs: "" })
+          }
+          open={experimentOpen}
+          optionLabel={(id) => (id === "" ? NO_EXPERIMENT : id)}
+          options={experimentOptions}
+          searchLabel="Search experiments by ID"
+          triggerAriaLabel="Choose an experiment"
+          triggerSizing="fill"
+          value={scope.experiment.id}
+        >
+          {scope.experiment.id === "" ? NO_EXPERIMENT : scope.experiment.id}
         </MultiSelect>
       </div>
     </div>
