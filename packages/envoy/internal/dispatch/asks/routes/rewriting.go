@@ -7,7 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -21,7 +20,6 @@ import (
 	"golang.org/x/text/message"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -177,13 +175,9 @@ func (h *Routes) requireProjectOf(ctx context.Context, viewer model.Viewer, id s
 }
 
 func (h *Routes) refuseBody(r *http.Request) error {
-	body, err := io.ReadAll(io.LimitReader(r.Body, contracts.JSONRequestMaxBytes+1))
+	body, err := h.Kit.ReadBody(r)
 	if err != nil {
-		h.Kit.LogUnread(r, "the body of a plain rewrite", apicode.InvalidJSON, err)
-		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
-	}
-	if len(body) > contracts.JSONRequestMaxBytes {
-		return apicode.Refuse(apicode.RequestTooLarge, "request body exceeds %d bytes", contracts.JSONRequestMaxBytes)
+		return err
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {
 		return nil

@@ -28,6 +28,7 @@ const (
 	architectOperationsPart = "architect-operations.md"
 	controllerPart          = "controller.md"
 	claudePart              = "claude-mechanics.md"
+	codexPart               = "codex-mechanics.md"
 )
 
 type Parts struct {
@@ -166,7 +167,12 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 	c := &Composer{dir: dir, taskByCommand: options.TaskByCommand}
 	parts := slices.Sorted(maps.Keys(resolved))
 	if c.taskByCommand {
-		parts = []string{claudePart}
+		parts = []string{claudePart, codexPart, podPart, commonPart}
+		for typ, part := range stepParts {
+			if claim.ByCommand(typ.ServesAs()) {
+				parts = append(parts, part)
+			}
+		}
 	}
 	for _, name := range parts {
 		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {
@@ -385,8 +391,8 @@ var stepParts = func() map[plan.Type]string {
 }()
 
 func (c *Composer) ComposeStep(typ plan.Type, promptFile string) (Parts, error) {
-	if err := c.refuseTaskByCommand(string(typ)); err != nil {
-		return Parts{}, err
+	if c.taskByCommand && typ != "" && !claim.ByCommand(typ.ServesAs()) {
+		return Parts{}, fmt.Errorf("compose role prompt: the text of the type %q is not ready for an agent that gets its task with a command", typ)
 	}
 	paths := []string{c.Part(podPart)}
 	if part, ok := stepParts[typ]; ok {

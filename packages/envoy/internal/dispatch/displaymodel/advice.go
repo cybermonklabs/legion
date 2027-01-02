@@ -119,6 +119,16 @@ func (response advised) MarshalJSON() ([]byte, error) {
 	return slices.Concat(payload[:len(payload)-1], []byte(key), advice, []byte("}")), nil
 }
 
+// Reshaped is value as reshape makes it, with the advice that WithAdvice or WithRawAdvice put beside
+// value, if any.
+func Reshaped(value any, reshape func(payload any) any) any {
+	if response, ok := value.(advised); ok {
+		response.payload = reshape(response.payload)
+		return response
+	}
+	return reshape(value)
+}
+
 func WithAdvice(payload any, advice *WriteAdvice) any {
 	if advice == nil {
 		return payload

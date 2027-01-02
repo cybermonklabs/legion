@@ -1,9 +1,8 @@
-import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
+import type { ExternalLink } from "@legion/contracts";
+import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-
 import { projectLabelsQuery } from "../../api/queries";
-import type { ExternalLink } from "../../api/types";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
@@ -29,21 +28,6 @@ function uniqueLabels(labels: readonly string[]): string[] {
 
 function includesLabel(labels: readonly string[], label: string): boolean {
   return labels.some((current) => labelKey(current) === labelKey(label));
-}
-
-function ownRepoLabelKey(
-  labels: readonly string[],
-  externalLinks: readonly ExternalLink[]
-): string | undefined {
-  const repoKeys = new Set(
-    externalLinks.flatMap((link) => {
-      const address = parseGitHubAddress(link.url);
-      return address?.kind === "issue" && githubAddressURL(address) === link.url
-        ? [labelKey(`repo:${address.owner}/${address.name}`)]
-        : [];
-    })
-  );
-  return labels.map(labelKey).find((key) => repoKeys.has(key));
 }
 
 function labelsMatch(left: readonly string[], right: readonly string[]): boolean {
@@ -120,7 +104,7 @@ export function IssueLabels({
   const [removed, setRemoved] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
   const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open && !removeOnly });
-  const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
+  const ownLabelKey = ownRepoLabel(labels, externalLinks);
   const selected = useMemo(
     () => (removeOnly ? labels.filter((label) => !includesLabel(removed, label)) : draft),
     [draft, labels, removeOnly, removed]
@@ -129,7 +113,8 @@ export function IssueLabels({
     () =>
       uniqueLabels(removeOnly ? labels : [...draft, ...labels, ...(projectLabels.data ?? [])])
         .filter(
-          (label) => removeOnly || label.length <= maxLabelLength || labelKey(label) === ownLabelKey
+          (label) =>
+            removeOnly || label.length <= maxLabelLength || repoLabelKey(label) === ownLabelKey
         )
         .sort((left, right) => {
           const selectedOrder =
@@ -173,7 +158,10 @@ export function IssueLabels({
     [disabled, draft, labels, noLabelsToRemove, onSave, open, removeOnly, saving, selected]
   );
   const changeDraft = (next: string[]) => {
-    if (!removeOnly && next.filter((label) => labelKey(label) !== ownLabelKey).length > maxLabels) {
+    if (
+      !removeOnly &&
+      next.filter((label) => repoLabelKey(label) !== ownLabelKey).length > maxLabels
+    ) {
       setInputError(`An issue can have at most ${maxLabels} labels.`);
       return;
     }

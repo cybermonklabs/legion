@@ -22,6 +22,8 @@ _PENDING = [
     "internal/dispatch/asks",
     "internal/dispatch/envoy",
     "internal/dispatch/subjectnames",
+    # keep: huma-kit
+    "internal/dispatch/platform/routing",
     # keep: delivery
     "internal/dispatch/delivery",
     # keep: embedqueue
@@ -44,6 +46,7 @@ _PROGRAMS = [
     "cmd/architecture-check",
     "cmd/ci-report",
     "cmd/dispatch",
+    "cmd/dispatch-seed",
     "cmd/event-jobs",
     "cmd/merge-bot-check",
     "cmd/merge-groups",
@@ -116,6 +119,7 @@ dead_code_report(
         "unused.yml",
         ":testonly_srcs",
         "//:go_work",
+        "//dispatch/internal:go_tree",
         "//packages/envoy/cmd/dispatch:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
@@ -126,6 +130,7 @@ dead_code_report(
         "--issues-exit-code=0",
         "./cmd/dispatch/...",
         "./internal/dispatch/...",
+        "../../dispatch/internal/...",
     ],
     memory = 5000,
     pending = _PENDING,

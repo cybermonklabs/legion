@@ -24,7 +24,7 @@ func TestAnAppendAfterAResetOfTheEventLogIsMarkedOnce(t *testing.T) {
 			ctx := t.Context()
 			db := store.OpenTestStore(t)
 			seedProjectAndIssues(t, ctx, db, "RST", "RST-1")
-			broker := events.NewBroker().RecordRecipients()
+			broker := events.NewBroker()
 			comment := func(route string) model.Event {
 				t.Helper()
 				if _, err := db.Pool.Exec(ctx, `update issues set route = $1 where key = 'RST-1'`, "session:"+route); err != nil {

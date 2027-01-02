@@ -34,15 +34,14 @@ export const readKeys = {
   comment: (id: string) => `comment:${id}`,
   document: (project: string, slug: string) => `document:${project}/${slug}`,
   map: (kind: string, id: string) => `map:${kind}:${id}`,
-  message: (id: string) => `message:${id}`,
+  message: (id: string) => `comment:${id}`,
   summary: (key: string) => `summary:${key}`,
 } as const;
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-const SINGLE_POSTS: readonly (readonly ["ask" | "comment" | "message", RegExp])[] = [
+const SINGLE_POSTS: readonly (readonly ["ask" | "comment", RegExp])[] = [
   ["comment", new RegExp(`^/api/v\\d+/comments/(${UUID})$`)],
   ["ask", new RegExp(`^/api/v\\d+/asks/(${UUID})$`)],
-  ["message", new RegExp(`^/api/v\\d+/issues/[^/]+/messages/(${UUID})$`)],
 ];
 const SUMMARY = /^\/api\/v\d+\/issues\/([^/]+)\/summary$/;
 const DOCUMENT_SUMMARY = /^\/api\/v\d+\/projects\/([^/]+)\/artifacts\/([^/]+)\/summary$/;

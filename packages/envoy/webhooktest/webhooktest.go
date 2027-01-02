@@ -1,7 +1,7 @@
 // Package webhooktest publishes the listener's GitHub webhook handler (internal/webhook) for the
 // tests of code outside Envoy's tree that GitHub's deliveries reach through the listener, such as
 // Dispatch's redelivery sweep, which asks GitHub to send a failed delivery to the listener again.
-// It holds only aliases of internal/webhook's types and forwarders of its handler and of two of
+// It holds only aliases of internal/webhook's types and forwarders of its handler and of three of
 // the handler's options, so internal/webhook stays the one place each is described and changed. It
 // is a package of its own, outside internal/, so that Dispatch's tests reach the handler without
 // importing Envoy's internal/webhook.
@@ -38,6 +38,11 @@ func WithCICopies(on bool, epoch func() int64, read func(context.Context) (int64
 // handler records and copies.
 func WithStatusApp(appID string) GitHubOption {
 	return webhook.WithStatusApp(appID)
+}
+
+// WithBodies forwards to internal/webhook.WithBodies: on gives a delivery's envelope the body that GitHub sent.
+func WithBodies(on bool) GitHubOption {
+	return webhook.WithBodies(on)
 }
 
 // GitHubHandler forwards to internal/webhook.GitHubHandler with a body budget of the size a

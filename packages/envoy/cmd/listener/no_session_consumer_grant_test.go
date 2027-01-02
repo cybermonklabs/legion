@@ -60,7 +60,6 @@ authorization {
 const (
 	besideDispatchMachine  = "dispatch"
 	grantedListenerMachine = "granted-hub"
-	unrelayedMachine       = "elsewhere"
 )
 
 func violations(log string) []string {
@@ -292,7 +291,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					t.Errorf("the ClickHouse durable's create asked %t, read no grant %t; want neither", asked, unread)
 				}
 			})
-			calls := 0
+			calls, admin := 0, relayRigClient(t, adminURL)
 			callers := []struct {
 				name          string
 				probes, lists bool
@@ -306,6 +305,23 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				{name: "the durable's hold for a session's consumer", probes: true, ask: func(name string) {
 					if readsSessionConsumers(*l.deps.delivery) {
 						t.Errorf("%s would read the session's consumer; want the copy acknowledged, as under a refusal", name)
+					}
+				}},
+				{name: "a reap of an expired role claim", probes: true, ask: func(name string) {
+					calls++
+					holder, freed := fmt.Sprintf("%sfreed_%d", prefix, calls), fmt.Sprintf("freed-%s-%t-%d", beside.kind, noGrant, calls)
+					claimRoleFor(t, l.deps.registry, l.deps.sessions, holder, freed, nil)
+					ageRoleClaimBy(t, admin, freed, 2*session.LiveWindow)
+					recordFreedRoles(l.deps.registry, *l.deps.delivery)
+					isAlive := func(sessionID string) bool { return sessionID != holder }
+					if sweep, err := l.deps.registry.ReapRoleClaims(ctx, isAlive, l.deps.sessions.TTL(), session.LiveWindow); err != nil || sweep != (store.RoleClaimSweep{Reaped: 1}) {
+						t.Errorf("%s answered %+v (%v); want the claim of %s reaped", name, sweep, err, holder)
+					}
+					if records, err := admin.TakeoverRecords(ctx, freed); err != nil || len(records) != 1 {
+						t.Errorf("%s left %d takeover records of %s (%v); want one, as where a holder's mail cannot be read", name, len(records), freed, err)
+					}
+					if err := l.deps.sessions.Delete(ctx, holder); err != nil {
+						t.Fatalf("delete the record of %s: %v", holder, err)
 					}
 				}},
 				{name: "a registration", ask: func(name string) {

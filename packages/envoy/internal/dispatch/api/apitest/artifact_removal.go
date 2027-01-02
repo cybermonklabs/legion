@@ -14,7 +14,7 @@ import (
 
 func RemoveDocument(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+artifactID, nil, "alice")
+	return DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+artifactID, nil, "alice")
 }
 
 func RemovedDocument(t *testing.T, handler http.Handler, artifactID string) {

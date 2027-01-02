@@ -260,6 +260,44 @@ func TestASettlementBehindAStuckReadOfItsDocumentIsStopped(t *testing.T) {
 	l.requireStoredOnce(t, "start", "edited")
 }
 
+func TestASettlementThatWaitsPastItsLimitForItsDocumentToCloseIsStopped(t *testing.T) {
+	t.Parallel()
+	l := newSettledDocument(t)
+	live := l.service.srv.GetDoc(l.document)
+	l.edit(t, replaceRun("start", "start edited"))
+	waits := make(chan struct{}, 1)
+	l.service.awaitingRetirement = func(string) { signal(waits) }
+	closing, letClose := holdCloses(t, l.service)
+	closed := make(chan error, 1)
+	go func() {
+		_, err := l.service.retireRoom(withRoomClose(context.Background()), l.document, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
+		closed <- err
+	}()
+	testwait.Receive(t, "the document to start its close", closing)
+	due := DefaultSettle
+	for stops := 1; stops <= 3; stops++ {
+		settled := make(chan struct{})
+		go func() {
+			defer close(settled)
+			l.fake.Advance(due)
+		}()
+		testwait.Receive(t, "the settlement to wait for the close", waits)
+		l.fake.Advance(time.Minute)
+		testwait.Receive(t, "the settlement to stop", settled)
+		l.requireStopped(t, live, stops)
+		due = time.Minute
+	}
+	letClose()
+	if err := testwait.Receive(t, "the document to close", closed); err != nil {
+		t.Fatalf("close the document: %v", err)
+	}
+	l.fake.Advance(time.Minute)
+	if row := l.row(t); row.owed {
+		t.Errorf("after its close the document still owes its settlement: %+v", row)
+	}
+	l.requireStoredOnce(t, "start", "edited")
+}
+
 func TestASettlementPastItsLimitAfterItsFirstChangeStoresItsVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

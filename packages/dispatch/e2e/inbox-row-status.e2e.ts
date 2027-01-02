@@ -14,8 +14,9 @@ import {
   reviewArtifact,
   withOpenedAsk,
 } from "./api";
+import { expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
-import { inboxList } from "./inbox-pane";
+import { inboxList, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -27,6 +28,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { readPresses } from "./press-areas";
+import { expectClear, expectClearByTouch, rowGround, themeGround } from "./row-grounds";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -280,6 +282,69 @@ test("on a phone the copy button's 44 px press lies over neither the issue's cut
     const [read] = await readPresses(copy);
     expect(read?.press).toEqual({ height: 44, width: 44 });
     expect(read?.faults.filter((fault) => /^(?:covers|meets) /.test(fault))).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): load the Inbox in light and in dark, and open and point at each kind of row.
+test("the Inbox row under the mouse is grey and the open one is light blue, and every word on both can be read", async ({
+  page,
+}) => {
+  const seeded = await seed();
+  await holdReadMarks(page);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.goto("/");
+    await selectRow(page, seeded.ask);
+    const grey = await themeGround(page, "--color-surface-muted");
+    const blue = await themeGround(page, "--color-callout-info");
+    expect(grey, `${colorScheme}: two grounds`).not.toBe(blue);
+    await page.mouse.move(0, 0);
+    expect(await rowGround(row(page, seeded.ask)), `${colorScheme}: the open row`).toBe(blue);
+    for (const id of [seeded.thread, ...seeded.unowned]) {
+      const other = row(page, id);
+      await expectClear(other, `${colorScheme}: ${id} at rest`);
+      await other.hover({ position: { x: 4, y: 4 } });
+      expect(await rowGround(other), `${colorScheme}: ${id} under the mouse`).toBe(grey);
+      await expectReadable(other, `under the mouse in ${colorScheme}, ${id}`);
+    }
+    await row(page, seeded.ask).hover({ position: { x: 4, y: 4 } });
+    expect(
+      await rowGround(row(page, seeded.ask)),
+      `${colorScheme}: the open row under the mouse`
+    ).toBe(blue);
+    await expectReadable(row(page, seeded.ask), `open and under the mouse in ${colorScheme}`);
+    for (const id of [seeded.ask, seeded.thread, ...seeded.unowned]) {
+      await row(page, id).locator('time[data-list-part="age"]').first().click();
+      await expect(row(page, id)).toHaveAttribute("data-inbox-selected", "true");
+      await page.mouse.move(0, 0);
+      expect(await rowGround(row(page, id)), `${colorScheme}: ${id} open`).toBe(blue);
+      await expectReadable(row(page, id), `open in ${colorScheme}, ${id}`);
+    }
+  }
+});
+
+// SLOW(>=2s): one load of the Inbox on a touch screen wide enough for the reading column.
+test("by touch an Inbox row takes no grey, and the open one is light blue", async ({ browser }) => {
+  const seeded = await seed();
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  try {
+    const page = await context.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    const [open, pointed] = [row(page, seeded.ask), row(page, seeded.thread)];
+    await open.locator('time[data-list-part="age"]').first().tap();
+    await expect(open).toHaveAttribute("data-inbox-selected", "true");
+    expect(await rowGround(open), "the open row").toBe(
+      await themeGround(page, "--color-callout-info")
+    );
+    await expectClearByTouch(pointed, "a row that is pointed at on a touch screen");
   } finally {
     await context.close();
   }

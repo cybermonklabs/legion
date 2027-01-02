@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,14 +62,9 @@ func TestACommentAskedForAuthorIsRefusedNamingItsKind(t *testing.T) {
 		for _, comments := range []string{comments, "/api/v2/issues/" + issue.Key + "/comments", "/api/v2/artifacts/" + document + "/comments"} {
 			name := refused.name + " to " + comments
 			response := refused.send(comments)
-			t.Logf("%s: status=%d body=%s", name, response.Code, response.Body.String())
-			if response.Code != refused.status {
-				t.Fatalf("%s: status=%d body=%s, want %d", name, response.Code, response.Body.String(), refused.status)
-			}
-			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			if refusal.Code != refused.code || !graphstoretest.NamesAsAWord(refusal.Error, refused.names...) {
-				t.Errorf("%s is refused %+v, want %s naming %q", name, refusal, refused.code, refused.names)
-			}
+			t.Run(name, func(t *testing.T) {
+				apitest.RequireRefused(t, response, refused.status, refused.code, refused.names...)
+			})
 			if listed, rows, nodes := held(); listed != beforeListed || rows != beforeRows || nodes != beforeNodes {
 				t.Errorf("after %s the issue lists %d comments, holds %d comment rows and %d comment nodes, and held %d, %d and %d before",
 					name, listed, rows, nodes, beforeListed, beforeRows, beforeNodes)

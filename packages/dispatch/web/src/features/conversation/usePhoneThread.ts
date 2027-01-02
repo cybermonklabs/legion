@@ -3,10 +3,12 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { useSending } from "../../hooks/useSending";
 import {
+  type BeginReply,
   type ComposerOwner,
   type DraftIntake,
   hasUnsavedInput,
   type ReplyTarget,
+  repliedThread,
 } from "./composer-model";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "./held-sends";
 import type { CarriedAddress, SentDraft } from "./send-request";
@@ -27,13 +29,14 @@ export interface PhoneThread {
   readonly id: string | undefined;
   readonly holds: (commentId: string) => boolean;
   readonly replyTo: ReplyTarget | null;
+  readonly replyFrom: string | undefined;
   readonly replyKept: boolean;
   readonly parked: SentDraft | undefined;
   readonly dropParked: () => void;
   readonly composerKey: MutationKey;
   readonly cardReplySending: boolean;
   readonly open: (commentId: string) => void;
-  readonly beginReply: (target: ReplyTarget) => boolean;
+  readonly beginReply: BeginReply;
   readonly dockedIntake: RefObject<DraftIntake | null>;
   readonly threadIntake: RefObject<DraftIntake | null>;
   readonly cancelReply: (draft: SentDraft) => void;
@@ -57,6 +60,7 @@ export function usePhoneThread({
   const [openId, setOpenId] = useState<string>();
   const composerKey = useMemo(() => phoneThreadComposerKey(sendKey), [sendKey]);
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(composerKey);
+  const [replyFrom, setReplyFrom] = useState(replyTo?.id);
   const [parked, setParked] = useState<SentDraft>();
   const dockedIntake = useRef<DraftIntake>(null);
   const threadIntake = useRef<DraftIntake>(null);
@@ -74,14 +78,15 @@ export function usePhoneThread({
       return;
     }
     if (replySending && replyTo !== null) {
-      setOpenId(replyTo.id);
+      setOpenId(repliedThread(replyTo));
       setOutlived(true);
       return;
     }
     if (openId !== undefined) setOpenId(undefined);
   }, [cardReplySending, isPhoneViewport, openId, outlived, replySending, replyTo]);
   const holds = useCallback(
-    (commentId: string) => commentId === openId || commentId === replyTo?.id,
+    (commentId: string) =>
+      commentId === openId || (replyTo !== null && commentId === repliedThread(replyTo)),
     [openId, replyTo]
   );
   const endReply = () => {
@@ -107,13 +112,15 @@ export function usePhoneThread({
     setOutlived(false);
   };
   return {
-    beginReply: (target) => {
+    beginReply: (target, start) => {
       if (sendingNow()) return false;
       const reply = redirectedReplyTarget(store, composerKey, target);
+      const taken = reply.id === target.id;
+      if (taken || start === "press") setReplyFrom(target.id);
       setReplyTo(reply);
       setParked(undefined);
-      setOpenId(reply.id);
-      return reply.id === target.id;
+      setOpenId(repliedThread(reply));
+      return taken;
     },
     cancelReply,
     cardReplySending,
@@ -131,6 +138,7 @@ export function usePhoneThread({
     open: setOpenId,
     parked,
     replyKept,
+    replyFrom,
     replyTo,
     threadIntake,
   };

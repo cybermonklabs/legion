@@ -1,4 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArchitectureSource, DisplayTree, IssueComponents } from "@legion/contracts";
+import type { ArchitectureTree } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,12 +14,6 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  ArchitectureSource,
-  ArchitectureTree,
-  DisplayTree,
-  IssueComponents,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import {

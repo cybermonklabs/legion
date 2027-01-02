@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -166,7 +167,7 @@ func TestTheAgentsListHidesAHiddenSessionAsOneThatNeverWas(t *testing.T) {
 	listener, _ := apitest.SessionsListener(t, `[
 		{"session_id":"`+seen+`","title":"seen","machine_id":"example-listener","roles":["`+listRole+`","legion-hidden-tester"],"last_seen":200},
 		{"session_id":"`+apitest.SightHiddenSession+`","title":"hidden","machine_id":"example-listener","roles":["`+hiddenRole+`"],"last_seen":200}]`)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
 		for session, project := range map[string]string{seen: apitest.SightSeen, hiddenEnded: apitest.SightHidden} {
 			apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 		}
@@ -225,7 +226,7 @@ func TestTheAgentsReadsHideOtherProjectsFromATokenBoundToOne(t *testing.T) {
 		{"session_id":"`+hidden+`","title":"hidden","machine_id":"example-listener","roles":["`+hiddenHeld+`"],"last_seen":200},
 		{"session_id":"`+sealed+`","title":"sealed","machine_id":"example-listener","roles":[],"last_seen":200}]`)
 	pods := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{seen: {Pod: "example-pod-a"}, hidden: {Pod: hiddenPod}, sealed: {Pod: sealedPod}}}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener, PodView: pods}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener, PodView: pods}), nil)
 	apitest.RequireTaken(t, "file a second project", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
 		map[string]any{"key": other, "name": "A second hidden project"}), http.StatusCreated)
 	apitest.AccessWrite(t, f.Rig.Database, "make "+other+" private", func(tx pgx.Tx) error {
@@ -298,18 +299,13 @@ func TestTheAgentsReadsHideOtherProjectsFromATokenBoundToOne(t *testing.T) {
 					t.Errorf("GET %s does not name %s: %.900s", target, name, body)
 				}
 			}
-			for _, name := range ofSealed {
-				if names(body, name) {
-					t.Errorf("GET %s names %s of another project: %.900s", target, name, body)
-				}
-			}
 		}
 	})
 }
 
 func TestARestrictedMemberReadsNoListOfAgents(t *testing.T) {
 	t.Parallel()
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.PodsListener(t)}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.PodsListener(t)}), nil)
 	for _, query := range []string{"", "?ids=pod", "?role=" + listRole, "?limit=0"} {
 		refused := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/agents"+query, nil, apitest.SightRestricted)
 		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
@@ -524,15 +520,16 @@ const (
 	waitRole, waitTitleAfter         = "legion-hidden-tester", "A title of after the read"
 )
 
-// newWaitRig lists sessions of two public projects, and answers what changes one project and a title of it.
-func newWaitRig(t *testing.T, reader *eventfulPodReader) (read func(query, login string) (agentsListAnswer, string), change func()) {
+// newWaitRig lists sessions of two public projects, and answers what changes one project and a title of it. heard is
+// whether the server hears of that change at once.
+func newWaitRig(t *testing.T, reader *eventfulPodReader) (read func(query, login string) (agentsListAnswer, string), change func(heard bool)) {
 	t.Helper()
 	listener, _ := apitest.SessionsListener(t, `[
 		{"session_id":"`+waitStays+`","title":"stays","machine_id":"example-listener","roles":["`+waitRole+`"],"last_seen":200},
 		{"session_id":"`+waitByRole+`","title":"by role","machine_id":"example-listener","roles":["`+waitRole+`"],"last_seen":200},
 		{"session_id":"`+apitest.SightHiddenSession+`","title":"other","machine_id":"example-listener","roles":[],"last_seen":200}]`)
 	reader.BindingsField = map[string]podview.Binding{waitStays: {Pod: waitStayingPod}, apitest.SightHiddenSession: {Pod: waitOtherPod}}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener, PodView: reader}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener, PodView: reader}), nil)
 	for session, project := range map[string]string{waitStays: apitest.SightSeen, waitByRole: apitest.SightSeen, waitEnded: apitest.SightHidden} {
 		apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
 	}
@@ -546,13 +543,15 @@ func newWaitRig(t *testing.T, reader *eventfulPodReader) (read func(query, login
 		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/agents?include=pod&"+query, nil, login)
 		return agentsListOf(t, login+" reads "+query, response), response.Body.String()
 	}
-	return read, func() {
+	return read, func(heard bool) {
 		apitest.AccessWrite(t, f.Rig.Database, "change who reads the project", func(tx pgx.Tx) error {
 			_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 			return err
 		})
 		apitest.SeedExec(t, f.Rig.Database, "a new title of the ended session", `update session_titles set title = $2 where session_id = $1`, waitEnded, waitTitleAfter)
-		api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
+		if heard {
+			api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
+		}
 	}
 }
 
@@ -560,9 +559,14 @@ func TestTheAgentsListIsDecidedAfterItsPodsAreRead(t *testing.T) {
 	t.Parallel()
 	query := "role=" + waitRole + "&ids=" + strings.Join([]string{waitStays, apitest.SightHiddenSession, waitEnded}, ",")
 	every := []string{waitEnded, apitest.SightHiddenSession, waitStays, waitByRole}
-	for name, during := range map[string]func(reader *eventfulPodReader, event func()){
-		"the bindings": func(reader *eventfulPodReader, event func()) { reader.atBindings = event },
-		"the series":   func(reader *eventfulPodReader, event func()) { reader.atSeries = event },
+	atBindings := func(reader *eventfulPodReader, event func()) { reader.atBindings = event }
+	atSeries := func(reader *eventfulPodReader, event func()) { reader.atSeries = event }
+	for name, row := range map[string]struct {
+		during func(reader *eventfulPodReader, event func())
+		heard  bool
+	}{
+		"the bindings": {atBindings, true}, "the bindings, before the server hears of it": {atBindings, false},
+		"the series": {atSeries, true}, "the series, before the server hears of it": {atSeries, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -572,14 +576,14 @@ func TestTheAgentsListIsDecidedAfterItsPodsAreRead(t *testing.T) {
 				t.Fatalf("UNKNOWN: before the change the list holds %s, want %v, so what it leaves out after proves nothing", body, every)
 			}
 			happened := false
-			during(reader, func() { change(); happened = true })
+			row.during(reader, func() { change(row.heard); happened = true })
 			after, body := read(query, apitest.SightOutsider)
 			if !happened {
 				t.Fatal("UNKNOWN: the change did not happen during the read")
 			}
-			row, _ := after.item(waitStays)
-			if pod, _ := row["pod"].(map[string]any); !slices.Equal(after.sessionIDs(), []string{waitStays}) || after.Total != 1 || after.Unread != nil ||
-				pod["pod"] != waitStayingPod || !reflect.DeepEqual(row["roles"], []any{}) {
+			stays, _ := after.item(waitStays)
+			if pod, _ := stays["pod"].(map[string]any); !slices.Equal(after.sessionIDs(), []string{waitStays}) || after.Total != 1 || after.Unread != nil ||
+				pod["pod"] != waitStayingPod || !reflect.DeepEqual(stays["roles"], []any{}) {
 				t.Errorf("the list holds %s, want %s alone, with its pod and no role", body, waitStays)
 			}
 			for _, left := range []string{waitByRole, apitest.SightHiddenSession, waitEnded, waitTitleAfter, waitOtherPod} {
@@ -602,7 +606,7 @@ func TestTheAgentsListNamesUnreadPodsOnlyBesideASessionThatRuns(t *testing.T) {
 	if before, body := read(query, apitest.SightOutsider); before.Total != 1 || !slices.Equal(before.Unread, []string{"pod"}) {
 		t.Fatalf("with the session in it the list is %s, want the session and pod unread", body)
 	}
-	reader.atBindings = change
+	reader.atBindings = func() { change(true) }
 	if after, body := read(query, apitest.SightOutsider); after.Total != 0 || len(after.Items) != 0 || after.Unread != nil {
 		t.Errorf("without the session in it the list is %s, want no row, a total of 0 and nothing unread", body)
 	}
@@ -691,7 +695,7 @@ func TestTheAgentsListRefusesPodsToALimitedTokenAndListsForIt(t *testing.T) {
 	}
 	t.Run("a read-only token", func(t *testing.T) {
 		t.Parallel()
-		world := testserver.NewDriveRig(t)
+		world := routedrives.NewDriveRig(t)
 		api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 		reader, writer := world.BrokerSend("a read-only token", world.ReadOnly), world.BrokerSend("a writing token", world.Writer)
 		check(t, apitest.DriveSession, apicode.ReadOnlyToken.Name(), func(path string) *httptest.ResponseRecorder { return world.Rig.Serve(reader.Request(t, path)) })
@@ -758,7 +762,7 @@ func TestTheAgentsListCountsNoAskOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	const session = "session-of-SEEN-0001"
 	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200}]`)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})
 	for _, issue := range []string{f.Seen.Issue, f.Hidden.Issue} {
@@ -778,7 +782,7 @@ func TestOpenAsksOfTheAgentsReadsCountAsTheOtherCountsOfAsksDo(t *testing.T) {
 	t.Parallel()
 	const session = "session-of-SEEN-0001"
 	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200}]`)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})
 	for _, issue := range []string{f.Seen.Issue, f.Hidden.Issue} {

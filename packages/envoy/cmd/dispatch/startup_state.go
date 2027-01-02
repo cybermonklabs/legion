@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -77,17 +79,20 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsTries        bus.StartTries
-	natsLog          *slog.Logger
-	natsClient       *bus.Client
-	replyPath        *bus.ReplyPath
-	outboxLaneWindow int
-	outboxRoundTrips *outbox.RoundTrips
-	presence         *streamPresence
-	agentStream      agentstream.Source
-	agentPublisher   core.AgentPublisher
-	natsAccess       natsAccesses
-	roleSender       rolesend.Sender
+	natsTries          bus.StartTries
+	natsLog            *slog.Logger
+	natsClient         *bus.Client
+	replyPath          *bus.ReplyPath
+	outboxLaneWindow   int
+	outboxRoundTrips   *outbox.RoundTrips
+	presence           *streamPresence
+	agentStream        agentstream.Source
+	agentRelay         acpview.Dial
+	agentPublisher     core.AgentPublisher
+	natsAccess         natsAccesses
+	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
+	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
+	roleSender         rolesend.Sender
 
 	database, requests        *store.Store
 	mergeWindow               []string

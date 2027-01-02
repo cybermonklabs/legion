@@ -133,6 +133,8 @@ accounts {
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.notifications.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.notifications.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge.notifications.>"}
@@ -143,19 +145,27 @@ accounts {
   MAILBOXES {
     jetstream: enabled
     exports: [
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}
       {"accounts": ["CLIENTS"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES"}
       {"accounts": ["CLIENTS", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
       {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}
@@ -493,6 +503,10 @@ accounts {
       {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.C.>"}
       {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.M.>"}
       {"accounts": ["MOVETOOL"], "service": "$KV.envoy_transfers.>"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}
@@ -519,12 +533,8 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.log"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.mailboxes"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups_copy"}
@@ -904,6 +914,8 @@ accounts {
       {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.sign.*"}}
       {"stream": {"account": "STORE", "subject": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}}
       {"stream": {"account": "STORE", "subject": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}}
       {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX.notifications.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.notifications.>"}}
@@ -941,7 +953,10 @@ accounts {
   ROLE {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
-      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.0.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.1.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.2.*.*.*"}}
+      {"service": {"account": "MAILBOXES", "subject": "notifications.envoy.mailbox.role.3.*.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.daemon.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}}
@@ -962,9 +977,18 @@ accounts {
       {"service": {"account": "ROLESUCCESSION", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups_copy"}}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}}
-      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}}
+      {"service": {"account": "MAILBOXES", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}}
       {"service": {"account": "ROLELEASES", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}}
@@ -1179,6 +1203,10 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}}
     ]
   }
   # The diagnostic readers of JETSTREAM's streams, which import only that store account's read requests, so a reader reaches no other account's streams.

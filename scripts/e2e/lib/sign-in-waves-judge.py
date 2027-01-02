@@ -13,6 +13,7 @@ ALONE_MS = 500
 SLOW_STRETCH_MS = 500
 PROBE_EVERY_MS = 10
 FULL = {"sessions": 21700, "rounds": 5}
+PROCESSES = 2
 
 
 def ratios(waves, legacy, calm=False):
@@ -26,6 +27,18 @@ def ratios(waves, legacy, calm=False):
 
 def median(values):
     return statistics.median(values) if values else None
+
+
+def unlike(side, event, rows):
+    """What the side had otherwise than every side has to have it: the cut of connections on, and rows in each table of ended pods and accounts."""
+    found = []
+    if event["connection_cut"] != ["on"] * PROCESSES:
+        found.append(f"the cut of connections is {event['connection_cut']} in its processes")
+    for table in ["nats_ended"] + ["service_ends"] * (side == "candidate"):
+        if table not in event["ended_rows"]:
+            found.append(f"it has no table {table}")
+    found += [f"{table} held {count} ended pods and accounts, not {rows}" for table, count in sorted(event["ended_rows"].items()) if count != rows]
+    return found
 
 
 def judge_stops(configuration, events):
@@ -46,15 +59,20 @@ def judge_stops(configuration, events):
                 for turn, event in sorted(each.items()):
                     if event["hub_lost"] or event["listen_drops"]:
                         failures.append(f"{where}, turn {turn}: not measured, since a process lost the hub or the kernel dropped a connection")
+                    if "ended_rows" in configuration:
+                        failures += [f"{where}, turn {turn}: not measured, since {found}" for found in unlike(side, event, configuration["ended_rows"])]
                     if hang and (event["last_ms"] <= event["stopped_at_ms"] or event["longest_commit_ms"] < hang - PROBE_EVERY_MS):
                         failures.append(f"{where}, turn {turn}: not measured, since the last session was in after {event['last_ms']} ms, the commits stopped at {event['stopped_at_ms']} ms, and the longest took {event['longest_commit_ms']} ms")
                     if side == "candidate" and (event["cut"] or event["without_a_path"]):
                         failures.append(f"{where}, turn {turn}: {event['cut']} connections cut and {event['without_a_path']} sessions without a path")
+                first = next(iter(each.values()), {})
                 rows[side] = {
                     "wave": wave, "hang_ms": hang, "side": side, "waves": len(each),
                     "refused": median([e["refused"] for e in each.values()]), "last_ms": median([e["last_ms"] for e in each.values()]),
                     "ratio": median(ratios(each, legacy)), "calm_ratio": median(ratios(each, legacy, calm=True)),
                     "slow_stretches": sum(e["slow_commits_ms"] > SLOW_STRETCH_MS for e in each.values()),
+                    "connection_cut": " ".join(map(str, first.get("connection_cut", []))),
+                    "ended_rows": " ".join(f"{table}={count}" for table, count in sorted(first.get("ended_rows", {}).items())),
                 }
             table += rows.values()
             candidate, main = rows["candidate"], rows["main"]
@@ -98,7 +116,7 @@ def judge(events):
 
 
 def show(summary):
-    columns = ("wave", "hang_ms", "side", "refused", "last_ms", "ratio", "calm_ratio", "slow_stretches")
+    columns = ("wave", "hang_ms", "side", "refused", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows")
     print("|" + "|".join(columns) + "|\n" + "|---" * len(columns) + "|")
     for row in summary["table"]:
         print("|" + "|".join(f"{row[c]:.2f}" if isinstance(row.get(c), float) else str(row.get(c, "")) for c in columns) + "|")

@@ -90,6 +90,7 @@ function runtime(
   } = {}
 ) {
   const routes: string[] = [];
+  const requested: string[] = [];
   const bytes: { readonly route: string; readonly bytes: number }[] = [];
   const posted: Record<string, unknown>[] = [];
   const lookups: string[] = [];
@@ -103,6 +104,7 @@ function runtime(
     const url = new URL(input.toString());
     const route = url.pathname;
     routes.push(route);
+    requested.push(`${route}${url.search}`);
     if (route === "/healthz") {
       return Response.json(
         {},
@@ -155,7 +157,7 @@ function runtime(
       throw new Error("no branch-head lookup expected");
     },
   };
-  return { ops, routes, bytes, posted, lookups, claims };
+  return { ops, routes, requested, bytes, posted, lookups, claims };
 }
 
 test("a reused session reports local and outside runs to their original issues while its daemon is unavailable", async () => {
@@ -967,10 +969,10 @@ test("a refusal recorded without the original caller input requires confirmation
 });
 
 test.each([
-  ["BAD_REQUEST", 400],
-  ["RUN_REPORT_FORBIDDEN", 403],
-  ["RUN_REPORT_CONFLICT", 409],
-] as const)("%s preserves the first bound report bytes", async (code, status) => {
+  ["BAD_REQUEST", "the first bound report bytes", 400],
+  ["RUN_REPORT_FORBIDDEN", "the first bound report bytes", 403],
+  ["RUN_REPORT_CONFLICT", "a new report", 409],
+] as const)("after %s, a call with other text sends %s", async (code, sends, status) => {
   const { ops } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000151";
   const binding = "00000000-0000-4000-8000-000000000152";
@@ -1019,7 +1021,14 @@ test.each([
     summary: "Tests passed.",
     binding_id: binding,
   });
-  expect(sent).toEqual([sent[0], sent[0]]);
+  if (sends === "a new report") {
+    expect(JSON.parse(sent[1] ?? "null")).toMatchObject({
+      summary: "Changed after the generic refusal.",
+      binding_id: binding,
+    });
+  } else {
+    expect(sent).toEqual([sent[0], sent[0]]);
+  }
 });
 
 test("a tester that gives a verdict gets Dispatch's notice in the tool's answer", async () => {
@@ -1403,6 +1412,46 @@ test("a bound report cannot be submitted as a production check, retro or merge",
   expect(routes).toEqual([]);
 });
 
+test("a report's pull request refusal names each field to remove and each value to correct", async () => {
+  const { ops, routes } = runtime(implementer);
+  const head = "a".repeat(40);
+  const complete = (pullRequest: unknown) =>
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Joined left and right and opened the pull request.",
+      task_report: {
+        run: "00000000-0000-4000-8000-000000000009",
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000010",
+        phase: "implementing",
+        report_write_route: "reports",
+      },
+      report: JSON.stringify({ head, pull_request: pullRequest }),
+    });
+  const fields =
+    "The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: 40 lowercase hex characters, or 64 for a SHA-256 repository.";
+  const pull = { repository: "acme/widgets", number: 70 };
+
+  for (const [given, steps] of [
+    [{ ...pull, head, state: "open" }, "Remove every other field: head, state."],
+    [{ ...pull, number: 0, head }, "Remove every other field: head. Correct number."],
+    [
+      { ...pull, head, merge_commit: null },
+      "Remove every other field: head. Correct merge_commit, or omit it if you report no merge.",
+    ],
+    [
+      { repository: "widgets", number: 70, pull_id: null },
+      "Correct repository. Correct pull_id, or omit it.",
+    ],
+    [{ ...pull, ["k".repeat(5000)]: 1, [`ghp_${"1".repeat(36)}`]: 1 }, "Remove every other field."],
+    ["acme/widgets#70", "Correct pull_request, or omit it if you opened none."],
+  ] as const) {
+    const refused = await complete(given).catch((error: Error) => error.message);
+    expect(refused).toBe(`${fields} ${steps}`);
+  }
+  expect(routes).toEqual([]);
+});
+
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
@@ -1529,6 +1578,11 @@ test("the phase ops' fields, as a host declares them, are every field of every o
     properties: {
       op: { enum: [...PHASE_OPS] },
       issue: { type: "string" },
+      plan_in_force: {
+        type: "boolean",
+        description:
+          "For read_record, true answers with the plan Legion runs, as Dispatch selected it, and that plan's task states. Without it, the answer is the daemon's own record, which does not learn a natively registered plan version.",
+      },
       summary: { type: "string" },
       verdict: { enum: ["pass", "pending", "fail"] },
       wake_at: { type: "string" },
@@ -2588,7 +2642,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "read_record", issue: "LEGION-208", reason: "why" },
-      'read_record does not accept field "reason"; it takes issue',
+      'read_record does not accept field "reason"; it takes issue, plan_in_force',
     ],
   ] as const;
   for (const [input, message] of refusals) {
@@ -3387,8 +3441,8 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
   );
 });
 
-test("read_record answers the record of any issue the caller names, or the claim's own when it names none, and names an issue the daemon has none for; request_backward_move posts with a fresh grant", async () => {
-  const { ops, routes } = runtime();
+test("read_record answers the record of any issue the caller names, or the claim's own when it names none, asking with no query, and names an issue the daemon has none for; request_backward_move posts with a fresh grant", async () => {
+  const { ops, requested } = runtime();
   const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
   await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })).resolves.toEqual({
     record: state.issues["LEGION-208"],
@@ -3409,7 +3463,7 @@ test("read_record answers the record of any issue the caller names, or the claim
   await expect(
     executePhaseOp(architect.ops, { op: "read_record", issue: "LEGION-209" })
   ).resolves.toEqual({ record: state.issues["LEGION-209"] });
-  expect(architect.routes).toEqual(["/legion/v1/issues/LEGION-209/record"]);
+  expect(architect.requested).toEqual(["/legion/v1/issues/LEGION-209/record"]);
   await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-999" })).rejects.toThrow(
     "The daemon has no record for LEGION-999"
   );
@@ -3420,7 +3474,7 @@ test("read_record answers the record of any issue the caller names, or the claim
       reason: "The plan misses X.",
     })
   ).resolves.toEqual({});
-  expect(routes).toEqual([
+  expect(requested).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
@@ -3429,6 +3483,139 @@ test("read_record answers the record of any issue the caller names, or the claim
     "/legion/v1/grants",
     "/legion/v1/phase/backward",
   ]);
+});
+
+test("read_record with plan_in_force asks the daemon for the goal view of the issue it names, or of the claim's own when it names none; plan_in_force false asks with no query, as its absence does; a value that is no boolean is refused before any request", async () => {
+  const architect = runtime({ ...implementer, role: "architect" });
+  await executePhaseOp(architect.ops, {
+    op: "read_record",
+    issue: "LEGION-209",
+    plan_in_force: true,
+  });
+  await executePhaseOp(architect.ops, { op: "read_record", plan_in_force: true });
+  await executePhaseOp(architect.ops, {
+    op: "read_record",
+    issue: "LEGION-209",
+    plan_in_force: false,
+  });
+  expect(architect.requested).toEqual([
+    "/legion/v1/issues/LEGION-209/record?view=goal",
+    "/legion/v1/issues/LEGION-208/record?view=goal",
+    "/legion/v1/issues/LEGION-209/record",
+  ]);
+  await expect(
+    executePhaseOp(architect.ops, { op: "read_record", plan_in_force: "yes" })
+  ).rejects.toThrow("read_record's plan_in_force is true or false");
+  expect(architect.requested).toHaveLength(3);
+});
+
+test("read_record with plan_in_force answers the caller the record the daemon's goal view serves, the plan Dispatch selected in place of the local one; plan_in_force false answers the local record, as its absence does", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const local = state.issues["LEGION-208"];
+  const selected = {
+    ...local,
+    plan: { document: "5e7a9c12-3b4d-4f68-a0c2-9d1e3f5b7a84", version: 4, source: "owner" },
+  };
+  expect(selected).not.toEqual(local);
+  const answering = (async (input: Parameters<typeof fetch>[0]) =>
+    Response.json(
+      new URL(input.toString()).searchParams.get("view") === "goal" ? selected : local
+    )) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime({ ...implementer, role: "architect" }).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: answering,
+    }),
+  };
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: true })).resolves.toEqual({
+    record: selected,
+  });
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: false })).resolves.toEqual({
+    record: local,
+  });
+  await expect(executePhaseOp(ops, { op: "read_record" })).resolves.toEqual({ record: local });
+});
+
+test("an ordinary read_record answers the local record while the daemon's Dispatch read fails", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
+  for (const refused of [
+    { status: 502, error: "record task state unavailable" },
+    { status: 504, error: "state unavailable" },
+  ]) {
+    const asked: string[] = [];
+    const goalViewRefused = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = new URL(input.toString());
+      asked.push(`${url.pathname}${url.search}`);
+      if (url.searchParams.get("view") === "goal") {
+        return Response.json({ error: refused.error }, { status: refused.status });
+      }
+      const named = RECORD_ROUTE.exec(url.pathname);
+      return named === null
+        ? Response.json({})
+        : recordAnswer(decodeURIComponent(named[1] ?? ""), state);
+    }) as typeof fetch;
+    const daemon = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: goalViewRefused,
+    });
+    const ops: PhaseOpRuntime = {
+      daemon,
+      claim: implementer,
+      build: BUILD,
+      handoffReport: async () => {
+        throw new Error("no handoff report expected");
+      },
+      branchHead: async () => {
+        throw new Error("no branch-head lookup expected");
+      },
+    };
+
+    await expect(
+      daemon.record("LEGION-208", { reader: implementer, view: "goal" })
+    ).rejects.toThrow(refused.error);
+    await expect(executePhaseOp(ops, { op: "read_record" })).resolves.toEqual({
+      record: state.issues["LEGION-208"],
+    });
+    await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-209" })).resolves.toEqual({
+      record: state.issues["LEGION-209"],
+    });
+    expect(asked).toEqual([
+      "/legion/v1/issues/LEGION-208/record?view=goal",
+      "/legion/v1/issues/LEGION-208/record",
+      "/legion/v1/issues/LEGION-209/record",
+    ]);
+  }
+});
+
+test("read_record with plan_in_force fails with the daemon's refusal where its goal view refuses with 502, and answers no local record in its place", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
+  const asked: string[] = [];
+  const goalViewRefused = (async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(input.toString());
+    asked.push(`${url.pathname}${url.search}`);
+    if (url.searchParams.get("view") === "goal") {
+      return Response.json({ error: "record task state unavailable" }, { status: 502 });
+    }
+    const named = RECORD_ROUTE.exec(url.pathname);
+    return named === null
+      ? Response.json({})
+      : recordAnswer(decodeURIComponent(named[1] ?? ""), state);
+  }) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime({ ...implementer, role: "architect" }).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: goalViewRefused,
+    }),
+  };
+
+  // The goal check reads the plan in force with this call: a local record in its place would name
+  // a plan and tasks the goal view refused to answer.
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: true })).rejects.toThrow(
+    "GET /legion/v1/issues/LEGION-208/record failed with 502: record task state unavailable"
+  );
+  expect(asked).toEqual(["/legion/v1/issues/LEGION-208/record?view=goal"]);
 });
 
 test("read_record and handoff_complete ask for their own issue's record and never for the project", async () => {

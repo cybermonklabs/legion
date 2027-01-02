@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In an agent's live view in Safari, a fast scroll away from the newest row of a long thread no
+  longer stops for about a third of a second when "Jump to latest" comes. The button's place now
+  stays in the page, empty and letting every press through, and only the button comes and goes.
+time: 2027-01-02T03:49:41Z
+custom:
+  Issue: LINUX-2501

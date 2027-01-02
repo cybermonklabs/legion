@@ -24,7 +24,7 @@ const (
 
 type SearchKeywordListDepths struct {
 	Rows, Scan, KindRows, KindScan, Looked int  `json:"-" dispatch:"private"`
-	Again                                  bool `json:"-" dispatch:"private"`
+	Again, Counted                         bool `json:"-" dispatch:"private"`
 }
 
 func (d SearchKeywordListDepths) Deeper() SearchKeywordListDepths {
@@ -88,7 +88,7 @@ func SearchKeywordListUnseen(probe string) string {
 
 const SearchKeywordListUncutText = 131072
 
-var SearchKeywordListOneText = []string{"comment", "ask", "message"}
+var SearchKeywordListOneText = []string{"comment", "ask"}
 
 type SearchKeywordListSources struct {
 	Scans         []string `json:"-" dispatch:"private"`
@@ -97,6 +97,7 @@ type SearchKeywordListSources struct {
 	OfKind        bool     `json:"-" dispatch:"private"`
 	Rows          int      `json:"-" dispatch:"private"`
 	Guesses       bool     `json:"-" dispatch:"private"`
+	Counted       bool     `json:"-" dispatch:"private"`
 }
 
 func (from SearchKeywordListSources) Among(row string) string {

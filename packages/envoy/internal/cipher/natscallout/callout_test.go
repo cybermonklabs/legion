@@ -77,6 +77,10 @@ func replicaRefusingBound(n int) replicaOption {
 	return func(rs *replicaSettings) { rs.maxRefusing = n }
 }
 
+func replicaLines(letIn, refused int) replicaOption {
+	return func(rs *replicaSettings) { rs.maxLinesLetIn, rs.maxLinesRefused = letIn, refused }
+}
+
 func replicaLiveness(tick, bound time.Duration) replicaOption {
 	return func(rs *replicaSettings) { rs.tick, rs.bound = tick, bound }
 }

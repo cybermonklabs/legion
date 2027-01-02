@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const actorWriter = "session-actor-writer"
@@ -59,12 +60,16 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 						}
 						return apitest.SessionRequest(t, handler, method, prefix+"/"+kind+"/"+id, as(writer, body))
 					}
-					snapshot := func(id string) string {
-						return apitest.StoredText(t, database, "the post", `select to_jsonb(p)::text from `+kind+` p where id = $1::uuid`, id)
+					table := kind
+					if kind == "messages" {
+						table = "comments"
 					}
-					event := strings.TrimSuffix(kind, "s") + ".edited"
+					snapshot := func(id string) string {
+						return apitest.StoredText(t, database, "the post", `select to_jsonb(p)::text from `+table+` p where id = $1::uuid`, id)
+					}
+					event := strings.TrimSuffix(table, "s") + ".edited"
 					if method == http.MethodDelete {
-						event = strings.TrimSuffix(kind, "s") + ".deleted"
+						event = strings.TrimSuffix(table, "s") + ".deleted"
 					}
 					id := create(actorWriter)
 					before := snapshot(id)
@@ -78,13 +83,13 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 					}
 					for _, writer := range identifierForms(actorWriter) {
 						own := create(writer)
-						if got := apitest.StoredText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {
+						if got := apitest.StoredText(t, database, "the post's author", `select author->>'id' from `+table+` where id = $1::uuid`, own); got != writer {
 							t.Errorf("author = %q, want %q", got, writer)
 						}
 						response := edit(own, writer)
 						apitest.WantStatus(t, "the exact author's correction", response, http.StatusOK)
 						if method == http.MethodDelete {
-							if apitest.CountRows(t, database, `select count(*) from `+kind+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
+							if apitest.CountRows(t, database, `select count(*) from `+table+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
 								t.Fatal("the post is not deleted")
 							}
 						} else {
@@ -92,7 +97,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 							if kind == "asks" {
 								column, want = "question", "Ship it tonight?"
 							}
-							if got := apitest.StoredText(t, database, "the correction", `select `+column+` from `+kind+` where id = $1::uuid`, own); got != want {
+							if got := apitest.StoredText(t, database, "the correction", `select `+column+` from `+table+` where id = $1::uuid`, own); got != want {
 								t.Errorf("corrected text = %q, want %q", got, want)
 							}
 						}
@@ -247,14 +252,13 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 				legacy := strings.ContainsAny(trimmed, "\r\n")
 				for _, method := range []string{http.MethodPut, http.MethodDelete} {
 					if legacy && method == http.MethodDelete {
-						apitest.SeedExec(t, database, "a legacy thread follower",
-							`insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, true)`, root, trimmed)
+						storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: trimmed, Follows: true})
 					}
 					before := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed)
 					response := apitest.DispatchRequest(t, handler, method, prefix+"/comments/"+root+"/followers/"+url.PathEscape(sent), nil, "alice")
 					if legacy && method == http.MethodPut {
 						apitest.WantStatus(t, "the thread choice", response, http.StatusBadRequest)
-						if n := apitest.CountRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2`, root, trimmed); n != 0 {
+						if n := apitest.CountRows(t, database, `select count(*) from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by' and to_id = $2`, root, trimmed); n != 0 {
 							t.Errorf("choices under invalid ID %q = %d, want none", trimmed, n)
 						}
 						if n := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before {
@@ -267,8 +271,8 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 						status = http.StatusOK
 					}
 					apitest.WantStatus(t, "the thread choice", response, status)
-					if n := apitest.CountRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = $3`, root, trimmed, method == http.MethodPut); n != 1 {
-						t.Errorf("choices under %q = %d, want 1", trimmed, n)
+					if n := apitest.CountRows(t, database, `select count(*) from (select asserted from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by' and to_id = $2 order by seq desc limit 1) newest where asserted = $3`, root, trimmed, method == http.MethodPut); n != 1 {
+						t.Errorf("newest links under %q that say what the command said = %d, want 1", trimmed, n)
 					}
 					if n := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before+1 {
 						t.Errorf("choice events = %d, want %d", n, before+1)
