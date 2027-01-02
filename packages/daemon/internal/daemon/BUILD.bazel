@@ -571,6 +571,7 @@ go_tagged_inner(
     tag = "e2e",
     visibility = [
         "//packages/daemon:__pkg__",
+        "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},

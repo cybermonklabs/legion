@@ -55,6 +55,8 @@ func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 		}
 	}
 	call.Writer, call.Key = writer, r.PathValue("key")
+	_, human, admitted := core.AdmittedCallerOf(r)
+	call.PersonalDone = r.Method == http.MethodPatch && admitted && human && writer.Actor.Kind == "user" && writer.Actor.Proven
 	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
 	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), call)
 	if err != nil {

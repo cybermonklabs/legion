@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A signed-in person can close a delivered issue before the new production check results arrive if
+  each missing check passed on the immediately preceding production build and nothing else blocks
+  the close. This records ordinary Done, not verified Close. It records no check result and does not
+  give the same exception to an agent acting for the person.
+time: 2027-01-02T02:40:18Z
+custom:
+  Issue: INFRA-3570
