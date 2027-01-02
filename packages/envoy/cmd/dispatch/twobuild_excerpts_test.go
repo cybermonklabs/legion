@@ -276,12 +276,6 @@ func editExcerptDoc(t *testing.T, p *dispatchProcess, artifactID string, ops []m
 	return postExcerptEdit(t, p, artifactID, map[string]any{"ops": ops, "summary": summary}, summary)
 }
 
-func deleteFromExcerptDoc(t *testing.T, p *dispatchProcess, artifactID string, ops []map[string]any, summary string) int {
-	t.Helper()
-	precondition := map[string]string{"document": p.documentToken(t, artifactID)}
-	return postExcerptEdit(t, p, artifactID, map[string]any{"ops": ops, "summary": summary, "precondition": precondition}, summary)
-}
-
 func postExcerptEdit(t *testing.T, p *dispatchProcess, artifactID string, body map[string]any, summary string) int {
 	t.Helper()
 	answer := p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", jsonBody(t, body), http.StatusOK)

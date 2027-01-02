@@ -110,28 +110,24 @@ func (rig *ReleaseOneRig) queueMessageWindow(t *testing.T) {
 	t.Helper()
 	tag, err := rig.Database.Pool.Exec(context.Background(), `
 		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
-		select 'message_block', 'message/' || b.message_id || '#' || b.block_id, 'A queued window.',
-		       encode(sha256(convert_to('A queued window.', 'UTF8')), 'hex'),
-		       array['message/' || b.message_id || '#' || b.block_id],
-		       embeddings_owner_project_key('message_block', 'message/' || b.message_id)
-		from message_blocks b where b.message_id = $1::uuid
-		order by b.block_id limit 1`,
-		rig.MovedPost(t, storetest.ShapeCitedBlock))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("queue a window of the cited moved post: rows=%d err=%v", tag.RowsAffected(), err)
+		select kind, id, text_snapshot, content_hash, covers, project_key
+		from embeddings where kind = 'message_block' and embedded_hash is distinct from content_hash`)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("queue the windows of the moved posts: rows=%d err=%v", tag.RowsAffected(), err)
 	}
 }
 
 func (rig *ReleaseOneRig) RequireMessageWindowsEmbedded(t *testing.T) {
 	t.Helper()
-	var windows, pending int
+	var windows, unembedded, queued int
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from embeddings where kind = 'message_block'),
-		       (select count(*) from embedding_queue where kind = 'message_block')`).Scan(&windows, &pending); err != nil {
+		select count(*), count(*) filter (where embedded_hash is distinct from content_hash),
+		       (select count(*) from embedding_queue where kind = 'message_block')
+		from embeddings where kind = 'message_block'`).Scan(&windows, &unembedded, &queued); err != nil {
 		t.Fatalf("read the message_block windows: %v", err)
 	}
-	if windows == 0 || pending != 0 {
-		t.Errorf("%d message_block windows stand, %d of them pending after the embed scan, want some and none pending", windows, pending)
+	if windows == 0 || unembedded != 0 || queued != 0 {
+		t.Errorf("%d message_block windows stand, %d of them without a vector of their text, and %d texts wait in the queue after the embed scan, want some, none and none", windows, unembedded, queued)
 	}
 }
 
