@@ -1,0 +1,238 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+)
+
+const (
+	zzForm = "20261202000001_form.up.sql"
+	zzNext = "20261202000002_next.up.sql"
+	zzMore = "20261202000003_more.up.sql"
+)
+
+func zzAsk(t *testing.T, url, query string) string {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := testdb.Connect(ctx, urlFlag, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	rows, err := conn.Query(ctx, query)
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil {
+		return "ERROR " + err.Error()
+	}
+	var out []string
+	for _, h := range held {
+		if h == nil {
+			out = append(out, "NULL")
+		} else {
+			out = append(out, *h)
+		}
+	}
+	return strings.Join(out, " | ")
+}
+
+type zzCase struct {
+	name  string
+	files crafted
+	ask   string // the same question to a replay of the files and to a new database of the baseline
+	want  string // "stops" or "proven"
+	says  []string
+}
+
+var zzStopLine = regexp.MustCompile(`(?m)^.*(cut: this run stopped|FAILED|assertion|are left|prove: .*reviewer).*$`)
+
+func zzRun(t *testing.T, c *cutCheckout, set crafted, row zzCase) {
+	t.Helper()
+	code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	all := stdout + "\n" + stderr
+	verdict := "stops"
+	if code == exitDone {
+		verdict = "proven"
+	}
+	carried := "-"
+	if code == exitDone && row.ask != "" {
+		made, _ := filepath.Glob(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), "*_baseline.up.sql"))
+		slices.Sort(made)
+		text, err := os.ReadFile(made[len(made)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		replay := zzAsk(t, migrated(t, c.server, set).URL(), row.ask)
+		loaded := zzAsk(t, migrated(t, c.server, set.with(crafted{filepath.Base(made[len(made)-1]): string(text)})).URL(), row.ask)
+		carried = "CARRIED"
+		if replay != loaded {
+			carried = "LOST"
+		}
+		carried += fmt.Sprintf(" (files: %.160s; baseline: %.160s)", replay, loaded)
+	}
+	mark := "as wanted"
+	if verdict != row.want {
+		mark = "NOT AS WANTED"
+	}
+	if verdict == "proven" && strings.HasPrefix(carried, "LOST") {
+		mark = "NOT AS WANTED: silent loss"
+	}
+	var missing []string
+	for _, word := range row.says {
+		if !strings.Contains(all, word) {
+			missing = append(missing, word)
+		}
+	}
+	if len(missing) > 0 {
+		mark += fmt.Sprintf("; NOT SAID %q", missing)
+	}
+	fmt.Printf("ZZ %-58s exit %d %s [%s] %s\n", row.name, code, verdict, mark, carried)
+	for i, line := range zzStopLine.FindAllString(all, -1) {
+		if i < 3 {
+			fmt.Printf("ZZ      > %.420s\n", strings.TrimSpace(line))
+		}
+	}
+}
+
+func zzTable(t *testing.T, rows []zzCase) {
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			c := newCutCheckout(t, row.files)
+			zzRun(t, c, c.set, row)
+		})
+	}
+}
+
+const zzLate = "create table late (id integer primary key, at timestamptz);\n"
+
+var zzAfter = crafted{zzNext: "create table after_it (id integer primary key);\n"}
+
+// the forms of the Problem's table, and beside each the same set without the form
+func TestZZForms(t *testing.T) {
+	far := "select (late.at - m.applied_at > interval '25 seconds')::text from late, schema_migrations m where m.name = '" + zzForm + "'"
+	zzTable(t, []zzCase{
+		{"offset, a file follows", zzAfter.with(crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '30 seconds');\n"}), far, "stops", []string{"late.at", zzForm}},
+		{"offset, in the last file", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '30 seconds');\n"}, far, "stops", []string{"late.at", zzForm}},
+		{"no offset, a file follows", zzAfter.with(crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp());\n"}), far, "proven", nil},
+		{"no offset, in the last file", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp());\n"}, far, "proven", nil},
+		{"current_date", crafted{zzForm: "create table dated (id integer primary key, day date);\ninsert into dated values (1, current_date);\n"}, "", "stops", []string{"dated.day", zzForm}},
+		{"now() in a date", crafted{zzForm: "create table dated (id integer primary key, day date);\ninsert into dated values (1, now());\n"}, "", "stops", []string{"dated.day", zzForm}},
+		{"a fixed day", crafted{zzForm: "create table dated (id integer primary key, day date);\ninsert into dated values (1, '2027-01-02');\n"}, "select day::text from dated", "proven", nil},
+		{"a time without its zone", crafted{zzForm: zzLate + "insert into late values (1, '2027-01-31 09:00');\n"}, "", "stops", []string{"late.at", zzForm}},
+		{"a time with its zone", crafted{zzForm: zzLate + "insert into late values (1, '2027-01-31 09:00+00');\n"}, "select (at at time zone 'UTC')::text from late", "proven", nil},
+		{"the trigger of a foreign key, disabled", crafted{zzForm: "create table child (id integer primary key references next_b (id));\nalter table child disable trigger all;\n"}, "select string_agg(tgenabled::text, ',') from pg_trigger where tgrelid = 'child'::regclass", "stops", []string{"child", "child_id_fkey"}},
+		{"the trigger of a foreign key, enabled again", crafted{zzForm: "create table child (id integer primary key references next_b (id));\nalter table child disable trigger all;\nalter table child enable trigger all;\n"}, "select string_agg(tgenabled::text, ',') from pg_trigger where tgrelid = 'child'::regclass", "proven", nil},
+	})
+}
+
+func zzCutOver(t *testing.T, first, more crafted) *cutCheckout {
+	t.Helper()
+	server := testServer(t)
+	repo := newScratchRepo(t)
+	repo.hold(pinsPath, "{}\n")
+	repo.hold(calibration.Path, string(recordOf(nextOlder, 1, 1_000_000).Text()))
+	repo.hold(workflowPath, nextWorkflow)
+	repo.hold(storeBuildPath, nextStoreBuild)
+	c := &cutCheckout{scratchRepo: repo, server: server}
+	source := repo.commit(first)
+	repo.git("tag", "legion-envoy-v1.0.0")
+	repo.setMain(source)
+	files := first.load(t)
+	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: source, cut: files[len(files)-1].Version, version: 20261201000000, lists: shipped})
+	if err != nil {
+		t.Fatalf("the first cut: %v", err)
+	}
+	ran := first.with(crafted{nextOlder: older}).with(more)
+	c.ranInFull = c.commit(ran)
+	c.set = ran.with(crafted{nextLate: "create table next_late (id integer primary key);\n"})
+	c.commit(c.set)
+	c.git("tag", "legion-envoy-v1.1.0")
+	c.setMain("HEAD")
+	c.deploys(ran)
+	return c
+}
+
+// a REVOKE on two functions of which one is left: with an entry in dumpedBlocks, and in both lists
+func TestZZRevokes(t *testing.T) {
+	kept := shipped
+	defer func() { shipped = kept }()
+	server := testServer(t)
+	app := scratchRoles(t, server, "app")[0]
+	role := "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n"
+	rights := "select string_agg(p.proname || ' ' || has_function_privilege('" + app + "', p.oid, 'execute'), ', ' order by p.proname) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('f', 'g')"
+	for _, row := range []struct {
+		name, objects, revoke, gone string
+		more                        crafted
+		left                        string
+		ask                         string
+	}{
+		{"one of two functions is left", "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g() returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), g() from public, " + app, "do $$ begin drop function f(); end $$;\n", nil, "public.g", rights},
+		{"none is left", "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g() returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), g() from public, " + app, "do $$ begin drop function f(); drop function g(); end $$;\n", nil, "", rights},
+		{"the one that is left gets the REVOKE again", "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g() returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), g() from public, " + app, "do $$ begin drop function f(); end $$;\n", crafted{zzMore: "revoke execute on function g() from public, " + app + ";\n"}, "", rights},
+		{"a function with arguments of six forms", "create type mood as enum ('a');\ncreate function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g(a integer[], b varchar(10), c timestamptz, d mood, variadic e text[]) returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), g(integer[], varchar(10), timestamp with time zone, public.mood, text[]) from public, " + app, "do $$ begin drop function f(); end $$;\n", nil, "public.g", rights},
+		{"a quoted name", "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function \"G h\"(a integer) returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), \"G h\"(integer) from public, " + app, "do $$ begin drop function f(); end $$;\n", nil, "G h", rights},
+		{"an overload under the same name stays, the named one goes", "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g(a text) returns integer language sql as $q$ select 1 $q$;\ncreate function g(a integer) returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), g(integer) from public, " + app, "do $$ begin drop function f(); drop function g(integer); end $$;\n", nil, "", rights},
+		{"two tables, one with columns", "create table f (id integer primary key, a text);\ncreate table g (id integer primary key, a text);\n", "revoke all on f, g from public, " + app, "do $$ begin drop table f; end $$;\n", nil, "public.g", ""},
+		{"a sequence and the next", "create sequence f;\ncreate sequence g;\n", "revoke all on sequence f, g from public, " + app, "do $$ begin drop sequence f; end $$;\n", nil, "public.g", ""},
+		{"a procedure", "create procedure f() language sql as $q$ select 1 $q$;\ncreate procedure g() language sql as $q$ select 1 $q$;\n", "revoke execute on procedure f(), g() from public, " + app, "do $$ begin drop procedure f(); end $$;\n", nil, "public.g", rights},
+		{"two types", "create type f as enum ('a');\ncreate type g as enum ('a');\n", "revoke usage on type f, g from public, " + app, "do $$ begin drop type f; end $$;\n", nil, "public.g", "select has_type_privilege('" + app + "', 'public.g', 'usage')::text"},
+		{"two schemas", "create schema f;\ncreate schema g;\ngrant usage on schema f, g to " + app + ";\n", "revoke usage on schema f, g from " + app, "do $$ begin drop schema f; end $$;\n", nil, "g", "select has_schema_privilege('" + app + "', 'g', 'usage')::text"},
+	} {
+		for _, both := range []bool{false, true} {
+			name := row.name + ", dumpedBlocks"
+			if both {
+				name = row.name + ", both lists"
+			}
+			t.Run(name, func(t *testing.T) {
+				objects := crafted{"0001_role.up.sql": role, "0002_objects.up.sql": row.objects, "0003_revoke.up.sql": row.revoke + ";\n"}
+				gone := crafted{zzForm: row.gone}.with(row.more)
+				shipped = declarations{guards: []guard{{file: "0001_role.up.sql", statements: []string{"do $$"}, role: app}}}
+				var c *cutCheckout
+				if both {
+					c = zzCutOver(t, objects, gone)
+					older := c.set[nextOlder]
+					shipped.dumped = []guard{{file: "0003_revoke.up.sql", statements: []string{strings.Fields(row.revoke)[0]}}}
+					for _, statement := range copiedStatements(older, nil) {
+						if rightOf(statement) != nil && strings.Contains(statement, "REVOKE") {
+							shipped.retired = append(shipped.retired, statement)
+						}
+					}
+					fmt.Printf("ZZ      retired: %q\n", shipped.retired)
+				} else {
+					shipped.dumped = []guard{{file: "20261201000003_revoke.up.sql", statements: []string{strings.Fields(row.revoke)[0]}}}
+					shipped.guards[0].file = "20261201000001_role.up.sql"
+					c = zzCutOver(t, crafted{nextA: "create table next_a (id integer primary key);\n"}, objects.with(gone).zzRenumber())
+				}
+				var says []string
+				if row.left != "" {
+					says = []string{"are left: " + row.left}
+				}
+				zzRun(t, c, c.set, zzCase{name: name, ask: row.ask, want: "proven", says: says})
+			})
+		}
+	}
+}
+
+func (c crafted) zzRenumber() crafted {
+	out := crafted{}
+	for name, text := range c {
+		if strings.HasPrefix(name, "000") {
+			name = "2026120100" + name
+		}
+		out[name] = text
+	}
+	return out
+}

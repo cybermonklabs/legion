@@ -1,0 +1,96 @@
+package main
+
+import (
+	"testing"
+)
+
+const zzComments = `select string_agg(pg_describe_object(d.classoid, d.objoid, d.objsubid) || '=' || md5(d.description) || ':' || length(d.description), '; ' order by 1)
+	from (select pg_describe_object(classoid, objoid, objsubid) o, * from pg_description) d
+	where d.objoid >= 16384 and not exists (select from pg_depend e where e.classid = d.classoid and e.objid = d.objoid and e.deptype = 'e')
+		or d.classoid = 'pg_namespace'::regclass and d.objoid = 'public'::regnamespace`
+
+func TestZZComments(t *testing.T) {
+	zzTable(t, []zzCase{
+		{"on the runner's own table", crafted{zzForm: "comment on table schema_migrations is 'ours';\ncomment on column schema_migrations.applied_at is 'ours too';\n"}, zzComments, "proven", nil},
+		{"on the runner's other table", crafted{zzForm: "do $$ begin comment on table index_build_declarations is 'ours'; end $$;\n"}, zzComments, "proven", nil},
+		{"schema public is null", crafted{zzForm: "comment on schema public is null;\n"}, "select coalesce(obj_description('public'::regnamespace, 'pg_namespace'), '')", "proven", nil},
+		{"schema public, changed", crafted{zzForm: "comment on schema public is 'x';\n"}, zzComments, "proven", nil},
+		{"a text with every sign", crafted{zzForm: "comment on table next_b is E'a; b\\n-- c\\n\\n$$ $q$ ''q'' \"d\" \\\\ back\\n/* open\\nCOMMENT ON EXTENSION vector IS ''no'';\\n-- replaces: x\\nSET lock_timeout = 5;\\n\\\\restrict abc\\n\u00e9\u4e2d end';\n"}, zzComments, "proven", nil},
+		{"a text with a carriage return and tabs", crafted{zzForm: "comment on table next_b is E'a\\r\\n\\tb  \\n';\n"}, zzComments, "proven", nil},
+		{"on objects with names that need quotes", crafted{zzForm: "create table \"Odd; Name\" (\"a b\" integer primary key);\ncomment on table \"Odd; Name\" is 't';\ncomment on column \"Odd; Name\".\"a b\" is 'c';\n"}, zzComments, "proven", nil},
+		{"on a view and its column, a sequence", crafted{zzForm: "create view v as select id from next_b;\ncomment on view v is 'v';\ncomment on column v.id is 'vc';\ncreate sequence s;\ncomment on sequence s is 's';\n"}, zzComments, "proven", nil},
+		{"on a materialized view (a kind that is not in the list)", crafted{zzForm: "do $$ begin create materialized view mv as select 1 as a; comment on materialized view mv is 'mv'; comment on column mv.a is 'mvc'; end $$;\n"}, zzComments, "proven", nil},
+		{"on a type, a domain and its check, in a block", crafted{zzForm: "create type mood as enum ('a');\ncreate domain d as integer constraint d_check check (value > 0);\ndo $$ begin comment on type mood is 'ty'; comment on domain d is 'do'; comment on constraint d_check on domain d is 'dc'; end $$;\n"}, zzComments, "proven", nil},
+		{"on a partitioned table, a partition, and both indexes", crafted{zzForm: "create table p (id integer primary key) partition by range (id);\ncreate table p1 partition of p for values from (0) to (9);\ncomment on table p is 'p';\ncomment on table p1 is 'p1';\ncomment on index p_pkey is 'pi';\ncomment on index p1_pkey is 'p1i';\ncomment on constraint p1_pkey on p1 is 'p1c';\n"}, zzComments, "proven", nil},
+		{"on a table that gets another name and schema", crafted{zzForm: "create table o (id integer primary key);\ncomment on table o is 'o';\ncomment on column o.id is 'oid';\n", zzNext: "alter table o rename to o2;\ncreate schema s;\nalter table o2 set schema s;\n"}, zzComments, "proven", nil},
+		{"on a policy, a trigger, a check", crafted{zzForm: "create policy pol on next_b using (true);\ncomment on policy pol on next_b is 'pol';\nalter table next_b add constraint ck check (id > 0);\ncomment on constraint ck on next_b is 'ck';\n"}, zzComments, "proven", nil},
+		{"on an overloaded function and a procedure", crafted{zzForm: "create function f(a integer) returns integer language sql as $q$ select 1 $q$;\ncreate function f(a text default 'x') returns integer language sql as $q$ select 1 $q$;\ncomment on function f(text) is 'ft';\ncreate procedure pr(a integer) language sql as $q$ select 1 $q$;\ndo $$ begin comment on procedure pr(integer) is 'pr'; end $$;\n"}, zzComments, "proven", nil},
+		{"on the constraint trigger of a table", crafted{zzForm: "create function tf() returns trigger language plpgsql as $q$ begin return null; end $q$;\ncreate constraint trigger ct after insert on next_b deferrable initially deferred for each row execute function tf();\ncomment on trigger ct on next_b is 'ct';\n"}, zzComments, "proven", nil},
+		{"on an index that a marker builds later", crafted{zzForm: "create index next_b_x on next_b (id);\ncomment on index next_b_x is 'x';\n"}, zzComments, "proven", nil},
+		{"on an extension by a statement", crafted{zzForm: "create extension if not exists btree_gin;\ncomment on extension btree_gin is 'ours';\n"}, "", "stops", []string{"comment on extension btree_gin"}},
+		{"on a type by a statement", crafted{zzForm: "create type mood as enum ('a');\ncomment on type mood is 'ty';\n"}, zzComments, "stops", []string{"comment on type mood"}},
+		{"with the day of the run", crafted{zzForm: "do $$ begin execute format('comment on table next_b is %L', 'made ' || current_date); end $$;\n"}, zzComments, "stops", []string{"the schemas of two replays differ"}},
+	})
+}
+
+const zzApplied = "select string_agg(coalesce((select 'run of a file' from schema_migrations m where m.applied_at = t.at limit 1), 'not now()'), ', ') from late t"
+
+// sets that lose nothing: the command of #21983 and the one of #23291 should both prove them, save the four kinds of R1
+func TestZZCarried(t *testing.T) {
+	zzTable(t, []zzCase{
+		{"now() and a clock in one column", crafted{zzForm: zzLate + "insert into late values (1, now()), (2, clock_timestamp());\n"}, "select count(*)::text from late", "proven", nil},
+		{"a clock default, the insert in a block", crafted{zzForm: "create table late (id integer primary key, at timestamptz not null default clock_timestamp());\n", zzNext: "do $$ begin insert into late (id) select generate_series(1, 3); end $$;\n", zzMore: "create table after_it (id integer primary key);\n"}, "select count(*)::text from late", "proven", nil},
+		{"a clock default, a later file changes the row", crafted{zzForm: "create table late (id integer primary key, v integer, at timestamptz not null default clock_timestamp());\ninsert into late (id) values (1);\n", zzNext: "update late set v = 1;\n"}, "select count(*)::text from late", "proven", nil},
+		{"a clock default, a changed row and another name of the table", crafted{zzForm: "create table early (id integer primary key, v integer, at timestamptz not null default clock_timestamp());\n", zzNext: "insert into early (id) values (1);\n", zzMore: "alter table early rename to late;\nupdate late set v = 1;\n"}, "select count(*)::text from late", "proven", nil},
+		{"a clock default, a partition holds the changed row", crafted{zzForm: "create table late (id integer primary key, v integer, at timestamptz not null default clock_timestamp()) partition by range (id);\ncreate table late_1 partition of late for values from (0) to (9);\n", zzNext: "insert into late (id) values (1);\n", zzMore: "update late set v = 1;\n"}, "select count(*)::text from late", "proven", nil},
+		{"a new column with default now() on rows", crafted{zzForm: "create table late (id integer primary key);\ninsert into late values (1), (2);\n", zzNext: "alter table late add column at timestamptz not null default now();\n", zzMore: "create table after_it (id integer primary key);\n"}, zzApplied, "proven", nil},
+		{"a new column with a clock default on rows", crafted{zzForm: "create table late (id integer primary key);\ninsert into late values (1), (2);\n", zzNext: "alter table late add column at timestamptz not null default clock_timestamp();\n", zzMore: "create table after_it (id integer primary key);\n"}, "select count(*)::text from late", "proven", nil},
+		{"a new column with a clock default, then a changed row", crafted{zzForm: "create table late (id integer primary key, v integer);\ninsert into late values (1), (2);\n", zzNext: "alter table late add column at timestamptz not null default clock_timestamp();\n", zzMore: "update late set v = 2 where id = 1;\n"}, "select count(*)::text from late", "proven", nil},
+		{"now() in a timestamp column", crafted{zzForm: "create table late (id integer primary key, at timestamp);\ninsert into late values (1, now());\n"}, "select count(*)::text from late", "proven", nil},
+		{"localtimestamp in a timestamp column", crafted{zzForm: "create table late (id integer primary key, at timestamp);\ninsert into late values (1, localtimestamp);\n"}, "select count(*)::text from late", "proven", nil},
+		{"now() at the zone UTC in a timestamp column", crafted{zzForm: "create table late (id integer primary key, at timestamp);\ninsert into late values (1, now() at time zone 'UTC');\n"}, "select count(*)::text from late", "proven", nil},
+		{"a fixed time with its zone in a timestamp column", crafted{zzForm: "create table late (id integer primary key, at timestamp);\ninsert into late values (1, timestamptz '2026-01-01 00:00+00');\n"}, "select at::text from late", "proven", nil},
+		{"a fixed time without a zone in a timestamp column", crafted{zzForm: "create table late (id integer primary key, at timestamp);\ninsert into late values (1, '2026-01-01 00:00');\n"}, "select at::text from late", "proven", nil},
+		{"a fixed time as text at UTC", crafted{zzForm: "create table late (id integer primary key, at text);\ninsert into late values (1, to_char(timestamptz '2026-01-01 00:00+00' at time zone 'UTC', 'YYYY-MM-DD'));\n"}, "select at from late", "proven", nil},
+		{"infinity", crafted{zzForm: zzLate + "insert into late values (1, '-infinity');\n"}, "select at::text from late", "proven", nil},
+		{"a file that sets its own zone", crafted{zzForm: "set local timezone = 'UTC';\n" + zzLate + "insert into late values (1, '2026-01-01');\n"}, "select (at at time zone 'UTC')::text from late", "proven", nil},
+		{"a partial index with a time without its zone", crafted{zzForm: zzLate + "create index late_at on late (at) where at > '2026-01-01 00:00+00';\n"}, "select count(*)::text from pg_indexes where indexname = 'late_at'", "proven", nil},
+		{"a user's trigger that is disabled", crafted{zzForm: "create function tf() returns trigger language plpgsql as $q$ begin return new; end $q$;\ncreate trigger tr before insert on next_b for each row execute function tf();\nalter table next_b disable trigger tr;\n"}, "select string_agg(tgname || tgenabled::text, ',') from pg_trigger where tgrelid = 'next_b'::regclass", "proven", nil},
+		{"a slow file with a clock", crafted{zzForm: zzLate + "do $$ begin perform pg_sleep(1.5); insert into late values (1, clock_timestamp()); perform pg_sleep(1); end $$;\n", zzNext: "create table after_it (id integer primary key);\n"}, "select count(*)::text from late", "proven", nil},
+	})
+}
+
+// forms of a clock or a day that lose a value: each must stop, and the line must name the table with the column
+func TestZZClocks(t *testing.T) {
+	zzTable(t, []zzCase{
+		{"now() and an interval, a file follows", zzAfter.with(crafted{zzForm: zzLate + "insert into late values (1, now() + interval '30 seconds');\n"}), "", "stops", []string{"late.at", zzForm}},
+		{"now() less 30 days", zzAfter.with(crafted{zzForm: zzLate + "insert into late values (1, now() - interval '30 days');\n"}), "", "stops", []string{"late.at", zzForm}},
+		{"a clock less 30 s in the last file", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() - interval '30 seconds');\n"}, "", "stops", []string{"late.at", zzForm}},
+		{"the offset comes from a function of an earlier file", crafted{zzForm: zzLate + "create function due() returns timestamptz language sql volatile as $q$ select clock_timestamp() + interval '30 seconds' $q$;\n", zzNext: "insert into late values (1, due());\n"}, "", "stops", []string{"late.at"}},
+		{"the offset is in the default", crafted{zzForm: "create table late (id integer primary key, at timestamptz default clock_timestamp() + interval '30 seconds');\n", zzNext: "insert into late (id) values (1);\n"}, "", "stops", []string{"late.at"}},
+		{"the offset comes from a trigger", crafted{zzForm: zzLate + "create function tf() returns trigger language plpgsql as $q$ begin new.at := clock_timestamp() + interval '30 seconds'; return new; end $q$;\ncreate trigger tr before insert on late for each row execute function tf();\n", zzNext: "insert into late (id) values (1);\n"}, "", "stops", []string{"late.at"}},
+		{"an update adds the offset", crafted{zzForm: zzLate + "insert into late values (1, now());\n", zzNext: "update late set at = at + interval '30 seconds';\n"}, "", "stops", []string{"late.at"}},
+		{"a clock in a bigint", crafted{zzForm: "create table late (id integer primary key, at bigint);\ninsert into late values (1, extract(epoch from now() + interval '30 seconds')::bigint);\n"}, "", "stops", []string{"late.at"}},
+		{"a clock in a text", crafted{zzForm: "create table late (id integer primary key, at text);\ninsert into late values (1, (now() + interval '30 seconds')::text);\n"}, "", "stops", []string{"late.at"}},
+		{"the plain now() in a text", crafted{zzForm: "create table late (id integer primary key, at text);\ninsert into late values (1, now()::text);\n"}, "", "stops", []string{"late.at"}},
+		{"a clock in a jsonb", crafted{zzForm: "create table late (id integer primary key, at jsonb);\ninsert into late values (1, jsonb_build_object('due', now() + interval '30 seconds'));\n"}, "", "stops", []string{"late.at"}},
+		{"a clock in a range", crafted{zzForm: "create table late (id integer primary key, at tstzrange);\ninsert into late values (1, tstzrange(now(), now() + interval '30 seconds'));\n"}, "", "stops", []string{"late.at"}},
+		{"a clock in an array", crafted{zzForm: "create table late (id integer primary key, at timestamptz[]);\ninsert into late values (1, array[now() + interval '30 seconds']);\n"}, "", "stops", []string{"late.at"}},
+		{"the day as a text", crafted{zzForm: "create table late (id integer primary key, at text);\ninsert into late values (1, to_char(now(), 'YYYY-MM-DD'));\n"}, "", "stops", []string{"late.at"}},
+		{"the word today", crafted{zzForm: "create table late (id integer primary key, at date);\ninsert into late values (1, 'today');\n"}, "", "stops", []string{"late.at"}},
+		{"the word now", crafted{zzForm: zzLate + "insert into late values (1, 'now');\n"}, "", "stops", []string{"late.at"}},
+		{"the day in the key", crafted{zzForm: "create table late (at date primary key);\ninsert into late values (current_date);\n"}, "", "stops", []string{"late"}},
+		{"the day cut out of a clock", crafted{zzForm: zzLate + "insert into late values (1, date_trunc('day', now()));\n"}, "", "stops", []string{"late.at"}},
+		{"the minute of a clock", crafted{zzForm: zzLate + "insert into late values (1, date_trunc('minute', clock_timestamp()));\n"}, "", "stops", []string{"late.at"}},
+		{"the day of the week", crafted{zzForm: "create table late (id integer primary key, at integer);\ninsert into late values (1, extract(dow from now()));\n"}, "", "stops", []string{"late.at"}},
+		{"the day in a check", crafted{zzForm: "do $$ begin execute format('create table late (id integer primary key, at date check (at >= %L))', current_date); end $$;\n"}, "", "stops", []string{"the schemas of two replays differ", "late"}},
+		{"the day in the name of a partition", crafted{zzForm: "create table late (id date) partition by range (id);\ndo $$ begin execute format('create table late_%s partition of late for values from (%L) to (%L)', to_char(now(), 'YYYYMMDD'), current_date, current_date + 1); end $$;\n"}, "", "stops", nil},
+		{"the day in the body of a function", crafted{zzForm: "do $$ begin execute format('create function day_of_cut() returns date language sql as %L', 'select date ' || quote_literal(current_date)); end $$;\n"}, "", "stops", []string{"the schemas of two replays differ"}},
+		{"the day in a sequence", crafted{zzForm: "create sequence late;\nselect setval('late', to_char(now(), 'YYYYMMDD')::bigint);\n"}, "select last_value::text from late", "stops", []string{"late"}},
+		{"triggers of the table that a key names", crafted{zzForm: "create table child (id integer primary key references next_b (id));\nalter table next_b disable trigger all;\n"}, "", "stops", []string{"child_id_fkey", "next_b"}},
+		{"triggers of a partitioned table", crafted{zzForm: "create table late (id integer primary key references next_b (id)) partition by range (id);\ncreate table late_1 partition of late for values from (0) to (9);\nalter table late_1 disable trigger all;\n"}, "", "stops", []string{"late_1"}},
+		{"triggers that always fire", crafted{zzForm: "create table child (id integer primary key references next_b (id));\nalter table child enable always trigger all;\n"}, "", "stops", []string{"child_id_fkey"}},
+		{"the trigger of a deferred key", crafted{zzForm: "create table late (id integer primary key, a integer unique deferrable);\nalter table late disable trigger all;\n"}, "", "stops", []string{"late_a_key"}},
+		{"a block that disables the triggers", crafted{zzForm: "create table child (id integer primary key references next_b (id));\ndo $$ begin execute 'alter table child disable trigger all'; end $$;\n"}, "", "stops", []string{"child_id_fkey"}},
+	})
+}
