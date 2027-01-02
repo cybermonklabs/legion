@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -345,19 +346,54 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 	}
 }
 
+type unreadClaim struct {
+	supervise.Store
+	of     atomic.Pointer[claim.Token]
+	failed atomic.Int32
+}
+
+func (s *unreadClaim) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if of := s.of.Load(); of != nil && *of == token {
+		s.failed.Add(1)
+		return supervise.Claim{}, false, errors.New("the database did not answer the read of the claim")
+	}
+	return s.Store.ReadClaim(ctx, token)
+}
+
 func TestAWithdrawnRetroHoldsUpNoRoundOfThePodMadeAgain(t *testing.T) {
 	t.Parallel()
-	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
+	for name, tc := range map[string]struct {
+		root   string
+		unread bool
+	}{
+		"a root":  {},
+		"a child": {root: closedRetroRoot},
+		"a root, and neither its close nor the next read of it can read the retro's over mark": {unread: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := newTwoRetrosRig(t, root)
+			p := newTwoRetrosRig(t, tc.root)
+			claims := &unreadClaim{Store: p.st}
+			p.sup.deps.Store = claims
 			p.podsAreBuiltForTheirLaunch(func(claim.Token) bool { return false })
 			s := p.supervisionOf(p.sup)
 			p.waitsForItsPodsRound()
 			p.takeTheClose(verifiedClose)
 			p.runTheClosesStops()
+			if tc.unread {
+				claims.of.Store(new(p.launch().Claim))
+				p.sup.takeOverMove(p.ctx, p.issue, true)
+				testwait.Until(t, "the close's read of the retro's over mark to fail", func() (int32, bool) {
+					failed := claims.failed.Load()
+					return failed, failed == 1
+				})
+			}
 			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Current = false })
 			p.rt.ScriptIssuePod(p.issue, "pod-made-again")
+			if tc.unread {
+				p.nextReadFails()
+				claims.of.Store(nil)
+			}
 			p.nextPacedRead(p.dispatch.asked())
 			testwait.Eventually(t, "the sweeps to replace the pod the other retro waits on", func() bool {
 				s.sweepOnce(p.ctx)

@@ -980,8 +980,8 @@ describe("dispatchToolSpecs", () => {
       }
     }
     expect(schema.safeParse({ path: "/api/v2/issues?q=/session-moves" }).success).toBe(true);
-    expect(schema.safeParse({ path: "/api/v1/whoami", method: "GET" }).success).toBe(false);
-    expect(refusals({ path: "/api/v1/whoami", body: "{}" })).toEqual([
+    expect(schema.safeParse({ path: "/api/v2/me", method: "GET" }).success).toBe(false);
+    expect(refusals({ path: "/api/v2/me", body: "{}" })).toEqual([
       "body goes only with method: a call that names no method is a GET, which sends no body.",
     ]);
     for (const character of ['"', "<", ">", "^", "`", "{", "|", "}"]) {
@@ -994,9 +994,9 @@ describe("dispatchToolSpecs", () => {
       );
     }
     for (const path of [
-      "https://dispatch.internal.example/api/v1/whoami",
-      "//dispatch.internal.example/api/v1/whoami",
-      "\\\\dispatch.internal.example/api/v1/whoami",
+      "https://dispatch.internal.example/api/v2/me",
+      "//dispatch.internal.example/api/v2/me",
+      "\\\\dispatch.internal.example/api/v2/me",
       "/healthz",
       "/api/v1x",
       "/api/v2x",

@@ -159,7 +159,7 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, listenerDeny, natsgrant.Listener(id, storeWords).PublishDeny)
 }
 
-func TestTheDaemonPublishesOnlyItsGithubRateSubjects(t *testing.T) {
+func TestTheDaemonPublishesOnlyItsOwnLanes(t *testing.T) {
 	githubRate := []string{
 		"notifications.envoy.github_rate.octo-org._",
 		"notifications.envoy.github_rate._app.5341305",
@@ -170,8 +170,12 @@ func TestTheDaemonPublishesOnlyItsGithubRateSubjects(t *testing.T) {
 		require.True(t, publishes(daemon, subject), "Daemon() may not publish %s", subject)
 		require.True(t, publishes(natsgrant.Dispatch("example-dispatch", storeWords), subject), "Dispatch() may not publish %s", subject)
 	}
+	for _, subject := range []string{"notifications.legion.acme.state", "notifications.legion.acme.worker"} {
+		require.True(t, publishes(daemon, subject), "Daemon() may not publish %s", subject)
+	}
 	for _, subject := range []string{"notifications.github.octo-org.octo-repo.pull_request", "notifications.ci.octo-org.octo-repo.workflow_job",
-		"notifications.envoy.exceptions.notifications.agent.x", "notifications.team.x"} {
+		"notifications.envoy.exceptions.notifications.agent.x", "notifications.team.x", "notifications.legion.wake", "notifications.legion.acme.wake",
+		"notifications.legion.acme.controller", "notifications.legion.acme.reports", "notifications.legion.acme.input.v1.ses_a.instruction"} {
 		require.False(t, publishes(daemon, subject), "Daemon() may publish %s", subject)
 	}
 }

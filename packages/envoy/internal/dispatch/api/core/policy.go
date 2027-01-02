@@ -25,7 +25,7 @@ func (row RouteRow) policy() routing.Policy {
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields,
 		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
-		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
+		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead, DryRunKey: row.DryRunKey,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, ResultsScope: row.ResultsScope, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 		ProjectScopedCallers: row.ProjectScopedCallers,

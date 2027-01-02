@@ -18,9 +18,7 @@
 // document schema numbers the process reads and creates, which the document socket's admission
 // takes (docs.Service.authorize), its embedder's identity, and whether it stores files in a bucket;
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
-// The database refuses registrations at protocol 0 (migration 20261221082654). The row also
-// records that the process takes the Legion daemons' observations from their state events
-// (LegionStateIntake, migration 20261118212431).
+// The database refuses registrations at protocol 0 (migration 20261221082654).
 //
 // What a build must know of the builds beside it is a column of server_processes, and the question
 // ends when the rollback floor passes the release that added the column. Two such facts still have a
@@ -158,12 +156,6 @@ const selectLive = `
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
 
-// LegionStateIntake is the Legion state intake this build registers in server_processes
-// (legion_state_intake, migration 20261118212431_legion_events; admit): 1, a build that writes the
-// Legion observations from each daemon's state events (legion.Intake) and reads a daemon's state
-// whole only for a reason it logs. This build does not read it: an earlier release that runs beside
-// this one takes no starting point while a process is registered at 0, the column's default.
-const LegionStateIntake = 1
 
 // SessionRecording is what this build registers in server_process_session_recording (admit): 1, each
 // use of an agent session is recorded in agent_sessions before the request writes anything. A
@@ -414,13 +406,13 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::integer, 0))
+				going_run_shape)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, nullif($10::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), recording as (
 			insert into server_process_session_recording (instance, session_recording)
-			select instance, $12::bigint from registered
+			select instance, $11::bigint from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_search_upkeep (instance)
@@ -428,7 +420,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, instance.GoingRunShape, SessionRecording); err != nil {
+		store.OwnerLockProtocol, instance.GoingRunShape, SessionRecording); err != nil {
 		return nil, err
 	}
 	return nil, nil
