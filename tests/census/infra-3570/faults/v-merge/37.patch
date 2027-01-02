@@ -1,0 +1,12 @@
+Fault: a pass recorded against an earlier definition of a check still stands at the same head after a changed definition is approved, so a result of a different definition on the same revision counts
+Expect: pass_stands = "yes" with subjects .*; want "no" at the heads of both pull requests
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -12,5 +12,5 @@
+ 
+ func StandingCommit(result displaymodel.CheckResult) string {
+-	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || *result.CheckWordsMoved || result.CommitStands == nil {
++	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || result.CommitStands == nil {
+ 		return ""
+ 	}

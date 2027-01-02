@@ -1,0 +1,11 @@
+Fault: Envoy's session relay sends each message frame to the session twice, so a session that returns after its held message was never acknowledged gets that message a second time
+Expect: the session received another frame before marker event .*: seq [0-9]+ event
+diff --git a/packages/envoy/cmd/listener/session_relay.go b/packages/envoy/cmd/listener/session_relay.go
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -3722,4 +3722,5 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
+ 	}
+ 	frame.gapLeftOut, frame.gapOwed = false, false
++	_ = publish(ctx, out, bound)
+ 	err := publish(ctx, out, bound)
+ 	var tooLarge *bus.MessageTooLargeError
