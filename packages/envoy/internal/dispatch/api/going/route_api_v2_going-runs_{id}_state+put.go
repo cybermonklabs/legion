@@ -24,6 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:                  routing.ScopeDeployment,
 		Shape:                  core.RouteShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
 		IDs:                    &routing.IDRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals:               []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal, {Condition: apicode.GoingStopReasonInvalid, Code: apicode.InvalidBody}},
+		Refusals:               []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal, core.ValueInvalidRefusal},
 	}
 })

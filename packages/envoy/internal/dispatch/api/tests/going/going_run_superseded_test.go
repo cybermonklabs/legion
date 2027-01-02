@@ -57,7 +57,7 @@ func TestARunThatThePersonsNextMessageStopsEndsAsReplaced(t *testing.T) {
 	id := apitest.StartCommandBarRun(t, mux, "alice")
 	res := apitest.DispatchRequest(t, mux, http.MethodPut, apitest.CommandBarRuns+"/"+id+"/state",
 		map[string]string{"state": "stopped", "reason": "replaced"}, "alice")
-	if code, _ := testserver.RefusalOf(t, res); res.Code != http.StatusBadRequest || code != apicode.InvalidBody.Name() {
-		t.Errorf("a stop whose reason is no reason of a stop answered %d %s, want 400 %s", res.Code, code, apicode.InvalidBody.Name())
+	if code, _ := testserver.RefusalOf(t, res); res.Code != http.StatusBadRequest || code != apicode.InvalidInput.Name() {
+		t.Errorf("a stop whose reason is no reason of a stop answered %d %s, want 400 %s", res.Code, code, apicode.InvalidInput.Name())
 	}
 }

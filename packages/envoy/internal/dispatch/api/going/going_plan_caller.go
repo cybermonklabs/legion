@@ -525,7 +525,6 @@ var goingRetryCodes = func() map[apicode.Code]bool {
 		apicode.AdvancesRevision,
 		apicode.CloseRevisionStale,
 		apicode.PrivacyRevisionStale,
-		apicode.DocumentVersionMoved,
 		apicode.ReviewVersionMoved,
 		apicode.DocumentDeletedSinceRead,
 		apicode.EditLostToConcurrentChange,
