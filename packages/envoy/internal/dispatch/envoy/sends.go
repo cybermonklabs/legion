@@ -35,8 +35,9 @@ const (
 	SendStateStopped   = listenerwire.SendStopped
 )
 
-// SendInput is a targeted Dispatch delivery through the listener. Project is the event's project,
-// empty for no project; the client's SessionCopyForm chooses whether the send names it.
+// SendInput is a targeted Dispatch delivery through Envoy. Project is the event's project,
+// empty for no project; the client's SessionCopyForm chooses whether the send names it. Private says that
+// Project was private when the message was sent, and a Direct then has Envoy refuse a session outside it.
 // LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
 // the caller judges the limit on its own clock, without cancelling a request already started.
 type SendInput struct {
@@ -50,6 +51,7 @@ type SendInput struct {
 	DirectSend     *listenerwire.DirectSend
 	Role           string
 	Project        string
+	Private        bool
 	LimitPassed    func() bool
 	ApprovalNotice bool
 }

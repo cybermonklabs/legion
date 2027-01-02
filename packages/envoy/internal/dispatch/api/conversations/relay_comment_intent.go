@@ -575,6 +575,9 @@ func (c *CommentRelay) stampTry(ctx context.Context, outcome SendOutcome, fence 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, c.Intent); err != nil {
+		return nil, err
+	}
 	err = tx.QueryRow(ctx, stampTrySQL, c.Intent.ID, c.Intent.FirstTriedAt, cause, holder, epoch).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -601,6 +604,9 @@ func (c *CommentRelay) undoStamp(ctx context.Context, try stampedTry, fence mode
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, tx, c.Intent); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set first_tried_at = $3, last_error = $4, holder_at_send = $5, holder_epoch_at_send = $6,
@@ -873,6 +879,10 @@ func (s *Server) renewCommentIntentClaim(
 
 func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
 	return store.ExecLockWait(ctx, tx, `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`, commentID, target, attempt)
+}
+
+func lockIntentAttemptTx(ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent) error {
+	return lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, intent.Attempt)
 }
 
 func (s *Server) undoStoppedMentionResolution(
