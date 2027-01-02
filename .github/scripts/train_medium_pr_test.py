@@ -362,6 +362,8 @@ if variant == 'real-completion':
 bep = ''.join(json.dumps(row) + '\\n' for row in events)
 if replay and variant == 'duplicate-status':
     bep = bep.replace('"status": "PASSED"', '"status": "FAILED", "status": "PASSED"', 1)
+if replay and variant == 'empty-replay-with-events':
+    (output / 'labels').write_text('')
 (output / 'bep.json').write_text(bep.replace('"OVERFLOW"', '1e309'))
 sys.exit(code)
 '''
@@ -602,12 +604,14 @@ class TrainMediumPRTest(unittest.TestCase):
 
     def test_a_replay_that_cannot_say_which_labels_main_has_is_unknown(self):
         row, = self.run_pr('main-query-fails', 'UNKNOWN', 2)['labels']
-        self.assertEqual(row['reason'], 'cannot compare with main: Bazel did not complete a test run (exit 7)')
+        self.assertEqual(row['reason'], 'cannot compare with main: the main replay did not complete (exit 7)')
 
-    def test_a_replay_that_ran_no_label_but_reports_failed_tests_is_unknown(self):
-        rows = self.run_pr('empty-replay-fails', 'UNKNOWN', 2)['labels']
-        self.assertEqual({row['reason'] for row in rows},
-                         {'cannot compare with main: the main replay ran no label, but did not exit 0'})
+    def test_a_replay_that_ran_no_label_but_reports_failed_tests_or_events_is_unknown(self):
+        for variant in ('empty-replay-fails', 'empty-replay-with-events'):
+            with self.subTest(variant=variant):
+                self.assertEqual({row['reason'] for row in self.run_pr(variant, 'UNKNOWN', 2)['labels']},
+                                 {'cannot compare with main: the main replay ran no label, but did not exit 0 or '
+                                  'wrote test events'})
 
     def bazel_calls(self, variant, verdict, code):
         calls = Path(self.env['RUNNER_TEMP'], 'bazel-calls')
@@ -664,8 +668,8 @@ with open(os.environ['BAZEL_LOG'], 'a') as log:
 command = next(argument for argument in sys.argv[1:] if not argument.startswith('-'))
 if command == 'info':
     print(os.environ['BAZEL_LOG'] + '.testlogs')
-if command == 'query' and sys.argv[-1].startswith('kind(".*_test rule$", '):
-    print(os.environ['FAKE_HELD'])
+if command == 'query' and '--output=label_kind' in sys.argv:
+    print(os.environ['FAKE_TARGETS'])
     sys.exit(int(os.environ.get('FAKE_QUERY_EXIT', '0')))
 '''
 FAKE_SELECTOR = '''import os
@@ -725,7 +729,11 @@ class TrainMediumShellTest(unittest.TestCase):
                                 'LEGION_TESTED_BUILD_SERVICE': 'true',
                                 'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://example.invalid',
                                 'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture',
-                                'FAKE_HELD': f'//pkg:go_test_shard_1\n{LABEL}'}
+                                # Main has a filegroup named like the renamed test, which is no test.
+                                'FAKE_TARGETS': '\n'.join(('source file //pkg:BUILD.bazel',
+                                                           'go_test rule //pkg:go_test_shard_1',
+                                                           f'go_test rule {LABEL}',
+                                                           f'filegroup rule {NEW_LABELS[0]}'))}
 
     @classmethod
     def git(cls, *args):
@@ -777,7 +785,7 @@ class TrainMediumShellTest(unittest.TestCase):
         result, work, calls = self.shell_run('--replay', 'WORK', LABEL, *NEW_LABELS)
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         queries = [arguments for _, command, arguments in calls if command == 'query']
-        self.assertEqual(queries, [['--lockfile_mode=error', '--output=label', 'kind(".*_test rule$", set("//pkg:*"))']])
+        self.assertEqual(queries, [['--lockfile_mode=error', '--output=label_kind', 'set("//pkg:*")']])
         test, = [arguments for _, command, arguments in calls if command == 'test']
         self.assertEqual([argument for argument in test if argument.startswith('//')], [LABEL])
         self.assertEqual((work / 'labels').read_text(), f'{LABEL}\n')
@@ -797,6 +805,28 @@ class TrainMediumShellTest(unittest.TestCase):
         self.assertEqual(result.returncode, 7, (result.stdout, result.stderr))
         self.assertEqual([command for _, command, _ in calls], ['query'])
         self.assertFalse((work / 'labels').exists())
+
+    def test_a_replay_stops_when_a_target_named_star_hides_the_other_targets_of_its_package(self):
+        # Bazel reads //pkg:* as the one target named *, where a package has one, so the query misses its tests.
+        result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_TARGETS': 'filegroup rule //pkg:*'})
+        self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+        self.assertIn('UNKNOWN: //pkg:* is a target named *', result.stderr)
+        self.assertEqual([command for _, command, _ in calls], ['query'])
+
+    def test_a_replay_stops_when_a_build_file_is_there_but_cannot_be_read(self):
+        # A BUILD path that is a link to itself, a dangling link or a directory is not a missing BUILD file.
+        for package, make in (('loop', lambda path: path.symlink_to(path.name)),
+                              ('dangling', lambda path: path.symlink_to('missing')),
+                              ('folder', lambda path: path.mkdir())):
+            with self.subTest(package=package):
+                (self.repo / package).mkdir()
+                self.addCleanup(shutil.rmtree, self.repo / package)
+                make(self.repo / package / 'BUILD.bazel')
+                result, work, calls = self.shell_run('--replay', 'WORK', LABEL, f'//{package}:go_test')
+                self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                self.assertRegex(result.stderr, rf'(?m)^UNKNOWN: .*\b{package}/BUILD\.bazel\b')
+                self.assertEqual(calls, [])
+                self.assertFalse((work / 'labels').exists())
 
 
 
