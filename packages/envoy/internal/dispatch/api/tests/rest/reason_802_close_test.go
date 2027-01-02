@@ -705,3 +705,107 @@ func TestCountedFailedImportKeepsOnlyHistory(t *testing.T) {
 		}
 	})
 }
+
+func TestMountedConverterPreservesEarlierHistory(t *testing.T) {
+	t.Parallel()
+	path := os.Getenv("LEGION_TEST_RENAME_BRIDGE_WITNESS")
+	if path == "" {
+		t.Skip("set LEGION_TEST_RENAME_BRIDGE_WITNESS to the synthetic daemon test capture")
+	}
+	t.Run("earlier-pass-follows-task-rename", func(t *testing.T) {
+		const (
+			older   = "1440cf74-0000-4000-8000-000000000001"
+			handoff = "fe18dffd-0000-4000-8000-000000000001"
+			session = "session-9633-generation-2-first"
+			head    = "3e1556cb01234567890123456789012345678901"
+			task    = "renamed"
+			block   = "b-implementation"
+		)
+		phase := func(name string) { t.Log("RENAME_BRIDGE_PHASE=" + name) }
+		phase("read-producer-capture")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal("RENAME_BRIDGE_ASSERT=read-synthetic-capture")
+		}
+		var input workflowstore.TaskWorkflowImport
+		if err := json.Unmarshal(raw, &input); err != nil {
+			t.Fatal("RENAME_BRIDGE_ASSERT=decode-synthetic-capture")
+		}
+		phase("boot-mounted-dispatch")
+		rig := testserver.NewTaskWorkflowRig(t)
+		phase("retarget-original-issue")
+		input.ID, input.Plan.ID, input.TeamRun = uuid.NewString(), uuid.NewString(), uuid.NewString()
+		loaded := reason802Import{}
+		var historical *workflowstore.TaskImportAttempt
+		for i := range input.Attempts {
+			a := &input.Attempts[i]
+			a.TeamRun = input.TeamRun
+			for _, launch := range a.Launches {
+				if launch.Placement == nil || launch.Placement.Workspace != "issue" || launch.Placement.PlaceKey != "legion/"+reason802Issue {
+					t.Fatal("RENAME_BRIDGE_ASSERT=original-launch-placement")
+				}
+				launch.Placement.PlaceKey = "legion/" + rig.Issue.Key
+			}
+			if receipt := a.Report; receipt != nil {
+				if receipt.Issue != reason802Issue || receipt.HandoffID == "" || receipt.Session == "" {
+					t.Fatal("RENAME_BRIDGE_ASSERT=original-report-authority")
+				}
+				receipt.Issue = rig.Issue.Key
+				loaded.handoffs = append(loaded.handoffs, reason802Handoff{id: receipt.HandoffID, session: receipt.Session})
+			}
+			if a.ID == older {
+				historical = a
+			}
+		}
+		if historical == nil || historical.Task != task || historical.LegacyTask != "default" ||
+			historical.Current || !historical.Result || historical.Decision != "pass" {
+			t.Fatal("RENAME_BRIDGE_ASSERT=original-attempt-keeps-identity-and-standing")
+		}
+		phase("compare-original-report")
+		original := historical.Report
+		if original == nil || original.Run != older || original.HandoffID != handoff || original.Session != session ||
+			original.Commit != head || original.Verdict != "pass" || original.Status != "applied" ||
+			original.PullRequest == nil || original.PullRequest.Repository != reason802Repository || original.PullRequest.Number != 21878 {
+			t.Fatal("RENAME_BRIDGE_ASSERT=original-report-facts")
+		}
+		phase("seed-original-handoff")
+		seedReason802(t, rig, loaded)
+		phase("import-transport")
+		response := rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input)
+		if response.Code != http.StatusOK {
+			t.Fatalf("RENAME_BRIDGE_ASSERT=import-http-status status=%d", response.Code)
+		}
+		phase("import-receipt")
+		var receipt struct {
+			ID         string `json:"import_id"`
+			Plan       string `json:"plan_id"`
+			Recipients struct {
+				Events []int64 `json:"event_ids"`
+			} `json:"write_recipients"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &receipt); err != nil ||
+			receipt.ID != input.ID || receipt.Plan != input.Plan.ID || len(receipt.Recipients.Events) != 1 {
+			t.Fatal("RENAME_BRIDGE_ASSERT=exact-import-receipt-with-one-event")
+		}
+		phase("read-selected-block")
+		snapshot := rig.Snapshot(t)
+		if len(snapshot.Plan.Tasks) != 1 || snapshot.Plan.Tasks[0].ID != task || snapshot.Plan.Tasks[0].BlockID != block {
+			t.Fatal("RENAME_BRIDGE_ASSERT=selected-original-block-under-renamed-task")
+		}
+		phase("read-result-slot")
+		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots
+			where issue_key = $1 and task_id = $2 and result_attempt = $3::uuid
+				and attempt is distinct from $3::uuid`, rig.Issue.Key, task, older); count != 1 {
+			t.Fatal("RENAME_BRIDGE_ASSERT=renamed-slot-selects-original-result")
+		}
+		phase("read-retained-report")
+		wantFacts := original.Facts
+		wantFacts.Body = "{}"
+		saved, err := workflowstore.ReadRunReport(t.Context(), rig.Database.Pool, rig.Issue.Key, older, original.ID)
+		if err != nil || saved.ID != original.ID || saved.Issue != rig.Issue.Key || saved.Run != older ||
+			saved.Launch != original.Launch || saved.Session != session || saved.HandoffID != handoff ||
+			saved.Status != original.Status || saved.Reason != original.Reason || !saved.Facts.SameAs(wantFacts) {
+			t.Fatal("RENAME_BRIDGE_ASSERT=stored-original-older-report")
+		}
+	})
+}

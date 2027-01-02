@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -337,6 +338,15 @@ func TestImportFollowsTheOriginalBlockAcrossTaskRename(t *testing.T) {
 				got.Report.Session != older.Record.Session || got.Report.PullRequest == nil ||
 				got.Report.PullRequest.Repository != older.PRRepo || got.Report.PullRequest.Number != older.PRNumber {
 				t.Fatalf("older trial lost the original report: %+v", got.Report)
+			}
+			if path := os.Getenv("LEGION_TEST_RENAME_BRIDGE_WITNESS"); path != "" && tc.name == "earlier-pass-follows-task-rename" {
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal("RENAME_BRIDGE_ASSERT=encode-synthetic-capture")
+				}
+				if err := os.WriteFile(path, body, 0o600); err != nil {
+					t.Fatal("RENAME_BRIDGE_ASSERT=save-synthetic-capture")
+				}
 			}
 		})
 	}
