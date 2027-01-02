@@ -2,7 +2,12 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "access",
-    srcs = ["me.go"],
+    srcs = [
+        "credential_requests.go",
+        "inbox.go",
+        "me.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/access",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/dispatchwire"],
 )

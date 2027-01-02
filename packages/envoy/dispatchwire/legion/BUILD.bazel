@@ -4,6 +4,7 @@ go_library(
     name = "legion",
     srcs = [
         "handoff.go",
+        "handoff_record.go",
         "issue_state.go",
         "legion.go",
         "steps.go",

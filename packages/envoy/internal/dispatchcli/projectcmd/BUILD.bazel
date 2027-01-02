@@ -53,6 +53,8 @@ go_library(
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/access",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/projects",
