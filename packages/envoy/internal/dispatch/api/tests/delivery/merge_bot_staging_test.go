@@ -322,6 +322,177 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	}
 }
 
+// stagingPushEnds renders each push of a staging in a staging day's JSON answer as its number and
+// its members completed_at, timed_out and cancel, with "absent" for a member the answer leaves out,
+// so a null and an empty list read differently from a missing member.
+func stagingPushEnds(t *testing.T, staging any) string {
+	t.Helper()
+	row, _ := staging.(map[string]any)
+	pushes, _ := row["pushes"].([]any)
+	ends := make([]map[string]any, 0, len(pushes))
+	for _, item := range pushes {
+		push, _ := item.(map[string]any)
+		end := map[string]any{"n": push["n"]}
+		for _, member := range []string{"completed_at", "timed_out", "cancel"} {
+			value, present := push[member]
+			if !present {
+				value = "absent"
+			}
+			end[member] = value
+		}
+		ends = append(ends, end)
+	}
+	return stagingJSONText(t, ends)
+}
+
+func stagingJSONText(t *testing.T, value any) string {
+	t.Helper()
+	text, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+// Each push gives the database time at which the bot first saw its run end (completed_at), the
+// jobs of a stored timeout (timed_out), and its stored lost work (cancel): the reason of the push
+// after it, the pull requests its departures name, and each lost work with its run and the time
+// the bot stored it, ordered by work. The reason and the names are as stored: lost work that an
+// earlier build stored has a null reason and null names (not known), and lost work stored with no
+// names has an empty list (names none). A push with no lost work has a null cancel, and a push
+// with no stored timeout an empty timed_out.
+func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
+	cancelled := stagingDayRow(t, db, "acme/widgets", day, members)
+	passed := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
+	apitest.SeedExec(t, db, "pushes", `insert into merge_bot_staging_pushes
+		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests) values
+		('acme/widgets',$1,1,'automation/merge-bot/c/1','first',$3,$3,41,null,null,null,null),
+		('acme/widgets',$1,2,'automation/merge-bot/c/2','outside_cancel',$3,$3,42,null,null,'runs_again','{9}'),
+		('acme/widgets',$1,3,'automation/merge-bot/c/3','runs_again',$3,$3,43,$3::timestamptz + interval '20 minutes','{"build (linux)","test (slow)"}',null,null),
+		('acme/widgets',$1,4,'automation/merge-bot/c/4','outside_cancel',$3,$3,44,null,null,'outside_cancel','{}'),
+		('acme/widgets',$2,1,'automation/merge-bot/p/1','first',$4,$4,51,$4::timestamptz + interval '5 minutes',null,null,null)`,
+		cancelled, passed, day.Add(time.Minute), day.Add(time.Hour+time.Minute))
+	apitest.SeedExec(t, db, "lost work", `insert into merge_bot_staging_cancels (repo,staging,n,run,work,observed_at) values
+		('acme/widgets',$1,1,41,'z-work',$2),('acme/widgets',$1,1,41,'a-work',$2),
+		('acme/widgets',$1,2,42,'z-work',$2::timestamptz + interval '8 minutes'),('acme/widgets',$1,2,42,'a-work',$2::timestamptz + interval '9 minutes'),
+		('acme/widgets',$1,4,44,'a-work',$2::timestamptz + interval '30 minutes')`,
+		cancelled, day.Add(2*time.Minute))
+	report := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")
+	stagings, _ := report["stagings"].([]any)
+	if len(stagings) != 2 {
+		t.Fatalf("staging day = %v; want the cancelled and the passed staging", report)
+	}
+	lost := func(work string, run int, at string) map[string]any {
+		return map[string]any{"work": work, "run": run, "observed_at": at}
+	}
+	for i, tc := range []struct {
+		name string
+		want []map[string]any
+	}{
+		{"the cancelled staging", []map[string]any{
+			{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": nil, "named": nil,
+				"works": []map[string]any{lost("a-work", 41, "2026-12-07T00:02:00Z"), lost("z-work", 41, "2026-12-07T00:02:00Z")}}},
+			{"n": 2, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "runs_again", "named": []int{9},
+				"works": []map[string]any{lost("a-work", 42, "2026-12-07T00:11:00Z"), lost("z-work", 42, "2026-12-07T00:10:00Z")}}},
+			{"n": 3, "completed_at": "2026-12-07T00:21:00Z", "timed_out": []string{"build (linux)", "test (slow)"}, "cancel": nil},
+			{"n": 4, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "outside_cancel", "named": []int{},
+				"works": []map[string]any{lost("a-work", 44, "2026-12-07T00:32:00Z")}}},
+		}},
+		{"the passed staging", []map[string]any{
+			{"n": 1, "completed_at": "2026-12-07T01:06:00Z", "timed_out": []string{}, "cancel": nil},
+		}},
+	} {
+		if got, want := stagingPushEnds(t, stagings[i]), stagingJSONText(t, tc.want); got != want {
+			t.Errorf("the pushes of %s end as\n%s\nwant\n%s", tc.name, got, want)
+		}
+	}
+	row, _ := stagings[0].(map[string]any)
+	if got, want := stagingJSONText(t, row["cancels"]), `[{"count":3,"work":"a-work"},{"count":2,"work":"z-work"}]`; got != want {
+		t.Errorf("the cancelled staging's cancels = %s; want the count of each work over its pushes, %s", got, want)
+	}
+}
+
+// A staging that holds a pull request the viewer does not see answers no work or job name, as its
+// staging-level cancels answer none: each lost work of a push and each job of its timeout keep
+// their place with an empty name, and the times, runs, reason and pull request numbers stay.
+func TestMergeBotStagingRouteBlanksThePushWorkNamesOfABatchWithAnUnseenMember(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "PRIV")
+	apitest.SeedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}})
+	apitest.SeedExec(t, db, "pushes", `insert into merge_bot_staging_pushes
+		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests) values
+		('acme/widgets',$1,1,'automation/merge-bot/x/1','first',$2,$2,41,null,null,'runs_again','{7}'),
+		('acme/widgets',$1,2,'automation/merge-bot/x/2','runs_again',$2,$2,42,$2::timestamptz + interval '20 minutes','{"test (//private:slow)"}',null,null)`,
+		id, day.Add(time.Minute))
+	apitest.SeedExec(t, db, "lost work", `insert into merge_bot_staging_cancels (repo,staging,n,run,work,observed_at) values
+		('acme/widgets',$1,1,41,'test (//private:a)',$2)`, id, day.Add(2*time.Minute))
+	for _, tc := range []struct{ login, work, job string }{
+		{"alice", "test (//private:a)", "test (//private:slow)"},
+		{"bob", "", ""},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			report := botDayJSON(t, handler, "staging", tc.login, "repo=acme/widgets&day=2026-12-07")
+			stagings, _ := report["stagings"].([]any)
+			if len(stagings) != 1 {
+				t.Fatalf("staging day = %v; want one staging", report)
+			}
+			want := stagingJSONText(t, []map[string]any{
+				{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "runs_again", "named": []int{7},
+					"works": []map[string]any{{"work": tc.work, "run": 41, "observed_at": "2026-12-07T00:02:00Z"}}}},
+				{"n": 2, "completed_at": "2026-12-07T00:21:00Z", "timed_out": []string{tc.job}, "cancel": nil},
+			})
+			if got := stagingPushEnds(t, stagings[0]); got != want {
+				t.Errorf("the pushes end as\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}
+
+// Each staging gives tested_at, the database time at which the bot stored a passed verdict
+// (merge_bot_stagings.tested_at), as it is stored: null for a staging that did not pass, and null
+// for a passed staging that an earlier build ended without that time, not its end.
+func TestMergeBotStagingRouteAnswersWhenEachStagingsTestPassed(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
+	passed := stagingDayRow(t, db, "acme/widgets", day, members)
+	failed := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
+	older := stagingDayRow(t, db, "acme/widgets", day.Add(2*time.Hour), members)
+	apitest.SeedExec(t, db, "verdicts", `update merge_bot_stagings set
+		verdict=case when id=$1 or id=$3 then 'passed' else 'leaves' end,
+		tested_at=case when id=$1 then started_at + interval '50 minutes' end
+		where id in ($1,$2,$3)`, passed, failed, older)
+	report := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")
+	stagings, _ := report["stagings"].([]any)
+	got := make([]map[string]any, 0, len(stagings))
+	for _, item := range stagings {
+		row, _ := item.(map[string]any)
+		tested, present := row["tested_at"]
+		if !present {
+			tested = "absent"
+		}
+		got = append(got, map[string]any{"verdict": row["verdict"], "tested_at": tested})
+	}
+	want := []map[string]any{
+		{"verdict": "passed", "tested_at": "2026-12-07T00:50:00Z"},
+		{"verdict": "leaves", "tested_at": nil},
+		{"verdict": "passed", "tested_at": nil},
+	}
+	if got, want := stagingJSONText(t, got), stagingJSONText(t, want); got != want {
+		t.Errorf("the stagings of the day give\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
