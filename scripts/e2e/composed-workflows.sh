@@ -79,7 +79,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|plan-reacquire|cancel-last-task) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -596,6 +596,11 @@ else
               .attempt == $report.run and .launch == $report.launch and .session == $report.session))' \
           "$evidence/$item-complete.json" >/dev/null ||
           fail "UNKNOWN: no matching process receipts and authored Dispatch reports for $item"
+        ;;
+      plan-reacquire)
+        jq -e '(.retaken_plan | length > 0) and .retaken_plan != .outside_attempt and .retaken_plan != .rival_attempt and (.registered_plan | length > 0)' \
+          "$evidence/$item-complete.json" >/dev/null ||
+          fail "UNKNOWN: no take back of the released plan task by the owning team in $item"
         ;;
     esac
     if [[ "$item" == needs ]]; then
