@@ -1,0 +1,10 @@
+Fault: a live test selection in Bazel names a test function that no package holds (the retired TestLeftIssueReadsLive), so that part of the selection runs nothing
+Expect: \['TestLeftIssueReadsLive'\] : these test names of a Bazel selection match no test of the packages
+diff --git a/packages/daemon/internal/daemon/test_parts.bzl b/packages/daemon/internal/daemon/test_parts.bzl
+index fac997a33a1..04136669b39 100644
+--- a/packages/daemon/internal/daemon/test_parts.bzl
++++ b/packages/daemon/internal/daemon/test_parts.bzl
+@@ -34,2 +34,3 @@ _STEP_MODELS_CHAIN = [
+     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
++    "TestLeftIssueReadsLive",
+     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",

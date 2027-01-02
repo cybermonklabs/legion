@@ -1,0 +1,12 @@
+Fault: The freeze check reads the pod's Ready condition instead of the roles container's own status.
+Expect: frozen_test.go:161: frozen = true, want false
+diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
+index 7bc12842252..b01c38d1e79 100644
+--- a/packages/daemon/internal/runtime/sandbox/frozen.go
++++ b/packages/daemon/internal/runtime/sandbox/frozen.go
+@@ -28,3 +28,4 @@ func unanswered(pod *corev1.Pod) bool {
+ 	status := containerStatus(pod, runtime.IssuePodContainer)
+-	return status != nil && !status.Ready && status.State.Running != nil
++	ready := podCondition(pod, corev1.PodReady)
++	return status != nil && status.State.Running != nil && ready != nil && ready.Status != corev1.ConditionTrue
+ }
