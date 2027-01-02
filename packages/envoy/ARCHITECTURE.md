@@ -4806,6 +4806,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - While the record of a group says `moving`, a call for one of its roles waits up to four seconds, and is then served or passed on by the side that the record names (`roleservice.StopWait`).
   The calls that wait share one read of the record every 200 milliseconds.
   A group without a record is no stop, and its calls are `unavailable` at once.
+  The list of holders waits too, and after the four seconds it names the holders on the side that the group leaves, since nobody else can hold a role in a stop.
 
 - Each process reads the groups' records every five seconds also without a call, and every 200 milliseconds while a move is under way (`Engine.follow`).
   It gives up a stop that has had one number for a second, and the group goes back to the side that it was leaving.

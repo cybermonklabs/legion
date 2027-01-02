@@ -251,8 +251,12 @@ Each group's record (`roles.Group`) names a side:
 - `listener`: this service passes a send and a `read` on to a listener, and every other call about a role hears `unavailable`.
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
-- `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
+- `moving`: neither side takes anything, and each send and each call about a role waits up to 4 seconds until the record names a side again.
+  After that it hears `unavailable`.
+  A send that waits keeps one of the 32 places for running sends, so while 32 of them wait, a send to a role of the other group hears `unavailable` with `too_many_sends`, and its caller repeats it.
   A receipt or a refusal is still taken while the group leaves this service, since it ends a message that lies here.
+
+- No record that counts: neither side takes anything, and each send and each call about a role hears `unavailable` at once.
 
 - `service`: this service serves the group.
 
@@ -282,7 +286,9 @@ That takes a listener that gets no answer when it stores the message, and a move
 
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
-`holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
+`holders` lists the roles of the groups that this service serves, and hears `unavailable` while one of the two records is missing.
+While a group is `moving`, `holders` waits up to 4 seconds too, and after that it also lists the roles of a group that moves away from this service.
+It gives that list and no error, since an error would leave a listener without any holder that this service knows.
 Each page of `holders` names in `unreadable` every role of these whose lease the service cannot read or decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
 With more than 100 of them, `holders` hears `unavailable`.
 
