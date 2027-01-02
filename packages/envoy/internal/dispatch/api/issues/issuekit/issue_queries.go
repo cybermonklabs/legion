@@ -47,6 +47,8 @@ var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
 
+const IssueKeyQuery = `select key from issues where key = $1`
+
 const IssueClaimColumns = `i.claimed_by, i.claimed_at`
 
 const IssueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`
@@ -559,4 +561,12 @@ func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRo
 	}
 	issue.ExternalLinks = links
 	return issue, progress, nil
+}
+
+func TextsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return everyRow, nil
+	}
+	return limited, []any{string(access.VisibilityArgument(viewer))}
 }
