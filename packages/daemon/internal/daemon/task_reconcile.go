@@ -4691,6 +4691,8 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot 
 	}
 	_, err := w.requestClose(ctx, snapshot.Issue, request)
 	if err == nil {
+		request.RequestID = uuid.NewString()
+		_, _ = w.requestClose(ctx, snapshot.Issue, request)
 		return nil
 	}
 	var refusal *dispatch.Error
