@@ -7,6 +7,7 @@ import { roleToken } from "@legion/contracts";
 import {
   getPublishedMessages,
   getSentMessages,
+  listedSession,
   setLegionAnswering,
   setLiveSessions,
 } from "./agents";
@@ -98,6 +99,17 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
       topic: `notifications.role.E2ELEGION.${token}`,
     });
     expect(await getSentMessages()).toEqual([]);
+
+    const planner = listedSession("e2e-kept-planner", "Planner");
+    await setLiveSessions([{ ...planner, roles: [token] }]);
+    await createComment(
+      issue,
+      { body: "The schema comes first.", reply_to: comment.id },
+      { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
+    );
+    await page.reload();
+    await expect(deliveries).toContainText(`${role} · sent`);
+    await expect(deliveries).not.toContainText("Kept for");
   } finally {
     await alice.close();
   }
