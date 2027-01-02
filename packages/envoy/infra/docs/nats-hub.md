@@ -949,7 +949,7 @@ A release that knows the kind goes on from the place that was applied last.
 
 For the last two reasons, no good reply, no new history, no restart and no other broker ends the stop.
 Until then the broker applies no new end of a list that has gone back, has another entry at a number that the service had signed, or has begun another history.
-There is one limit: where the kind of the changed entry, or of an entry before it in a read of the whole list, is one that this release does not know, only a release that knows the kind sees the contradiction, and the broker applies the known ends of that reply until then.
+There is one limit: a kind that this release does not know, of the changed entry or of an entry before it in a read of the whole list, can hide the contradiction until a release that knows the kind runs, and the broker then applies the known ends of that reply.
 An end is for good, and the command takes none back, so an end of such a list would stay also where the list was wrong.
 No session gets in meanwhile, but a service signs in without a confirmation, so one whose account the sign-in service ends during the stop still gets in.
 Until you have run the command, end such an account yourself with `POST /v1/nats/ends`, which ends a pod, a Google service account or an AWS role.

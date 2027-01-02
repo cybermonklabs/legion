@@ -354,11 +354,12 @@ func TestAStopOutlivesARestartUntilTheWholeListIsConfirmed(t *testing.T) {
 	require.Positive(t, standing(t, s).Left)
 }
 
+const position = `select to_jsonb(p)::text from signin_list_positions p`
+
 func TestAnUnknownKindStoresTheKnownEndsAndLeavesTheLastConfirmation(t *testing.T) {
 	t.Parallel()
 	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
 	following(t, s, service)
-	const position = `select to_jsonb(p)::text from signin_list_positions p`
 	before := value[string](t, s, position)
 	service.End("token", "token-1")
 	service.End(signinendstest.UnknownKind, "room-2")
@@ -651,7 +652,7 @@ func TestTheSweepDeletesTheListsFinishedRowsAndNoneOfTheBroker(t *testing.T) {
 	require.Equal(t, []string{"of the broker", "today", "open"}, value[[]string](t, s, `select array_agg(record order by number) from nats_cuts`))
 }
 
-func TestAnEndThatFindsNoConnectionStopsTheList(t *testing.T) {
+func TestAnEndThatFindsNoConnectionRenewsNoConfirmation(t *testing.T) {
 	t.Parallel()
 	for kind, parts := range map[signinends.Kind][]string{
 		"binding":      {"ses_example", "7"},
@@ -662,11 +663,14 @@ func TestAnEndThatFindsNoConnectionStopsTheList(t *testing.T) {
 			s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
 			service.Kinds = signinlist.Kinds()
 			following(t, s, service)
+			before := value[string](t, s, position)
 			service.End("token", "token-1")
 			service.End(kind, parts...)
-			require.Error(t, read(t, s, service))
-			require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "the end of a "+string(kind)+" passes by, and its connections stay")
-			require.Equal(t, []string{"token token-1 signin_list"}, cuts(t, s))
+			for range 2 {
+				require.ErrorAs(t, read(t, s, service), new(*signinends.UnsupportedKindError))
+				require.Equal(t, before, value[string](t, s, position), "the end of a "+string(kind)+" passes by, and its connections stay")
+				require.Equal(t, []string{"token token-1 signin_list"}, cuts(t, s))
+			}
 		})
 	}
 }
