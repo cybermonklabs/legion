@@ -1,0 +1,10 @@
+Expect: the focused conversion test and the live waiting-tree test fail without the child binding
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -552,6 +552,5 @@
+ 	}
+ 	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selectedWork))
+-	source.keepChildrenWait(stage.ID, generation, all, &input)
+ 	if len(input.Plan.Tasks) == 0 {
+ 		input.Plan = nil
+ 	}
