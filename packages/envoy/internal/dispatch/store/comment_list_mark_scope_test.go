@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -539,10 +540,28 @@ func TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall(t *testing.T
 	}
 }
 
+func scopeCasePhase(t *testing.T, rows int, phase string, started time.Time) {
+	t.Helper()
+	t.Logf("scope-case-phase rows=%d phase=%s ns=%d", rows, phase, time.Since(started).Nanoseconds())
+}
+
+func scopePhaseTimer(t *testing.T, rows int) func(string) {
+	started := time.Now()
+	return func(phase string) {
+		t.Helper()
+		scopeCasePhase(t, rows, phase, started)
+		started = time.Now()
+	}
+}
+
 func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	t.Helper()
+	started := time.Now()
+	defer func() { scopeCasePhase(t, unrelated, "fixture-total", started) }()
+	mark := scopePhaseTimer(t, unrelated)
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
+	mark("open-copy")
 	reader, err := connectForTest(t, ctx, database).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
@@ -550,12 +569,17 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	if _, err := reader.Exec(ctx, `select 1`); err != nil {
 		t.Fatalf("take the snapshot that keeps replaced rows readable: %v", err)
 	}
+	mark("snapshot")
 	facts.LoadHandWrittenRows(t, database.Pool)
+	mark("handwritten-facts")
 	seedScopeMarkGraph(t, database)
+	mark("scope-graph")
 	if _, err := database.Pool.Exec(ctx, `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)
 	}
+	mark("disable-autovacuum")
 	growScopeUnrelatedComments(t, database, 1, unrelated)
+	mark("grow-unrelated")
 	return database
 }
 
@@ -566,12 +590,23 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 // could keep the replaced rows of one database and not those of the other.
 func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
 	t.Parallel()
+	bodyStarted := time.Now()
+	var cleanupStarted time.Time
+	t.Cleanup(func() { scopeCasePhase(t, 0, "cleanup", cleanupStarted) })
+	defer func() {
+		scopeCasePhase(t, 0, "body", bodyStarted)
+		cleanupStarted = time.Now()
+	}()
+	mark := scopePhaseTimer(t, 0)
 	small, large := scopeDatabaseAmong(t, 1024), scopeDatabaseAmong(t, 8192)
+	mark("fixtures")
 	before, after := settledScopeBuffersInStep(t, small, large)
+	mark("production-read")
 	requireScopeBufferObservations(t, "production scope function", before, after)
 	requireScopeBufferGrowth(t, "production scope function", before, after)
 	seeds := []string{scopeCommentID(1)}
 	beforeRead, afterRead := requireScopeCalls(t, small, seeds, scopeCycleMarks()), requireScopeCalls(t, large, seeds, scopeCycleMarks())
+	mark("recorded-reads")
 	requireScopeBufferObservations(t, "scope read with local call recording", beforeRead, afterRead)
 	requireScopeBufferGrowth(t, "scope read with local call recording", beforeRead, afterRead)
 	t.Logf("same six reached comments; 1024 and 8192 unrelated comments, each in its own database; production shared hit+read buffers %.0f and %.0f; scope read with local recorder %.0f and %.0f; each growth bound +64", before, after, beforeRead, afterRead)
