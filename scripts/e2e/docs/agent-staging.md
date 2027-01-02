@@ -138,6 +138,7 @@ Times are in Unix seconds.
   A call and its result have one `id`, and the text of a call is its input as JSON.
   In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
   Claude Code's conversation is a file on the disk of the pod.
+  A message of Envoy that came in the middle of a turn is there too, and one that the plugin still holds is not.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
   Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
