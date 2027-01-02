@@ -52,7 +52,6 @@ internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch
 internal/dispatch/graphcensus.writeBlockBatch
 internal/dispatch/graphcensus.writeBlockRefBatch
-internal/dispatch/graphcensus.writeCommentBatch
 internal/dispatch/graphcensus.writeEndedPreventions
 internal/dispatch/graphcensus.writeObjectBatch
 internal/dispatch/graphcensus.writeScopeBatch

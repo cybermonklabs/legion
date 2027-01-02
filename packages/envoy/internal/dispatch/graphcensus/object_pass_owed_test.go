@@ -59,7 +59,7 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 				from document;
 			`)
 		}},
-		{name: "an ask", owed: true, write: func(t *testing.T) {
+		{name: "an ask, whose node no pass writes from its row", owed: false, write: func(t *testing.T) {
 			executeStatements(t, database, `
 				with ask as (
 					insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Owed?')

@@ -95,7 +95,6 @@ type BlockIndexTick struct {
 	LiveAhead            int
 	Events               int
 	Marked               int
-	Comments             int
 	AnotherBuild         bool
 	OwedDocuments        int
 	OwedTexts            int
@@ -190,7 +189,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	}
 	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
-		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
+		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -198,7 +197,6 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
-			"comments", tick.Comments,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -240,9 +238,8 @@ type owedDocument struct {
 type liveAheadDocuments map[string]owedDocument
 
 // ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
-// marks owed every document they name that this build's store has not stated at its version and
-// gives every comment they name whose row names no node its node (readEventsAfterCursor), and
-// records there that this build owes the object pass, which another loop runs under a lease of its
+// marks owed every document they name that this build's store has not stated at its version
+// (readEventsAfterCursor), and records there that this build owes the object pass, which another loop runs under a lease of its
 // own (RunObjectNodes); then one batch of the documents owed a block index past cursors.Documents
 // (a document id; empty is the start), after those whose pass the tick before left unfinished
 // (cursors.Unfinished), one batch of the items owed an index with the block grammar, oldest first

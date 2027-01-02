@@ -15,7 +15,6 @@ import (
 func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	if _, err := database.Pool.Exec(ctx, `
@@ -26,6 +25,8 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
+
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill the comments and the route: %v", err)
 	}
