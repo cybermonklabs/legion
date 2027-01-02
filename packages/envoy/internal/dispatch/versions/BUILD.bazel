@@ -34,8 +34,6 @@ go_test(
     srcs = [
         "export_hooks_test.go",
         "export_test.go",
-        "fold_hooks_test.go",
-        "fold_test.go",
         "pass_hooks_test.go",
         "pass_test.go",
         "plan_test.go",
@@ -52,13 +50,11 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/versions/versionstest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@org_golang_x_sync//errgroup",
     ],
 )

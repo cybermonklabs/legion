@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "foldedwords_test",
+    srcs = [
+        "fold_hooks_test.go",
+        "fold_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    services = ["postgres_dispatch"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
