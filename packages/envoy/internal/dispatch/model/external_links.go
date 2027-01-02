@@ -1,10 +1,13 @@
 package model
 
 import (
+	"cmp"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/reponame"
+	"golang.org/x/net/idna"
 )
 
 // The kinds of an external link: a pull request of GitHub, an issue of GitHub, and any other address.
@@ -14,41 +17,57 @@ const (
 	ExternalLinkOther       = "url"
 )
 
-var gitHubNumberAddress = regexp.MustCompile(`(?s)^(?i:(https?)://github\.com)/((?:` + reponame.GitHubOwnerPattern +
-	`)/(` + reponame.GitHubNamePattern + `))/(?i:(issues|pull))/([1-9][0-9]*)(/?(?:[?#].*)?)$`)
+const (
+	gitHubPathName = `(?:\.{0,2}[A-Za-z0-9_-]|\.{3})[A-Za-z0-9_.-]*`
 
-// GitHubNumberAddress is the parts of an address that names one issue or pull request of a GitHub
-// repository. End is what follows the number: a slash, a query and a fragment, each where the address has it.
-type GitHubNumberAddress struct {
-	Scheme      string `json:"-" dispatch:"private"`
-	Repo        string `json:"-" dispatch:"private"`
-	PullRequest bool   `json:"-" dispatch:"private"`
-	Number      string `json:"-" dispatch:"private"`
-	End         string `json:"-" dispatch:"private"`
-}
+	portBits       = 16
+	safeNumberBits = 53
+)
 
-// ParseGitHubNumberAddress reads the parts in the spelling of the address. It is false for an address
-// that names anything else, a page below an issue or a pull request included.
-func ParseGitHubNumberAddress(address string) (GitHubNumberAddress, bool) {
-	match := gitHubNumberAddress.FindStringSubmatch(address)
-	if match == nil || match[3] == "." || match[3] == ".." {
-		return GitHubNumberAddress{}, false
-	}
-	return GitHubNumberAddress{
-		Scheme: match[1], Repo: match[2], PullRequest: strings.EqualFold(match[4], "pull"), Number: match[5], End: match[6],
-	}, true
-}
+var (
+	gitHubNumberAddress = regexp.MustCompile(`(?s)^[hH][tT][tT][pP][sS]?:/*(?:[^/?#\\\t\r\n]*@)?([^/?#\\\t\r\n@:]+)(?::([0-9]+))?/` +
+		gitHubPathName + `/` + gitHubPathName + `/(issues|pull)/([1-9][0-9]*)/?([?#].*)?$`)
+	gitHubNamed        = regexp.MustCompile(`(?i)github\.com`)
+	bareIssueReference = regexp.MustCompile(`[^\w&/#]#[1-9][0-9]{1,5}\b`)
+)
 
-// ExternalLinkAt is the external link that an address makes: the address alone decides its kind.
+// ExternalLinkAt is the external link that an address makes: the address alone decides its kind. It
+// names an issue or a pull request of GitHub where parseGitHubAddress
+// (packages/contracts/src/github-addresses.ts) reads one, because the issue page shows an address by
+// that reading: a browser's reading of the host, and no second reference after the number.
 func ExternalLinkAt(address string) ExternalLink {
-	kind := ExternalLinkOther
-	if named, ok := ParseGitHubNumberAddress(address); ok {
-		kind = ExternalLinkGitHubIssue
-		if named.PullRequest {
-			kind = ExternalLinkPullRequest
-		}
+	return ExternalLink{URL: address, Kind: externalLinkKind(address)}
+}
+
+func externalLinkKind(address string) string {
+	written := strings.TrimFunc(address, func(r rune) bool { return r <= ' ' })
+	match := gitHubNumberAddress.FindStringSubmatch(written)
+	if match == nil {
+		return ExternalLinkOther
 	}
-	return ExternalLink{URL: address, Kind: kind}
+	host, port, page, number, end := match[1], match[2], match[3], match[4], match[5]
+	if !isGitHubHost(host) || !fits(cmp.Or(port, "0"), portBits) || !fits(number, safeNumberBits) ||
+		gitHubNamed.MatchString(end) || bareIssueReference.MatchString(written) {
+		return ExternalLinkOther
+	}
+	if page == "pull" {
+		return ExternalLinkPullRequest
+	}
+	return ExternalLinkGitHubIssue
+}
+
+func isGitHubHost(written string) bool {
+	host, err := url.PathUnescape(written)
+	if err != nil {
+		return false
+	}
+	host, err = idna.Lookup.ToASCII(host)
+	return err == nil && host == "github.com"
+}
+
+func fits(digits string, bits int) bool {
+	_, err := strconv.ParseUint(digits, 10, bits)
+	return err == nil
 }
 
 // ExternalLinksAt is the external links of an issue that has these addresses, in their order. It is a
