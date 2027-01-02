@@ -813,11 +813,11 @@ export function createArtifactAsk(
 
 export function createArtifactComment(
   artifactID: string,
-  input: Body<"/api/v1/artifacts/{id}/comments", "post">,
+  input: Body<"/api/v2/artifacts/{id}/comments", "post">,
   options: ApiOptions = {}
 ) {
   return post(
-    "/api/v1/artifacts/{id}/comments",
+    "/api/v2/artifacts/{id}/comments",
     { body: input, params: { id: artifactID } },
     options
   );

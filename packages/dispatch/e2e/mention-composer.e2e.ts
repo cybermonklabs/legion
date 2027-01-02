@@ -261,7 +261,7 @@ test("E2b: a project-document comment preserves the canonical mention and strips
     const response = page.waitForResponse(
       (candidate) =>
         candidate.request().method() === "POST" &&
-        /\/api\/v1\/artifacts\/[^/]+\/comments$/.test(candidate.url()) &&
+        /\/api\/v2\/artifacts\/[^/]+\/comments$/.test(candidate.url()) &&
         candidate.status() === 201
     );
     await composer.getByRole("button", { name: "Send" }).click();

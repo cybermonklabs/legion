@@ -31,7 +31,7 @@ const WRITES: readonly {
   {
     again: false,
     label: "Save the words",
-    request: { body: { body: "Old words." }, method: "PATCH", path: "/api/v1/comments/c1" },
+    request: { body: { body: "Old words." }, method: "PATCH", path: "/api/v2/comments/c1" },
     what: "the words of a post",
   },
   {
@@ -59,7 +59,7 @@ const WRITES: readonly {
   {
     again: false,
     label: "Undo",
-    request: { body: { body: "Words before." }, method: "PATCH", path: "/api/v1/comments/c1" },
+    request: { body: { body: "Words before." }, method: "PATCH", path: "/api/v2/comments/c1" },
     what: "the undo of the words of a post",
   },
   {

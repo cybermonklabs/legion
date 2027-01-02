@@ -671,7 +671,7 @@ test("the first key after the person sent a reply and its document has gone acts
   const sent = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      /\/api\/v1\/issues\/[^/]+\/comments$/u.test(new URL(response.url()).pathname)
+      /\/api\/v2\/issues\/[^/]+\/comments$/u.test(new URL(response.url()).pathname)
   );
   await page.keyboard.press("Control+Enter");
   expect((await sent).ok()).toBe(true);
@@ -825,7 +825,7 @@ test("a reply in the reading pane that went as the connection closed and was ref
     await page.setViewportSize({ height: 900, width: 1440 });
     const transport = await documentTransport(page);
     const box = await replyInThePane(page, seeded.thread);
-    const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
+    const sent = await holdFirstRequest(page, /\/api\/v2\/artifacts\/[^/]+\/comments$/u, {
       method: "POST",
     });
     await page.keyboard.press("Control+Enter");

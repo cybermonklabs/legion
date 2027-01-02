@@ -808,7 +808,7 @@ test.each([
       lostThenRefused("/api/v2/broadcasts")
     );
     const createComment = spyOn(api, "createComment").mockImplementation(
-      lostThenRefused("/api/v1/issues/CORE-1/comments")
+      lostThenRefused("/api/v2/issues/CORE-1/comments")
     );
     const calls = (sent === "a broadcast" ? createBroadcast : createComment).mock.calls;
     await loadDraftParties();

@@ -7,6 +7,7 @@ import {
   ApiError,
   askFollowerRequest,
   commentBodyRequest,
+  commentStateRequest,
   createApiClient,
   type DispatchApiClient,
   deleteCommentRequest,
@@ -187,6 +188,8 @@ const CHANGES: Readonly<Record<string, Send>> = {
   "PUT /api/v2/asks/{}/rewrite": (api, bounds) => api.rewriteAsk("ask-1", bounds),
   "PUT /api/v2/comments/{}/body": (api, bounds) =>
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
+  "PUT /api/v2/comments/{}/state": (api, bounds) =>
+    api.send(commentStateRequest("comment-1", "resolved"), bounds),
   "PUT /api/v2/credential-requests/{}/state": (api, bounds) =>
     api.denyCredentialRecord("record-1", { code: "ABCD-1234" }, bounds),
   "PUT /api/v2/going-requests/{}/cancellation": (api, bounds) =>

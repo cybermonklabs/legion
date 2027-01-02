@@ -763,7 +763,12 @@ export function startFake(options: FakeOptions): Fake {
           return responseOf(request, written(own));
         }
         landed = !Object.hasOwn(SAFE_METHODS, request.method) && answer.status < 300;
-        return keep(answer);
+        const { refused, status } = answer;
+        return keep(
+          refused === undefined
+            ? answer
+            : refusalFor(request.method, path, refused.code, refused.error, status)
+        );
       } finally {
         write?.settle(kept, landed);
       }

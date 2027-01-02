@@ -2340,7 +2340,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
-    ["POST", "/api/v1/artifacts/artifact-1/comments"],
+    ["POST", "/api/v2/artifacts/artifact-1/comments"],
     ["GET", "/api/v2/artifacts/artifact-1?include=blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
   ]);

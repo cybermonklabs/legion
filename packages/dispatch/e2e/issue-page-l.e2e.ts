@@ -883,7 +883,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await expect(field, "the line at the foot took no caret").toBeFocused();
       const { held } = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
+        new RegExp(`/api/v2/issues/${seeded.key}/comments(?:\\?|$)`),
         { method: "POST" }
       );
       await field.press("Enter");
@@ -1892,7 +1892,7 @@ test("a touch just under the close button of a reply ends the reply, and sends n
     const page = await alice.newPage();
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
     await expectIssuePageDrawn(page);
-    const writes = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+    const writes = watchWrites(page, "POST", `/api/v2/issues/${issue.key}/comments`);
     await focusRow(page, comment.id);
     await page.keyboard.press("r");
     await expect(composerTarget(page)).toBeVisible();

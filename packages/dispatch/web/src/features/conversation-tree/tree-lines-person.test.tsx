@@ -87,7 +87,7 @@ interface HeldWords {
 }
 
 const WORDS_EDITS = [
-  ["comment", /^\/api\/v1\/comments\/([^/]+)$/u],
+  ["comment", /^\/api\/v2\/comments\/([^/]+)$/u],
   ["ask", /^\/api\/v2\/asks\/([^/]+)$/u],
 ] as const;
 

@@ -742,7 +742,7 @@ for (const [what, stored, request] of [
     {
       body: { body: "Alice's other words." },
       method: "PATCH",
-      path: `/api/v1/comments/${IDS.post}`,
+      path: `/api/v2/comments/${IDS.post}`,
     },
   ],
   [
@@ -810,7 +810,7 @@ for (const [what, stored, request] of [
 }
 
 for (const [what, stored, path] of [
-  ["post", { id: IDS.post, kind: "comment" }, `/api/v1/comments/${IDS.post}`],
+  ["post", { id: IDS.post, kind: "comment" }, `/api/v2/comments/${IDS.post}`],
   ["question", { id: MY_QUESTION, kind: "ask" }, `/api/v2/asks/${MY_QUESTION}`],
 ] as const) {
   test(`an edit of the reader's own ${what} that got no answer goes out again under its own key at the words_revision it was typed over; over words that changed meanwhile it is refused and stores nothing: her words stand in the row's place with the note, also when she leaves the tree and opens it again, until she empties them and the newer words show`, async () => {

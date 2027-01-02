@@ -146,7 +146,7 @@ test("a message to an agent written on a closed issue posts and reaches the agen
       .getByRole("form", { name: "Comment composer" })
       .getByLabel("Comment")
       .fill("Message after the close");
-    await send(page, `/api/v1/issues/${issueKey}/comments`);
+    await send(page, `/api/v2/issues/${issueKey}/comments`);
     await expect
       .poll(() => repliesTo(issueKey, plannerMessageId))
       .toEqual([["Message after the close", [`session:${planner.session_id}`]]]);
@@ -178,7 +178,7 @@ test("Reply on a closed issue's message thread posts", async ({ browser }) => {
       .getByRole("form", { name: "Comment composer" })
       .getByLabel("Comment")
       .fill("Replied after the close");
-    await send(page, `/api/v1/issues/${issueKey}/comments`);
+    await send(page, `/api/v2/issues/${issueKey}/comments`);
     await expect
       .poll(() => repliesTo(issueKey, questionId))
       .toEqual([["Replied after the close", []]]);

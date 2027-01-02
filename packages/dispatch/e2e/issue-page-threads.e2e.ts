@@ -1088,7 +1088,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
         page,
         recordBox(page, firstAgentReply),
         `Under the agent's reply ${at}.`,
-        `/api/v1/issues/${key}/comments`
+        `/api/v2/issues/${key}/comments`
       );
       expect(underEntry.sent.reply_to, `the reply control's box ${at} answers another entry`).toBe(
         firstAgentReply
@@ -1097,7 +1097,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
         page,
         recordBox(page, "foot"),
         `At the foot ${at}.`,
-        `/api/v1/issues/${key}/comments`
+        `/api/v2/issues/${key}/comments`
       );
       expect(
         atFoot.sent.reply_to,
@@ -1345,7 +1345,7 @@ test("New thread sends a post that mentions an agent, and the agent's reply come
         "New thread's chooser reads what the @ picker does not"
       ).toEqual([]);
 
-      const answered = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+      const answered = answerTo(page, "POST", `/api/v2/issues/${key}/comments`);
       await send.click();
       const response = await answered;
       expect(response.status(), "New thread's send was not stored").toBe(201);
@@ -1423,7 +1423,7 @@ test.skip("New thread sends a post that mentions an agent, and the agent's reply
       page,
       panel,
       "No row of the outline.",
-      `/api/v1/issues/${seed.key}/comments`,
+      `/api/v2/issues/${seed.key}/comments`,
       NEW_THREAD_BOX
     );
     await gotoIssue(page, presetPath(seed.key, "conversation"));
@@ -1977,7 +1977,7 @@ test.describe("Outline reply address changes", () => {
     browser,
   }) => {
     await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
-      const path = `/api/v1/issues/${key}/comments`;
+      const path = `/api/v2/issues/${key}/comments`;
       const nestedAddress = outlineCommentAddress(key, nested);
       const card = outlineTextCard(page, root);
       const form = commentForm(card);
@@ -2009,7 +2009,7 @@ test.describe("Outline reply address changes", () => {
     test(`a refused ${from} reply leaves r free to send to the ${to} post`, async ({ browser }) => {
       await phase(browser, seedOutlineReplyAddresses, async (page, seed) => {
         const { key, root } = seed;
-        const path = `/api/v1/issues/${key}/comments`;
+        const path = `/api/v2/issues/${key}/comments`;
         const card = outlineTextCard(page, root);
         const form = commentForm(card);
         const refusedWords = `Keep these refused words for the ${from} post.`;
@@ -2050,7 +2050,7 @@ test.describe("Outline reply address changes", () => {
     browser,
   }) => {
     await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
-      const path = `/api/v1/issues/${key}/comments`;
+      const path = `/api/v2/issues/${key}/comments`;
       const card = outlineTextCard(page, root);
       const form = commentForm(card);
       const words = "Restore these cancelled words to the nested post.";
@@ -2077,7 +2077,7 @@ test.describe("Outline reply address changes", () => {
   // SLOW(>=2s): refuses a reply, exercises the focused Retry control and reads back the accepted send.
   test("r on Retry preserves the refused nested reply", async ({ browser }) => {
     await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
-      const path = `/api/v1/issues/${key}/comments`;
+      const path = `/api/v2/issues/${key}/comments`;
       const form = commentForm(outlineTextCard(page, root));
       const words = "Keep this retry on the nested post.";
       await refuseNextMarginPost(page, path);
@@ -2196,7 +2196,7 @@ for (const target of ["root", "reply"] as const) {
       await page.keyboard.type(words);
       const body = prefix + words;
       await expect(field).toHaveValue(body);
-      const response = await sendMarginReply(page, composer, `/api/v1/issues/${key}/comments`);
+      const response = await sendMarginReply(page, composer, `/api/v2/issues/${key}/comments`);
       const id = await expectStoredMarginReply(response, text, named, body);
       if (target === "reply") {
         expect(response.request().postDataJSON()).toMatchObject({ delivery: "steer" });
@@ -2255,7 +2255,7 @@ for (const action of ["draft", "quote"] as const) {
         await expect(field).toHaveValue(words);
       }
       const body = action === "quote" ? `> ${passage}\n\n${words}` : words;
-      const response = await sendMarginReply(page, form, `/api/v1/issues/${key}/comments`);
+      const response = await sendMarginReply(page, form, `/api/v2/issues/${key}/comments`);
       await expectStoredMarginReply(response, text, textReply, body);
     });
   });
@@ -2300,7 +2300,7 @@ async function refuseNestedOutlineReply(
     key,
     comments: { text, textReply },
   } = seed;
-  const path = `/api/v1/issues/${key}/comments`;
+  const path = `/api/v2/issues/${key}/comments`;
   await refuseNextMarginPost(page, path);
   await gotoIssue(page, outlineCommentAddress(key, textReply));
   const field = await pressOutlineReply(page, text, textReply);
@@ -2524,7 +2524,7 @@ test.describe("Spec refused reply recovery", () => {
         asks: { open },
       } = seed;
       const { path } = await specForText(key, text);
-      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const commentsPath = `/api/v2/issues/${key}/comments`;
       const words = "Send this reply to the resolved thread.";
       await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
       await resolveComment(text, { login: "bob" });
@@ -2732,7 +2732,7 @@ for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
       } = seed;
       const address = outlineCommentAddress(key, textReply);
       const { path: documentPath } = await specForText(key, text);
-      const path = `/api/v1/issues/${key}/comments`;
+      const path = `/api/v2/issues/${key}/comments`;
       const phoneThread = page.getByRole("dialog", { exact: true, name: "Thread" });
       const outline = commentForm(outlineTextCard(page, text));
       const specCard = marginCard(width === PHONE_WIDTH ? phoneThread : marginShell(page), text);

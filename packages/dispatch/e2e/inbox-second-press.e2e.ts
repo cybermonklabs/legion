@@ -259,7 +259,7 @@ test("a click at the spot that approved the next request never approves the one 
   await selectRow(page, first);
   await expect(paneApprove(page, first)).not.toHaveAttribute("aria-disabled", "true");
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  await page.route("**/api/v1/issues/*/comments", async (route) => {
+  await page.route("**/api/v2/issues/*/comments", async (route) => {
     if (route.request().method() === "POST") await held;
     await route.continue();
   });
@@ -374,7 +374,7 @@ test("a tap on Approve like the tap on Reply that asked back never approves the 
   await page.goto(`/?item=${asked}`);
   await expect(paneApprove(page, asked)).not.toHaveAttribute("aria-disabled", "true");
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
-  await page.route("**/api/v1/issues/*/comments", async (route) => {
+  await page.route("**/api/v2/issues/*/comments", async (route) => {
     if (route.request().method() === "POST") await held;
     await route.continue();
   });

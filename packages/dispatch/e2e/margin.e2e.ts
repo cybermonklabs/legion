@@ -1461,7 +1461,7 @@ for (const { decided, name, place } of [
         route.close({ code: 1011, reason: "this row reads no live event" })
       );
       if (!decided) {
-        await page.route(`**/api/v*/comments/${suggestion.id}/accept`, async (route) => {
+        await page.route(`**/api/v2/comments/${suggestion.id}/state`, async (route) => {
           await refusal.promise;
           await route.fulfill({ json: { code: "FORBIDDEN", error: "not allowed" }, status: 403 });
         });

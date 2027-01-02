@@ -658,13 +658,13 @@ export function directPostRequest(
 
 export function agentMessageRequest(
   sessionID: string,
-  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+  input: Body<"/api/v2/agents/{session_id}/messages", "post">,
   messageSource?: AgentMessageSource
 ) {
   return {
     ...writeRequest(
       "post",
-      "/api/v1/agents/{session_id}/messages",
+      "/api/v2/agents/{session_id}/messages",
       { session_id: sessionID },
       input
     ),
@@ -674,14 +674,14 @@ export function agentMessageRequest(
 
 export function issueMessageRequest(
   key: string,
-  input: Body<"/api/v1/issues/{key}/messages", "post">
+  input: Body<"/api/v2/issues/{key}/messages", "post">
 ) {
-  return writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input);
+  return writeRequest("post", "/api/v2/issues/{key}/messages", { key }, input);
 }
 
 export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "path">): boolean {
   return (
-    request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
+    request.method === "POST" && /^\/api\/v2\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
   );
 }
 export function interruptRequest(
@@ -767,7 +767,9 @@ export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/a
   return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
 }
 
-function commentStateRequest(id: string, state: "open" | "resolved" | "accepted" | "rejected") {
+export type CommentState = Body<"/api/v2/comments/{id}/state", "put">["state"];
+
+export function commentStateRequest(id: string, state: CommentState) {
   return writeRequest("put", "/api/v2/comments/{id}/state", { id }, { state });
 }
 

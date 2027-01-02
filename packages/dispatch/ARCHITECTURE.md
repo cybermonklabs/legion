@@ -89,7 +89,9 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
-  `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
+  `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too.
+  `writeUnderKey` then reads what the page can read (`took-effect.ts`): the state of a thread or of a suggestion, or the posts of an agent's conversation, which name the key that each was sent under.
+  Where that read shows the write, it has landed; otherwise the doubt is kept with the write, and its words stay readable.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
   The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of a keyed write reads it through `endedWithoutVerdict`, and gives the last answer of Dispatch after the doubt.
   A row that names a conflict offers no Retry, so it reads `endedWithoutVerdict` alone: after a doubt it says the doubt and the last answer.
@@ -104,6 +106,14 @@ Each concern goes through one module (paths under `web/src/`):
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
+
+- The address of a write that a page of an earlier build kept: `features/writes/moved-address.ts`, the one table from each address that such a page sent to, to the one that takes the write now.
+  The store and the kept lines of the Conversation tree both read it as they load a write.
+  The write keeps its key, so Dispatch never runs it twice: it runs the write at the new address, or answers `KEY_REUSED` where it has a first try of the old one.
+  After that answer a new line of the tree says that it may be a row already, and is not sent again by itself.
+  An edit waits for the tree's next read, and is saved where that read shows its words.
+  Otherwise it goes out under a new key and names the revision of the words that it was made over, so Dispatch refuses it where they changed.
+  An edit that an earlier page kept without a revision goes out only where the read still shows those words.
 
 - A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
   A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.

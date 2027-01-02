@@ -269,7 +269,7 @@ test.describe("agents page", () => {
       const sent = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/comments`
+          new URL(response.url()).pathname === `/api/v2/issues/${issueKey}/comments`
       );
       await field.press("Control+Enter");
       expect((await sent).ok()).toBe(true);
@@ -298,7 +298,7 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const send = await holdPosts(page, "**/api/v1/issues/*/comments");
+      const send = await holdPosts(page, "**/api/v2/issues/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
