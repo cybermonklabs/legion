@@ -118,16 +118,6 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	if l := shapes[5]; l.Route != "/api/v2/issues" || l.QueryKeys != "ancestor,changed_after,key" || l.Streamed || l.Held || l.FirstByte {
 		t.Errorf("the /api/v2 line with query_keys read as %+v", l)
 	}
-	var forms []string
-	for _, l := range readFixture(t, "issue-list-advances-forms.txt") {
-		if l.QueryKeys != "advances" || l.UserAgent != "" {
-			t.Errorf("an advances line read as %+v", l)
-		}
-		forms = append(forms, l.AdvancesForm)
-	}
-	if want := []string{"one", "keyword", "keyword", "several"}; !slices.Equal(forms, want) {
-		t.Errorf("issue-list-advances-forms.txt read the advances forms %v, want %v", forms, want)
-	}
 
 	mixed := strings.Join([]string{
 		`time=2026-12-03T08:00:00.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:10005`,

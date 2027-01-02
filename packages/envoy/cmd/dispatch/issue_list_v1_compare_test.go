@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,11 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,29 +79,6 @@ func v1Query(pairs ...string) string {
 	return strings.Join(parts, "&")
 }
 
-func v1SessionRoutes(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select distinct substr(route, length('session:') + 1) from issues where route like 'session:%' order by 1
-	`)
-	if err != nil {
-		t.Fatalf("read the sessions the routes name: %v", err)
-	}
-	defer rows.Close()
-	var sessions []string
-	for rows.Next() {
-		var session string
-		if err := rows.Scan(&session); err != nil {
-			t.Fatalf("scan a session a route names: %v", err)
-		}
-		sessions = append(sessions, session)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the sessions the routes name: %v", err)
-	}
-	return sessions
-}
-
 func v1CompareMatrix(corpus issuelistseed.Corpus, after string) []v1CompareCase {
 	first, second := corpus.Priorities[0].ID, corpus.Priorities[1].ID
 	var cases []v1CompareCase
@@ -125,7 +99,6 @@ func v1CompareMatrix(corpus issuelistseed.Corpus, after string) []v1CompareCase 
 type v1Roster struct {
 	server   *httptest.Server
 	sessions []byte
-	down     atomic.Bool
 }
 
 func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
@@ -161,12 +134,6 @@ func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 }
 
 func (r *v1Roster) serve(w http.ResponseWriter, request *http.Request) {
-	if r.down.Load() {
-		if connection, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			_ = connection.Close()
-		}
-		return
-	}
 	w.Header().Set("Content-Type", "application/json")
 	if request.Method == http.MethodGet && request.URL.Path == "/v1/sessions" {
 		_, _ = w.Write(r.sessions)

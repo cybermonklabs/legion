@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's load test (`packages/envoy/loadtest`) reads issue lists only from `GET /api/v2/issues`. The default mix and `routes-conditional.txt` read a project's list in two pages of 200 rows, so their sums are 126.7 and 131.7. `loadgen access-log` has no `-v1-forms`, `job/issue-list-run.sh` has no mode `v1-tenfold`, and a mix has no lines of whole lists.
+time: 2027-01-02T10:30:00.000000000Z
+custom:
+  Issue: INFRA-10588

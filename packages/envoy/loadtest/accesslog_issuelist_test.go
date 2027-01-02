@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -77,6 +76,14 @@ func issueListMix(t *testing.T) *routeMix {
 
 func formAgent(form string) string { return issueListUserAgent + form }
 
+func v2ListLine(line string) string {
+	return withFields(line, map[string]string{"route": "/api/v2/issues", "path": "/api/v2/issues"})
+}
+
+func v2ProjectLine(line string) string {
+	return withFields(line, map[string]string{"route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"})
+}
+
 func reportOf(t *testing.T, lines []accessLine, mix *routeMix, offered map[string]int) issueListReport {
 	t.Helper()
 	rep, err := issueListReportOf(lines, mix, offered)
@@ -99,78 +106,48 @@ func rowNamed(t *testing.T, rows []issueListRow, name string) issueListRow {
 
 func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
 
-// TestTheAccessLogJudgeGroupsByFormAndSizeClass holds the issue list's report to the rows it puts
-// each line in: production's lines by what they log, advances_form=one alone in the list of one
-// priority (the four forms of ?advances= the head's line names), and production's answers in their
-// size classes by bytes, each line whatever its advances_form, since production's shares were read
-// over every line of the route; and the stack's lines by the form their User-Agent names, at the
-// base, which logs no advances_form and no query_keys, and at the head alike, the priority page's
-// forms in the list of one priority and in no size class, and a form of one priority of another id
-// in both.
-func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
-	mix := issueListMix(t)
-	t.Run("production's advances forms", func(t *testing.T) {
-		lines := readFixture(t, "issue-list-advances-forms.txt")
-		forms := map[string]int{}
-		for _, l := range lines {
-			forms[l.AdvancesForm]++
-		}
-		if !maps.Equal(forms, map[string]int{"one": 1, "keyword": 2, "several": 1}) {
-			t.Fatalf("issue-list-advances-forms.txt holds the forms %v, want one id, any, none and two ids", forms)
-		}
-		for _, m := range []*routeMix{nil, mix} {
-			rep := reportOf(t, lines, m, nil)
-			if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != 1 || r.ElapsedMs.P99 != 15 {
-				t.Fatalf("the list of one priority holds %d lines (p99 %d ms), want the advances_form=one line of 15 ms alone", r.Completed, r.ElapsedMs.P99)
-			}
-			if r := rowNamed(t, rep.Routes, issueListV1Route); r.Completed != 4 || rep.Requests != 4 {
-				t.Fatalf("GET /api/v1/issues holds %d lines and its size classes %d, want all four in both", r.Completed, rep.Requests)
-			}
-		}
-	})
-	t.Run("production's sizes", func(t *testing.T) {
+// TestTheAccessLogJudgeGroupsByForm holds the issue list's report to the rows it puts each line in:
+// production's lines by their route, those of GET /api/v1/issues in none; and the stack's lines by
+// the form their User-Agent names, at the base, which logs no query_keys, and at the head alike, a
+// form's lines under its template's filter and any other line under its query_keys'.
+func TestTheAccessLogJudgeGroupsByForm(t *testing.T) {
+	t.Run("production's lines", func(t *testing.T) {
 		rep := reportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
-		if want := []int{2, 1, 1, 1, 1}; rep.Requests != 6 || !slices.Equal(rep.ClassLines, want) {
-			t.Fatalf("production's lines read %d requests in the classes %v, want 6 in %v", rep.Requests, rep.ClassLines, want)
-		}
-		for name, elapsed := range map[string]int64{"below 2 KB": 19, "2 KB to 100 KB": 450, "100 KB to 1 MB": 209, "1 MB to 5 MB": 1840, "5 MB or more": 1166} {
-			if r := rowNamed(t, rep.Classes, name); r.ElapsedMs.P50 != elapsed || r.Offered != -1 {
-				t.Errorf("the class %s read p50 %d ms offered %d, want %d ms and no offer known", name, r.ElapsedMs.P50, r.Offered, elapsed)
+		for _, r := range rep.Routes {
+			want := 0
+			if r.Route == issueListV2Route {
+				want = 1
+			}
+			if r.Completed != want || r.Offered != -1 {
+				t.Errorf("the row %s holds %d lines offered %d, want %d and no offer known", r.Route, r.Completed, r.Offered, want)
 			}
 		}
-		if r := rowNamed(t, rep.Routes, issueListV2Route); r.Completed != 1 || r.DBMs.P50 != 140 {
+		if r := rowNamed(t, rep.Routes, issueListV2Route); r.DBMs.P50 != 140 {
 			t.Fatalf("GET /api/v2/issues read %+v, want its one line", r)
-		}
-		if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != 0 {
-			t.Fatalf("the list of one priority holds %d of production's lines, want none", r.Completed)
 		}
 	})
 	t.Run("the stack's lines by their form's agent", func(t *testing.T) {
 		production := fixtureText(t, "issue-list-production.txt")
 		curl, v2 := production[3], production[6]
-		one := fixtureText(t, "issue-list-advances-forms.txt")[0]
 		lines := linesOf(t,
-			withFields(curl, map[string]string{"user_agent": formAgent("v1-advances")}),
-			withFields(one, map[string]string{"user_agent": formAgent("v1-advances")}),
-			withFields(curl, map[string]string{"user_agent": formAgent("v1-open-priority"), "bytes": "200000"}),
-			withFields(curl, map[string]string{"user_agent": formAgent("v1-big-project"), "bytes": "9500000"}),
+			withFields(v2, map[string]string{"user_agent": formAgent("v2-big-project")}),
+			withFields(v2, map[string]string{"user_agent": formAgent("v2-big-project"), "query_keys": "limit,project"}),
 			withFields(v2, map[string]string{"user_agent": formAgent("v2-ancestor"), "status": "400"}),
-			withFields(v2, map[string]string{"user_agent": formAgent("v2-project-keys"), "route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"}),
+			withFields(v2, map[string]string{"user_agent": formAgent("v2-ancestor"), "query_keys": "ancestor"}),
+			withFields(v2ProjectLine(v2), map[string]string{"user_agent": formAgent("v2-project-keys")}),
 			withFields(v2, map[string]string{"query_keys": "changed_after,limit"}),
+			curl,
 		)
-		rep := reportOf(t, lines, mix, nil)
-		for name, want := range map[string]int{"v1-advances": 2, "v1-open-priority": 1, "v1-big-project": 1, "v2-ancestor": 1, "v2-project-keys": 1, "v2-keys": 0} {
+		rep := reportOf(t, lines, issueListMix(t), nil)
+		for name, want := range map[string]int{"v2-big-project": 2, "v2-ancestor": 2, "v2-project-keys": 1, "v2-keys": 0} {
 			if r := rowNamed(t, rep.Forms, name); r.Completed != want {
 				t.Errorf("the form %s holds %d lines, want %d", name, r.Completed, want)
 			}
 		}
-		for name, want := range map[string]int{issueListV1Route: 4, issueListOnePriority: 3, issueListV2Route: 2, issueListProjectRoute: 1, "ancestor=": 1, "changed_after=": 1, "key=": 1} {
+		for name, want := range map[string]int{issueListV2Route: 5, issueListProjectRoute: 1, "ancestor=": 2, "changed_after=": 1, "key=": 1} {
 			if r := rowNamed(t, rep.Routes, name); r.Completed != want {
 				t.Errorf("the row %s holds %d lines, want %d", name, r.Completed, want)
 			}
-		}
-		if want := []int{0, 0, 1, 0, 1}; rep.Requests != 2 || !slices.Equal(rep.ClassLines, want) {
-			t.Errorf("the stack's lines read %d requests in the classes %v, want 2 in %v: the priority page's two in none", rep.Requests, rep.ClassLines, want)
 		}
 	})
 }
@@ -184,7 +161,7 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 // The route's verdict reads the judged time: a stream whose last byte took 5 s passes on its first.
 func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 	mix := issueListMix(t)
-	streamed := withFields(fixtureText(t, "issue-list-new-shapes.txt")[0], map[string]string{"user_agent": formAgent("v1-big-project")})
+	streamed := withFields(v2ListLine(fixtureText(t, "issue-list-new-shapes.txt")[0]), map[string]string{"user_agent": formAgent("v2-big-project")})
 	noFirstByte := func(fetches, bytes string, set map[string]string) string {
 		fields := map[string]string{"stream_fetches": fetches, "bytes": bytes}
 		maps.Copy(fields, set)
@@ -209,15 +186,15 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			rep := reportOf(t, linesOf(t, c.line), mix, nil)
-			form := rowNamed(t, rep.Forms, "v1-big-project")
+			form := rowNamed(t, rep.Forms, "v2-big-project")
 			if toFirstByte := form.FirstByteMs.N; form.P50Ms != c.judged || toFirstByte != c.toFirstByte || form.Completed-toFirstByte != 1-c.toFirstByte {
 				t.Fatalf("the form judged %d ms, %d to its first byte and %d to its last; want %d ms, %d to its first byte", form.P50Ms, toFirstByte, form.Completed-toFirstByte, c.judged, c.toFirstByte)
 			}
 			if form.ElapsedMs.P50 != 813 {
 				t.Fatalf("the form's elapsed_ms read %+v, want 813 ms", form.ElapsedMs)
 			}
-			if route := rowNamed(t, rep.Routes, issueListV1Route); route.P50Ms != c.judged {
-				t.Fatalf("GET /api/v1/issues judged %d ms, want %d", route.P50Ms, c.judged)
+			if route := rowNamed(t, rep.Routes, issueListV2Route); route.P50Ms != c.judged {
+				t.Fatalf("GET /api/v2/issues judged %d ms, want %d", route.P50Ms, c.judged)
 			}
 		})
 	}
@@ -232,7 +209,7 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 		} {
 			rep := reportOf(t, linesOf(t, slices.Repeat([]string{c.line}, 100)...), mix, nil)
 			rep.judgeRows(true)
-			route := rowNamed(t, rep.Routes, issueListV1Route)
+			route := rowNamed(t, rep.Routes, issueListV2Route)
 			if failures := strings.Join(route.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) {
 				t.Fatalf("100 streams of 5 s judged %q, want %q (first byte %t)", failures, c.fail, c.fail == "")
 			}
@@ -243,76 +220,58 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 	})
 }
 
-// TestTheAccessLogJudgeFailsASizeClassOverItsLimit holds each size class of GET /api/v1/issues to
-// the read limits as its route is held: a run of 1,000 lines of the route in production's shares
-// of the classes, whose 19 answers of 5 MB or more are streams that write their first issue at
-// 400 ms, fails that class on its p95 and names it in the class's row, while the route's line, 98%
-// small answers, is within the limits; its control, the same run with those first bytes at 250 ms,
-// passes, though each of those streams took 5 s to its last byte, since a class of streamed
-// answers is judged to its first byte. The run measures every other row of the report: the lines
-// below 2 KB name one priority (advances_form=one), and a line of each /api/v2 route carries every
-// filter.
-func TestTheAccessLogJudgeFailsASizeClassOverItsLimit(t *testing.T) {
-	production := fixtureText(t, "issue-list-production.txt")
+// TestTheAccessLogJudgeFailsAnIssueListRouteOverItsLimit holds each route of the issue list to the read
+// limits: a run whose 19 answers of GET /api/v2/projects/{key}/issues are streams that write their
+// first issue at 400 ms fails that route on its p95 and names it in the route's row, while every
+// other row is within the limits; its control, the same run with those first bytes at 250 ms,
+// passes, though each of those streams took 5 s to its last byte, since a streamed answer is judged
+// to its first byte. The run measures every other row of the report: its lines of GET /api/v2/issues
+// carry every filter.
+func TestTheAccessLogJudgeFailsAnIssueListRouteOverItsLimit(t *testing.T) {
 	shapes := fixtureText(t, "issue-list-new-shapes.txt")
-	onePriority := fixtureText(t, "issue-list-advances-forms.txt")[0]
-	quick := map[string]string{"elapsed_ms": "40"}
 	run := func(firstByte string) []accessLine {
-		byClass := []string{
-			withFields(onePriority, quick),
-			withFields(production[1], quick),
-			withFields(production[2], quick),
-			withFields(production[3], quick),
-			withFields(shapes[0], map[string]string{"bytes": "6729489", "elapsed_ms": "5000", "stream_fetches": "16", "first_byte_ms": firstByte}),
-		}
-		var text []string
-		for k, n := range []int{296, 451, 222, 12, 19} {
-			text = append(text, slices.Repeat([]string{byClass[k]}, n)...)
-		}
-		v2 := shapes[5]
-		text = append(text, v2, withFields(v2, map[string]string{"route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"}))
-		return linesOf(t, text...)
+		stream := withFields(v2ProjectLine(shapes[0]), map[string]string{"elapsed_ms": "5000", "stream_fetches": "16", "first_byte_ms": firstByte})
+		return linesOf(t, append(slices.Repeat([]string{withFields(shapes[5], map[string]string{"elapsed_ms": "40"})}, 981), slices.Repeat([]string{stream}, 19)...)...)
 	}
 	for _, c := range []struct {
 		name, firstByte, fail string
 	}{
-		{"a class over its p95", "400", "p95 400 ms is over 300 ms"},
-		{"the same class within the limits", "250", ""},
+		{"a route over its p95", "400", "p95 400 ms is over 300 ms"},
+		{"the same route within the limits", "250", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rep := reportOf(t, run(c.firstByte), nil, nil)
 			var out strings.Builder
 			err := issueListVerdict(&out, &rep, true, true, false)
 			text := out.String()
-			if route := rowNamed(t, rep.Routes, issueListV1Route); len(route.Failures) != 0 || route.P95Ms != 40 {
-				t.Fatalf("GET /api/v1/issues judged p95 %d ms and %q, want 40 ms and a pass", route.P95Ms, route.Failures)
-			}
-			for _, class := range rep.Classes {
+			for _, route := range rep.Routes {
 				want := ""
-				if class.Route == "5 MB or more" {
+				if route.Route == issueListProjectRoute {
 					want = c.fail
-					if class.FirstByteMs.N != 19 || class.ElapsedMs.P95 != 5000 {
-						t.Fatalf("the class of 5 MB or more read %d lines to their first byte and elapsed_ms p95 %d, want 19 and 5000", class.FirstByteMs.N, class.ElapsedMs.P95)
+					if route.FirstByteMs.N != 19 || route.ElapsedMs.P95 != 5000 {
+						t.Fatalf("%s read %d lines to their first byte and elapsed_ms p95 %d, want 19 and 5000", route.Route, route.FirstByteMs.N, route.ElapsedMs.P95)
 					}
+				} else if route.P95Ms != 40 {
+					t.Fatalf("%s judged p95 %d ms, want 40", route.Route, route.P95Ms)
 				}
-				if failures := strings.Join(class.Failures, "; "); failures != want {
-					t.Fatalf("the class %s judged %q, want %q", class.Route, failures, want)
+				if failures := strings.Join(route.Failures, "; "); failures != want {
+					t.Fatalf("%s judged %q, want %q", route.Route, failures, want)
 				}
 			}
 			if c.fail == "" {
-				if err != nil || !strings.Contains(text, "\nPASS: every one of 12 rows of the issue list meets the read limits") {
-					t.Fatalf("a run whose every class is within the limits judged %v:\n%s", err, text)
+				if err != nil || !strings.Contains(text, "\nPASS: every one of 5 rows of the issue list meets the read limits") {
+					t.Fatalf("a run whose every route is within the limits judged %v:\n%s", err, text)
 				}
 				return
 			}
-			if err == nil || err.Error() != "1 of 12 rows of the issue list fail the read limits" {
-				t.Fatalf("a run whose class of 5 MB or more is over its p95 judged %v, want 1 of 12 rows failed", err)
+			if err == nil || err.Error() != "1 of 5 rows of the issue list fail the read limits" {
+				t.Fatalf("a run whose project route is over its p95 judged %v, want 1 of 5 rows failed", err)
 			}
 			row := slices.IndexFunc(strings.Split(text, "\n"), func(line string) bool {
-				return strings.HasPrefix(line, "| `5 MB or more` |") && strings.HasSuffix(line, "| FAIL: "+c.fail+" |")
+				return strings.HasPrefix(line, "| `"+issueListProjectRoute+"` |") && strings.HasSuffix(line, "| FAIL: "+c.fail+" |")
 			})
 			if row < 0 {
-				t.Fatalf("the report names no failure of the class of 5 MB or more:\n%s", text)
+				t.Fatalf("the report names no failure of %s:\n%s", issueListProjectRoute, text)
 			}
 		})
 	}
@@ -325,9 +284,12 @@ func TestTheAccessLogJudgeFailsASizeClassOverItsLimit(t *testing.T) {
 // the base is counted alone; and production's aborted download to a 5xx too.
 func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 	shapes := fixtureText(t, "issue-list-new-shapes.txt")
+	for i := range shapes {
+		shapes[i] = v2ListLine(shapes[i])
+	}
 	whole, database, write, timeout, closed := shapes[0], shapes[1], shapes[2], shapes[3], shapes[4]
 	rep := reportOf(t, linesOf(t, whole, database, write, timeout, closed), nil, nil)
-	if r := rowNamed(t, rep.Routes, issueListV1Route); r.Completed != 5 || r.Faults != 3 || r.Left != 1 || r.Refused != 0 {
+	if r := rowNamed(t, rep.Routes, issueListV2Route); r.Completed != 5 || r.Faults != 3 || r.Left != 1 || r.Refused != 0 {
 		t.Fatalf("a whole stream, three early ends and a client's close read %d 5xx, %d 499 and %d 4xx of %d; want 3, 1 and 0 of 5", r.Faults, r.Left, r.Refused, r.Completed)
 	}
 	download := accessReport(readFixture(t, "production.txt"), nil, nil)
@@ -343,14 +305,14 @@ func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 		lines := append(slices.Repeat([]string{whole}, 1000-c.aborted), slices.Repeat([]string{database}, c.aborted)...)
 		rep := reportOf(t, linesOf(t, lines...), nil, nil)
 		rep.judgeRows(false)
-		route := rowNamed(t, rep.Routes, issueListV1Route)
+		route := rowNamed(t, rep.Routes, issueListV2Route)
 		if failures := strings.Join(route.Failures, "; "); failures != c.fail {
 			t.Fatalf("%d early ends in 1,000 judged %q, want %q", c.aborted, failures, c.fail)
 		}
 	}
 	mix := issueListMix(t)
 	tagged := func(line string) string {
-		return withFields(line, map[string]string{"user_agent": formAgent("v1-big-project")})
+		return withFields(line, map[string]string{"user_agent": formAgent("v2-big-project")})
 	}
 	for _, c := range []struct {
 		head bool
@@ -358,7 +320,7 @@ func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 	}{{false, ""}, {true, "1 answers of a streamed form were 499 at the head"}} {
 		rep := reportOf(t, linesOf(t, tagged(whole), tagged(closed)), mix, nil)
 		rep.judgeRows(c.head)
-		form := rowNamed(t, rep.Forms, "v1-big-project")
+		form := rowNamed(t, rep.Forms, "v2-big-project")
 		if failures := strings.Join(form.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) || form.Faults != 0 {
 			t.Fatalf("a streamed form with one client's close (head %t) judged %q with %d 5xx, want %q and none", c.head, failures, form.Faults, c.fail)
 		}
@@ -367,26 +329,20 @@ func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
 
 // TestTheAccessLogJudgeFailsAnUnmeasuredForm: a log of one line for every form of the issue list's
 // mix measures every row, and one that lacks a form's lines fails that form as unmeasured, a
-// filter whose every form is gone, a size class no answer fell in and a route no line read; a
-// production log, whose build logs no query_keys, fails each filter as unmeasured, never a pass.
+// filter whose every form is gone and a route no line read; a production log, whose build logs no
+// query_keys, fails each filter as unmeasured, never a pass.
 func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 	mix := issueListMix(t)
-	production := fixtureText(t, "issue-list-production.txt")
-	byClass, v2 := production[:5], production[6]
+	v2 := fixtureText(t, "issue-list-production.txt")[6]
 	byForm := map[string]string{}
 	var order []string
-	k := 0
 	for _, rt := range mix.Routes {
 		if rt.form == nil {
 			continue
 		}
 		line := v2
-		switch templateForm(rt.Template).route {
-		case issueListV1Route:
-			line = byClass[k%len(byClass)]
-			k++
-		case issueListProjectRoute:
-			line = withFields(v2, map[string]string{"route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"})
+		if templateForm(rt.Template).route == issueListProjectRoute {
+			line = v2ProjectLine(v2)
 		}
 		byForm[rt.Caller] = withFields(line, map[string]string{"user_agent": formAgent(rt.Caller)})
 		order = append(order, rt.Caller)
@@ -404,7 +360,7 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 	}
 	unmeasuredRows := func(rep issueListReport) []string {
 		var out []string
-		for _, rows := range [][]issueListRow{rep.Routes, rep.Classes, rep.Forms} {
+		for _, rows := range [][]issueListRow{rep.Routes, rep.Forms} {
 			for _, r := range rows {
 				if slices.Contains(r.Failures, unmeasured) {
 					out = append(out, r.Route)
@@ -424,7 +380,6 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 		{"a form with no line", func(form string, _ accessLine) bool { return form == "v2-ancestor" }, []string{"v2-ancestor"}},
 		{"a filter whose every form has no line", func(form string, _ accessLine) bool { return strings.HasSuffix(form, "-ancestor") },
 			[]string{"ancestor=", "v2-ancestor", "v2-project-ancestor"}},
-		{"a size class no answer fell in", func(_ string, l accessLine) bool { return l.Bytes >= 5_000_000 }, nil},
 		{"a route no line read", func(_ string, l accessLine) bool { return l.routeKey() == issueListProjectRoute }, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -437,11 +392,7 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 						want = append(want, form)
 					}
 				}
-				if c.name == "a size class no answer fell in" {
-					want = append(want, "5 MB or more")
-				} else {
-					want = append(want, issueListProjectRoute)
-				}
+				want = append(want, issueListProjectRoute)
 			}
 			slices.Sort(got)
 			slices.Sort(want)
@@ -466,7 +417,7 @@ func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
 
 func heldLine(t *testing.T, start time.Time, holdStart, hold, elapsed int64) string {
 	t.Helper()
-	return withFields(fixtureText(t, "issue-list-new-shapes.txt")[0], map[string]string{
+	return withFields(v2ListLine(fixtureText(t, "issue-list-new-shapes.txt")[0]), map[string]string{
 		"time":                 lineTime(start.Add(time.Duration(elapsed) * time.Millisecond)),
 		"elapsed_ms":           strconv.FormatInt(elapsed, 10),
 		"stream_hold_start_ms": strconv.FormatInt(holdStart, 10),
@@ -510,159 +461,16 @@ func TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce(t *testing.T) {
 	}
 }
 
-func shareCounts(k, n int) []int {
-	counts := make([]int, len(answerClasses))
-	for i, c := range answerClasses {
-		counts[i] = int(c.share) * 10
-	}
-	diff := counts[k] - n
-	counts[k] = n
-	var others []int
-	for i := range 3 {
-		if i != k {
-			others = append(others, i)
-		}
-	}
-	for j, i := range others {
-		counts[i] += diff / len(others)
-		if j == 0 {
-			counts[i] += diff % len(others)
-		}
-	}
-	return counts
-}
-
-// TestTheAccessLogJudgeFailsAMixOutsideProductionsShares holds the share bound to its edges, the
-// smaller of 1 point and a fifth of production's share: the 5 MB-and-up class (1.9%) at 1.52% and
-// at 2.28% passes and just outside each fails, as 0.1% and 0.9% do; the 1 MB-to-5 MB class (1.2%)
-// at 0.96% and 1.44% passes and just outside each fails; and a large class one point off passes
-// and just past it fails. A run outside the bound fails on its shares alone, and its report gives
-// each share beside production's and no latency; a run within them reports its latency. The
-// INFRA-7548 mix at its own rates (each line of GET /api/v1/issues 1,000 times its weight, as
-// TestTheIssueListMixNamesEveryFormAtItsRate reads the weights, each answer in its form's class)
-// puts every class within its tolerance, the priority page's forms counted in the list of one
-// priority and in no class; the same lines with no form's agent, as production's carry none, put
-// the priority page's lines in their class, and the shares leave production's.
-func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
-	for _, c := range []struct {
-		class, n int
-		outside  bool
-	}{
-		{4, 1520, false}, {4, 1519, true}, {4, 2280, false}, {4, 2281, true}, {4, 100, true}, {4, 900, true},
-		{3, 960, false}, {3, 959, true}, {3, 1440, false}, {3, 1441, true},
-		{0, 28600, false}, {0, 28599, true}, {0, 30600, false}, {0, 30601, true},
-		{2, 21200, false}, {2, 21199, true},
-	} {
-		name := answerClasses[c.class].name
-		t.Run(fmt.Sprintf("%s at %.3f%%", name, float64(c.n)/1000), func(t *testing.T) {
-			counts := shareCounts(c.class, c.n)
-			rep := issueListReport{Requests: 100_000, ClassLines: counts}
-			var want []string
-			if c.outside {
-				want = []string{name}
-			}
-			if got := rep.sharesOutside(); !slices.Equal(got, want) {
-				t.Fatalf("the shares %v of 100,000 put %v outside, want %v", counts, got, want)
-			}
-		})
-	}
-	production := fixtureText(t, "issue-list-production.txt")
-	logAt := func(counts []int) []accessLine {
-		var text []string
-		for k, n := range counts {
-			text = append(text, slices.Repeat([]string{production[k]}, n)...)
-		}
-		return linesOf(t, text...)
-	}
-	for _, c := range []struct {
-		name    string
-		counts  []int
-		outside string
-	}{
-		{"within production's shares", []int{296, 451, 222, 12, 19}, ""},
-		{"the 5 MB-and-up class at 0.9%", []int{296, 461, 222, 12, 9}, "5 MB or more"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			rep := reportOf(t, logAt(c.counts), nil, nil)
-			var out strings.Builder
-			err := issueListVerdict(&out, &rep, true, true, false)
-			text := out.String()
-			if !strings.Contains(text, "| 5 MB or more | "+strconv.Itoa(c.counts[4])+" | "+fmt.Sprintf("%.2f%%", float64(c.counts[4])/10)+" | 1.9% | ±0.38 |") {
-				t.Fatalf("the report gives no share of the 5 MB-and-up class beside production's:\n%s", text)
-			}
-			latency := strings.Contains(text, "## The issue list's routes and filters")
-			if c.outside == "" {
-				if !latency || (err != nil && strings.Contains(err.Error(), "shares")) {
-					t.Fatalf("a run within production's shares judged %v with latency %t:\n%s", err, latency, text)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), c.outside) || latency || strings.Contains(text, "p95") {
-				t.Fatalf("a run outside production's shares judged %v and reported latency %t:\n%s", err, latency, text)
-			}
-		})
-	}
-	class := map[string]int{}
-	for _, f := range issueListForms {
-		class[f.name] = f.class
-	}
-	mix := issueListMix(t)
-	for _, c := range []struct {
-		name    string
-		tagged  bool
-		outside bool
-	}{
-		{"the INFRA-7548 mix at its own rates", true, false},
-		{"the same lines with no form's agent, as production's carry none", false, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var lines []accessLine
-			route, onePriority, classes := 0, 0, 0
-			for _, rt := range mix.Routes {
-				f := templateForm(rt.Template)
-				if f.route != issueListV1Route {
-					continue
-				}
-				k, agent, n := class[rt.Caller], formAgent(rt.Caller), int(math.Round(1000*rt.Weight))
-				tagged := c.tagged || !f.priorityPage
-				if f.priorityPage {
-					k = 2
-				}
-				if !tagged {
-					agent = `""`
-				}
-				line := linesOf(t, withFields(production[k], map[string]string{"user_agent": agent}))[0]
-				lines = append(lines, slices.Repeat([]accessLine{line}, n)...)
-				route += n
-				if f.onePriority && tagged {
-					onePriority += n
-				}
-				if !f.priorityPage || !tagged {
-					classes += n
-				}
-			}
-			rep := reportOf(t, lines, mix, nil)
-			outside := rep.sharesOutside()
-			if (len(outside) > 0) != c.outside || rep.Requests != classes {
-				t.Fatalf("%d lines in the classes %v of %d put %v outside production's shares, want %d in the classes and outside %t", rep.Requests, rep.ClassLines, route, outside, classes, c.outside)
-			}
-			if v1, one := rowNamed(t, rep.Routes, issueListV1Route), rowNamed(t, rep.Routes, issueListOnePriority); v1.Completed != route || one.Completed != onePriority {
-				t.Fatalf("GET /api/v1/issues holds %d lines and the list of one priority %d, want %d and %d", v1.Completed, one.Completed, route, onePriority)
-			}
-		})
-	}
-}
-
 // TestTheV2FormsJudgeHoldsEachFormToTheReadLimits: under -v2-forms (keepV2Forms) the issue list's
 // report of routes-INFRA-7548-v2-tenfold.txt holds the two /api/v2 routes, the filters and each
-// form, and no row of GET /api/v1/issues, of the list of one priority or of a size class, and
-// judges each form on the read limits as a route is. Over a fixture of 100 lines of each form at
-// 40 ms (production's line of GET /api/v2/issues with the form's User-Agent), a form with 6 lines
-// at 400 ms fails on its p95, one with 2 at 1,500 ms on its p99 and one with a 5xx on its 5xx,
-// each naming the limit, and the verdict names the failed row; the control, a form at both bounds
-// (p95 300 ms and p99 1,000 ms), passes with every other row, and the verdict says PASS. Without
-// -v2-forms the report keeps its verdict of the same lines: each form is measured, and none fails.
-// A mix with a line of GET /api/v1/issues is refused.
+// form, and judges each form on the read limits as a route is. Over a fixture of 100 lines of each
+// form at 40 ms (production's line of GET /api/v2/issues with the form's User-Agent), a form with 6
+// lines at 400 ms fails on its p95, one with 2 at 1,500 ms on its p99 and one with a 5xx on its
+// 5xx, each naming the limit, and the verdict names the failed row; the control, a form at both
+// bounds (p95 300 ms and p99 1,000 ms), passes with every other row, and the verdict says PASS.
+// Without -v2-forms the report keeps its verdict of the same lines: each form is measured, and none
+// fails. A mix with a line of GET /api/v1/issues, which is no route of the report, is refused,
+// naming the line.
 func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
 	if err != nil {
@@ -727,8 +535,8 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 			for _, r := range rep.Routes {
 				names = append(names, r.Route)
 			}
-			if want := []string{issueListV2Route, issueListProjectRoute, "ancestor=", "changed_after=", "key="}; !slices.Equal(names, want) || len(rep.Classes) != 0 || len(rep.Forms) != len(mix.Routes) {
-				t.Fatalf("the report holds the rows %v, %d size classes and %d forms, want %v, none and the mix's %d", names, len(rep.Classes), len(rep.Forms), want, len(mix.Routes))
+			if want := []string{issueListV2Route, issueListProjectRoute, "ancestor=", "changed_after=", "key="}; !slices.Equal(names, want) || len(rep.Forms) != len(mix.Routes) {
+				t.Fatalf("the report holds the rows %v and %d forms, want %v and the mix's %d", names, len(rep.Forms), want, len(mix.Routes))
 			}
 			for _, r := range append(slices.Clone(rep.Routes), rep.Forms...) {
 				failures := strings.Join(r.Failures, "; ")
@@ -745,9 +553,6 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 				t.Errorf("the form %s's db_ms is %+v, want its 100 lines at p50 20", c.form, form.DBMs)
 			}
 			text := out.String()
-			if strings.Contains(text, "size classes of GET /api/v1/issues") {
-				t.Errorf("the report gives the size classes' shares:\n%s", text)
-			}
 			rows := rep.rows()
 			if c.fail == "" {
 				if want := fmt.Sprintf("PASS: every one of %d rows of the /api/v2 issue list meets the read limits", rows); verdict != nil || !strings.Contains(text, want) {
@@ -760,8 +565,9 @@ func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
 			}
 		})
 	}
-	if rep := reportOf(t, nil, issueListMix(t), nil); rep.keepV2Forms(issueListMix(t)) == nil {
-		t.Fatal("-v2-forms took routes-INFRA-7548.txt, whose lines of GET /api/v1/issues it would leave out")
+	v1 := mustMix(t, "1 v1-list token GET /api/v1/issues identity\n")
+	if _, err := issueListReportOf(nil, &v1, nil); err == nil || !strings.Contains(err.Error(), "v1-list GET /api/v1/issues reads no route of the issue list") {
+		t.Fatalf("a mix with a line of GET /api/v1/issues was reported with %v, want a refusal naming the line", err)
 	}
 }
 
@@ -1445,6 +1251,38 @@ func accessLogOutput(t *testing.T, args []string) (string, error) {
 	return string(out), runErr
 }
 
+// TestTheIssueListReportNamesTheSharedPoolOfTheProcessThatServedTheStep: the report's budget of
+// streams is the shared pool of the newest process that serves requests and started by the window's
+// end, as its "dispatch: roles" line gives it, in text or in JSON, less the index builds'
+// connections where the process runs every role. A worker's line, a later process's and a later
+// role's that this build does not know are not read.
+//
+//nolint:paralleltest // it replaces os.Stdout of the whole process
+func TestTheIssueListReportNamesTheSharedPoolOfTheProcessThatServedTheStep(t *testing.T) {
+	from := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	var log strings.Builder
+	start := func(at time.Time, roles string, shared int) {
+		fmt.Fprintf(&log, "time=%s level=INFO msg=\"dispatch: roles\" roles=%s shared=%d rooms=4 connections=139 process=a-process\n", lineTime(at), roles, shared)
+	}
+	fmt.Fprintf(&log, `{"time":%q,"severity":"INFO","message":"dispatch: roles","roles":"api,rooms","shared":51,"rooms":4,"connections":139,"process":"a-process"}`+"\n", lineTime(from.Add(-time.Minute)))
+	start(from.Add(-2*time.Minute), "all", 48)
+	start(from.Add(-30*time.Second), "worker", 12)
+	start(from.Add(time.Hour), "api", 60)
+	start(from.Add(2*time.Hour), "a-later-build's-role", 60)
+	log.WriteString(withFields(fixtureText(t, "issue-list-production.txt")[6], map[string]string{"time": lineTime(from.Add(5 * time.Second))}) + "\n")
+	path := filepath.Join(t.TempDir(), "dispatch.log")
+	if err := os.WriteFile(path, []byte(log.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := accessLogOutput(t, []string{"-log", path, "-to", from.Add(8 * time.Second).Format(time.RFC3339), "-issue-list"}); err != nil ||
+		!strings.Contains(out, "the shared pool's 51 connections |") {
+		t.Errorf("the report does not name the 51 connections of the process that served the step: %v\n%s", err, out)
+	}
+	if connections, err := sharedPoolOf(path, from.Add(-90*time.Second)); err != nil || connections != 42 {
+		t.Errorf("a process of every role whose setting is 48 reads as a shared pool of %d connections, %v; want 42, the setting less the index builds' 6", connections, err)
+	}
+}
+
 // TestTheV2TenfoldRenderRefusesASkippedStartStateAtTheHead holds job/issue-list-run.sh render
 // v2-tenfold to a refusal (exit 2), before it renders a Job, of ISSUE_LIST_V2_START_STATE=skip at
 // ISSUE_LIST_SIDE=head, since the head's run judges the start state of issues and its recovery; the
@@ -1477,7 +1315,7 @@ func renderIssueListJob(mode, side string, env ...string) *exec.Cmd {
 	cmd.Env = append(append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
 		"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
 		"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40),
-		"ISSUE_LIST_RUN="+mode+"-1", "ISSUE_LIST_SIDE="+side, "ISSUE_LIST_PROFILE=", "ISSUE_LIST_V1_PART=",
+		"ISSUE_LIST_RUN="+mode+"-1", "ISSUE_LIST_SIDE="+side,
 		"ISSUE_LIST_QUALITY_REPORT=", "ISSUE_LIST_V2_START_STATE="), env...)
 	return cmd
 }
@@ -1495,7 +1333,6 @@ func TestTheRenderKeepsOnlyTheLocalSSDJobsApart(t *testing.T) {
 	}{
 		{"load", "head", true},
 		{"v2-tenfold", "head", true},
-		{"v1-tenfold", "head", true},
 		{"heap-only", "head", false},
 		{"v2-explain", "head", false},
 		{"check-stream", "", false},
@@ -1684,7 +1521,7 @@ func TestTheV2FormsJudgeSeparatesValueLatencyAndMissingValues(t *testing.T) {
 			}
 			others := func(r *issueListReport) int {
 				n := 0
-				for _, rows := range [][]issueListRow{r.Routes, r.Classes, r.Forms} {
+				for _, rows := range [][]issueListRow{r.Routes, r.Forms} {
 					for _, row := range rows {
 						if len(row.Failures) > 0 {
 							n++

@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 )
-
-const issueListCaptureDirEnv = "ISSUE_LIST_CAPTURE_DIR"
-
-const advancesFormsCapture = "issue-list-advances-forms.txt"
 
 // Each issue-list route names the form of its advances filter on its request line as
 // advances_form, and never the priority it names: one for a single priority id, keyword where
@@ -44,20 +38,18 @@ func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
 		{"/api/v2/projects/{key}/issues", "/api/v2/projects/PA/issues"},
 	}
 	rows := []struct {
-		name     string
-		query    url.Values
-		form     string
-		captured bool
+		name  string
+		query url.Values
+		form  string
 	}{
-		{name: "one priority", query: url.Values{"advances": {first}}, form: "one", captured: true},
-		{name: "any", query: url.Values{"advances": {"any"}}, form: "keyword", captured: true},
-		{name: "none", query: url.Values{"advances": {"none"}}, form: "keyword", captured: true},
+		{name: "one priority", query: url.Values{"advances": {first}}, form: "one"},
+		{name: "any", query: url.Values{"advances": {"any"}}, form: "keyword"},
+		{name: "none", query: url.Values{"advances": {"none"}}, form: "keyword"},
 		{name: "none and any", query: url.Values{"advances": {"none", "any"}}, form: "keyword"},
 		{name: "a priority and any", query: url.Values{"advances": {first, "any"}}, form: "several"},
-		{name: "two priorities", query: url.Values{"advances": {first, second}}, form: "several", captured: true},
+		{name: "two priorities", query: url.Values{"advances": {first, second}}, form: "several"},
 		{name: "no advances", query: url.Values{"open": {"true"}}},
 	}
-	var captured []string
 	for _, route := range routes {
 		for _, row := range rows {
 			target := route.path + "?" + row.query.Encode()
@@ -82,14 +74,6 @@ func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
 					t.Errorf("%s, %s: the line holds the priority id %s: %s", route.pattern, row.name, id, line)
 				}
 			}
-			if row.captured && route.pattern == "/api/v1/issues" {
-				captured = append(captured, line)
-			}
-		}
-	}
-	if dir := os.Getenv(issueListCaptureDirEnv); dir != "" && !t.Failed() {
-		if err := os.WriteFile(filepath.Join(dir, advancesFormsCapture), []byte(strings.Join(captured, "\n")+"\n"), 0o644); err != nil {
-			t.Fatalf("write %s to %s: %v", advancesFormsCapture, dir, err)
 		}
 	}
 }

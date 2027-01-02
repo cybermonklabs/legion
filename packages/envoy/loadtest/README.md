@@ -91,7 +91,7 @@ A step of a series skips steps 1 to 3.
 ### Before and after across commits
 
 Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
-Each build must serve the `/api/v2` routes that the run sends, since `loadgen` calls an old address only for the issue list's `/api/v1` forms, for the event stream of a build with no `GET /ws/live`, and in `replay-seed`.
+Each build must serve the `/api/v2` routes that the run sends, since `loadgen` calls an old address only for the event stream of a build with no `GET /ws/live`, and in `replay-seed`.
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
@@ -143,7 +143,7 @@ Seed in this order:
    It waits for meaning search only with `-url` and `-token-file` as well.
 
 `stack.sh seed` gives the baseline issues lists of more than one page with `seed-refs`, which these steps leave out.
-So two rows of its mix, 5.7 of 120.7 requests, read first pages that no reader asks for: such a step is close to one with those lists, and not equal to it.
+So two rows of its mix, 5.7 of 126.7 requests, read first pages that no reader asks for: such a step is close to one with those lists, and not equal to it.
 
 A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
 At factor 2 that is:
@@ -162,7 +162,7 @@ loadgen run -name 2x -out <step dir> -seed <seed.json> -loop-seed <loopseed.seed
 A route-mix file holds one route a line; blank and `#` lines are skipped:
 
 ```text
-<weight> <caller> <person|person:<login>|agent|token> GET <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances] [whole]] [group=<n>|readers=<n>]
+<weight> <caller> <person|person:<login>|agent|token> GET <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances]] [group=<n>]
 <weight> <caller> <person|person:<login>|agent|token> GET-IF <path template> [trees] [group=<n>]
 ```
 
@@ -170,7 +170,6 @@ Weights are relative.
 `person` sends one of the `--readers` logins (`person-0` to `person-6` by default) in the identity header, `person:<login>` that one person, `agent` the stack's bearer, and `token` one of `person-0` to `person-6`'s agent tokens from `tokens.json`.
 A line with an encoding is a form of the issue list, read to its last byte by a client of its own; `group=<n>` runs a line in its group's turn alone.
 `trees` asks for display trees (`Dispatch-Trees: 1`).
-`whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
 `{later_page}` is the offset of a page after the first of `{key}`'s or `{key_ref}`'s list: a run that sends the mix counts the pages of each of the step's issues before the load, unmeasured, and each request reads one of them.
 Where none of those issues has one, and for the loop seed's issues, the row reads the first page; `TABLES.md` shows the count beside the row.
@@ -185,7 +184,7 @@ Where none of those issues has one, and for the loop seed's issues, the row read
 | [routes-polls.txt](routes-polls.txt) | The two polls. |
 | [routes-INFRA-7293.txt](routes-INFRA-7293.txt) | Every route of the read limits. |
 | [routes-read-limits.txt](routes-read-limits.txt) | The read-limits run. |
-| [routes-INFRA-7548.txt](routes-INFRA-7548.txt), [v1 tenfold](routes-INFRA-7548-v1-tenfold.txt), [v2 tenfold](routes-INFRA-7548-v2-tenfold.txt), [priority gate](routes-INFRA-7548-v2-priority-gate.txt) | The issue list's forms, its `/api/v1` and `/api/v2` forms at ten times the data with their counts ([v1](routes-INFRA-7548-v1-tenfold.counts.sql), [v2](routes-INFRA-7548-v2-tenfold.counts.sql)), and the query-plan gate's forms. |
+| [routes-INFRA-7548.txt](routes-INFRA-7548.txt), [tenfold](routes-INFRA-7548-v2-tenfold.txt), [priority gate](routes-INFRA-7548-v2-priority-gate.txt) | The issue list's forms, its forms at ten times the data with [their counts](routes-INFRA-7548-v2-tenfold.counts.sql), and the query-plan gate's forms. |
 
 A file whose weights are rates names their sum in its header: give that sum as `--requests`.
 
@@ -292,7 +291,6 @@ With `-margin` it decides nothing, and exits 5, where the head lies within that 
 - `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass, and `not_read` counts the request lines of each route that it does not read.
 
 - `loadgen accesslog` reports each route against what the generator offered; `-judge` holds each to p95 ≤ 300 ms, p99 ≤ 1,000 ms, one 5xx in 1,000 and 95% of its offer completed, and fails a route that served nothing or refused a request.
-  `-v1-forms` judges a mix of `whole` lines rule by rule.
 
 ### The probe and the roster front
 
