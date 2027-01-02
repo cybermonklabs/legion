@@ -1,10 +1,23 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useIsMutating } from "@tanstack/react-query";
+import {
+  type Mutation,
+  QueryClient,
+  QueryClientProvider,
+  useIsMutating,
+} from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
-import { type ReactNode, Suspense, startTransition, useState } from "react";
+import {
+  createRef,
+  type ReactNode,
+  type Ref,
+  Suspense,
+  startTransition,
+  useImperativeHandle,
+  useState,
+} from "react";
 
 import { settle } from "../__tests__/fake-clock";
-import { useAnyPendingMutation } from "./pending-writes";
+import { useAnyPendingMutation, useKeyedMutationState } from "./pending-writes";
 
 const neverLoads = new Promise<never>(() => {});
 
@@ -18,11 +31,11 @@ function Page({
   at,
   children,
 }: {
-  readonly at: PageSwitch;
+  readonly at: Ref<PageSwitch>;
   readonly children: (key: string) => ReactNode;
 }): ReactNode {
   const [key, setKey] = useState("committed");
-  at.show = setKey;
+  useImperativeHandle(at, () => ({ show: setKey }), []);
   return <Suspense fallback="loading">{children(key)}</Suspense>;
 }
 
@@ -45,11 +58,7 @@ function NativeReader({ mutationKey, rendered }: { mutationKey: string; rendered
 test("a reader goes on hearing its committed key while a transition's render for another key is suspended", async () => {
   const client = new QueryClient();
   const rendered: string[] = [];
-  const page: PageSwitch = {
-    show: () => {
-      throw new Error("the page is not drawn");
-    },
-  };
+  const page = createRef<PageSwitch>();
   render(
     <QueryClientProvider client={client}>
       <Page at={page}>
@@ -65,7 +74,7 @@ test("a reader goes on hearing its committed key while a transition's render for
   const shown = (hook: string) => screen.getByRole("status", { name: hook }).textContent;
 
   await act(async () => {
-    startTransition(() => page.show(UNCOMMITTED));
+    startTransition(() => page.current?.show(UNCOMMITTED));
   });
   expect(rendered).toContain(`useAnyPendingMutation: ${UNCOMMITTED}`);
   expect([shown("useAnyPendingMutation"), shown("useIsMutating")]).toEqual([
@@ -93,5 +102,94 @@ test("a reader goes on hearing its committed key while a transition's render for
       answer.resolve();
       await request;
     });
+  }
+});
+
+function PendingNames({ mutationKey, name }: { mutationKey: string; name: string }): ReactNode {
+  const names = useKeyedMutationState({
+    filters: {
+      mutationKey: [mutationKey],
+      predicate: (mutation: Mutation) => mutation.state.variables === name,
+      status: "pending",
+    },
+    select: (mutation) => String(mutation.state.variables),
+  });
+  return <output aria-label="Pending names">{names.join(" ")}</output>;
+}
+
+function writes(client: QueryClient) {
+  const answers: ReturnType<typeof Promise.withResolvers<void>>[] = [];
+  const requests: Promise<unknown>[] = [];
+  return {
+    finish: () =>
+      act(async () => {
+        for (const answer of answers) answer.resolve();
+        await Promise.all(requests);
+      }),
+    send: (mutationKey: string, name: string) =>
+      act(async () => {
+        const answer = Promise.withResolvers<void>();
+        answers.push(answer);
+        requests.push(
+          client
+            .getMutationCache()
+            .build(client, { mutationFn: () => answer.promise, mutationKey: [mutationKey] })
+            .execute(name)
+        );
+        await settle();
+      }),
+  };
+}
+
+const pendingNames = () => screen.getByRole("status", { name: "Pending names" }).textContent;
+
+test("a reader hears a write under its key by the test it was given last, also where it was given that test after it began to listen", async () => {
+  const client = new QueryClient();
+  const sent = writes(client);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PendingNames mutationKey="draft" name="first" />
+    </QueryClientProvider>
+  );
+  try {
+    await sent.send("draft", "second");
+    expect(pendingNames()).toBe("");
+
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <PendingNames mutationKey="draft" name="second" />
+      </QueryClientProvider>
+    );
+    await sent.send("draft", "third");
+
+    expect(pendingNames()).toBe("second");
+  } finally {
+    await sent.finish();
+    view.unmount();
+  }
+});
+
+test("a reader given a new key shows the writes already pending under that key at once", async () => {
+  const client = new QueryClient();
+  const sent = writes(client);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PendingNames mutationKey="first" name="draft" />
+    </QueryClientProvider>
+  );
+  try {
+    await sent.send("second", "draft");
+    expect(pendingNames()).toBe("");
+
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <PendingNames mutationKey="second" name="draft" />
+      </QueryClientProvider>
+    );
+
+    expect(pendingNames()).toBe("draft");
+  } finally {
+    await sent.finish();
+    view.unmount();
   }
 });

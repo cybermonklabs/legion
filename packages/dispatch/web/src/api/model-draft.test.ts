@@ -183,6 +183,28 @@ test("the end frame tells the caller the run ended and keeps the draft until the
   }
 });
 
+test("the end frame tells the caller that the page gave last, also where the page gave it after the read began", async () => {
+  holdReads();
+  const ends: string[] = [];
+  const path = "/api/v1/asks/a/rewrite/stream";
+  const hook = renderHook(
+    ({ caller }) =>
+      useModelDraft<Draft>(path, async () => {
+        ends.push(caller);
+      }),
+    { initialProps: { caller: "first" } }
+  );
+  try {
+    await waitFor(() => expect(reads).toHaveLength(1));
+    hook.rerender({ caller: "second" });
+    act(() => reads[0]?.give("event: end\ndata: {}\n\n"));
+    await waitFor(() => expect(ends).toEqual(["second"]));
+    expect(reads).toHaveLength(1);
+  } finally {
+    hook.unmount();
+  }
+});
+
 test("a second run of the same ask reads its own stream and never the first run's words", async () => {
   holdReads();
   const path = "/api/v2/asks/a/rewrite";
