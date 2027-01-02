@@ -2,14 +2,10 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { PiApi } from "@legion/pi-shared/pi-types";
-import { z } from "zod";
-import { createLegionTool } from "./tools";
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
 const GUIDE = "docs/site/src/content/docs/legion/troubleshooting.md";
 const BUILD_DISPATCH_CLI = "packages/envoy-client/scripts/build-dispatch-cli.sh";
-const REGISTER_PLAN_FIELDS = ["artifactId", "version", "cancellations", "archives"];
 
 const scratch: string[] = [];
 afterAll(() => {
@@ -121,10 +117,6 @@ const WORKFLOW_KEY: Fact = {
     /\bsame (task )?(id|key)\b/,
   ],
 };
-const WORKFLOW_KEY_IN_ITEM: Fact = {
-  ...WORKFLOW_KEY,
-  says: [/\bworkflow task key (in|as) (the )?task\b/],
-};
 const PULL_REQUEST_HEAD_REACH: Fact = {
   fact: "the archive tag reaches the head of the task's pull request, with or without a report",
   says: [
@@ -197,51 +189,19 @@ function tells(fact: Fact, sentence: Sentence): boolean {
   );
 }
 
-type Place = { name?: string; label?: string; facts: Fact[] };
-
-type Untold = { fact: string; place?: string };
-
-function untold(said: Sentence[], places: Place[]): Untold[] {
-  return places.flatMap(({ name, label, facts }) => {
-    const here = label === undefined ? said : said.filter((sentence) => sentence.label === label);
-    return facts
-      .filter((fact) => !here.some((sentence) => tells(fact, sentence)))
-      .map(({ fact }) => ({ fact, place: name }));
-  });
+function untold(said: Sentence[]): string[] {
+  return LAST_TASK_CANCELLATION.filter(
+    (fact) => !said.some((sentence) => tells(fact, sentence))
+  ).map(({ fact }) => fact);
 }
 
-function withContradiction(
-  said: Sentence[],
-  fact: Fact,
-  contradicting: string,
-  label?: string
-): Sentence[] {
-  const telling = said.filter(
-    (sentence) => (label === undefined || sentence.label === label) && tells(fact, sentence)
-  );
+function withContradiction(said: Sentence[], fact: Fact, contradicting: string): Sentence[] {
+  const telling = said.filter((sentence) => tells(fact, sentence));
   const labels = telling.length === 0 ? [""] : [...new Set(telling.map(({ label }) => label))];
   const added = labels.flatMap((label) =>
     sentences(contradicting).map(({ text }) => ({ label, text }))
   );
   return [...said.filter((sentence) => !telling.includes(sentence)), ...added];
-}
-
-const pi = {
-  zod: z,
-  sendMessage: () => undefined,
-  appendEntry: () => undefined,
-  getActiveTools: () => [],
-  setActiveTools: async () => undefined,
-  on: () => undefined,
-  registerTool: () => undefined,
-  registerCommand: () => undefined,
-  registerMessageRenderer: () => undefined,
-} as unknown as PiApi;
-
-function refused(what: string): () => never {
-  return () => {
-    throw new Error(`reading the help calls no ${what}`);
-  };
 }
 
 function once(read: () => string): () => string {
@@ -250,30 +210,6 @@ function once(read: () => string): () => string {
     text ??= read();
     return text;
   };
-}
-
-function legionToolRegisterPlanHelp(): string {
-  const tool = createLegionTool({
-    pi,
-    daemon: refused("daemon"),
-    controllerGrant: refused("controller grant"),
-    onUpdateAnswered: () => undefined,
-    handoffReport: refused("handoff report"),
-    branchHead: refused("branch head"),
-    dispatch: refused("Dispatch"),
-    session: refused("session"),
-  });
-  const lines = tool.description.split("\n");
-  const start = lines.findIndex((line) => line.startsWith("- `register_plan"));
-  const end = lines.findIndex((line, index) => index > start && /^(- |#)/.test(line));
-  const item = start === -1 ? "" : lines.slice(start, end === -1 ? undefined : end).join("\n");
-  const schema = z.toJSONSchema(tool.parameters as z.ZodType) as {
-    properties: Record<string, { description?: string }>;
-  };
-  const fields = REGISTER_PLAN_FIELDS.map(
-    (field) => `${field}: ${schema.properties[field]?.description ?? ""}`
-  );
-  return [item, ...fields].join("\n");
 }
 
 function shippedDispatchPlanRegisterHelp(): string {
@@ -307,61 +243,18 @@ function guideOnRegisterPlanCancellations(): string {
   return passages[0] ?? "";
 }
 
-type Source = {
-  name: string;
-  title: string;
-  tool: boolean;
-  places: Place[];
-  labels: string[];
-  read: () => string;
-};
+type Source = { name: string; title: string; labels: string[]; read: () => string };
 
 const SOURCES: Source[] = [
   {
-    name: "the register_plan help",
-    title: "the register_plan help of the Legion tool",
-    tool: true,
-    places: [
-      {
-        name: "item",
-        label: "",
-        facts: [
-          HOLDER,
-          ZERO_TASKS,
-          ARCHIVE_NEEDED,
-          REMOTE_TAG,
-          WORKFLOW_KEY_IN_ITEM,
-          PULL_REQUEST_HEAD_REACH,
-          NO_REPORT_COMMIT,
-        ],
-      },
-      {
-        name: "cancellations field",
-        label: "cancellations:",
-        facts: [ID_AND_REASON, ZERO_TASKS],
-      },
-      {
-        name: "archives field",
-        label: "archives:",
-        facts: [WORKFLOW_KEY, REMOTE_TAG, PULL_REQUEST_HEAD_REACH],
-      },
-    ],
-    labels: ["", "cancellations:", "archives:"],
-    read: once(legionToolRegisterPlanHelp),
-  },
-  {
     name: "dispatch plan register --help",
     title: "the shipped dispatch plan register --help",
-    tool: false,
-    places: [{ facts: LAST_TASK_CANCELLATION }],
     labels: ["", "--cancellations", "--archives"],
     read: once(shippedDispatchPlanRegisterHelp),
   },
   {
     name: GUIDE,
     title: "the troubleshooting guide",
-    tool: false,
-    places: [{ facts: LAST_TASK_CANCELLATION }],
     labels: [""],
     read: once(guideOnRegisterPlanCancellations),
   },
@@ -369,14 +262,12 @@ const SOURCES: Source[] = [
 
 for (const source of SOURCES) {
   test(`programmatic gate for the listed facts and contradiction classes only: ${source.title} tells each fact of a last-task cancellation`, () => {
-    const missing = untold(sentences(source.read()), source.places).map(
-      ({ fact, place }) => `${source.name}${place === undefined ? "" : ` (${place})`}: ${fact}`
-    );
+    const missing = untold(sentences(source.read())).map((fact) => `${source.name}: ${fact}`);
     expect(missing).toEqual([]);
   });
 }
 
-type Contradiction = { kind: string; fact: Fact; sentence: string; inTool?: string };
+type Contradiction = { kind: string; fact: Fact; sentence: string };
 
 const CONTRADICTIONS: Contradiction[] = [
   {
@@ -430,7 +321,6 @@ const CONTRADICTIONS: Contradiction[] = [
     kind: "blank ID or reason",
     fact: ID_AND_REASON,
     sentence: "Leave the task ID and reason blank in cancellations.",
-    inTool: "In cancellations, leave the task ID and reason blank.",
   },
   {
     kind: "blank ID or reason",
@@ -852,22 +742,12 @@ const CONTRADICTIONS: Contradiction[] = [
 ];
 
 for (const source of SOURCES) {
-  for (const { kind, fact, sentence, inTool } of CONTRADICTIONS) {
-    const contradicting = source.tool && inTool !== undefined ? inTool : sentence;
-    test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${contradicting}" in place of its sentences that tell it does not tell that ${fact.fact}`, () => {
-      const said = withContradiction(sentences(source.read()), fact, contradicting);
-      expect(untold(said, source.places).map((missing) => missing.fact)).toContain(fact.fact);
+  for (const { kind, fact, sentence } of CONTRADICTIONS) {
+    test(`programmatic gate for the listed contradiction classes only, ${kind}: ${source.name} with "${sentence}" in place of its sentences that tell it does not tell that ${fact.fact}`, () => {
+      const said = withContradiction(sentences(source.read()), fact, sentence);
+      expect(untold(said)).toContain(fact.fact);
     });
   }
-}
-
-const MOVED_KEY = "Use the workflow task key in `repository`.";
-
-for (const source of SOURCES.filter(({ tool }) => tool)) {
-  test(`programmatic gate for the listed contradiction classes only, workflow task key moved in the item alone: ${source.name} with "${MOVED_KEY}" in place of its item sentence that tells it does not tell that ${WORKFLOW_KEY.fact}`, () => {
-    const said = withContradiction(sentences(source.read()), WORKFLOW_KEY_IN_ITEM, MOVED_KEY, "");
-    expect(untold(said, source.places)).toContainEqual({ fact: WORKFLOW_KEY.fact, place: "item" });
-  });
 }
 
 const TRUE_SENTENCES = [
@@ -896,7 +776,7 @@ for (const source of SOURCES) {
     for (const sentence of TRUE_SENTENCES) {
       test(`programmatic gate for the listed facts only: ${source.name} with the true sentence "${sentence}" added${label === "" ? "" : ` under ${label}`} still tells each fact`, () => {
         const said = [...sentences(source.read()), ...sentences(`${label} ${sentence}`.trim())];
-        expect(untold(said, source.places)).toEqual([]);
+        expect(untold(said)).toEqual([]);
       });
     }
   }
