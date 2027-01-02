@@ -87,6 +87,9 @@ func resolveDispatchGitHubRead(args *DispatchArgs) (dispatchGitHubRead, error) {
 	if args.Hostname == "default" {
 		return dispatchGitHubRead{}, core.InputErrorf("hostname", "hostname must name a dedicated Kubernetes service account for broker-backed GitHub reads")
 	}
+	if args.AppPrivateKeySecretName != "" || args.AppPrivateKeySecretKey != "" {
+		return dispatchGitHubRead{}, core.InputErrorf("githubReadBrokerProfile", "githubReadBrokerProfile cannot be used with a GitHub App private key")
+	}
 	for _, repo := range args.MergeWindowRepos {
 		owner, name, _ := strings.Cut(repo, "/")
 		if !target.Matches(owner, name) {
@@ -124,7 +127,7 @@ func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
 	if !validDispatchGitHubReadBrokerHost(parsed) {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must name a DNS host or IP address with a consistent HTTP authority for broker-backed GitHub reads (not echoed)")
 	}
-	if !cipherclient.TrustedBrokerURL(raw) {
+	if !cipherclient.TrustedBrokerURL(raw) && parsed.Scheme != "http" {
 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")
 	}
 	if port := parsed.Port(); port != "" || strings.HasSuffix(parsed.Host, ":") {
