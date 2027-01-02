@@ -50,6 +50,7 @@ type Link struct {
 	AdoptedIssue  string
 	actorFrames   bool
 	probesImage   bool
+	execsTests    bool
 	adopted       chan struct{}
 	done          chan struct{}
 
@@ -72,7 +73,8 @@ type Link struct {
 // does the link take launcher_saved_list_result and launcher_drain.
 func (l *Links) Accept(key string, hello shimwire.LauncherHello, actorFrames bool) *Link {
 	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, ActivationUID: hello.ActivationUID,
-		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, probesImage: actorFrames && hello.ProbesImage, roles: slices.Clone(hello.AdoptedRoles),
+		AdoptedIssue: hello.AdoptedIssue, actorFrames: actorFrames, probesImage: actorFrames && hello.ProbesImage, execsTests: actorFrames && hello.ExecsTests,
+		roles:   slices.Clone(hello.AdoptedRoles),
 		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{}), adopted: make(chan struct{}), done: make(chan struct{})}
 	l.mu.Lock()
 	old := l.links[key]
@@ -174,6 +176,11 @@ func (k *Link) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwi
 			k.deliver(value.ID, value)
 		case shimwire.LauncherProbeImageResult:
 			if !k.probesImage {
+				return
+			}
+			k.deliver(value.ID, value)
+		case shimwire.LauncherTestExecResult:
+			if !k.execsTests {
 				return
 			}
 			k.deliver(value.ID, value)
@@ -368,6 +375,35 @@ func (k *Link) ProbeImage(ctx context.Context, request shimwire.LauncherProbeIma
 	}
 	if err := result.Validate(); err != nil {
 		return shimwire.LauncherProbeImageResult{}, fmt.Errorf("launcher_probe_image: %w", err)
+	}
+	return result, nil
+}
+
+// ErrNoTestExec is TestExec's refusal on a link whose launcher did not say in its hello that it
+// runs launcher_test_exec, as only a launcher built with the testhooks tag does, or whose
+// acknowledgement carried no actor frames.
+var ErrNoTestExec = errors.New("the actor's launcher did not say in its hello that it runs launcher_test_exec (execsTests), as only a build with the testhooks tag does, so it is sent none")
+
+// TestExec asks the actor's launcher, PID 1 of the actor, to run request's command, and waits
+// for its answer until ctx ends or the connection does.
+func (k *Link) TestExec(ctx context.Context, request shimwire.LauncherTestExec) (shimwire.LauncherTestExecResult, error) {
+	if !k.execsTests {
+		return shimwire.LauncherTestExecResult{}, ErrNoTestExec
+	}
+	request.ID = rand.Text()
+	if err := request.Validate(); err != nil {
+		return shimwire.LauncherTestExecResult{}, err
+	}
+	answer, err := k.request(ctx, request, request.ID)
+	if err != nil {
+		return shimwire.LauncherTestExecResult{}, fmt.Errorf("launcher_test_exec: %w", err)
+	}
+	result, ok := answer.(shimwire.LauncherTestExecResult)
+	if !ok {
+		return shimwire.LauncherTestExecResult{}, fmt.Errorf("launcher_test_exec: answered by a %s frame", answer.FrameType())
+	}
+	if err := result.Validate(); err != nil {
+		return shimwire.LauncherTestExecResult{}, fmt.Errorf("launcher_test_exec: %w", err)
 	}
 	return result, nil
 }

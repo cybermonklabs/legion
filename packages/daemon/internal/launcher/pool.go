@@ -249,7 +249,7 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
 	if p.actor {
 		hello.ActivationUID, hello.AdoptedIssue, hello.AdoptedRoles = p.helloActivation(), p.provisionedIssue(), p.adoptedRoles()
-		hello.ProbesImage = true
+		hello.ProbesImage, hello.ExecsTests = true, execsTests
 	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
@@ -296,6 +296,17 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 				p.logf("launcher: launcher_probe_image %s: exit code %d (%s), %d bytes of output (cut: %t), error %q", probe.ID, result.ExitCode, result.Ended, len(result.Output), result.Cut, result.Error)
 				if err := writeBounded(conn, writer, result); err != nil {
 					p.logf("launcher: answer launcher_probe_image %s: %v", probe.ID, err)
+				}
+			}()
+			continue
+		}
+		if run, ok := frame.(shimwire.LauncherTestExec); ok && p.actor {
+			p.logf("launcher: launcher_test_exec %s: running %q within %s", run.ID, run.Argv, time.Duration(run.TimeoutMs)*time.Millisecond)
+			go func() {
+				result := p.testExec(probing, run)
+				p.logf("launcher: launcher_test_exec %s: exit code %d (%s), error %q", run.ID, result.ExitCode, result.Ended, result.Error)
+				if err := writeBounded(conn, writer, result); err != nil {
+					p.logf("launcher: answer launcher_test_exec %s: %v", run.ID, err)
 				}
 			}()
 			continue

@@ -32,6 +32,7 @@ go_test(
         "launchers_test.go",
         "oldlauncher_test.go",
         "staterefusal_test.go",
+        "testexec_test.go",
     ],
     embed = [":launcherconn"],
     tags = ["x86_64"],

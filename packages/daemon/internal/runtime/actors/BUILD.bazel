@@ -21,6 +21,7 @@ go_library(
         "slots.go",
         "spawn.go",
         "suspend.go",
+        "testexec.go",
         "transition.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors",
@@ -71,6 +72,7 @@ go_test(
         "slots_test.go",
         "suite_test.go",
         "suspend_test.go",
+        "testexec_test.go",
     ],
     check = ":actors_cases_check",  # keep
     embed = [":actors"],

@@ -227,7 +227,7 @@ type server struct {
 func NewServer(bind string, port int, opts Options) *http.Server {
 	s := newServer(opts)
 	mux := http.NewServeMux()
-	for _, route := range s.routes() {
+	for _, route := range append(s.routes(), s.testRoutes()...) {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
 	if opts.WorkerStream != nil {

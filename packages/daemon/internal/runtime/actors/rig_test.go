@@ -428,7 +428,7 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles, ProbesImage: !oldLauncher})
+		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles, ProbesImage: !oldLauncher, ExecsTests: true})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
@@ -487,6 +487,9 @@ func (g *rig) launch(actor substrate.Actor) {
 				output := g.probeOutput
 				g.mu.Unlock()
 				_ = writer.WriteFrame(shimwire.LauncherProbeImageResult{ID: frame.ID, Output: []byte(output)})
+			case shimwire.LauncherTestExec:
+				_ = writer.WriteFrame(shimwire.LauncherTestExecResult{ID: frame.ID, Ended: "exit status 0",
+					Stdout: []byte("pid1-" + actor.UID + " ran " + strings.Join(frame.Argv, " ") + "\n")})
 			}
 		}
 	}()
