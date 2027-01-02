@@ -77,6 +77,14 @@ const timeToFollowEachText = "-100000"
 
 func (w *editionsWorld) save(write func(s *editionsSave)) {
 	w.t.Helper()
+	w.commit(func(s *editionsSave) {
+		s.spend(timeToFollowEachText)
+		write(s)
+	})
+}
+
+func (w *editionsWorld) commit(write func(s *editionsSave)) {
+	w.t.Helper()
 	w.saves++
 	s := &editionsSave{w: w, at: editionsBegan.Add(time.Duration(w.saves) * time.Second)}
 	if err := pgx.BeginFunc(w.t.Context(), w.database.Pool, func(tx pgx.Tx) error {
@@ -84,7 +92,6 @@ func (w *editionsWorld) save(write func(s *editionsSave)) {
 		if _, err := store.HoldOwner(w.t.Context(), tx, w.owner); err != nil {
 			return err
 		}
-		s.spend(timeToFollowEachText)
 		write(s)
 		return nil
 	}); err != nil {

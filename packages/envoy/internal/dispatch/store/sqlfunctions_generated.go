@@ -303,6 +303,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"text_editions_follow_comment":                         {},
 	"text_editions_follow_comment_row":                     {},
 	"text_editions_follow_once":                            {},
+	"text_editions_mark":                                   {},
 	"text_links_follow":                                    {},
 	"text_links_follow_row":                                {},
 	"user_agent_thread_dismissed_clear":                    {},

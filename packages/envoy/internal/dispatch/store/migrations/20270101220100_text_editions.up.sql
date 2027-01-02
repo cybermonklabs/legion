@@ -487,6 +487,15 @@ begin
 end;
 $$;
 
+create function public.text_editions_mark(of_kind text, of_id uuid, reason text, more text) returns void
+language sql set search_path = pg_catalog, public, pg_temp
+as $$
+  insert into public.table_copy_open as held (copy, kind, id, why, detail)
+  values ('text_editions', of_kind, of_id::text, reason, more)
+  on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
+    where held.why <> 'differs';
+$$;
+
 create function public.text_editions_follow(of_kind text, of_id uuid, whole boolean default false) returns text
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off
 as $$
@@ -514,10 +523,7 @@ begin
     where o.copy = 'text_editions' and o.kind = of_kind and o.id = of_id::text and o.why <> 'differs';
     return outcome;
   end if;
-  insert into public.table_copy_open as held (copy, kind, id, why, detail)
-  values ('text_editions', of_kind, of_id::text, reason, outcome)
-  on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
-    where held.why <> 'differs';
+  perform public.text_editions_mark(of_kind, of_id, reason, outcome);
   return reason;
 end;
 $$;
@@ -542,10 +548,7 @@ declare
 begin
   if position(of_text in followed) = 0 then
     if spent > 500 then
-      insert into public.table_copy_open as held (copy, kind, id, why, detail)
-      values ('text_editions', of_kind, of_id::text, 'to_build', 'commit')
-      on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
-        where held.why <> 'differs';
+      perform public.text_editions_mark(of_kind, of_id, 'to_build', 'commit');
     else
       perform public.text_editions_follow(of_kind, of_id);
       perform set_config('dispatch.table_copies_spent', (spent + 1000 * extract(epoch from clock_timestamp() - began))::text, true);
@@ -576,7 +579,7 @@ $$;
 revoke execute on function public.text_edition_sum(text),
   public.text_editions_comment_parts(uuid, text, integer, public.text_editions), public.text_editions_follow_comment(uuid),
   public.text_editions_ask_event(jsonb), public.text_editions_ask_parts(uuid, integer, text[]), public.text_editions_follow_ask(uuid, boolean),
-  public.text_editions_follow(text, uuid, boolean), public.text_editions_changed(), public.text_editions_follow_once(text, uuid),
+  public.text_editions_mark(text, uuid, text, text), public.text_editions_follow(text, uuid, boolean), public.text_editions_changed(), public.text_editions_follow_once(text, uuid),
   public.text_editions_follow_comment_row(), public.text_editions_follow_ask_row() from public;
 
 do $$

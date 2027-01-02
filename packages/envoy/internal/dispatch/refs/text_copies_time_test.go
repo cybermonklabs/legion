@@ -17,10 +17,12 @@ func TestBothTextCopiesShareTheHalfSecondOfACommit(t *testing.T) {
 	w.exec(`alter function text_links_follow(text, uuid, boolean) rename to text_links_follow_counted`)
 	w.exec(`create function text_links_follow(of_kind text, of_id uuid, of_any_size boolean) returns boolean language plpgsql as $$
 		begin perform nextval('follows'), pg_sleep(0.2); return text_links_follow_counted(of_kind, of_id, of_any_size); end $$`)
-	follows := w.countFollows(200 * time.Millisecond)(func(s *editionsSave) {
-		s.spend("400")
-		s.open("See dispatch://LNK-1.", "a")
-		s.open("See dispatch://LNK-2.", "b")
+	follows := w.countFollows(200 * time.Millisecond)(func() {
+		w.save(func(s *editionsSave) {
+			s.spend("400")
+			s.open("See dispatch://LNK-1.", "a")
+			s.open("See dispatch://LNK-2.", "b")
+		})
 	})
 	if follows != "1" {
 		t.Errorf("the commit followed %s texts of the two tables, want 1", follows)

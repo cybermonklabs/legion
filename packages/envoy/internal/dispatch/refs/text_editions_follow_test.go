@@ -415,16 +415,16 @@ func manyParts(first string, parts int) string {
 	return body.String()
 }
 
-func (w *editionsWorld) countFollows(each time.Duration) func(write func(s *editionsSave)) string {
+func (w *editionsWorld) countFollows(each time.Duration) func(save func()) string {
 	w.t.Helper()
 	w.exec(`create sequence follows`)
 	w.exec(`alter function text_editions_follow(text, uuid, boolean) rename to text_editions_follow_counted`)
 	w.exec(`create function text_editions_follow(of_kind text, of_id uuid, whole boolean default false) returns text language plpgsql as $$
 		begin perform nextval('follows'), pg_sleep(` + fmt.Sprint(each.Seconds()) + `); return text_editions_follow_counted(of_kind, of_id, whole); end $$`)
-	return func(write func(s *editionsSave)) string {
+	return func(save func()) string {
 		w.t.Helper()
 		w.exec(`select setval('follows', 1, false)`)
-		w.save(write)
+		save()
 		return w.read(`select (nextval('follows') - 1)::text`)[0]
 	}
 }
@@ -445,10 +445,12 @@ func TestACommitFollowsTextEditionsForHalfASecond(t *testing.T) {
 		{"with no time left", "500.5", "0", []string{left, left, left}},
 	} {
 		var texts []string
-		if got := count(func(s *editionsSave) {
-			s.spend(test.spent)
-			texts = []string{s.open("Q", "a", "b").ID, s.open("Q", "c").ID, s.post("A")}
-			s.index(texts[2])
+		if got := count(func() {
+			w.save(func(s *editionsSave) {
+				s.spend(test.spent)
+				texts = []string{s.open("Q", "a", "b").ID, s.open("Q", "c").ID, s.post("A")}
+				s.index(texts[2])
+			})
 		}); got != test.follows {
 			t.Errorf("%s: the commit followed %s texts, want %s", test.what, got, test.follows)
 		}
@@ -461,15 +463,17 @@ func TestACommitFollowsTextEditionsForHalfASecond(t *testing.T) {
 		w.requireEqual(test.what + ", after the job")
 	}
 
-	var ask *model.Ask
-	w.save(func(s *editionsSave) { ask = s.open("Q") })
-	w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'ask', $2, 'differs', 'at')`, TextEditionsCopy, ask.ID)
-	count(func(s *editionsSave) {
-		s.spend("501")
-		s.rewordAsk(ask, "Q2")
-	})
-	if got := w.marks(ask.ID); got != "differs at" {
-		t.Errorf("a text that the comparison found different has the marks %q after a save with no time left", got)
+	var texts []string
+	follows, err := strconv.Atoi(count(func() {
+		w.commit(func(s *editionsSave) {
+			for range 4 {
+				texts = append(texts, s.open("Q").ID)
+			}
+		})
+	}))
+	marked := slices.DeleteFunc(slices.Clone(texts), func(id string) bool { return w.marks(id) != left })
+	if err != nil || follows < 1 || follows > 3 || len(marked) != 4-follows {
+		t.Errorf("a commit that begins with the whole half second followed %d of 4 texts and left %d to the job: %v", follows, len(marked), err)
 	}
 }
 
@@ -483,7 +487,7 @@ func TestACommitFollowsEachTextOfTextEditionsOnce(t *testing.T) {
 	follows := func(what string, want int, mark string, write func(s *editionsSave) string) {
 		t.Helper()
 		var id string
-		if got := count(func(s *editionsSave) { id = write(s) }); got != strconv.Itoa(want) {
+		if got := count(func() { w.save(func(s *editionsSave) { id = write(s) }) }); got != strconv.Itoa(want) {
 			t.Errorf("%s: the commit followed %s times, want %d", what, got, want)
 		}
 		if got := w.marks(id); got != mark {

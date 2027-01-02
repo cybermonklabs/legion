@@ -12,6 +12,7 @@ delete from public.table_copies where copy = 'text_editions';
 drop function if exists public.text_editions_follow_ask_row();
 drop function if exists public.text_editions_follow_comment_row();
 drop function if exists public.text_editions_follow_once(text, uuid);
+drop function if exists public.text_editions_mark(text, uuid, text, text);
 drop function if exists public.text_editions_changed();
 drop function if exists public.text_editions_follow(text, uuid, boolean);
 drop function if exists public.text_editions_follow_ask(uuid, boolean);

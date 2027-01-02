@@ -58,20 +58,25 @@ func TestWhoMayChangeAMarkOfTextEditions(t *testing.T) {
 	w := newEditionsWorld(t)
 	type text struct {
 		kind, id string
-		edit     func()
+		edit     func(spent string)
 	}
 	comment := func() text {
 		id, body := "", "A"
 		w.save(func(s *editionsSave) { id = s.post(body); s.index(id) })
-		edit := func() { body += "!"; w.save(func(s *editionsSave) { s.reword(id, body); s.index(id) }) }
-		edit()
+		edit := func(spent string) {
+			body += "!"
+			w.save(func(s *editionsSave) { s.spend(spent); s.reword(id, body); s.index(id) })
+		}
+		edit(timeToFollowEachText)
 		return text{"comment", id, edit}
 	}
 	question := func() text {
 		var ask *model.Ask
 		w.save(func(s *editionsSave) { ask = s.open("Q", "a") })
-		edit := func() { w.save(func(s *editionsSave) { s.rewordAsk(ask, ask.Question+"?", "a") }) }
-		edit()
+		edit := func(spent string) {
+			w.save(func(s *editionsSave) { s.spend(spent); s.rewordAsk(ask, ask.Question+"?", "a") })
+		}
+		edit(timeToFollowEachText)
 		return text{"ask", ask.ID, edit}
 	}
 	gone := func(kind string) func() text {
@@ -93,14 +98,14 @@ func TestWhoMayChangeAMarkOfTextEditions(t *testing.T) {
 	}{
 		{
 			what: "the follow copies a save", texts: []func() text{comment, question},
-			run:     func(of text) { of.edit() },
+			run:     func(of text) { of.edit(timeToFollowEachText) },
 			differs: "differs old",
 		},
 		{
 			what: "the follow cannot copy a save and has no error", texts: []func() text{comment},
 			run: func(of text) {
 				w.exec(`delete from `+rows, of.id)
-				of.edit()
+				of.edit(timeToFollowEachText)
 			},
 			unmarked: "to_build revision", failed: "to_build revision", left: "to_build revision", differs: "differs old",
 		},
@@ -108,10 +113,15 @@ func TestWhoMayChangeAMarkOfTextEditions(t *testing.T) {
 			what: "the follow has an error", texts: []func() text{comment, question},
 			run: func(of text) {
 				w.exec(`alter table text_editions add constraint refuses_three check (number is distinct from 3) not valid`)
-				of.edit()
+				of.edit(timeToFollowEachText)
 				w.exec(`alter table text_editions drop constraint refuses_three`)
 			},
 			unmarked: "failed 23514 refuses_three", failed: "failed 23514 refuses_three", left: "failed 23514 refuses_three", differs: "differs old",
+		},
+		{
+			what: "the commit has no time left for the text", texts: []func() text{comment, question},
+			run:      func(of text) { of.edit("501") },
+			unmarked: "to_build commit", failed: "to_build commit", left: "to_build commit", differs: "differs old",
 		},
 		{
 			what: "the fill leaves the text for later", texts: []func() text{func() text {
