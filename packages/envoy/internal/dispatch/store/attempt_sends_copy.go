@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -74,8 +75,13 @@ type AttemptSends struct{ Queued, Ended int64 }
 // It commits in batches, and a run that stops leaves the rest to the next one. A batch locks its attempts first and reads the
 // old rows in a later statement, so that it reads what the last holder of an attempt left. It never waits for an attempt
 // that another transaction holds, because it holds others meanwhile: it passes over that one, and walks again until nothing is
-// left. So a write of the build before waits for one batch at most, and no two of them wait for each other in a circle.
-// A minute in which every attempt that is left stays locked ends the run with an error.
+// left. So a write of the build before waits for one batch at most.
+//
+// One circle is left. An attempt without access keys reads them from its comment when it is written, and a deletion can hold
+// that comment and wait for the attempt. PostgreSQL then ends one of the two. The deletion runs again by itself, and a
+// batch that is ended wrote nothing, so the walk takes its attempts again.
+//
+// A minute in which the run writes no attempt ends it with an error.
 //
 // Where two rows of the queue name one attempt, it takes the first, as the triggers do. A row whose attempt is gone stays
 // where it is, because nobody can answer such a post. The old rows do not change: each batch tells the triggers that the
@@ -118,7 +124,7 @@ func (s attemptSendsStep) run(ctx context.Context, pool *Pool, patience time.Dur
 	after, pause, moved := beforeEachAttempt, attemptSendsPause, time.Now()
 	for {
 		held, err := s.batch(ctx, pool, after)
-		if err != nil {
+		if err != nil && !ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 			return written, err
 		}
 		if len(held) > 0 {
@@ -164,7 +170,10 @@ func (s attemptSendsStep) batch(ctx context.Context, pool *Pool, after attemptPl
 		_, err = tx.Exec(ctx, s.write, posts, targets, numbers)
 		return err
 	})
-	return held, err
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
 }
 
 func (s attemptSendsStep) left(ctx context.Context, pool *Pool) (attempt string, err error) {
