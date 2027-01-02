@@ -28,14 +28,18 @@ type Selector struct {
 }
 
 // Scope is what a viewer may read of a project at one moment: the exact keys of the selected
-// issues, in key order, and the projects the viewer sees, which a store read binds as its project
-// visibility. Issues is empty, not nil, when the viewer reads the project and no issue is
-// selected.
+// issues, in key order, the projects the viewer sees, which a store read binds as its project
+// visibility, and the viewer itself. Issues is empty, not nil, when the viewer reads the project
+// and no issue is selected. A statement that reads a row the keys do not name, such as a session
+// that holds a claim or an issue of another project, binds access.VisibilityArgument(Viewer) for
+// the clauses of access; Read.DB runs as the tables' owner, so no row policy does it for the
+// reader. Recheck gives a new Scope with the viewer's access of that moment.
 type Scope struct {
 	Project  string
 	Selector Selector
 	Issues   []string
 	Visible  []string
+	Viewer   model.Viewer
 }
 
 // Resolve reads the Scope of a viewer: ErrOutOfReach when the viewer does not read the project,
@@ -84,5 +88,5 @@ func Resolve(ctx context.Context, q Querier, viewer model.Viewer, project string
 	if keys == nil {
 		keys = []string{}
 	}
-	return Scope{Project: project, Selector: selector, Issues: keys, Visible: viewer.Sees}, nil
+	return Scope{Project: project, Selector: selector, Issues: keys, Visible: viewer.Sees, Viewer: viewer}, nil
 }
