@@ -175,7 +175,7 @@ func (s *servers) makesStores(mailboxBytes int64) {
 
 func (s *servers) makesTheLog() {
 	s.t.Helper()
-	client, err := bus.ConnectOwningStream(s.urls, bus.WithReplicas(3))
+	client, err := bus.ConnectOwningStream(s.urls, bus.WithReplicas(3), bus.WithEnvironment(testnats.SeedOnly("")))
 	if err != nil {
 		s.t.Fatal(err)
 	}

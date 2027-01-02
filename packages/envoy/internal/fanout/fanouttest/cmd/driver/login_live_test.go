@@ -57,8 +57,7 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys, settings ...string) (pro
 	s.givesToken(token(mailAccount, "6a1f0c52-98c1-4f5e-8b0d-2d7c5e9a1b03", hubAudience))
 
 	cmd := exec.Command(cmdtest.BuildCommand(s.t, cmdtest.Command{Name: "cipherd", Target: "github.com/sjawhar/envoy/cmd/cipherd"}))
-	cmd.Env = append(os.Environ(),
-		"KUBERNETES_SERVICE_HOST=",
+	cmd.Env = append(settings,
 		"BROKER_DATABASE_URL="+storetest.URL(s.t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
@@ -93,7 +92,6 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys, settings ...string) (pro
 		"BROKER_NATS_NEW_SESSION_PATH=native",
 		"BROKER_NATS_NATIVE_INSTALL=example-host 1.2.3",
 	)
-	cmd.Env = append(cmd.Env, settings...)
 	process = cmdtest.Start(s.t, "the auth service", cmd)
 	says := func(message string) (line struct{ Message, Addr string }) {
 		s.t.Helper()

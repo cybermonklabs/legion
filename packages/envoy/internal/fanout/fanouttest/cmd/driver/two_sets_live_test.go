@@ -53,10 +53,12 @@ type twoSets struct {
 	*servers
 	log, mail *serverSet
 	programs  map[string]*cmdtest.Process
-	d         *drivers
-	w         *writer
-	here      []string
-	away      time.Duration
+	// health is where each program says whether it is ready.
+	health map[string]string
+	d      *drivers
+	w      *writer
+	here   []string
+	away   time.Duration
 	// stood counts the copies of each message in the mailboxes below the number next.
 	stood map[mail]int
 	next  uint64
@@ -100,10 +102,16 @@ func nativeConfig(t *testing.T, keys testnats.CalloutKeys, makers map[string]str
 	return text
 }
 
-func startTwoSets(t *testing.T) *twoSets {
+// startTwoSets starts everything. The long course, which waits for every session, writes more than a memory filesystem
+// has room for, so its servers keep their stores on the disk. There a start alone can take half of the time that a
+// short test has, since each vote of a server waits for the disk.
+func startTwoSets(t *testing.T, waitsForAll bool) *twoSets {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	s, log := startServersFor(t, testnats.StartClusterOnDiskWithSeed, keys, "$JS.>", "$KV.>")
+	keys, start := testnats.NewCalloutKeys(t), testnats.StartClusterConfigWithSeed
+	if waitsForAll {
+		start = testnats.StartClusterOnDiskWithSeed
+	}
+	s, log := startServersFor(t, start, keys, "$JS.>", "$KV.>")
 
 	layout, err := natslayout.Declared(natslayout.StepNative, natslayout.Inputs{})
 	if err != nil {
@@ -113,7 +121,7 @@ func startTwoSets(t *testing.T) *twoSets {
 	for _, account := range []string{natslayout.MailboxesAccount, natslayout.StoreAccount} {
 		seeds[account], makers[account] = testnats.User(t)
 	}
-	second := testnats.StartClusterOnDiskWithSeed(t, 3, nativeConfig(t, keys, makers), seeds[natslayout.MailboxesAccount])
+	second := start(t, 3, nativeConfig(t, keys, makers), seeds[natslayout.MailboxesAccount])
 	s.native = map[string]*nats.Conn{}
 	for _, account := range layout.Accounts {
 		if seeds[account.Name] == "" {
@@ -131,7 +139,7 @@ func startTwoSets(t *testing.T) *twoSets {
 	s.makesStores(64 << 20)
 
 	a := &twoSets{
-		servers: s, programs: map[string]*cmdtest.Process{}, stood: map[mail]int{}, next: 1, away: time.Duration(setting(t, awaySetting, 3)) * time.Second,
+		servers: s, programs: map[string]*cmdtest.Process{}, health: map[string]string{}, stood: map[mail]int{}, next: 1, waitsForAll: waitsForAll, away: time.Duration(setting(t, awaySetting, 1)) * time.Second,
 		log: &serverSet{log, t, map[string]nats.JetStreamContext{}}, mail: &serverSet{second, t, map[string]nats.JetStreamContext{}},
 	}
 	for stream := range s.js.StreamNames() {
@@ -142,6 +150,9 @@ func startTwoSets(t *testing.T) *twoSets {
 		for stream := range js.StreamNames() {
 			a.mail.streams[stream] = js
 		}
+	}
+	if len(a.log.streams) == 0 || len(a.mail.streams) == 0 {
+		t.Fatalf("the servers name the streams %v of the log and %v of the mail", slices.Collect(maps.Keys(a.log.streams)), slices.Collect(maps.Keys(a.mail.streams)))
 	}
 	logs, mails := strings.Join(log.URLs(), ","), strings.Join(second.URLs(), ",")
 	process, token := s.startsAuth(keys, "BROKER_NATIVE_NATS_URLS="+mails)
@@ -175,10 +186,15 @@ func (a *twoSets) runs(name, port string, settings ...string) {
 	cmd := exec.Command(cmdtest.BuildCommand(a.t, cmdtest.Command{Name: name, Target: "github.com/sjawhar/envoy/cmd/" + name}))
 	cmd.Env = append(settings, fmt.Sprintf("%s=%d", port, free))
 	process := cmdtest.Start(a.t, name, cmd)
-	a.programs[name] = process
+	a.programs[name], a.health[name] = process, fmt.Sprintf("http://127.0.0.1:%d/readyz", free)
+	a.awaitReady(name)
+}
+
+func (a *twoSets) awaitReady(name string) {
+	a.t.Helper()
 	testwait.Until(a.t, name+" to be ready", func() (string, bool) {
 		a.requireAllRun()
-		answer, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/readyz", free))
+		answer, err := http.Get(a.health[name])
 		if err != nil {
 			return err.Error(), false
 		}
@@ -322,7 +338,8 @@ func (a *twoSets) readsTheMailboxes() bool {
 }
 
 // worksAgain returns once the log takes a message of the writer, each session's mailbox has one that was written from
-// now on, and the read service has given such a one to a session and answered the receipt for it.
+// now on, the read service has given such a one to a session and answered the receipt for it, and each program says that
+// it is ready.
 func (a *twoSets) worksAgain(after string) {
 	a.t.Helper()
 	began := time.Now()
@@ -348,6 +365,9 @@ func (a *twoSets) worksAgain(after string) {
 		return fmt.Sprintf("from message %d on, %d mailboxes have none, such as %v, and %d receipts are answered, words %v",
 			from, len(without), some(slices.Sorted(maps.Keys(without))), receipts, a.d.words()), len(without) == 0 && receipts != 0
 	})
+	for name := range a.health {
+		a.awaitReady(name)
+	}
 	a.t.Logf("every program works again %s after %s", time.Since(began).Round(time.Millisecond), after)
 	if a.waitsForAll {
 		a.d.waits("every session to have new mail after "+after, func(state driver.State) bool { return int64(state.Reached) >= from })
@@ -386,6 +406,9 @@ func (a *twoSets) goesAway(of string, set *serverSet) {
 	triesAfter, yesAfter := a.w.counts()
 	gotAfter := a.d.tell(driver.AskState).Got
 	a.t.Logf("without %s the writer wrote %d messages, the log took %d, and the sessions got %d", of, triesAfter-tries, yesAfter-yes, gotAfter-got)
+	if takes := set != a.log; takes != (yesAfter > yes) {
+		a.t.Errorf("without %s the log takes messages: %t, want %t", of, !takes, takes)
+	}
 	began := time.Now()
 	for _, server := range set.Servers {
 		server.Start(a.t)
@@ -478,6 +501,9 @@ func (a *twoSets) requireEachMessageOnce() {
 		last = driver.AskLeave
 	}
 	a.d.tell(last)
+	if !a.readsTheMailboxes() {
+		a.t.Fatal("the servers of the mail do not say what came last into the mailboxes")
+	}
 	got, newest := map[mail]int{}, map[string]int64{}
 	for _, line := range a.d.table(driver.MessagesFile) {
 		m := mail{line[0], a.d.number(line[1])}
@@ -513,8 +539,7 @@ func theServersOfTheLogAreAway(a *twoSets)   { a.goesAway("the servers of the lo
 func worksOn(t *testing.T, waitsForAll bool, breaks ...func(*twoSets)) {
 	t.Helper()
 	began := time.Now()
-	a := startTwoSets(t)
-	a.waitsForAll = waitsForAll
+	a := startTwoSets(t, waitsForAll)
 	a.worksAgain("the start")
 	t.Logf("everything runs after %s", time.Since(began).Round(time.Millisecond))
 	for _, happens := range breaks {
