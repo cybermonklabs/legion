@@ -115,12 +115,13 @@ export class SubagentInbox {
   async deliver(
     identity: HandledIdentity,
     content: string | readonly ContentBlock[],
-    direct?: { readonly mayBeRepeat: boolean }
-  ): Promise<void> {
+    direct?: { readonly mayBeRepeat: boolean },
+    checks?: (content: string) => string | undefined
+  ): Promise<boolean> {
     const key = subagentMailKey(identity);
     if (this.#pending.has(key)) throw new ChildRefusedError("at-work");
     if (this.#handled.some((previous) => repeats(heldAs(previous, STILL_HELD), identity, 0)))
-      return;
+      return true;
     const context = this.#host.context();
     if (context === undefined || !this.#host.open()) throw new Error("the task subagent is closed");
     const pending: PendingMail = {
@@ -157,8 +158,14 @@ export class SubagentInbox {
       } else if (pending.needsAnswer && copies >= MOST_COPIES) {
         pending.settled.reject(new ChildRefusedError("had-twice"));
       } else {
+        const shown =
+          checks === undefined ? content : checks(typeof content === "string" ? content : "");
+        if (shown === undefined) {
+          pending.settled.resolve();
+          return false;
+        }
         const repeat = direct?.mayBeRepeat === true || copies > 0;
-        const words = repeat ? withRepeatNote(content) : content;
+        const words = repeat ? withRepeatNote(shown) : shown;
         pending.handed = true;
         const sending = this.#host.send(words, {
           subagentDelivery: key,
@@ -176,6 +183,7 @@ export class SubagentInbox {
       }
       await pending.settled.promise;
       this.#handled.push(identity);
+      return true;
     } finally {
       this.#pending.delete(key);
     }

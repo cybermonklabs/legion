@@ -5,6 +5,7 @@ import {
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity"
+import { SkippedChecksCard } from "@legion/envoy-client/host/session-mail-host"
 import { StartupDeferral } from "../startup-deferral"
 import { CodexQueueUnansweredError } from "./codex-cli"
 import {
@@ -114,7 +115,12 @@ export interface CodexDeliveryOptions {
 }
 
 export interface CodexDelivery {
-  deliver(item: CodexInboxItem, deliveryKey?: string, about?: string): Promise<void>
+  deliver(
+    item: CodexInboxItem,
+    deliveryKey?: string,
+    about?: string,
+    shouldShow?: (content: string) => string | undefined,
+  ): Promise<void>
   showLine(item: CodexInboxItem & { readonly status: true }): Promise<void>
   takeBack(identity: HandledIdentity): Promise<boolean>
   turnStarted(): void
@@ -138,6 +144,7 @@ interface Waiter {
   readonly isNotice: boolean
   readonly managed: boolean
   readonly landed: Promise<boolean>
+  readonly shouldShow?: ((content: string) => string | undefined) | undefined
   readonly resolve: () => void
   readonly done: Promise<void>
   readonly reject: (error: Error) => void
@@ -169,9 +176,33 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     return (await handoffs?.isPending(handoff).catch(() => true)) === true
   }
 
+  const showGuarded = async (
+    item: CodexInboxItem,
+    shouldShow: (content: string) => string | undefined,
+    deliveryKey?: string,
+  ): Promise<void> => {
+    const content = shouldShow(item.content)
+    if (content === undefined) throw new SkippedChecksCard()
+    const updated = { ...item, content }
+    const passedOn = options.passOn(updated)
+    await (passedOn ?? options.queue(updated, deliveryKey))
+  }
+
   const sweepOnce = async (): Promise<void> => {
     const sessionId = options.sessionId()
     const own = options.inboxDirectory(sessionId)
+    for (const [name, waiter] of waiting) {
+      if (waiter.shouldShow === undefined || waiter.thread !== sessionId) continue
+      if (running || ended || stopped) return
+      waiting.delete(name)
+      waiter.ended.resolve("free")
+      try {
+        await showGuarded(waiter.item, waiter.shouldShow)
+        waiter.resolve()
+      } catch (error) {
+        waiter.reject(error instanceof Error ? error : new Error(messageFor(error)))
+      }
+    }
     const directories = new Set([own])
     for (const waiter of waiting.values()) directories.add(waiter.directory)
     for (const directory of directories) {
@@ -259,7 +290,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
 
   const openWaiter = (
     name: string,
-    of: Pick<Waiter, "directory" | "isNotice" | "item" | "managed" | "thread">,
+    of: Pick<Waiter, "directory" | "isNotice" | "item" | "managed" | "thread" | "shouldShow">,
   ) => {
     const written = Promise.withResolvers<void>()
     written.promise.catch(() => undefined)
@@ -296,7 +327,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
 
   const withdraw = async (name: string, waiter: Waiter): Promise<boolean> => {
     if (waiter.isBack || !(await waiter.landed)) return true
-    if (!(await withdrawWaiting(waiter.directory, name))) return waiter.isBack
+    if (waiter.shouldShow === undefined && !(await withdrawWaiting(waiter.directory, name)))
+      return waiter.isBack
     giveBack(name, waiter, new TakenBackError())
     return true
   }
@@ -312,6 +344,16 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
 
   const decide = async (name: string, waiter: Waiter): Promise<void> => {
     const { directory, item, managed, thread } = waiter
+    if (waiter.shouldShow !== undefined) {
+      if (thread !== options.sessionId()) {
+        giveBack(
+          name,
+          waiter,
+          new SessionLeftError("the Codex session changed before it took the card"),
+        )
+      }
+      return
+    }
     forwarded.delete(name)
     const handoff = { inbox: directory, entry: name }
     const settle = (): void => {
@@ -397,6 +439,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     earlier: Promise<void>,
     placed: () => void,
     flight: Flight,
+    shouldShow: ((content: string) => string | undefined) | undefined,
   ): Promise<void> => {
     const requireHere = (): void => {
       requireOpen()
@@ -429,7 +472,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         "the Codex session changed while its transcript was being read; the message is sent again",
       )
     }
-    const passedOn = options.passOn(item)
+    const passedOn = shouldShow === undefined ? options.passOn(item) : undefined
     if (passedOn !== undefined) {
       placed()
       return await passedOn
@@ -504,7 +547,8 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     }
     if (kept === undefined && (!running || deliveryKey !== undefined)) {
       flight.isFree = () => false
-      await options.queue(given, deliveryKey)
+      if (shouldShow === undefined) await options.queue(given, deliveryKey)
+      else await showGuarded(given, shouldShow, deliveryKey)
       return
     }
     const { inbox, entry: name } = kept ?? proposed
@@ -520,9 +564,11 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       item: held?.item ?? given,
       isNotice: about !== undefined,
       managed: managed !== undefined,
+      shouldShow,
     })
     if (kept === undefined) flight.isFree = () => withdraw(name, waiter)
     await land(async () => {
+      if (shouldShow !== undefined) return
       if (
         kept === undefined ||
         (managed?.stage === true && (await hookTakeState(inbox, name)) === undefined)
@@ -550,7 +596,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   }
 
   return {
-    async deliver(item, deliveryKey, about) {
+    async deliver(item, deliveryKey, about, shouldShow) {
       if (item.status === true) {
         requireOpen(about)
         const directory = options.inboxDirectory(about ?? options.sessionId())
@@ -566,7 +612,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       if (identity !== undefined) flights.set(identity, flight)
       try {
         requireOpen(about)
-        await place(item, deliveryKey, about, earlier, placed.resolve, flight)
+        await place(item, deliveryKey, about, earlier, placed.resolve, flight, shouldShow)
       } catch (error) {
         if (about === undefined || !(error instanceof SessionLeftError)) throw error
         throw new StartupDeferral(error.message)
@@ -641,7 +687,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
               const handoff = { inbox: waiter.directory, entry: name }
               const keep =
                 waiter.managed && (await handoffs?.isPending(handoff).catch(() => true)) === true
-              if (!keep && (await withdrawWaiting(waiter.directory, name))) {
+              if (
+                !keep &&
+                (waiter.shouldShow !== undefined || (await withdrawWaiting(waiter.directory, name)))
+              ) {
                 waiter.isBack = true
                 waiter.reject(
                   new Error("the Codex session's delivery stopped before the message was taken"),

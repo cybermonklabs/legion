@@ -44,6 +44,7 @@ function pullRequest(action: string, headSha = NEW_HEAD, extra: object = {}): ob
     repo: "acme/widgets",
     number: "7",
     head_sha: headSha,
+    updated_at: new Date(Date.parse("2026-12-20T08:00:00Z") + eventCount).toISOString(),
     ...extra,
   };
 }
@@ -115,6 +116,7 @@ function render(
     readonly follows?: readonly string[];
     readonly memory?: PullRequestMemory;
     readonly skipNothing?: boolean;
+    readonly followedAfter?: (topic: string, at: number) => boolean;
     readonly subject?: string;
     readonly session?: string;
   } = {}
@@ -127,9 +129,11 @@ function render(
     {
       ...(options.follows === undefined ? {} : { follows: options.follows }),
       pullRequests: options.memory ?? createPullRequestMemory(),
+      followedAfter: options.followedAfter,
       ...(options.skipNothing === undefined ? {} : { skipNothing: options.skipNothing }),
     }
   );
+  if (rendered.shouldShowPullRequestCard?.() === false) return { ...rendered, skip: true };
   rendered.afterPullRequestCardShown?.();
   return rendered;
 }
@@ -181,7 +185,8 @@ describe("a check settlement of a pull request", () => {
   test("reads the current checks follow even if another caller rendered the same event first", () => {
     const memory = createPullRequestMemory();
     const raw = frame(CHECKS, settlement(NEW_HEAD, PASSED));
-    expect(messageOf(render(raw, { memory }).content)["result"]).toBe("passed");
+    const prepared = renderInbound(raw, READER, CHECKS, undefined, { pullRequests: memory });
+    expect(messageOf(prepared.content)["result"]).toBe("passed");
     expect(
       messageOf(render(raw, { memory, follows: [CHECKS] }).content)["check_run_details"]
     ).toBeDefined();
@@ -265,17 +270,19 @@ describe("a check settlement of a pull request", () => {
     expect(render(frame(PR, pullRequest("closed")), options).endsFollows).toEqual(options.follows);
   });
 
-  test("passes over a settlement of an older head once a later event names a newer head", () => {
+  test("passes over a settlement of a head that a later push replaces", () => {
     const memory = createPullRequestMemory();
     render(frame(PR, pullRequest("opened", OLD_HEAD)), { memory });
-    expect(render(frame(PR, pullRequest("synchronize", NEW_HEAD)), { memory }).skip).toBe(true);
+    expect(
+      render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), { memory }).skip
+    ).toBe(true);
     expect(render(frame(CHECKS, settlement(OLD_HEAD, FAILED)), { memory }).skip).toBe(true);
     const newest = render(frame(CHECKS, settlement(NEW_HEAD, FAILED)), { memory });
     expect(newest.skip).toBe(false);
     expect(messageOf(newest.content)["sha"]).toBe(NEW_HEAD);
   });
 
-  test("keeps the newest head where an older pull request event comes late", () => {
+  test("a different head in a label alone gives no evidence that a commit was replaced", () => {
     const memory = createPullRequestMemory();
     const later = JSON.parse(frame(PR, pullRequest("synchronize", NEW_HEAD))) as {
       issued_at: number;
@@ -286,7 +293,7 @@ describe("a check settlement of a pull request", () => {
       issued_at: later.issued_at - 60_000,
     };
     render(JSON.stringify(earlier), { memory });
-    expect(render(frame(CHECKS, settlement(OLD_HEAD, FAILED)), { memory }).skip).toBe(true);
+    expect(render(frame(CHECKS, settlement(OLD_HEAD, FAILED)), { memory }).skip).toBe(false);
     expect(render(frame(CHECKS, settlement(NEW_HEAD, FAILED)), { memory }).skip).toBe(false);
   });
 
@@ -299,10 +306,10 @@ describe("a check settlement of a pull request", () => {
   test("a settlement skipped for a previously replaced head can show if it becomes current", () => {
     const memory = createPullRequestMemory();
     render(frame(PR, pullRequest("opened", OLD_HEAD)), { memory });
-    render(frame(PR, pullRequest("synchronize", NEW_HEAD)), { memory });
+    render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), { memory });
     const old = frame(CHECKS, settlement(OLD_HEAD, PASSED));
     expect(render(old, { memory }).skip).toBe(true);
-    render(frame(PR, pullRequest("synchronize", OLD_HEAD)), { memory });
+    render(frame(PR, pullRequest("synchronize", OLD_HEAD, { before: NEW_HEAD })), { memory });
     expect(render(old, { memory }).skip).toBe(false);
   });
   test("orders late GitHub webhooks by the pull request update time", () => {
@@ -339,17 +346,17 @@ describe("a check settlement of a pull request", () => {
     expect(render(frame(CHECKS, settlement(OLD_HEAD, PASSED)), { memory }).skip).toBe(true);
   });
 
-  test("a webhook at the same time cannot restore an explicitly replaced head", () => {
+  test("an equal-time label leaves an explicitly replaced head eligible", () => {
     const memory = createPullRequestMemory();
     const updated_at = "2026-12-20T08:55:00Z";
     render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD, updated_at })), {
       memory,
     });
     render(frame(PR, pullRequest("labeled", OLD_HEAD, { updated_at })), { memory });
-    expect(render(frame(CHECKS, settlement(OLD_HEAD, PASSED)), { memory }).skip).toBe(true);
+    expect(render(frame(CHECKS, settlement(OLD_HEAD, PASSED)), { memory }).skip).toBe(false);
   });
 
-  test("an explicit force-push back at the same GitHub time restores the previous head", () => {
+  test("both heads remain eligible on equal-time force-pushes in both directions", () => {
     const memory = createPullRequestMemory();
     const updated_at = "2026-12-20T08:55:00Z";
     render(frame(PR, pullRequest("opened", OLD_HEAD, { updated_at })), { memory });
@@ -360,7 +367,267 @@ describe("a check settlement of a pull request", () => {
       memory,
     });
     expect(render(frame(CHECKS, settlement(OLD_HEAD, PASSED)), { memory }).skip).toBe(false);
-    expect(render(frame(CHECKS, settlement(NEW_HEAD, PASSED)), { memory }).skip).toBe(true);
+    expect(render(frame(CHECKS, settlement(NEW_HEAD, PASSED)), { memory }).skip).toBe(false);
+  });
+
+  test("head decisions agree for every order of a delayed chain and force-push back", () => {
+    const third = "3333333333333333333333333333333333333333";
+    const neverNamed = "4444444444444444444444444444444444444444";
+    const events = [
+      frame(PR, pullRequest("opened", OLD_HEAD, { updated_at: "2026-12-20T08:55:00Z" })),
+      frame(
+        PR,
+        pullRequest("synchronize", NEW_HEAD, {
+          before: OLD_HEAD,
+          updated_at: "2026-12-20T08:55:01Z",
+        })
+      ),
+      frame(
+        PR,
+        pullRequest("synchronize", third, { before: NEW_HEAD, updated_at: "2026-12-20T08:55:02Z" })
+      ),
+      frame(
+        PR,
+        pullRequest("synchronize", OLD_HEAD, { before: third, updated_at: "2026-12-20T08:55:03Z" })
+      ),
+    ];
+    const permutations = (remaining: readonly string[]): readonly (readonly string[])[] =>
+      remaining.length === 0
+        ? [[]]
+        : remaining.flatMap((event, index) =>
+            permutations(remaining.filter((_, other) => other !== index)).map((tail) => [
+              event,
+              ...tail,
+            ])
+          );
+    const orders = permutations(events);
+    expect(orders).toHaveLength(24);
+    for (const order of orders) {
+      const memory = createPullRequestMemory();
+      for (const event of order) render(event, { memory });
+      expect(
+        [OLD_HEAD, NEW_HEAD, third, neverNamed].map(
+          (sha) => render(frame(CHECKS, settlement(sha, PASSED)), { memory }).skip
+        )
+      ).toEqual([false, true, true, false]);
+    }
+  });
+
+  test.each(["payload-less settlement", "listener notice"])(
+    "skips a %s for a replaced head",
+    (form) => {
+      const memory = createPullRequestMemory();
+      render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), { memory });
+      const headline =
+        "checks settled on acme/widgets#7 @ 1111111: 2 passed, 0 failed, 0 cancelled, 0 skipped";
+      const cut = JSON.parse(frame(CHECKS, {}));
+      const raw =
+        form === "payload-less settlement"
+          ? { ...cut, payload: undefined, payload_summary: headline }
+          : {
+              ...cut,
+              source: "envoy",
+              payload: JSON.stringify({
+                reason: "too_large",
+                original_topic: CHECKS,
+                event_id: "oversized",
+                payload_summary: headline,
+              }),
+            };
+      expect(render(JSON.stringify(raw), { memory }).skip).toBe(true);
+    }
+  );
+
+  test("a later displayed envelope orders the same run regardless of generation", () => {
+    const memory = createPullRequestMemory();
+    const old = frame(CHECKS, settlement(NEW_HEAD, PASSED, { generation: 200 }));
+    const latest = frame(CHECKS, settlement(NEW_HEAD, FAILED, { generation: 1 }));
+    expect(render(latest, { memory }).skip).toBe(false);
+    expect(render(old, { memory }).skip).toBe(true);
+  });
+
+  test("a newer settlement equal to the displayed card confirms its time", () => {
+    const memory = createPullRequestMemory();
+    const first = frame(CHECKS, settlement(NEW_HEAD, PASSED));
+    const delayed = frame(CHECKS, settlement(NEW_HEAD, FAILED));
+    const same = frame(CHECKS, settlement(NEW_HEAD, PASSED));
+    expect(render(first, { memory }).skip).toBe(false);
+    expect(render(same, { memory }).skip).toBe(true);
+    expect(render(delayed, { memory }).skip).toBe(true);
+  });
+
+  test("a listener notice never gives or uses a settlement ordering time", () => {
+    const memory = createPullRequestMemory();
+    const early = frame(CHECKS, settlement(NEW_HEAD, FAILED));
+    const shown = frame(CHECKS, settlement(NEW_HEAD, PASSED));
+    const headline =
+      "checks settled on acme/widgets#7 @ 2222222: 1 passed, 1 failed, 0 cancelled, 0 skipped";
+    const notice = (issued_at: number) =>
+      JSON.stringify({
+        ...JSON.parse(shown),
+        issued_at,
+        source: "envoy",
+        payload: JSON.stringify({
+          reason: "too_large",
+          original_topic: CHECKS,
+          event_id: `cut-${issued_at}`,
+          payload_summary: headline,
+        }),
+      });
+    expect(render(shown, { memory }).skip).toBe(false);
+    expect(render(notice(1), { memory }).skip).toBe(false);
+    const later = frame(CHECKS, settlement(NEW_HEAD, PASSED));
+    expect(render(notice(Number.MAX_SAFE_INTEGER), { memory }).skip).toBe(true);
+    expect(render(later, { memory }).skip).toBe(false);
+    expect(render(early, { memory }).skip).toBe(true);
+  });
+
+  test("a queued full SHA makes a cut headline ambiguous after head history turns over", () => {
+    const memory = createPullRequestMemory();
+    const other = `${OLD_HEAD.slice(0, 7)}${"a".repeat(33)}`;
+    const queued = renderInbound(
+      frame(CHECKS, settlement(other, PASSED)),
+      READER,
+      CHECKS,
+      undefined,
+      {
+        pullRequests: memory,
+      }
+    );
+    for (let index = 0; index < 1024; index++)
+      render(frame(PR, pullRequest("labeled", index.toString(16).padStart(40, "0"))), { memory });
+    render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), { memory });
+    const cut = JSON.stringify({
+      ...JSON.parse(frame(CHECKS, {})),
+      payload: undefined,
+      payload_summary:
+        "checks settled on acme/widgets#7 @ 1111111: 2 passed, 0 failed, 0 cancelled, 0 skipped",
+    });
+    expect(render(cut, { memory }).skip).toBe(false);
+    expect(queued.shouldShowPullRequestCard?.()).toBe(true);
+    queued.discardPullRequestCard?.();
+  });
+
+  test("checks follow mode is read again at handoff", () => {
+    const memory = createPullRequestMemory();
+    const wildcard = [`${PR}.>`];
+    let follows = wildcard;
+    const raw = frame(CHECKS, settlement(OLD_HEAD, PASSED));
+    const queued = renderInbound(raw, READER, CHECKS, undefined, {
+      follows,
+      currentFollows: () => follows,
+      pullRequests: memory,
+    });
+    render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), { memory });
+    expect(queued.content).not.toContain("check_run_details");
+    follows = [CHECKS];
+    expect(queued.shouldShowPullRequestCard?.()).toBe(true);
+    expect(queued.content).toContain("check_run_details");
+    queued.afterPullRequestCardShown?.();
+  });
+
+  test("a reinstated head offers its latest retained checks through the handoff again", async () => {
+    const memory = createPullRequestMemory();
+    const shown: string[] = [];
+    const options = {
+      pullRequests: memory,
+      reofferChecks: (raw: string) => {
+        const again = render(raw, { memory });
+        if (!again.skip) shown.push(messageOf(again.content)["result"] as string);
+      },
+    };
+    const push = (before: string, head: string, updated_at: string) =>
+      render(frame(PR, pullRequest("synchronize", head, { before, updated_at })), { memory });
+    push(OLD_HEAD, NEW_HEAD, "2026-12-20T08:55:00Z");
+    const first = frame(CHECKS, settlement(OLD_HEAD, PASSED));
+    const last = frame(CHECKS, settlement(OLD_HEAD, FAILED));
+    for (const raw of [last, first]) {
+      const queued = renderInbound(raw, READER, CHECKS, undefined, options);
+      expect(queued.shouldShowPullRequestCard?.()).toBe(false);
+    }
+    push(NEW_HEAD, OLD_HEAD, "2026-12-20T08:55:01Z");
+    await Promise.resolve();
+    expect(shown).toEqual(["failed"]);
+  });
+
+  test("an offer that never reached the agent establishes no result order", () => {
+    const memory = createPullRequestMemory();
+    const old = frame(CHECKS, settlement(NEW_HEAD, PASSED));
+    const later = frame(CHECKS, settlement(NEW_HEAD, FAILED, { generation: 3 }));
+    const waiting = renderInbound(later, READER, CHECKS, undefined, { pullRequests: memory });
+    expect(render(old, { memory }).skip).toBe(false);
+    expect(waiting.shouldShowPullRequestCard?.()).toBe(true);
+  });
+
+  test("an exact checks follow gets distinct full cards even when the head was replaced", () => {
+    const memory = createPullRequestMemory();
+    const follows = [CHECKS];
+    const old = frame(CHECKS, settlement(OLD_HEAD, PASSED));
+    render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), {
+      memory,
+      follows,
+    });
+    const latest = frame(CHECKS, settlement(OLD_HEAD, PASSED));
+    expect(render(latest, { memory, follows }).content).toContain("check_run_details");
+    expect(render(old, { memory, follows }).content).toContain("check_run_details");
+    expect(render(old, { memory, follows }).skip).toBe(true);
+  });
+
+  test("an in-flight result suppresses a duplicate, and a retry can show a changed result", () => {
+    const memory = createPullRequestMemory();
+    const offer = (raw: string) =>
+      renderInbound(raw, READER, CHECKS, undefined, { pullRequests: memory });
+    expect(render(frame(CHECKS, settlement(NEW_HEAD, FAILED)), { memory }).skip).toBe(false);
+    const pass = frame(CHECKS, settlement(NEW_HEAD, PASSED, { generation: 2 }));
+    const duplicate = frame(CHECKS, settlement(NEW_HEAD, PASSED, { generation: 2 }));
+    const first = offer(pass);
+    const second = offer(duplicate);
+    expect(first.shouldShowPullRequestCard?.()).toBe(true);
+    expect(second.shouldShowPullRequestCard?.()).toBe(false);
+    first.discardPullRequestCard?.();
+    const retry = offer(pass);
+    expect(retry.shouldShowPullRequestCard?.()).toBe(true);
+    const change = offer(frame(CHECKS, settlement(NEW_HEAD, FAILED, { generation: 3 })));
+    expect(change.skip).toBe(false);
+    expect(change.shouldShowPullRequestCard?.()).toBe(true);
+    change.afterPullRequestCardShown?.();
+    retry.afterPullRequestCardShown?.();
+    expect(
+      offer(
+        frame(CHECKS, settlement(NEW_HEAD, FAILED, { generation: 4 }))
+      ).shouldShowPullRequestCard?.()
+    ).toBe(false);
+  });
+
+  test("a previously skipped redelivery can show once the displayed result changes", () => {
+    const memory = createPullRequestMemory();
+    render(frame(CHECKS, settlement(NEW_HEAD, FAILED)), { memory });
+    const same = frame(CHECKS, settlement(NEW_HEAD, FAILED));
+    expect(render(same, { memory }).skip).toBe(true);
+    const pass = JSON.parse(frame(CHECKS, settlement(NEW_HEAD, PASSED)));
+    expect(
+      render(JSON.stringify({ ...pass, issued_at: JSON.parse(same).issued_at }), { memory }).skip
+    ).toBe(false);
+    expect(render(same, { memory }).skip).toBe(false);
+  });
+
+  test("a full settlement and a cut notice share the original event ID", () => {
+    const memory = createPullRequestMemory();
+    const raw = frame(CHECKS, settlement(NEW_HEAD, FAILED), "same-event");
+    const notice = JSON.stringify({
+      ...JSON.parse(raw),
+      event_id: "notice-event",
+      source: "envoy",
+      payload: JSON.stringify({
+        reason: "too_large",
+        original_topic: CHECKS,
+        event_id: "same-event",
+        payload_summary:
+          "checks settled on acme/widgets#7 @ 2222222: 1 passed, 1 failed, 0 cancelled, 0 skipped",
+      }),
+    });
+    expect(render(raw, { memory, follows: [CHECKS] }).skip).toBe(false);
+    expect(render(notice, { memory, follows: [CHECKS] }).skip).toBe(true);
   });
 
   test("a confirmed settlement redelivery leaves the following result in arrival order", () => {
@@ -372,7 +639,7 @@ describe("a check settlement of a pull request", () => {
     expect(render(frame(CHECKS, settlement(NEW_HEAD, FAILED)), { memory }).skip).toBe(false);
   });
 
-  test("an unchanged settlement still retires superseded runs of its commit", () => {
+  test("a newer settlement can make a superseded run current again", () => {
     const memory = createPullRequestMemory();
     const renderRun = (
       id: number,
@@ -393,8 +660,8 @@ describe("a check settlement of a pull request", () => {
       );
     expect(renderRun(300, "failed", 1, []).skip).toBe(false);
     expect(renderRun(302, "failed", 3, [301]).skip).toBe(true);
-    expect(renderRun(301, "passed", 2, []).skip).toBe(true);
-    expect(renderRun(299, "passed", 1, []).skip).toBe(false);
+    expect(renderRun(301, "passed", 2, []).skip).toBe(false);
+    expect(renderRun(299, "failed", 1, []).skip).toBe(false);
   });
 
   test("passes over a re-settlement whose result and failing checks did not change", () => {
@@ -502,7 +769,7 @@ describe("a check settlement of a pull request", () => {
     const memory = createPullRequestMemory();
     const other = createPullRequestMemory();
     render(frame(PR, pullRequest("opened", OLD_HEAD)), { memory });
-    render(frame(PR, pullRequest("synchronize", NEW_HEAD)), { memory });
+    render(frame(PR, pullRequest("synchronize", NEW_HEAD, { before: OLD_HEAD })), { memory });
     const raw = frame(CHECKS, settlement(OLD_HEAD, FAILED));
     expect(render(raw, { memory }).skip).toBe(true);
     expect(render(raw, { memory: other, session: "ses_other" }).skip).toBe(false);
@@ -567,7 +834,7 @@ describe("a lifecycle event of a pull request", () => {
     expect(rendered.endsFollows).toEqual(naming);
     const card = decode(rendered.content) as Card;
     expect(card.envoy["ended"]).toBe(
-      `This session's follows of pull request acme/widgets#7 end now.\nTo follow it again, run these commands.\n${[
+      `This session will end its follows of pull request acme/widgets#7.\nTo follow it again, run these commands.\n${[
         `envoy_subscribe '${PR}.>'`,
         `envoy_subscribe ${PR}.checks`,
         `envoy_subscribe ${PR}.comment`,
@@ -581,23 +848,25 @@ describe("a lifecycle event of a pull request", () => {
   test("leaves the implicit base out of the follow-again commands", () => {
     const raw = frame(PR, pullRequest("closed"));
     const rendered = renderInbound(raw, READER, PR, undefined, {
+      pullRequests: createPullRequestMemory(),
       follows: [PR, CHECKS],
       askedFollows: [CHECKS],
     });
     expect(rendered.endsFollows).toEqual([PR, CHECKS]);
     expect((decode(rendered.content) as Card).envoy["ended"]).toBe(
-      `This session's follows of pull request acme/widgets#7 end now.\nTo follow it again, run these commands.\nenvoy_subscribe ${CHECKS}`
+      `This session will end its follows of pull request acme/widgets#7.\nTo follow it again, run these commands.\nenvoy_subscribe ${CHECKS}`
     );
   });
 
   test("lists adopted parts alongside requested parts in follow-again commands", () => {
     const raw = frame(PR, pullRequest("closed"));
     const rendered = renderInbound(raw, READER, PR, undefined, {
+      pullRequests: createPullRequestMemory(),
       follows: [PR, CHECKS, `${PR}.comment`],
       askedFollows: [CHECKS],
     });
     expect((decode(rendered.content) as Card).envoy["ended"]).toBe(
-      `This session's follows of pull request acme/widgets#7 end now.\nTo follow it again, run these commands.\nenvoy_subscribe ${CHECKS}\nenvoy_subscribe ${PR}.comment`
+      `This session will end its follows of pull request acme/widgets#7.\nTo follow it again, run these commands.\nenvoy_subscribe ${CHECKS}\nenvoy_subscribe ${PR}.comment`
     );
   });
 
@@ -654,6 +923,36 @@ describe("a lifecycle event of a pull request", () => {
     const closed = frame(PR, pullRequest("closed", NEW_HEAD, { updated_at }));
     render(frame(PR, pullRequest("reopened", NEW_HEAD, { updated_at })), { memory });
     expect(render(closed, { memory, follows: [`${PR}.>`] }).endsFollows).toBeUndefined();
+  });
+
+  test("an equal-time merged close ends follows after a reopen", () => {
+    const memory = createPullRequestMemory();
+    const updated_at = "2026-12-20T08:55:00Z";
+    const follows = [`${PR}.>`];
+    render(frame(PR, pullRequest("reopened", NEW_HEAD, { updated_at })), { memory, follows });
+    const raw = frame(PR, pullRequest("closed", NEW_HEAD, { updated_at, merged: true }));
+    const card = renderInbound(raw, READER, PR, undefined, { follows, pullRequests: memory });
+    expect(card.afterPullRequestCardShown?.()).toEqual(follows);
+    expect(card.content).toContain("will end its follows");
+  });
+
+  test("an old close card omits topics asked for after its envelope was published", () => {
+    const memory = createPullRequestMemory();
+    const raw = frame(PR, pullRequest("closed", NEW_HEAD, { updated_at: "2026-12-20T09:30:00Z" }));
+    const { issued_at } = JSON.parse(raw);
+    const before = `${PR}.comment`;
+    const after = `${PR}.checks`;
+    const asked = new Map([
+      [before, issued_at - 1],
+      [after, issued_at + 1],
+    ]);
+    const followedAfter = (topic: string, at: number) => (asked.get(topic) ?? 0) > at;
+    const mixed = render(raw, { memory, follows: [before, after], followedAfter });
+    expect(mixed.endsFollows).toEqual([before]);
+    expect(mixed.content).not.toContain(after);
+    expect(render(raw, { memory, follows: [after], followedAfter }).content).not.toContain(
+      "will end"
+    );
   });
 
   test("a late close webhook keeps follows after a reopen with a newer GitHub update time", () => {

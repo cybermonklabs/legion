@@ -440,6 +440,7 @@ export async function takeOverClaudeRecords(options: {
               since: replay.consumer?.follows ?? {},
               ended: replay.consumer?.ended,
               asked: replay.state?.asked,
+              blockedPullRequestBases: replay.state?.blockedPullRequestBases,
               unfollowed: replay.state?.unfollowed ?? [],
               unreleasedShortKeys: replay.state?.unreleasedShortKeys ?? [],
             },

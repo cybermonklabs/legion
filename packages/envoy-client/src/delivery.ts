@@ -65,6 +65,7 @@ import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
 import { nodeChangeLines } from "./node-change";
 import {
+  type PullRequestChecksEvidence,
   type PullRequestLifecycle,
   type PullRequestMemory,
   pullRequestMemoryOf,
@@ -316,7 +317,9 @@ export type RenderInboundResult = {
   readonly endsFollows?: readonly string[];
   readonly afterPullRequestCardShown?: () => readonly string[] | undefined;
   readonly shouldShowPullRequestCard?: () => boolean;
+  readonly checksCardAtHandoff?: (prepared: string) => string | undefined;
   readonly discardPullRequestCard?: () => void;
+  readonly pullRequestChecksEvidence?: () => PullRequestChecksEvidence | undefined;
   readonly closeWithoutFollowsWhenShown?: () => boolean;
   readonly pullRequestLifecycle?: PullRequestLifecycle;
 };
@@ -1187,7 +1190,10 @@ export interface RenderInboundOptions {
   readonly late?: boolean;
   readonly namesRoleProject?: boolean;
   readonly follows?: readonly string[] | undefined;
+  readonly currentFollows?: (() => readonly string[] | undefined) | undefined;
+  readonly reofferChecks?: ((raw: string) => void) | undefined;
   readonly askedFollows?: readonly string[] | undefined;
+  readonly followedAfter?: ((topic: string, at: number) => boolean) | undefined;
   readonly followsUnknown?: boolean | undefined;
   readonly pullRequests?: PullRequestMemory | undefined;
 }
@@ -1843,7 +1849,11 @@ export function renderInbound(
     envelope,
     subject,
     follows: options.follows,
+    currentFollows: options.currentFollows,
+    reofferChecks:
+      options.reofferChecks === undefined ? undefined : () => options.reofferChecks?.(raw),
     askedFollows: options.askedFollows,
+    followedAfter: options.followedAfter,
     followsUnknown: options.followsUnknown,
     memory: options.pullRequests ?? pullRequestMemoryOf(sessionID),
     skipNothing: options.skipNothing === true,
@@ -1862,27 +1872,42 @@ export function renderInbound(
   const pullRequestLifecycle = pullRequest?.kind === "show" ? pullRequest.lifecycle : undefined;
   const closeWithoutFollowsWhenShown =
     pullRequest?.kind === "show" ? pullRequest.closeWhenShown : undefined;
-  const short = pullRequest?.kind === "short" ? pullRequest : undefined;
-  const afterPullRequestCardShown = ended?.topicsWhenShown ?? short?.confirm;
-  const { card, payloadShownAsText } = encodeInboundCard(
-    {
-      ...inboundCardRecord(
-        short === undefined ? envelope : { ...envelope, payload: undefined },
-        context,
-        parseIssues,
-        dispatch
-      ),
-      ...(short === undefined ? {} : { message: short.message }),
-      ...(ended === undefined ? {} : { ended: ended.line }),
-    },
-    short === undefined ? envelope.payload : JSON.stringify(short.message),
-    inboundCardBound(raw, wholeBody?.body),
-    event?.targetedPost
-  );
+  const checks = pullRequest?.kind === "checks" ? pullRequest : undefined;
+  const settlement = checks?.settlement;
+  const afterPullRequestCardShown = ended?.topicsWhenShown ?? settlement?.confirm;
+  const encodeCard = (short: typeof checks): InboundCardText =>
+    encodeInboundCard(
+      {
+        ...inboundCardRecord(
+          short === undefined ? envelope : { ...envelope, ...short.notice, payload: undefined },
+          context,
+          parseIssues,
+          dispatch
+        ),
+        ...(short === undefined ? {} : { message: short.message }),
+        ...(ended === undefined ? {} : { ended: ended.line }),
+      },
+      short === undefined ? envelope.payload : JSON.stringify(short.message),
+      inboundCardBound(raw, wholeBody?.body),
+      event?.targetedPost
+    );
+  const wasFull = settlement?.full() === true;
+  const { card, payloadShownAsText } = encodeCard(wasFull ? undefined : checks);
+  let current = card;
+  const shouldShow = () => {
+    if (settlement?.shouldShow() !== true) return false;
+    const full = settlement.full();
+    current = wasFull === full ? card : encodeCard(full ? undefined : checks).card;
+    return true;
+  };
 
   return {
     skip: false,
-    content: event === undefined || event.trailer === "" ? card : `${card}\n\n${event.trailer}`,
+    get content() {
+      return event === undefined || event.trailer === ""
+        ? current
+        : `${current}\n\n${event.trailer}`;
+    },
     envelope,
     ...(event === undefined ? {} : { dispatchActor: event.actor }),
     ...(event?.delivery === undefined ? {} : { delivery: event.delivery }),
@@ -1895,8 +1920,20 @@ export function renderInbound(
     ...(payloadShownAsText === undefined ? {} : { payloadShownAsText }),
     ...(ended === undefined ? {} : { endsFollows: ended.topics }),
     ...(afterPullRequestCardShown === undefined ? {} : { afterPullRequestCardShown }),
-    ...(short?.shouldShow === undefined ? {} : { shouldShowPullRequestCard: short.shouldShow }),
-    ...(short?.discard === undefined ? {} : { discardPullRequestCard: short.discard }),
+    ...(settlement === undefined
+      ? {}
+      : {
+          shouldShowPullRequestCard: shouldShow,
+          checksCardAtHandoff: (prepared: string) => {
+            if (!shouldShow()) return undefined;
+            if (prepared === card || prepared === current) return current;
+            return prepared.replace(card.slice("envoy:\n".length), () =>
+              current.slice("envoy:\n".length)
+            );
+          },
+          discardPullRequestCard: settlement.discard,
+          pullRequestChecksEvidence: settlement.evidence,
+        }),
     ...(closeWithoutFollowsWhenShown === undefined ? {} : { closeWithoutFollowsWhenShown }),
     ...(pullRequestLifecycle === undefined ? {} : { pullRequestLifecycle }),
   };

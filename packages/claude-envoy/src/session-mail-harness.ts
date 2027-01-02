@@ -39,6 +39,7 @@ export interface MailHarnessHost {
   readonly warn: (refusal: UserTurnRefusal) => void
   readonly follows: () => readonly string[]
   readonly askedFollows: () => readonly string[]
+  readonly followedAfter?: SessionMailHarness["followedAfter"]
   readonly endFollows: NonNullable<SessionMailHarness["endFollows"]>
 }
 
@@ -80,6 +81,7 @@ export function createMailHarness(
               namesRoleProject: true,
               follows: host.follows(),
               askedFollows: host.askedFollows(),
+              followedAfter: host.followedAfter,
             }),
           )
     return [markableCard(whole.content), ...lines].join("\n")
@@ -146,6 +148,7 @@ export function createMailHarness(
     stillHandling: (identity) => runtime.stillHandling(identity),
     follows: host.follows,
     askedFollows: host.askedFollows,
+    ...(host.followedAfter === undefined ? {} : { followedAfter: host.followedAfter }),
     endFollows: host.endFollows,
   }
 }

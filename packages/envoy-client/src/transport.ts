@@ -460,7 +460,9 @@ export function withPullRequestFollowBases(
   topics: readonly string[],
   blocked: ReadonlySet<string> = new Set()
 ): readonly string[] {
-  const expanded = new Set(topics);
+  const expanded = new Set(
+    topics.filter((topic) => !blocked.has(normalizeSubscriptionTopic(topic)))
+  );
   for (const topic of topics) {
     const base = pullRequestFollowBase(topic);
     if (base !== undefined && !blocked.has(normalizeSubscriptionTopic(base))) expanded.add(base);

@@ -3,6 +3,7 @@ import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
 import { lazyList, lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
+import type { PullRequestChecksEvidence } from "../pull-request-view";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
 import {
   attemptKey,
@@ -158,6 +159,7 @@ export type PullRequestClose = {
   readonly at: number;
   readonly topics: readonly string[];
   readonly issuedAt?: number | undefined;
+  readonly merged?: true | undefined;
 };
 export type CompletionPayload = {
   readonly identity: HandledIdentity;
@@ -166,6 +168,7 @@ export type CompletionPayload = {
   readonly oldestOpenStoredAt?: number | undefined;
   readonly listConfirmedAt?: number | undefined;
   readonly pullRequestClose?: PullRequestClose | undefined;
+  readonly pullRequestChecks?: PullRequestChecksEvidence | undefined;
 } & (
   | { readonly confirmation: "confirmed"; readonly outcome: ConfirmedOutcome | ImportedOutcome }
   | { readonly confirmation: "unconfirmed-host"; readonly outcome: UnconfirmedOutcome }
@@ -655,7 +658,26 @@ const deliveryFacts = /* @__PURE__ */ lazySchema("deliveryFacts", () => ({
   oldestOpenStoredAt: time.optional(),
   listConfirmedAt: time.optional(),
   pullRequestClose: z
-    .object({ key: text, at: time, topics: z.array(text).min(1), issuedAt: time.optional() })
+    .object({
+      key: text,
+      at: time,
+      topics: z.array(text).min(1),
+      issuedAt: time.optional(),
+      merged: z.literal(true).optional(),
+    })
+    .optional(),
+  pullRequestChecks: z
+    .object({
+      key: text.optional(),
+      eventId: text.optional(),
+      confirmedAt: time.optional(),
+      fingerprint: z
+        .object({
+          result: z.enum(["passed", "failed", "incomplete", "unknown"]),
+          failing: z.string(),
+        })
+        .optional(),
+    })
     .optional(),
 }));
 export const CompletionPayloadSchema = /* @__PURE__ */ lazySchema("CompletionPayloadSchema", () =>

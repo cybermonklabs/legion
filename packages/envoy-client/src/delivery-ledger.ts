@@ -204,9 +204,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     return {
       topics: [...topics].sort(),
       ...(named.length === 0 ? {} : { asked: named.sort() }),
-      ...(blocked === undefined || blocked.size === 0
-        ? {}
-        : { blockedPullRequestBases: [...blocked].sort() }),
+      ...(blocked === undefined ? {} : { blockedPullRequestBases: [...blocked].sort() }),
       ...(owed.size === 0 ? {} : { unfollowed: [...owed].sort() }),
       ...(unreleasedShortKeys.size === 0
         ? {}
@@ -219,7 +217,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     const inbox = legacyAgentSubject(writeSession() ?? "");
     return (
       state.unfollowed === undefined &&
-      state.blockedPullRequestBases === undefined &&
+      (state.blockedPullRequestBases?.length ?? 0) === 0 &&
       state.unreleasedShortKeys === undefined &&
       state.topics.every((topic) => topic === inbox)
     );

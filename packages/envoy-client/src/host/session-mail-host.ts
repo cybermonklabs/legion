@@ -22,6 +22,7 @@ import type { NativeClock } from "../native/clock";
 import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
 import type { TopicChange } from "../native/session-news";
 import { hasLost } from "../project-record";
+import { createPullRequestMemory } from "../pull-request-view";
 import {
   type AnswerDebt,
   type AnswerKind,
@@ -89,7 +90,9 @@ import {
   inConversation,
   pullRequestCloseShown,
   pullRequestReopenSeen,
+  type RestorePullRequestFollows,
   refusedFor,
+  restorePullRequestChecks,
   retryPullRequestCloses,
   savedCardOf,
 } from "./saved-card";
@@ -139,6 +142,14 @@ const CLOCK_MARGIN_MS = 5 * 60_000;
 
 export class NeverShownError extends Error {
   override readonly name = "NeverShownError";
+}
+
+export class SkippedChecksCard extends Error {
+  override readonly name = "SkippedChecksCard";
+
+  constructor() {
+    super("the check settlement changed before display");
+  }
 }
 
 class CommandLateError extends Error {
@@ -191,7 +202,9 @@ export interface SessionMailHarness {
   showsEveryEvent?(): boolean;
   follows?(): readonly string[];
   askedFollows?(): readonly string[];
+  followedAfter?(topic: string, at: number): boolean;
   readonly endFollows?: EndPullRequestFollows;
+  readonly restoreFollows?: RestorePullRequestFollows;
   handOn?(
     message: HostMessage & {
       readonly body: string;
@@ -558,6 +571,7 @@ export function unsavedLines({
 export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<OpenSessionMail> {
   const { binding, clock, harness, held: heldMail, hold, log, outage } = setup;
   const { sessionId } = binding;
+  const pullRequests = createPullRequestMemory();
   const newId = setup.newId ?? (() => crypto.randomUUID());
   const now = (): number => Math.floor(clock.now());
   const openedAt = now();
@@ -619,7 +633,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     closing.signal,
     (id) => append({ kind: "native-session", payload: { pullRequestCloseDone: id } }),
     view,
-    log
+    log,
+    harness.restoreFollows === undefined
+      ? undefined
+      : {
+          restore: harness.restoreFollows,
+          save: (id) => append({ kind: "native-session", payload: { pullRequestRestored: id } }),
+        }
   );
 
   const untilGone = ({ signal }: OpenMail, count: () => () => void): (() => void) => {
@@ -1195,7 +1215,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     };
     const fail = (error: unknown): void => {
       const { person } = entry;
-      if (error instanceof NeverShownError) end(refusedFor(error.message));
+      if (error instanceof SkippedChecksCard)
+        end({ kind: "passed-over", shown: false, reason: error.message });
+      else if (error instanceof NeverShownError) end(refusedFor(error.message));
       else if (error instanceof CommandLateError && person !== undefined)
         end(saveAndSend(entry, person, NOT_IN_TIME));
       else if (error instanceof StartRefusedError && !entry.isLeaving && error.isTakenBack)
@@ -1304,7 +1326,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         facts: (outcome) => {
           entry.isSaved = true;
           if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered);
-          return { ...factsOf(entry), pullRequestClose: close };
+          return {
+            ...factsOf(entry),
+            pullRequestClose: close,
+            pullRequestChecks: rendered.pullRequestChecksEvidence?.(),
+          };
         },
       });
       follow(entry, work, admit);
@@ -1540,14 +1566,36 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const recipientOf = ({ from, subject }: Mail): string =>
     replacedSessions.find((replaced) => isOwnSubject(replaced, subject)) ?? from ?? sessionId;
-  const read = ({ envelope, subject }: Mail, recipient: string): RenderInboundResult => {
+  const read = (mail: Mail, recipient: string): RenderInboundResult => {
+    const { envelope, subject } = mail;
     const body = JSON.stringify(envelope);
     const render = (reader: string) =>
       renderInbound(body, reader, subject, undefined, {
         skipNothing: harness.showsEveryEvent?.() === true,
         namesRoleProject: true,
         follows: harness.follows?.(),
+        currentFollows: harness.follows,
+        reofferChecks: () => {
+          if (closing.signal.aborted || leaving.signal.aborted) return;
+          const id = `reinstated-check:${newId()}`;
+          const carried: Carried = {
+            row: undefined,
+            off: new AbortController(),
+            held: "never",
+            isPutOff: false,
+            takeBack: async () => false,
+          };
+          void message(
+            { ...mail, id, givenAt: undefined, isOwnMailbox: false },
+            Promise.resolve(),
+            () => undefined,
+            carried,
+            lineIdentity(id)
+          ).catch((error: unknown) => failed("a reinstated check settlement was not shown", error));
+        },
         askedFollows: harness.askedFollows?.(),
+        followedAfter: harness.followedAfter,
+        pullRequests,
       });
     const rendered = render(recipient);
     const author = rendered.dispatchActor;
@@ -1564,7 +1612,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     });
   };
 
-  const openMail = (mail: Mail, saved?: HandledIdentity): OpenMail => {
+  const openMail = (mail: Mail, saved?: HandledIdentity, reoffered?: HandledIdentity): OpenMail => {
     const arrivedAt = now();
     const recipient = recipientOf(mail);
     const rendered = read(mail, recipient);
@@ -1573,12 +1621,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const entry: OpenMail = {
       mail,
       rendered,
-      identity: saved ?? {
-        ...frameIdentity(sessionId, rendered),
-        ...(mentionKey === undefined ? {} : { dedupeKey: mentionKey }),
-        publicationDigest: mail.digest,
-        eventId: rendered.envelope?.event_id || `mail:${mail.id}`,
-      },
+      identity: saved ??
+        reoffered ?? {
+          ...frameIdentity(sessionId, rendered),
+          ...(mentionKey === undefined ? {} : { dedupeKey: mentionKey }),
+          publicationDigest: mail.digest,
+          eventId: rendered.envelope?.event_id || `mail:${mail.id}`,
+        },
       person: isPersonsTurn(rendered) ? rendered.delivery : undefined,
       recipient,
       arrivedAt,
@@ -1654,9 +1703,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     mail: Mail,
     before: Promise<void>,
     admit: () => void,
-    carried: Carried
+    carried: Carried,
+    reoffered?: HandledIdentity
   ): Promise<HostWord> => {
-    const entry = openMail(mail);
+    const entry = openMail(mail, undefined, reoffered);
     const unqueued =
       entry.person && heldMail && untilGone(entry, () => heldMail.reporter.queued(entry));
     const admitted = (): void => {
@@ -1667,11 +1717,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const handle = async (): Promise<HostWord> => {
       try {
         const reopened = pullRequestReopenSeen(entry.rendered);
-        if (reopened !== undefined)
+        if (reopened !== undefined) {
           await counted(
             entry,
             append({ kind: "native-session", payload: { pullRequestReopened: reopened } })
           );
+          if (harness.restoreFollows !== undefined) retryCloses(await counted(entry, view()));
+        }
         const opens = untilOpen(carried, entry.signal);
         if (opens !== undefined) {
           await opens;
@@ -2292,6 +2344,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const { native, owed } = opened;
   slept = listGivenBack(opened);
   setup.opening.removeEventListener("abort", giveUp);
+  restorePullRequestChecks(pullRequests, opened);
   retryCloses(opened);
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;
   const firstAt = recordLostAt ?? (typeof connectedAt === "number" ? connectedAt : openedAt);

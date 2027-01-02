@@ -111,7 +111,7 @@ import {
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows"
 import { createSessionInbox, type InboxEntry } from "@legion/envoy-client/host/session-inbox"
-import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host"
+import { type OpenRecord, SkippedChecksCard } from "@legion/envoy-client/host/session-mail-host"
 import {
   answeredByListener,
   unlistedWishes,
@@ -126,6 +126,7 @@ import {
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID, machineLabel } from "@legion/envoy-client/machine"
+import { reopenedAfterClose } from "@legion/envoy-client/pull-request-view"
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -506,6 +507,7 @@ interface ChannelNotificationOf<Block> {
   readonly cameBy?: CameBy
   readonly cameFor?: string
   readonly mayWrite?: () => Promise<void>
+  readonly shouldShowChecks?: ((content: string) => string | undefined) | undefined
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
@@ -1051,6 +1053,7 @@ export type ChannelNotificationOutcome =
   | { readonly outcome: "repeat-pending"; readonly reason: string; readonly inputUuid: string }
 
 interface ChannelNotifierOf<Notification> {
+  readonly checksAtHandoff?: true
   retentionGap?(
     sessionId: string,
     eventId: string,
@@ -1128,6 +1131,7 @@ interface ChannelDeliveryFrame {
   readonly late?: boolean
   readonly frame?: ConsumerFrame
   readonly deliveryKey?: string | undefined
+  readonly reoffered?: string | undefined
 }
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
@@ -1454,6 +1458,7 @@ interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly onDeferredGapDisplayed?: () => void
   readonly follows?: () => readonly string[]
   readonly askedFollows?: () => readonly string[]
+  readonly followedAfter?: ((topic: string, at: number) => boolean) | undefined
   readonly recordPullRequest?: (
     rendered: RenderInboundResult,
     sessionID: string,
@@ -2059,7 +2064,7 @@ function personTurnStep(context: PersonTurnStepContext): PersonTurnStep {
 }
 
 interface WholeBodyContext {
-  readonly input: Pick<ChannelDeliveryInput, "dispatch">
+  readonly input: Pick<ChannelDeliveryInput, "dispatch" | "followedAfter" | "follows">
   readonly rendered: RenderInboundResult
   readonly raw: string
   readonly subject: string
@@ -2073,7 +2078,12 @@ async function readWholeBody(context: WholeBodyContext): Promise<RenderInboundRe
   return input.dispatch === undefined
     ? rendered
     : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
-        renderInbound(raw, recipient, subject, whole, { follows, askedFollows }),
+        renderInbound(raw, recipient, subject, whole, {
+          follows,
+          currentFollows: input.follows,
+          askedFollows,
+          followedAfter: input.followedAfter,
+        }),
       )
 }
 
@@ -2253,12 +2263,39 @@ export function createChannelDelivery(
   }
   let deferredGapStatus: { readonly content: string; readonly eventId?: string } | undefined
   let deferredGapGeneration = 0
-  return {
+  const delivery: ChannelDeliveryPath & { clearDeferredGap(): void } = {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
       const follows = input.follows?.()
       const askedFollows = input.askedFollows?.()
-      const rendered = renderInbound(raw, recipient, subject, undefined, { follows, askedFollows })
+      const rendered = renderInbound(raw, recipient, subject, undefined, {
+        follows,
+        currentFollows: input.follows,
+        askedFollows,
+        followedAfter: input.followedAfter,
+        reofferChecks: (again) => {
+          if (input.stopping?.() || !lifetime.isOpen() || input.identity.id !== recipient) return
+          void delivery
+            .enqueue(
+              { subject, raw: again },
+              {
+                isOpen: lifetime.isOpen,
+                started: () => undefined,
+                replyOnClose: () => undefined,
+              },
+            )
+            .then(async (result) => {
+              if (typeof result !== "object") return
+              if (!("settlement" in result)) await result.receipt
+              else if ((await result.settlement) === true) await result.receipt?.()
+            })
+            .catch((error: unknown) =>
+              input.stderr(
+                `envoy-channel: a reinstated check settlement was not shown: ${messageFor(error)}\n`,
+              ),
+            )
+        },
+      })
       const confirmed = async (): Promise<void> => {
         await input.recordPullRequest?.(rendered, recipient, true)
       }
@@ -2335,13 +2372,21 @@ export function createChannelDelivery(
                 askedFollows,
               })
             : rendered
-        if (shown.shouldShowPullRequestCard?.() === false) return false
+        const check = shown.checksCardAtHandoff
+        if (
+          input.notifier.checksAtHandoff !== true &&
+          shown.shouldShowPullRequestCard?.() === false
+        )
+          return false
         const outcome =
           write === undefined
             ? await guardWrite(async () => {
                 startHandoff()
                 input.deliveryWritten?.(deliveryKey)
-                const card = notification(shown, shown.content)
+                const card = {
+                  ...notification(shown, shown.content),
+                  ...(input.notifier.checksAtHandoff === true && { shouldShowChecks: check }),
+                }
                 return shown.envelope !== undefined && input.notifier.card !== undefined
                   ? input.notifier.card(card, deliveryKey)
                   : input.notifier.notification(card, deliveryKey, () => {
@@ -2390,6 +2435,7 @@ export function createChannelDelivery(
         return true
       }).catch((error: unknown) => {
         rendered.discardPullRequestCard?.()
+        if (error instanceof SkippedChecksCard) return false
         throw error
       })
       return reservedDeliveryResult({ ...personQueuePart, entry, run })
@@ -2446,6 +2492,7 @@ export function createChannelDelivery(
       deferredGapGeneration++
     },
   }
+  return delivery
 }
 
 const REDIAL_FLUSH_RETRY_MS = 250
@@ -3064,7 +3111,8 @@ function installChannelSetup<Host extends object, Mod>(
       if (reopen !== undefined)
         await change?.((pending) => {
           const remaining = pending.filter(
-            (close) => close.key !== reopen.key || close.at > reopen.at,
+            (close) =>
+              close.key !== reopen.key || !reopenedAfterClose(reopen.at, close.at, close.merged),
           )
           return remaining.length < pending.length ? remaining : pending
         })
@@ -3117,6 +3165,7 @@ function installChannelSetup<Host extends object, Mod>(
     },
     follows: userFollows,
     askedFollows: userAskedFollows,
+    followedAfter: topicTurns.isFollowedAfterClose,
     recordPullRequest: recordLegacyPullRequest,
   }
   const { bridgeQueue, unreadPersonMessages } = legacyInput
@@ -4453,6 +4502,7 @@ function installRecordRestore(
     userTopics,
     userFollows,
     userAskedFollows,
+    topicTurns,
     endCardFollows,
     deliveryReply,
     tellAnswer,
@@ -4566,8 +4616,8 @@ function installRecordRestore(
           await ledger.followedChanged()
           return await writer.claimRemoval(request, isKept)
         },
-        async takeOut(topics, named) {
-          userTopics.blockRemovedPullRequestBases(named, topics)
+        async takeOut(topics, named, askedAt) {
+          userTopics.blockRemovedPullRequestBases(named, topics, askedAt)
           later.removalFollows.drop(topics)
           await ledger.followedChanged(topics)
         },
@@ -4724,6 +4774,7 @@ function installRecordRestore(
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
       follows: userFollows,
       askedFollows: userAskedFollows,
+      followedAfter: topicTurns.isFollowedAfterClose,
     })
     await restoreTurns()
     const { cleared } = vars
@@ -4945,13 +4996,11 @@ function installDeliveryOpening(
         followed: userTopics,
         ...later.removalFollows,
         async claim(request, isKept) {
-          const topics = userTopics
-            .endedBy(request.topics, true)
-            .filter((topic) => !isKept?.(topic))
+          const topics = userTopics.endedBy(request.topics).filter((topic) => !isKept?.(topic))
           return { eventId: request.eventId, topics, state: "taken-out" }
         },
-        async takeOut(topics, named) {
-          userTopics.blockRemovedPullRequestBases(named, topics)
+        async takeOut(topics, named, askedAt) {
+          userTopics.blockRemovedPullRequestBases(named, topics, askedAt)
           later.removalFollows.drop(topics)
           await ledger.followedChanged(topics)
         },
@@ -4965,7 +5014,6 @@ function installDeliveryOpening(
       delivery,
       followedTopics.topics().filter((topic) => topic !== vars.directSubject),
     )
-    void vars.recorded?.retryClosedFollows().catch(() => undefined)
     scope.retryLegacyCloses()
   }
   later.openDelivery = openDelivery
@@ -5956,6 +6004,7 @@ function nativeChannelHost(
         warn: (refusal) => log(acceptRefused(refusal)),
         follows: scope.userFollows,
         askedFollows: scope.userAskedFollows,
+        followedAfter: scope.topicTurns.isFollowedAfterClose,
         endFollows: (topics, closedAt, isPending) =>
           scope.endCardFollows(topics, closedAt, runtime.binding.sessionId, true, false, isPending),
       }),
@@ -5963,8 +6012,8 @@ function nativeChannelHost(
       ...scope.removalFollows(),
       dispatch: async (ms) => await options.dispatch?.(ms),
       followed: userTopics,
-      async takeOut(topics, named) {
-        userTopics.blockRemovedPullRequestBases(named, topics)
+      async takeOut(topics, named, askedAt) {
+        userTopics.blockRemovedPullRequestBases(named, topics, askedAt)
         scope.removalFollows().drop(topics)
       },
       log,
@@ -6165,7 +6214,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           : topics.filter(
               (topic) =>
                 closedCard.issuedAt === undefined ||
-                !topicTurns.isFollowedAfter(topic, closedCard.issuedAt),
+                !topicTurns.isFollowedAfterClose(topic, closedCard.issuedAt),
             )
     const answered = {
       named: topics === undefined ? undefined : requested,
@@ -6183,7 +6232,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           throw new LoggableError("the session left before ending its follows")
         const stillWanted = (topic: string) =>
           closedCard.issuedAt !== undefined &&
-          topicTurns.isFollowedAfter(topic, closedCard.issuedAt)
+          topicTurns.isFollowedAfterClose(topic, closedCard.issuedAt)
         const leaving = requested.filter((topic) => !stillWanted(topic))
         if (leaving.length > 0)
           await options.client.unsubscribe({
@@ -6517,13 +6566,17 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         refuseWhileStopping("envoy_subscribe")
         const sessionID = identity.id
         const reading = takeSavedFollows()
-        const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
         const askedAt = Date.now()
+        const { requested, followedBefore, fresh } = userTopics.follow(
+          topics,
+          vars.directSubject,
+          askedAt,
+        )
         const asked = topicTurns.wait(requested, askedAt)
         topicTurns.follow(requested, askedAt, asked.turn)
         asked.end()
         for (const topic of fresh) followedTopics.follow(topic)
-        const isChanged = userTopics.ask(topics) || fresh.length > 0
+        const isChanged = userTopics.ask(topics, 0, askedAt) || fresh.length > 0
         if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
         else if (vars.unopened?.sessionID === sessionID) {
           for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= askedAt

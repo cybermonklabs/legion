@@ -78,6 +78,7 @@ export type NativeSessionPayload = {
   readonly pullRequestCloseDone?: string | undefined;
   readonly importedPullRequestClose?: PullRequestClose | undefined;
   readonly pullRequestReopened?: PullRequestReopen | undefined;
+  readonly pullRequestRestored?: string | undefined;
 };
 export interface PullRequestReopen {
   readonly key: string;
@@ -199,9 +200,11 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
             at: time,
             topics: z.array(text).min(1),
             issuedAt: time.optional(),
+            merged: z.literal(true).optional(),
           })
           .optional(),
         pullRequestReopened: z.object({ key: text, at: time, eventId: text.optional() }).optional(),
+        pullRequestRestored: text.optional(),
       })
       .passthrough()
 );

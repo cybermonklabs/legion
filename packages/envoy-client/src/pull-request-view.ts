@@ -16,6 +16,15 @@ export interface PullRequestLifecycle {
   readonly at: number;
   readonly action: "closed" | "reopened";
   readonly eventId: string | undefined;
+  readonly merged?: true;
+}
+
+interface SettlementDelivery {
+  readonly confirm: () => undefined;
+  readonly shouldShow: () => boolean;
+  readonly full: () => boolean;
+  readonly discard: () => void;
+  readonly evidence: () => PullRequestChecksEvidence | undefined;
 }
 
 export type PullRequestView =
@@ -31,11 +40,10 @@ export type PullRequestView =
     }
   | { readonly kind: "skip" }
   | {
-      readonly kind: "short";
+      readonly kind: "checks";
       readonly message: Readonly<Record<string, unknown>>;
-      readonly confirm?: () => undefined;
-      readonly shouldShow?: () => boolean;
-      readonly discard?: () => void;
+      readonly notice?: PullRequestEnvelope | undefined;
+      readonly settlement: SettlementDelivery;
     };
 
 export interface PullRequestEnvelope {
@@ -51,20 +59,41 @@ export interface PullRequestViewInput {
   readonly envelope: PullRequestEnvelope;
   readonly subject: string | undefined;
   readonly follows: readonly string[] | undefined;
+  readonly currentFollows?: (() => readonly string[] | undefined) | undefined;
+  readonly reofferChecks?: (() => void) | undefined;
   readonly askedFollows?: readonly string[] | undefined;
+  readonly followedAfter?: ((topic: string, at: number) => boolean) | undefined;
   readonly followsUnknown?: boolean | undefined;
   readonly memory: PullRequestMemory;
   readonly skipNothing: boolean;
 }
 
-interface Head {
-  readonly sha: string;
-  readonly at: number;
+interface HeadTimes {
+  readonly headAt?: number;
+  readonly replacedAt?: number;
 }
 
 interface ShownResult {
   readonly result: ChecksResult;
   readonly failing: string;
+}
+
+export interface PullRequestChecksEvidence {
+  readonly key?: string | undefined;
+  readonly confirmedAt?: number | undefined;
+  readonly fingerprint?: ShownResult | undefined;
+  readonly eventId?: string | undefined;
+}
+
+interface DisplayedSettlement {
+  readonly result: ShownResult | undefined;
+  readonly issuedAt: number;
+  readonly handed: number;
+}
+
+interface InFlightSettlement extends DisplayedSettlement {
+  readonly key: string | undefined;
+  readonly id: string | undefined;
 }
 
 interface LifecyclePosition {
@@ -79,15 +108,17 @@ interface LifecycleMemory {
 }
 
 export interface PullRequestMemory {
-  readonly views: Map<string, PullRequestView>;
+  readonly commits: Map<string, HeadTimes>;
   readonly confirmedCards: Map<string, true>;
-  readonly headEvents: Map<string, true>;
-  readonly heads: Map<string, Head>;
-  readonly replacedHeads: Map<string, number>;
   readonly lifecycle: LifecycleMemory;
-  readonly shown: Map<string, ShownResult>;
-  readonly offered: Map<string, Map<string, number>>;
-  readonly supersededRuns: Map<string, Set<number>>;
+  readonly shown: Map<string, DisplayedSettlement>;
+  readonly confirmedAt: Map<string, number>;
+  readonly queuedCommits: Map<number, string>;
+  readonly replacedChecks: Map<
+    string,
+    { readonly issuedAt: number | undefined; readonly offer: () => void }
+  >;
+  readonly inFlight: Map<number, InFlightSettlement>;
   offerOrder: number;
 }
 
@@ -95,7 +126,6 @@ const VIEWS_KEPT = 4096;
 const PULL_REQUESTS_KEPT = 1024;
 const SESSIONS_KEPT = 64;
 const FAILING_CHECKS_SHOWN = 20;
-const SUPERSEDED_RUNS_KEPT = 1024;
 const SHOWN_ACTIONS: ReadonlySet<string> = new Set(["closed", "reopened", "dequeued"]);
 const PULL_REQUEST_KINDS: ReadonlySet<string> = new Set(["pr", "pr_workflow", "stream"]);
 const GITHUB_TOKENS = GITHUB_TOPIC_PREFIX.split(".").length - 1;
@@ -107,15 +137,14 @@ const sessionMemories = new Map<string, PullRequestMemory>();
 
 export function createPullRequestMemory(): PullRequestMemory {
   return {
-    views: new Map(),
+    commits: new Map(),
     confirmedCards: new Map(),
-    headEvents: new Map(),
-    heads: new Map(),
-    replacedHeads: new Map(),
+    confirmedAt: new Map(),
+    replacedChecks: new Map(),
+    queuedCommits: new Map(),
     lifecycle: { reopened: new Map(), events: new Map(), arrival: 0 },
     shown: new Map(),
-    offered: new Map(),
-    supersededRuns: new Map(),
+    inFlight: new Map(),
     offerOrder: 0,
   };
 }
@@ -220,7 +249,9 @@ function lifecycleFromSummary(
     number !== at.number
   )
     return undefined;
-  return { action: action === "merged" ? "closed" : action, repo: `${owner}/${repo}` };
+  return action === "merged"
+    ? { action: "closed", merged: true, repo: `${owner}/${repo}` }
+    : { action, repo: `${owner}/${repo}` };
 }
 
 function text(value: unknown): string | undefined {
@@ -330,8 +361,10 @@ function resultFromCounts(counts: Readonly<Record<string, number>>): ChecksResul
   return any("passed") ? "passed" : "unknown";
 }
 
+const CHECKS_HEADLINE = /^checks settled on ([^/\s]+)\/([^/#\s]+)#([1-9]\d*) @ ([0-9a-f]+): (.*)$/i;
+
 function countsFromHeadline(summary: string | undefined): Readonly<Record<string, number>> {
-  const line = /^checks settled on \S+#[1-9]\d* @ [0-9a-f]+: (.*)$/i.exec(summary ?? "")?.[1];
+  const line = CHECKS_HEADLINE.exec(summary ?? "")?.[5];
   const unresolved = /^incomplete, ([1-9]\d*) unresolved\b/.exec(line ?? "")?.[1];
   if (unresolved !== undefined) return { unresolved: Number(unresolved) };
   const runs = line?.split(";", 1)[0]?.replace(/ \(re-settled\)$/, "");
@@ -355,7 +388,15 @@ function countsFromHeadline(summary: string | undefined): Readonly<Record<string
 function lifecycleView(
   payload: Readonly<Record<string, unknown>>,
   at: PullRequestTopic,
-  { envelope, follows, askedFollows, followsUnknown, memory, skipNothing }: PullRequestViewInput,
+  {
+    envelope,
+    follows,
+    askedFollows,
+    followedAfter,
+    followsUnknown,
+    memory,
+    skipNothing,
+  }: PullRequestViewInput,
   atTime: number
 ): PullRequestView {
   const action = text(payload["action"]);
@@ -369,7 +410,15 @@ function lifecycleView(
   const lifecycle = memory.lifecycle;
   const previous = eventKey === undefined ? undefined : lifecycle.events.get(eventKey);
   const position = previous ?? { at: atTime, arrival: ++lifecycle.arrival };
-  const lifecycleEvent = { key: at.key, at: position.at, action, eventId: id } as const;
+  const merged =
+    action === "closed" && (payload["merged"] === true || payload["merged"] === "true");
+  const lifecycleEvent: PullRequestLifecycle = {
+    key: at.key,
+    at: position.at,
+    action,
+    eventId: id,
+    ...(merged ? { merged: true } : {}),
+  } as const;
   if (eventKey !== undefined) remember(lifecycle.events, eventKey, position, VIEWS_KEPT);
   const later = (incoming: LifecyclePosition, last: LifecyclePosition): boolean =>
     incoming.at > last.at || (incoming.at === last.at && incoming.arrival > last.arrival);
@@ -381,11 +430,13 @@ function lifecycleView(
   }
   const stillClosed = () => {
     const reopened = lifecycle.reopened.get(at.key);
-    return reopened === undefined || position.at > reopened.at;
+    return reopened === undefined || !reopenedAfterClose(reopened.at, position.at, merged);
   };
   if (!stillClosed()) return { kind: "show", lifecycle: lifecycleEvent };
-  const namesThis = (follow: string) => pullRequestTopic(follow)?.key === at.key;
-  const ended = (follows ?? []).filter(namesThis);
+  const stillFollowed = (follow: string) =>
+    pullRequestTopic(follow)?.key === at.key &&
+    (envelope.issued_at === undefined || followedAfter?.(follow, envelope.issued_at) !== true);
+  const ended = (follows ?? []).filter(stillFollowed);
   if (ended.length === 0) {
     return followsUnknown === true
       ? { kind: "show", lifecycle: lifecycleEvent, closeWhenShown: stillClosed }
@@ -403,9 +454,13 @@ function lifecycleView(
     lifecycle: lifecycleEvent,
     ended: {
       topics: ended,
-      topicsWhenShown: () => (stillClosed() ? ended : undefined),
+      topicsWhenShown: () => {
+        if (!stillClosed()) return undefined;
+        const topics = ended.filter(stillFollowed);
+        return topics.length === 0 ? undefined : topics;
+      },
       line: [
-        `This session's follows of pull request ${pullRequest} end now.`,
+        `This session will end its follows of pull request ${pullRequest}.`,
         ...(again.length === 0 ? [] : ["To follow it again, run these commands."]),
         ...again,
       ].join("\n"),
@@ -427,23 +482,121 @@ function countsFromDetails(runs: readonly CheckDetail[]): Readonly<Record<string
   return counts;
 }
 
+function commitKey(
+  memory: PullRequestMemory,
+  pull: string,
+  sha: string | undefined,
+  abbreviated: boolean
+): string | undefined {
+  if (sha === undefined) return undefined;
+  const key = `${pull}@${sha}`;
+  if (!abbreviated) return key;
+  const prefix = key.toLowerCase();
+  let match: string | undefined;
+  for (const candidate of [
+    ...memory.commits.keys(),
+    ...memory.shown.keys(),
+    ...memory.queuedCommits.values(),
+  ]) {
+    if (!candidate.toLowerCase().startsWith(prefix)) continue;
+    if (match !== undefined && match !== candidate) return undefined;
+    match = candidate;
+  }
+  return match;
+}
+
+function isReplaced(times: HeadTimes | undefined): boolean {
+  return times?.replacedAt !== undefined && times.replacedAt > (times.headAt ?? -Infinity);
+}
+
+function confirmSettlementTime(
+  memory: PullRequestMemory,
+  key: string,
+  issuedAt: number | undefined
+): void {
+  if (issuedAt === undefined) return;
+  const latest = memory.confirmedAt.get(key) ?? -Infinity;
+  remember(memory.confirmedAt, key, Math.max(latest, issuedAt), PULL_REQUESTS_KEPT);
+}
+
+export function restorePullRequestChecksEvidence(
+  memory: PullRequestMemory,
+  evidence: PullRequestChecksEvidence
+): void {
+  const { key, confirmedAt, fingerprint, eventId } = evidence;
+  if (key !== undefined) {
+    confirmSettlementTime(memory, key, confirmedAt);
+    remember(
+      memory.shown,
+      key,
+      {
+        result: fingerprint,
+        issuedAt: confirmedAt ?? -Infinity,
+        handed: ++memory.offerOrder,
+      },
+      PULL_REQUESTS_KEPT
+    );
+  }
+  if (eventId !== undefined) remember(memory.confirmedCards, eventId, true, VIEWS_KEPT);
+}
+
+function settlementIsOlder(memory: PullRequestMemory, key: string, at: number): boolean {
+  return (
+    (memory.confirmedAt.get(key) ?? -Infinity) > at ||
+    [...memory.inFlight.values()].some((active) => active.key === key && active.issuedAt > at)
+  );
+}
+
+function sameResult(a: ShownResult | undefined, b: ShownResult): boolean {
+  return a?.result === b.result && a.failing === b.failing;
+}
+
+function lastDisplayed(
+  memory: PullRequestMemory,
+  key: string | undefined
+): DisplayedSettlement | undefined {
+  if (key === undefined) return undefined;
+  let last = memory.shown.get(key);
+  for (const active of memory.inFlight.values()) {
+    if (active.key === key && (last === undefined || active.handed > last.handed)) last = active;
+  }
+  return last;
+}
+
+const isCutBody = (payload: Readonly<Record<string, unknown>>): boolean =>
+  ["payload_omitted", "payload_truncated", "body_truncated"].some(
+    (field) => payload[field] === true || payload[field] === "true"
+  );
+
 function settlementView(
   payload: Readonly<Record<string, unknown>> | undefined,
-  { name, key, owner, repo, number }: PullRequestTopic,
-  { memory, envelope }: PullRequestViewInput,
+  topic: PullRequestTopic,
+  { memory, envelope, reofferChecks }: PullRequestViewInput,
+  wantsFull: () => boolean,
   eventIdentity: string | undefined
 ): PullRequestView {
-  const sha = text(payload?.["sha"]);
-  const confirmEvent = () => {
-    if (eventIdentity !== undefined)
-      remember(memory.confirmedCards, eventIdentity, true, VIEWS_KEPT);
-    return undefined;
-  };
-  const isCut =
-    payload === undefined ||
-    ["payload_omitted", "payload_truncated", "body_truncated"].some(
-      (field) => payload[field] === true || payload[field] === "true"
-    );
+  const { name, key, owner, repo, number } = topic;
+  const isCut = payload === undefined || isCutBody(payload);
+  const bodySha = text(payload?.["sha"]);
+  const headline =
+    isCut && bodySha === undefined ? CHECKS_HEADLINE.exec(envelope.payload_summary ?? "") : null;
+  const headlineSha =
+    headline?.[1] !== undefined &&
+    headline[2] !== undefined &&
+    sanitizeSubjectSegment(headline[1]) === owner &&
+    sanitizeSubjectSegment(headline[2]) === repo &&
+    headline[3] === number
+      ? headline[4]
+      : undefined;
+  const sha = bodySha ?? headlineSha;
+  const keyOf = () => commitKey(memory, key, sha, bodySha === undefined);
+  const shownKey = keyOf();
+  if (bodySha !== undefined && shownKey !== undefined && !memory.commits.has(shownKey))
+    remember(memory.commits, shownKey, {}, PULL_REQUESTS_KEPT);
+  if (eventIdentity !== undefined && memory.confirmedCards.has(eventIdentity))
+    return { kind: "skip" };
+  const issuedAt = envelope.issued_at;
+
   const details = isCut ? undefined : readCheckDetails(payload["check_run_details"]);
   const fields = countsOf(payload ?? {});
   const fallback = isCut
@@ -455,81 +608,124 @@ function settlementView(
     : fields;
   const result = isCut ? resultFromCounts(fallback) : resultOf(details);
   const failingList = isCut ? [] : failingChecks(payload["failing_checks"]);
-  const failing = JSON.stringify(failingList.map((check) => check.name).sort());
-  const shownKey = sha === undefined || isCut ? undefined : `${key}@${sha}`;
-  if (shownKey !== undefined) {
-    const known = memory.supersededRuns.get(shownKey);
-    if (details?.some(({ id }) => known?.has(id))) return { kind: "skip" };
-    const retired = payload?.["superseded_run_ids"];
-    if (Array.isArray(retired)) {
-      const runs = known ?? new Set<number>();
-      for (const id of retired) {
-        if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) runs.add(id);
-      }
-      for (const id of runs) {
-        if (runs.size <= SUPERSEDED_RUNS_KEPT) break;
-        runs.delete(id);
-      }
-      if (runs.size > 0) remember(memory.supersededRuns, shownKey, runs, PULL_REQUESTS_KEPT);
-    }
-  }
-  const last = shownKey === undefined ? undefined : memory.shown.get(shownKey);
-  const shown = { result, failing };
-  const signature = `${result}:${failing}`;
-  const offered = shownKey === undefined ? undefined : memory.offered.get(shownKey);
-  const unchanged = last?.result === result && last.failing === failing;
-  if (unchanged && (offered === undefined || [...offered.keys()].every((key) => key === signature)))
-    return { kind: "skip" };
-  let confirm: (() => undefined) | undefined;
-  let shouldShow: (() => boolean) | undefined;
-  let discard: (() => void) | undefined;
-  if (shownKey !== undefined) {
-    const order = ++memory.offerOrder;
-    const pending = offered ?? new Map();
-    pending.set(signature, order);
-    remember(memory.offered, shownKey, pending, PULL_REQUESTS_KEPT);
-    const headAtOffer = memory.heads.get(key)?.sha;
-    discard = () => {
-      if (pending.get(signature) === order) pending.delete(signature);
-    };
-    shouldShow = () => {
-      const head = memory.heads.get(key)?.sha;
-      const last = memory.shown.get(shownKey);
-      const superseded = memory.supersededRuns.get(shownKey);
-      const eligible =
-        (eventIdentity === undefined || !memory.confirmedCards.has(eventIdentity)) &&
-        (head === sha ||
-          ((head === undefined || head === headAtOffer) && !memory.replacedHeads.has(shownKey))) &&
-        !(last?.result === result && last.failing === failing) &&
-        !details?.some(({ id }) => superseded?.has(id));
-      if (!eligible) discard?.();
-      return eligible;
-    };
-    let confirmed = false;
-    confirm = () => {
-      if (confirmed) return undefined;
-      confirmed = true;
-      for (const [signature, given] of pending) {
-        if (given <= order) pending.delete(signature);
-      }
-      remember(memory.shown, shownKey, shown, PULL_REQUESTS_KEPT);
-      return confirmEvent();
-    };
-  }
-  if (shownKey === undefined && eventIdentity !== undefined) {
-    confirm = confirmEvent;
-    shouldShow = () => !memory.confirmedCards.has(eventIdentity);
-  }
-  const replaces = payload?.["superseded_settlement"] === "true";
   const shortList = failingList.slice(0, FAILING_CHECKS_SHOWN).map(({ name, url }) => ({
     name: name.length > 120 ? `${name.slice(0, 119)}…` : name,
     ...(typeof url === "string" && url.length <= 256 ? { url } : {}),
   }));
+  let showFull = wantsFull() && !isCut;
+  const fingerprint = { result, failing: JSON.stringify(shortList.map(({ name }) => name).sort()) };
+  const order = ++memory.offerOrder;
+  if (bodySha !== undefined && shownKey !== undefined) memory.queuedCommits.set(order, shownKey);
+  let confirmed = false;
+  let evidence: PullRequestChecksEvidence | undefined;
+  const recordEvidence = (key: string | undefined, eventId?: string): void => {
+    if (key === undefined && eventId === undefined) return;
+    evidence = {
+      key,
+      eventId,
+      confirmedAt: key === undefined ? undefined : memory.confirmedAt.get(key),
+      fingerprint: key === undefined ? undefined : memory.shown.get(key)?.result,
+    };
+  };
+  const discard = () => {
+    memory.queuedCommits.delete(order);
+    memory.inFlight.delete(order);
+  };
+  const settle: SettlementDelivery = {
+    confirm() {
+      if (confirmed) return undefined;
+      confirmed = true;
+      const active = memory.inFlight.get(order);
+      const commit = active === undefined ? keyOf() : active.key;
+      const handed = active?.handed ?? ++memory.offerOrder;
+      discard();
+      if (commit !== undefined) {
+        confirmSettlementTime(memory, commit, issuedAt);
+        if ((memory.shown.get(commit)?.handed ?? 0) < handed)
+          remember(
+            memory.shown,
+            commit,
+            {
+              result: active?.result ?? (showFull ? undefined : fingerprint),
+              issuedAt: issuedAt ?? -Infinity,
+              handed,
+            },
+            PULL_REQUESTS_KEPT
+          );
+      }
+      if (eventIdentity !== undefined)
+        remember(memory.confirmedCards, eventIdentity, true, VIEWS_KEPT);
+      recordEvidence(commit, eventIdentity);
+      return undefined;
+    },
+    shouldShow() {
+      showFull = wantsFull() && !isCut;
+      const shown = showFull ? undefined : fingerprint;
+      const commit = keyOf();
+      const active = memory.inFlight.get(order);
+      const latest = lastDisplayed(memory, commit);
+      const isSame = shown !== undefined && sameResult(latest?.result, shown);
+      if (
+        confirmed ||
+        (eventIdentity !== undefined &&
+          (memory.confirmedCards.has(eventIdentity) ||
+            [...memory.inFlight].some(([id, one]) => one.id === eventIdentity && id !== order)))
+      ) {
+        discard();
+        return false;
+      }
+      if (!showFull && commit !== undefined) {
+        if (isReplaced(memory.commits.get(commit))) {
+          const previous = memory.replacedChecks.get(commit);
+          if (
+            reofferChecks !== undefined &&
+            (previous === undefined || (issuedAt ?? -Infinity) >= (previous.issuedAt ?? -Infinity))
+          ) {
+            remember(
+              memory.replacedChecks,
+              commit,
+              { issuedAt, offer: reofferChecks },
+              PULL_REQUESTS_KEPT
+            );
+          }
+          discard();
+          return false;
+        }
+        const displayed = memory.shown.get(commit);
+        const sameAsDisplayed = shown !== undefined && sameResult(displayed?.result, shown);
+        if (
+          (!sameAsDisplayed &&
+            issuedAt !== undefined &&
+            settlementIsOlder(memory, commit, issuedAt)) ||
+          (active === undefined && isSame)
+        ) {
+          if (isSame && latest === displayed) {
+            confirmSettlementTime(memory, commit, issuedAt);
+            recordEvidence(commit);
+          }
+          discard();
+          return false;
+        }
+      }
+      if (active === undefined)
+        memory.inFlight.set(order, {
+          key: commit,
+          id: eventIdentity,
+          result: shown,
+          issuedAt: issuedAt ?? -Infinity,
+          handed: ++memory.offerOrder,
+        });
+      return true;
+    },
+    discard,
+    full: () => showFull,
+    evidence: () => evidence,
+  };
+  const last = lastDisplayed(memory, shownKey);
+  const replaces = payload?.["superseded_settlement"] === "true";
   return {
-    kind: "short",
-    ...(confirm === undefined ? {} : { confirm }),
-    ...(shouldShow === undefined ? {} : { shouldShow }),
-    ...(discard === undefined ? {} : { discard }),
+    kind: "checks",
+    settlement: settle,
     message: {
       repo: (text(payload?.["repo"]) ?? `${owner}/${repo}`).slice(0, 256),
       number,
@@ -546,9 +742,9 @@ function settlementView(
       ...(replaces
         ? {
             replaces:
-              last === undefined
+              last?.result === undefined
                 ? "an earlier result of this commit"
-                : `the earlier result of this commit, ${last.result}`,
+                : `the earlier result of this commit, ${last.result.result}`,
           }
         : {}),
       every_run: `to see each run of every settlement, envoy_subscribe ${name}`,
@@ -559,48 +755,63 @@ function settlementView(
 function learnHead(
   payload: Readonly<Record<string, unknown>>,
   key: string,
-  issuedAt: number | undefined,
+  at: number | undefined,
   memory: PullRequestMemory
 ): void {
-  const at = issuedAt ?? 0;
-  const sha = text(payload["head_sha"]);
-  const before = payload["action"] === "synchronize" ? text(payload["before"]) : undefined;
-  if (before !== undefined && before !== sha) {
-    const beforeKey = `${key}@${before}`;
+  const isPush = payload["action"] === "synchronize";
+  const sha = text(payload["head_sha"]) ?? (isPush ? text(payload["after"]) : undefined);
+  const before = isPush ? text(payload["before"]) : undefined;
+  const record = (commit: string, field: keyof HeadTimes) => {
+    const id = `${key}@${commit}`;
+    const times = memory.commits.get(id) ?? {};
+    const old = times[field] ?? -Infinity;
     remember(
-      memory.replacedHeads,
-      beforeKey,
-      Math.max(at, memory.replacedHeads.get(beforeKey) ?? 0),
+      memory.commits,
+      id,
+      at === undefined ? times : { ...times, [field]: Math.max(at, old) },
       PULL_REQUESTS_KEPT
     );
-  }
-  if (sha === undefined) return;
-  const seenKey = `${key}@${sha}`;
-  const known = memory.heads.get(key);
-  if (known !== undefined && before === known.sha && sha !== before) {
-    memory.replacedHeads.delete(seenKey);
-    remember(memory.heads, key, { sha, at: Math.max(at, known.at) }, PULL_REQUESTS_KEPT);
-    return;
-  }
-  if (known !== undefined && known.sha === sha && at < known.at) return;
-  if (known !== undefined && known.sha !== sha) {
-    if (at < known.at) {
-      remember(memory.replacedHeads, seenKey, known.at, PULL_REQUESTS_KEPT);
-      return;
-    }
-    if (at === known.at && memory.replacedHeads.has(seenKey)) return;
-    if (at > known.at) {
-      remember(memory.replacedHeads, `${key}@${known.sha}`, at, PULL_REQUESTS_KEPT);
+  };
+  if (sha !== undefined) record(sha, "headAt");
+  if (before !== undefined) record(before, "replacedAt");
+  if (sha !== undefined) {
+    const commit = `${key}@${sha}`;
+    const retained = memory.replacedChecks.get(commit);
+    if (retained !== undefined && !isReplaced(memory.commits.get(commit))) {
+      memory.replacedChecks.delete(commit);
+      queueMicrotask(retained.offer);
     }
   }
-  if (known === undefined && (memory.replacedHeads.get(seenKey) ?? -Infinity) >= at) return;
-  remember(memory.heads, key, { sha, at }, PULL_REQUESTS_KEPT);
+}
+
+export function reopenedAfterClose(reopenedAt: number, closedAt: number, merged = false): boolean {
+  return !merged && reopenedAt >= closedAt;
+}
+
+function settlementNotice(envelope: PullRequestEnvelope): PullRequestEnvelope | undefined {
+  if (envelope.source !== "envoy") return undefined;
+  const notice = readPayload(envelope.payload);
+  if (notice?.["reason"] !== "too_large") return undefined;
+  const topic = text(notice["original_topic"]);
+  const at = topic === undefined ? undefined : pullRequestTopic(topic);
+  if (at?.kind !== "pr" || at.rest.length !== 1 || at.rest[0] !== "checks") return undefined;
+  return {
+    ...envelope,
+    source: "github",
+    topic,
+    event_id: text(notice["event_id"]) ?? envelope.event_id,
+    payload_summary: text(notice["payload_summary"]),
+    payload: undefined,
+    issued_at: undefined,
+  };
 }
 
 export function pullRequestView(input: PullRequestViewInput): PullRequestView | undefined {
-  const { envelope, subject, memory } = input;
+  const notice = settlementNotice(input.envelope);
+  const { memory } = input;
+  const envelope = notice ?? input.envelope;
   if (envelope.source !== "github") return undefined;
-  const topic = subject ?? envelope.topic;
+  const topic = notice?.topic ?? input.subject ?? envelope.topic;
   if (topic === undefined) return undefined;
   const at = pullRequestTopic(topic);
   if (at === undefined || at.kind !== "pr") return undefined;
@@ -615,35 +826,21 @@ export function pullRequestView(input: PullRequestViewInput): PullRequestView | 
         : lifecycleFromSummary(envelope.payload_summary, at);
     if (payload === undefined) return undefined;
     const updatedAt = Date.parse(text(payload["updated_at"]) ?? "");
-    const atTime = Number.isFinite(updatedAt) ? updatedAt : envelope.issued_at;
-    const id = text(envelope.event_id);
-    const headEvent = id === undefined ? undefined : `${at.key}\n${id}`;
-    if (headEvent === undefined || !memory.headEvents.has(headEvent)) {
-      learnHead(payload, at.key, atTime, memory);
-      if (headEvent !== undefined && text(payload["head_sha"]) !== undefined)
-        remember(memory.headEvents, headEvent, true, VIEWS_KEPT);
-    }
-    return lifecycleView(payload, at, input, atTime ?? 0);
+    const atTime = Number.isFinite(updatedAt) ? updatedAt : undefined;
+    learnHead(payload, at.key, atTime, memory);
+    return lifecycleView(payload, at, input, atTime ?? envelope.issued_at ?? 0);
   }
-  const named = input.follows?.some((follow) =>
-    topicForms(normalizeSubscriptionTopic(follow)).includes(at.name)
-  );
-  if (input.followsUnknown || named === true) return { kind: "show" };
+  const wantsFull = () =>
+    input.followsUnknown === true ||
+    ((input.currentFollows?.() ?? input.follows)?.some((follow) =>
+      topicForms(normalizeSubscriptionTopic(follow)).includes(at.name)
+    ) ??
+      false);
   const raw = readPayload(envelope.payload);
-  const payload = raw?.["kind"] === "checks" ? raw : undefined;
-  const sha = text(payload?.["sha"]);
-  const head = memory.heads.get(at.key);
-  if (sha !== undefined && head?.sha !== sha && memory.replacedHeads.has(`${at.key}@${sha}`))
-    return { kind: "skip" };
+  const payload =
+    raw !== undefined && (raw["kind"] === "checks" || isCutBody(raw)) ? raw : undefined;
   const id = text(envelope.event_id);
-  const eventIdentity = id === undefined ? undefined : `${id}\n${at.name}`;
-  if (eventIdentity !== undefined && memory.confirmedCards.has(eventIdentity))
-    return { kind: "skip" };
-  const eventKey =
-    eventIdentity === undefined ? undefined : `${eventIdentity}\n${envelope.payload?.length}`;
-  const decided = eventKey === undefined ? undefined : memory.views.get(eventKey);
-  if (decided !== undefined) return decided;
-  const view = settlementView(payload, at, input, eventIdentity);
-  if (eventKey !== undefined) remember(memory.views, eventKey, view, VIEWS_KEPT);
-  return view;
+  const eventIdentity = id === undefined ? undefined : `${id}\n${at.key}`;
+  const view = settlementView(payload, at, { ...input, envelope }, wantsFull, eventIdentity);
+  return view.kind === "checks" && notice !== undefined ? { ...view, notice } : view;
 }

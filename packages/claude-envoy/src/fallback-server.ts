@@ -75,7 +75,7 @@ export interface FallbackReader {
   readonly deliver: (
     messageId: string,
     blocks: readonly AcpContentBlock[],
-    shouldShow?: () => boolean,
+    checks?: (content: string) => string | undefined,
   ) => Promise<LauncherDeliveryOutcome>
   readonly stop: (turn: string) => Promise<StopAnswer>
   readonly state: () => Readonly<FallbackReaderState>
@@ -95,6 +95,7 @@ export interface FallbackServerOptions {
   readonly follows?: {
     readonly topics: () => readonly string[] | undefined
     readonly asked?: () => readonly string[]
+    readonly followedAfter?: (topic: string, at: number) => boolean
     readonly end: (
       topics: readonly string[],
       closedAt: number | undefined,
@@ -241,7 +242,7 @@ export function createFallbackReader(
   }
 
   return {
-    deliver(messageId, blocks, shouldShow) {
+    deliver(messageId, blocks, checks) {
       const work = deliveryLock.then(async () => {
         if (shuttingDown) throw new Error("the fallback reader is shutting down")
         if (reader.conversation === undefined) throw new Error("the conversation is not open")
@@ -257,10 +258,17 @@ export function createFallbackReader(
           if (liveConversation === undefined)
             throw new Error("the conversation closed while waiting")
 
-          if (shouldShow?.() === false) throw new SkippedCheckCard()
+          const first = blocks[0]
+          const text =
+            checks === undefined || first?.type !== "text" ? undefined : checks(first.text)
+          if (checks !== undefined && text === undefined) throw new SkippedCheckCard()
           const signalBefore = busySignalCounter
           const generationBefore = conversationGeneration
-          const result = await client.deliver(liveConversation, messageId, blocks)
+          const result = await client.deliver(
+            liveConversation,
+            messageId,
+            text === undefined ? blocks : [{ type: "text", text }, ...blocks.slice(1)],
+          )
 
           if (result.outcome === "confirmed") {
             if (reader.heldMessages.length > 0) {
@@ -469,7 +477,8 @@ export async function executeFallbackTool(
       const args = parseArguments(spec, input)
       const { named, refusals } = refusingEmptyTopics(args.topics)
       return await topicTracker.inOrder(async () => {
-        const { requested, followedBefore, fresh } = followed.follow(named, inbox)
+        const at = Date.now()
+        const { requested, followedBefore, fresh } = followed.follow(named, inbox, at)
         const answer = await client
           .subscribe({
             sessionID: identity.id,
@@ -487,7 +496,7 @@ export async function executeFallbackTool(
             for (const topic of fresh) followed.delete(topic)
             throw error
           })
-        followed.ask(named, Date.now())
+        followed.ask(named, at, at)
         await topicTracker.save?.()
         const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
         return subscribeAnswer({ requested, followedBefore, warnings })
@@ -600,6 +609,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
     const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
 
     const ack = (reply: string, body: string): void => {
+      if (reply === "") return
       connection.publish(reply, encoder.encode(body))
     }
 
@@ -683,10 +693,23 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
           return
         }
       }
+      const processed = Promise.withResolvers<void>()
       const follows = options.follows?.topics()
       const rendered = renderInbound(data, sessionId, subject, undefined, {
         follows,
+        currentFollows: options.follows?.topics,
+        reofferChecks: (again) => {
+          void processed.promise
+            .then(async () => {
+              if (controller.signal.aborted) return
+              await deliverRelayMessage(again, subject, "", streamSeq, storedAtMs)
+            })
+            .catch((error: unknown) =>
+              options.warn(`a reinstated check settlement was not shown: ${String(error)}`),
+            )
+        },
         askedFollows: options.follows?.asked?.(),
+        followedAfter: options.follows?.followedAfter,
         followsUnknown: options.follows !== undefined && follows === undefined,
       })
       const lifecycle = rendered.pullRequestLifecycle
@@ -717,7 +740,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       try {
         const result =
           retryClose === undefined
-            ? await reader.deliver(messageId, blocks, rendered.shouldShowPullRequestCard)
+            ? await reader.deliver(messageId, blocks, rendered.checksCardAtHandoff)
             : undefined
         if (result === undefined || result.outcome === "confirmed") {
           if (retryClose !== undefined) {
@@ -768,6 +791,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         for (const r of errReplies) ack(r, "nak")
       } finally {
         rendered.discardPullRequestCard?.()
+        processed.resolve()
       }
     }
 

@@ -1,4 +1,4 @@
-import { afterEach, jest } from "bun:test"
+import { jest, onTestFinished } from "bun:test"
 import { once } from "node:events"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
@@ -97,9 +97,6 @@ export type Harness =
   | "fails its write"
 
 const running = new Map<{ readonly kill: () => Promise<void> }, ReturnType<typeof storeCalls>>()
-afterEach(async () => {
-  for (const process of [...running.keys()].reverse()) await process.kill()
-})
 
 const directories = temporaryDirectories("stopped-session")
 const socketPrefix = "stopped-session-inbox"
@@ -1242,6 +1239,10 @@ export async function claudeProcess(
     },
   }
   running.set(live, store)
+  if (running.size === 1)
+    onTestFinished(async () => {
+      for (const process of [...running.keys()].reverse()) await process.kill()
+    })
   return live
 }
 

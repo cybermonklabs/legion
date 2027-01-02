@@ -68,10 +68,6 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
     for (const topic of change.removed[list] ?? []) next[list].delete(topic);
     for (const topic of change.added[list] ?? []) next[list].add(topic);
   }
-  for (const topic of change.added.asked ?? []) {
-    const base = pullRequestLifecycleBase(topic);
-    if (base !== undefined) next.blockedPullRequestBases.delete(base);
-  }
   for (const topic of change.added.topics ?? []) {
     for (const form of topicForms(normalizeSubscriptionTopic(topic))) next.unfollowed.delete(form);
   }
@@ -102,8 +98,8 @@ export function unfollowChange(
 ): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
   const blockedPullRequestBases = named.flatMap((topic) => {
-    const base = pullRequestLifecycleBase(topic);
-    return base !== undefined && unfollowed.has(base) ? [base] : [];
+    const base = normalizeSubscriptionTopic(topic);
+    return pullRequestLifecycleBase(base) === base && unfollowed.has(base) ? [base] : [];
   });
   return {
     operation: "change",

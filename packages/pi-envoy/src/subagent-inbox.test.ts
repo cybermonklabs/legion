@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { renderInbound } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { createPullRequestMemory } from "@legion/envoy-client/pull-request-view";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { onPassClock, settle } from "../test/extension-harness";
 import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
@@ -116,6 +118,59 @@ for (const failure of ["refused", "hung"] as const) {
       await host.inbox.close();
     }));
 }
+
+test("a checks card becomes stale while the task inbox waits for an earlier save", async () => {
+  const held = Promise.withResolvers<void>();
+  const saving = Promise.withResolvers<void>();
+  const host = fixture(() => {
+    saving.resolve();
+    return held.promise;
+  });
+  const base = "notifications.github.acme.widgets.pr.7";
+  const firstHead = "1".repeat(40);
+  const nextHead = "2".repeat(40);
+  const options = { pullRequests: createPullRequestMemory(), follows: [`${base}.>`] };
+  const offer = (topic: string, eventId: string, at: number, payload: object) =>
+    renderInbound(
+      JSON.stringify({
+        source: "github",
+        topic,
+        event_id: eventId,
+        source_event_id: eventId,
+        dedupe_key: eventId,
+        payload: JSON.stringify(payload),
+        issued_at: at,
+      }),
+      identity.sessionId,
+      topic,
+      undefined,
+      options
+    );
+  const first = host.inbox.deliver(identity, "earlier mail");
+  await saving.promise;
+  const check = offer(`${base}.checks`, "check-a", 1, {
+    kind: "checks",
+    sha: firstHead,
+    check_run_details: [{ name: "test", id: 1, group: "passed", disposition: "current" }],
+  });
+  const waiting = host.inbox.deliver(
+    { ...identity, source: "github", eventId: "check-a", publicationDigest: "check-a" },
+    check.content,
+    undefined,
+    check.checksCardAtHandoff
+  );
+  offer(base, "push-b", 2, {
+    kind: "pr",
+    action: "synchronize",
+    before: firstHead,
+    head_sha: nextHead,
+    updated_at: "2026-12-20T08:00:00Z",
+  });
+  held.resolve();
+  await Promise.all([first, waiting]);
+  expect(host.sent).toEqual(["earlier mail"]);
+  await host.inbox.close();
+});
 
 test("a host without save confirmation logs once for its subagent session", async () => {
   const host = fixture();

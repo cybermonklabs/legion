@@ -20,6 +20,7 @@ import {
   type PersonMessage,
   type Placed,
   type SessionMailHarness,
+  SkippedChecksCard,
 } from "@legion/envoy-client/host/session-mail-host";
 import type { AcceptedUserTurnDelivery } from "@legion/pi-shared/accept-user-turn";
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn";
@@ -60,6 +61,7 @@ export interface MailHarnessHost {
   readonly showsEveryEvent: () => boolean;
   readonly follows: () => readonly string[];
   readonly askedFollows: () => readonly string[];
+  readonly followedAfter: NonNullable<SessionMailHarness["followedAfter"]>;
   readonly endFollows: NonNullable<SessionMailHarness["endFollows"]>;
   readonly requireHere: () => void;
   readonly isUnread: (row: RowReference) => boolean;
@@ -123,7 +125,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     prepare: () => PreparedContent | Promise<PreparedContent>,
     delivery?: DispatchDelivery,
     begin?: () => Promise<void>,
-    shouldShow?: () => boolean
+    checks?: (content: string) => string | undefined
   ): Placed<DurableEffect> => {
     let tag: string = randomUUID();
     return place(
@@ -140,11 +142,12 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         if (work.isTaken()) return;
         await begin?.();
         if (work.isTaken()) return;
-        if (shouldShow?.() === false)
-          throw new NeverShownError("the check settlement changed before display");
+        const shown =
+          checks === undefined ? content : checks(typeof content === "string" ? content : "");
+        if (shown === undefined) throw new SkippedChecksCard();
         const sent = unwritten.sendCard(
           sessionId,
-          content,
+          shown,
           deliverAs,
           identity,
           claim,
@@ -181,7 +184,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       },
       rendered.delivery,
       begin,
-      rendered.shouldShowPullRequestCard
+      rendered.checksCardAtHandoff
     );
   };
 
@@ -299,6 +302,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     showsEveryEvent: host.showsEveryEvent,
     follows: host.follows,
     askedFollows: host.askedFollows,
+    followedAfter: host.followedAfter,
     endFollows: host.endFollows,
     handOn: host.handOn,
     show,

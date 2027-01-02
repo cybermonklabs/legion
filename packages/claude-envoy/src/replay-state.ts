@@ -20,6 +20,7 @@ const savedClose = z.object({
   at: z.number(),
   topics: z.array(z.string()).min(1),
   issuedAt: z.number().optional(),
+  merged: z.literal(true).optional(),
 })
 
 export type ReplayPullRequestClose = z.infer<typeof savedClose>

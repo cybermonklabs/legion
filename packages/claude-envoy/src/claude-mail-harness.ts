@@ -7,10 +7,10 @@ import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
 import {
   type HostMessage,
-  NeverShownError,
   type PersonEnd,
   type Placed,
   type SessionMailHarness,
+  SkippedChecksCard,
   type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
@@ -147,11 +147,13 @@ function createClaudeMailHarness(
             if (message !== undefined) await beginCard(message)
           },
           () => {
-            if (message?.rendered.shouldShowPullRequestCard?.() === false) {
+            const checks = message?.rendered.checksCardAtHandoff
+            const text = checks === undefined ? given.text : checks(given.text)
+            if (text === undefined) {
               forgetCard(given.identity)
-              throw new NeverShownError("the check settlement changed before display")
+              throw new SkippedChecksCard()
             }
-            return write(given.text, mayWrite)
+            return write(text, mayWrite)
           },
           owe,
         ).catch((error: unknown) => {

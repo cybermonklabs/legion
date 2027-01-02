@@ -43,6 +43,7 @@ import {
   type OpenRecord,
   type Placed,
   type SessionMailHarness,
+  SkippedChecksCard,
   STOP_SAVES_WITHIN_MS,
   type StoppedMessage,
   type UnsavedNote,
@@ -196,7 +197,9 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
         await tellNotRun?.();
         return inConversation(effect);
       },
-      (error: unknown) => {
+      (error: unknown): ConfirmedOutcome => {
+        if (error instanceof SkippedChecksCard)
+          return { kind: "passed-over", shown: false, reason: error.message };
         if (error instanceof NeverShownError) return refusedFor(error.message);
         throw error;
       }
@@ -228,7 +231,10 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       effect: () => place(entry, tellNotRun),
       facts: (outcome) => {
         if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered);
-        return { pullRequestClose: close };
+        return {
+          pullRequestClose: close,
+          pullRequestChecks: rendered.pullRequestChecksEvidence?.(),
+        };
       },
       ...(tellNotRun === undefined ? {} : { tellFound: tellNotRun }),
     });
@@ -240,7 +246,9 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       skipNothing: harness.showsEveryEvent?.() === true,
       namesRoleProject: true,
       follows: harness.follows?.(),
+      currentFollows: harness.follows,
       askedFollows: harness.askedFollows?.(),
+      followedAfter: harness.followedAfter,
     };
     const body = JSON.stringify(envelope);
     const rendered = renderInbound(body, from ?? sessionId, subject, undefined, options);

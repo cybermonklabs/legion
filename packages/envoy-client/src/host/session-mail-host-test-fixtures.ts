@@ -33,6 +33,7 @@ import {
   type Placed,
   type SessionMailHarness,
   type SessionMailHostSetup,
+  SkippedChecksCard,
   type StopEnd,
   unsavedLines,
 } from "./session-mail-host";
@@ -413,6 +414,7 @@ export class World {
   losesAnswerAt: number | undefined;
   follows: readonly string[] = [];
   readonly ended: (readonly string[])[] = [];
+  readonly restored: (readonly string[])[] = [];
   endFollows: (topics: readonly string[]) => Promise<void> = async (topics) => {
     this.ended.push(topics);
   };
@@ -757,7 +759,11 @@ export class Process {
       if (!this.#isAlive || state !== "queued") return;
       if (world.isNeverShown || shouldShow?.() === false) {
         admitted.resolve();
-        effect.reject(new NeverShownError("the harness cannot show it"));
+        effect.reject(
+          world.isNeverShown
+            ? new NeverShownError("the harness cannot show it")
+            : new SkippedChecksCard()
+        );
         return;
       }
       if (world.rejects.has(text) || world.rejectsOnce.delete(text)) {
@@ -802,6 +808,11 @@ export class Process {
       stopWords: STOP_WORDS,
       follows: () => world.follows,
       endFollows: (topics) => world.endFollows(topics),
+      restoreFollows: async (follows: readonly { readonly topic: string }[]) => {
+        const topics = follows.map(({ topic }) => topic);
+        world.restored.push(topics);
+        world.follows = [...new Set([...world.follows, ...topics])];
+      },
       show: (message, begin, owe) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);

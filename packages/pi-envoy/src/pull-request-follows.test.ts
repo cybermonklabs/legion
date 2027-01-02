@@ -76,13 +76,15 @@ function github(topic: string, payload: Readonly<Record<string, unknown>>): Mail
   return { id, topic, raw };
 }
 
-const lifecycle = (pr: PullRequest, action: string, head = NEW_HEAD): Mail =>
+const lifecycle = (pr: PullRequest, action: string, head = NEW_HEAD, before?: string): Mail =>
   github(pr.base, {
     kind: "pr",
     action,
     repo: "acme/widgets",
     number: pr.number,
     head_sha: head,
+    updated_at: new Date(Date.now() + events).toISOString(),
+    ...(before === undefined ? {} : { before }),
     ...(action === "closed" && { merged: true }),
   });
 
@@ -293,7 +295,7 @@ for (const [path, begin, isNative] of [
         const pr = pullRequest();
         const way = await begin("own-checks", [pr.wide]);
         await way.deliver(lifecycle(pr, "opened", OLD_HEAD));
-        const pushed = lifecycle(pr, "synchronize", NEW_HEAD);
+        const pushed = lifecycle(pr, "synchronize", NEW_HEAD, OLD_HEAD);
         await way.deliver(pushed);
         const stale = checks(pr, OLD_HEAD, PASSED);
         await way.deliver(stale);
@@ -325,7 +327,7 @@ for (const [path, begin, isNative] of [
         const closed = lifecycle(pr, "closed");
         await way.deliver(closed);
         expect(cardOf(way.host, closed.id).ended).toContain(
-          `This session's follows of pull request acme/widgets#${pr.number} end now.`
+          `This session will end its follows of pull request acme/widgets#${pr.number}.`
         );
         await until(
           "the follows of the pull request to end",
@@ -352,7 +354,7 @@ for (const [path, begin, isNative] of [
         const way = await begin("close-before-follow", [pr.wide]);
         await way.deliver(late);
         await settle();
-        expect(way.host.journal().cards(closed.id)).toHaveLength(1);
+        expect(cardOf(way.host, closed.id).ended).toBeUndefined();
         expect(way.ended()).toEqual([]);
         expect(savedTopics(way)).toEqual(expect.arrayContaining([pr.base, pr.wide]));
       })
@@ -406,7 +408,7 @@ test(
 
 for (const form of ["base", "wide"] as const)
   test(
-    `the registration after a Dispatch removal of the implicit ${form} follow keeps only its checks part`,
+    `a Dispatch removal of the ${form} restores its unremoved checks follow`,
     inRow(async () => {
       const { dispatch, reports } = reportingDispatch();
       const pr = pullRequest();
@@ -420,7 +422,7 @@ for (const form of ["base", "wide"] as const)
       await way.host.follow([TEAM]);
       const topics = way.host.registrations.at(-1)?.topics ?? [];
       expect(topics).toContain(pr.checks);
-      expect(topics).not.toContain(pr.base);
+      expect(topics.includes(pr.base)).toBe(form === "wide");
       const journal = way.host.journal();
       await way.host.shutDown();
       const restarted = await bootRecordedHost("removed-base-restart", journal, {
@@ -428,11 +430,36 @@ for (const form of ["base", "wide"] as const)
         followedAtListener: [pr.checks, TEAM],
       });
       expect(restarted.registrations.at(-1)?.topics).toContain(pr.checks);
-      expect(restarted.registrations.at(-1)?.topics).not.toContain(pr.base);
+      expect(restarted.registrations.at(-1)?.topics?.includes(pr.base)).toBe(form === "wide");
       await restarted.follow([pr.base]);
       expect(restarted.registrations.at(-1)?.topics).toContain(pr.base);
     })
   );
+
+test(
+  "the registry can restore a wildcard without the base Dispatch removed",
+  inRow(async () => {
+    const { dispatch, reports } = reportingDispatch();
+    const pr = pullRequest();
+    const way = await onRelay("removed-base-keeps-registry-wildcard", [pr.checks], { dispatch });
+    const asked = removal(pr, [pr.base]);
+    await way.deliver(asked);
+    await until(
+      "the removal to be reported",
+      rowProbe(() => reports.includes(asked.id))
+    );
+    const journal = way.host.journal();
+    await way.host.shutDown();
+    const restarted = await bootRecordedHost("restored-wildcard", journal, {
+      dispatch,
+      followedAtListener: [pr.checks, pr.wide],
+    });
+    await restarted.follow([TEAM]);
+    const topics = restarted.registrations.at(-1)?.topics ?? [];
+    expect(topics).toContain(pr.wide);
+    expect(topics).not.toContain(pr.base);
+  })
+);
 
 describe("a pull request that a task subagent follows", () => {
   test(
@@ -469,7 +496,7 @@ describe("a pull request that a task subagent follows", () => {
       ]);
       expect(child.shown(closed.id)).toHaveLength(1);
       expect(child.shown(closed.id)[0]?.content).toContain(
-        `This session's follows of pull request acme/widgets#${pr.number} end now.`
+        `This session will end its follows of pull request acme/widgets#${pr.number}.`
       );
       expect((await child.use("envoy_list", {})).details).toEqual({ interests: [] });
     })

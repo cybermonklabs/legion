@@ -299,7 +299,12 @@ function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem, deliveryKey?: string, about?: string) => Promise<void>,
+  deliver: (
+    item: CodexInboxItem,
+    deliveryKey?: string,
+    about?: string,
+    shouldShow?: (content: string) => string | undefined,
+  ) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
     notification: ChannelNotification,
@@ -318,9 +323,9 @@ export function codexCardNotifier(
       ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
     }
-    await deliver(item, deliveryKey, session)
+    await deliver(item, deliveryKey, session, notification.shouldShowChecks)
   }
-  return { notification: give, card: give }
+  return { notification: give, card: give, checksAtHandoff: true }
 }
 
 function codexShellContextInject(
@@ -2397,11 +2402,12 @@ function startCodexThreadRuntime(
         podSession ?? (() => id.id),
         namesPath,
       )
-      const notifier = codexCardNotifier((item, key, session) =>
+      const notifier = codexCardNotifier((item, key, session, shouldShow) =>
         deliver(
           item,
           marker === undefined ? undefined : key,
           podSession === undefined ? session : undefined,
+          shouldShow,
         ),
       )
       notifier.retentionGap = async (sessionId, eventId, content, shown) => {

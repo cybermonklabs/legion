@@ -1,11 +1,38 @@
 # Ordering pull request check settlements
 
-Read this when you write or review code that decides which `pr.<n>.checks` settlement of one commit is current.
-Use the Legion daemon's implementation as the reference: `CompareAttemptSets`, `ClassifySettlement`, `EffectiveOutcome` and `ApplySettlement` in `packages/daemon/internal/classify` of cybermonklabs/legion.
+Read this when writing or reviewing a consumer of `pr.<n>.checks` settlements.
+For the Legion daemon's check policy, see `CompareAttemptSets`, `ClassifySettlement`, `EffectiveOutcome` and `ApplySettlement` in `packages/daemon/internal/classify`.
+
+## Session checks cards
+
+- Record the latest GitHub `updated_at` that names each commit as the head and the latest `synchronize` that names it as `before`.
+  A strictly later replacement hides that commit's wildcard cards.
+  Show a wildcard card when both times agree or the commit was never seen.
+  Keep the latest settlement hidden for a replaced commit and offer it again if GitHub reinstates that commit.
+
+- At handoff, read the current follows to choose the full or short card.
+  Skip a different short result if a strictly later envelope time is confirmed for its commit.
+  A displayed or in-flight card confirms its envelope time, as does a settlement that repeats the displayed result and failing names.
+  An oversized notice carries the relay send time and neither confirms a settlement time nor supplies a time to compare.
+  A refused card leaves the decision open for its next delivery.
+  If the host saves receipts, restore the displayed result, failing names and confirmed time from those receipts.
+
+- Deduplicate by event ID across full, short and cut cards.
+  An exact `.checks` follow receives every distinct full settlement.
+
+- For a cut settlement, derive the result from run counts, then check groups, then the GitHub headline.
+  With no readable result the card says `unknown`.
+  A listener notice for an oversized delivery carries the original GitHub subject, event ID and headline when they fit.
+  Match an abbreviated SHA only when exactly one known commit has that prefix, including commits named in queued settlements.
+  Show the result if the commit is ambiguous or unknown.
+
+- Keep the follows ended by a close through the stream's replay window, including after the listener accepts the unsubscribe.
+  An unmerged close can restore those follows when a reopen has the same or a later GitHub update time.
+  Compare a Dispatch removal's request time with the original asks in that restoration record, and apply a base opt-out only to the exact base topic.
 
 ## What a settlement carries
 
-A later settlement can carry `superseded_settlement: "true"`. An exact copy can arrive. Apply the ordering below either way.
+A later settlement can carry `superseded_settlement: "true"`.
 
 | Field | What it carries |
 | --- | --- |
@@ -66,7 +93,7 @@ Read `check_run_details` before you choose the words or counts of a notice.
 
    The short card that a pull request follow shows reads the same entries, but says `result: passed` when no entry is unresolved, no current run failed, was cancelled, is running or is queued, and at least one current run passed.
    It counts valid `check_run_details` entries, using `run_counts` or the older count fields when the details are missing or invalid.
-   When the body is cut, the short card can also derive a result from the run counts, the older group counts, or the publisher's check-run summary.
+   For cut deliveries, use the summary sources listed under [Session checks cards](#session-checks-cards).
    Follow the `.checks` topic by its own name to get the entries and apply this table.
 
 4. **Keep a held run until the settlement accounts for it.** The listener's record of a commit expires a week after its last write, and a new one can leave out earlier runs.
@@ -95,7 +122,7 @@ A later result of a run that has no completion time is not recorded over a resul
 Across workflow runs, the runs of one check name replace those of another workflow run only with the same workflow file and event, when that workflow run's newest attempt started later, every replacing run started later than every replaced one, none was skipped or neutral, the record shows no attempt of either workflow run that it does not know, and the last name of at least one replacing job is known.
 Earlier listeners send none of these fields, and earlier readers ignore them.
 
-## Order settlements of one commit
+## Order settlements for the daemon's check policy
 
 1. **Compare attempts by run ID.** Compare the names both sets share. An incoming-only name counts as higher.
    Ignore a stored-only name: a check can vanish from GitHub's view, and a key-value record recreated after its seven-day time to live starts sparse.

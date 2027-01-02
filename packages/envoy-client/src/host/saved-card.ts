@@ -1,8 +1,13 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { decodeEnvelope, type Envelope } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS, decodeEnvelope, type Envelope } from "@legion/contracts";
 import type { RenderInboundResult } from "../delivery";
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
+import {
+  type PullRequestMemory,
+  reopenedAfterClose,
+  restorePullRequestChecksEvidence,
+} from "../pull-request-view";
 import type { HandledIdentity } from "./identity";
 import { bound } from "./record-delivery";
 import type {
@@ -13,6 +18,7 @@ import type {
   RecordView,
 } from "./records";
 import type { PullRequestReopen } from "./records-native";
+import { savedFollows } from "./saved-follows";
 
 export interface SavedCard {
   readonly identity: HandledIdentity;
@@ -56,7 +62,13 @@ export function pullRequestCloseShown(rendered: RenderInboundResult): PullReques
   const lifecycle = rendered.pullRequestLifecycle;
   return topics === undefined || topics.length === 0 || lifecycle?.action !== "closed"
     ? undefined
-    : { key: lifecycle.key, at: lifecycle.at, topics, issuedAt: rendered.envelope?.issued_at };
+    : {
+        key: lifecycle.key,
+        at: lifecycle.at,
+        topics,
+        issuedAt: rendered.envelope?.issued_at,
+        ...(lifecycle.merged === true ? { merged: true } : {}),
+      };
 }
 
 export function pullRequestReopenSeen(
@@ -68,32 +80,67 @@ export function pullRequestReopenSeen(
   return { key, at, eventId };
 }
 
-function pendingPullRequestCloses({ records }: RecordView): ReadonlyMap<string, PullRequestClose> {
-  const pending = new Map<string, PullRequestClose>();
+export function restorePullRequestChecks(memory: PullRequestMemory, { records }: RecordView): void {
+  for (const { record } of records) {
+    if (record?.kind !== "completion" || record.payload.pullRequestChecks === undefined) continue;
+    restorePullRequestChecksEvidence(memory, record.payload.pullRequestChecks);
+  }
+}
+
+function pullRequestCloseWork({ records }: RecordView): {
+  readonly pending: ReadonlyMap<string, PullRequestClose>;
+  readonly restore: ReadonlyMap<
+    string,
+    { readonly close: PullRequestClose; readonly seenAt: number }
+  >;
+} {
+  const closes = new Map<string, { readonly close: PullRequestClose; readonly seenAt: number }>();
+  const ended = new Set<string>();
+  const restored = new Set<string>();
   const reopened = new Map<string, number>();
-  const seen = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "completion") {
       const close = record.payload.pullRequestClose;
-      if (close !== undefined && (reopened.get(close.key) ?? -Infinity) < close.at)
-        pending.set(record.id, close);
+      if (close !== undefined) closes.set(record.id, { close, seenAt: record.recordedAt });
     } else if (record?.kind === "native-session") {
-      const { pullRequestCloseDone: done, pullRequestReopened: reopen } = record.payload;
+      const {
+        pullRequestCloseDone: done,
+        pullRequestReopened: reopen,
+        pullRequestRestored: again,
+      } = record.payload;
       const close = record.payload.importedPullRequestClose;
-      if (close !== undefined && (reopened.get(close.key) ?? -Infinity) < close.at)
-        pending.set(record.id, close);
-      if (done !== undefined) pending.delete(done);
-      if (reopen === undefined || (reopen.eventId !== undefined && seen.has(reopen.eventId)))
-        continue;
-      if (reopen.eventId !== undefined) seen.add(reopen.eventId);
-      reopened.set(reopen.key, Math.max(reopened.get(reopen.key) ?? -Infinity, reopen.at));
-      for (const [id, close] of pending) {
-        if (close.key === reopen.key && close.at <= reopen.at) pending.delete(id);
-      }
+      if (close !== undefined) closes.set(record.id, { close, seenAt: record.recordedAt });
+      if (done !== undefined) ended.add(done);
+      if (again !== undefined) restored.add(again);
+      if (reopen !== undefined)
+        reopened.set(reopen.key, Math.max(reopened.get(reopen.key) ?? -Infinity, reopen.at));
     }
   }
-  return pending;
+  const latest = new Map<
+    string,
+    { readonly id: string; readonly close: PullRequestClose; readonly seenAt: number }
+  >();
+  for (const [id, item] of closes) {
+    const { close } = item;
+    const previous = latest.get(close.key)?.close;
+    if (previous?.merged === true && close.merged !== true) continue;
+    if (previous !== undefined && previous.merged === close.merged && previous.at > close.at)
+      continue;
+    latest.set(close.key, { ...item, id });
+  }
+  const pending = new Map<string, PullRequestClose>();
+  const restore = new Map<string, { readonly close: PullRequestClose; readonly seenAt: number }>();
+  for (const { id, close, seenAt } of latest.values()) {
+    if (reopenedAfterClose(reopened.get(close.key) ?? -Infinity, close.at, close.merged)) {
+      if (!restored.has(id)) restore.set(id, { close, seenAt });
+    } else if (!ended.has(id)) pending.set(id, close);
+  }
+  return { pending, restore };
 }
+
+export type RestorePullRequestFollows = (
+  topics: readonly { readonly topic: string }[]
+) => Promise<void>;
 
 export type EndPullRequestFollows = (
   topics: readonly string[],
@@ -122,36 +169,61 @@ export function retryPullRequestCloses(
   signal: AbortSignal,
   saveDone: (id: string) => Promise<void>,
   readView: () => Promise<RecordView>,
-  log: (line: string) => void
+  log: (line: string) => void,
+  restoration?: {
+    readonly restore: RestorePullRequestFollows;
+    readonly save: (id: string) => Promise<void>;
+  }
 ): (view: RecordView) => void {
-  const running = new Set<string>();
-  if (end === undefined) return () => undefined;
-  return (view) => {
-    for (const [id, close] of pendingPullRequestCloses(view)) {
-      if (running.has(id) || signal.aborted) continue;
-      running.add(id);
-      const isPending = async () => pendingPullRequestCloses(await readView()).has(id);
-      const retry = async () => {
-        while (!signal.aborted) {
-          try {
-            if (!(await isPending())) return;
-            signal.throwIfAborted();
-            await end(close.topics, close.issuedAt, isPending);
-            signal.throwIfAborted();
-            await saveDone(id);
-            return;
-          } catch (error) {
-            if (signal.aborted) return;
-            log(`envoy: the follows of a closed pull request stay: ${messageFor(error)}`);
-          }
-          const { promise, resolve } = Promise.withResolvers<void>();
-          const cancel = clock.setTimer(AGAIN_MS, resolve);
-          await bound(promise, signal).finally(cancel);
+  const running = new Map<string, Promise<void>>();
+  const run = (id: string, work: () => Promise<void>): void => {
+    if (running.has(id) || signal.aborted) return;
+    const retry = async () => {
+      while (!signal.aborted) {
+        try {
+          await work();
+          return;
+        } catch (error) {
+          if (signal.aborted) return;
+          log(`envoy: a follow of a pull request could not be updated: ${messageFor(error)}`);
         }
-      };
-      void retry()
-        .catch(() => undefined)
-        .finally(() => running.delete(id));
-    }
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const cancel = clock.setTimer(AGAIN_MS, resolve);
+        await bound(promise, signal).finally(cancel);
+      }
+    };
+    const settled = Promise.resolve().then(retry);
+    running.set(id, settled);
+    void settled.catch(() => undefined).finally(() => running.delete(id));
+  };
+  return (view) => {
+    const { pending, restore } = pullRequestCloseWork(view);
+    if (end !== undefined)
+      for (const [id, close] of pending) {
+        const isPending = async () => pullRequestCloseWork(await readView()).pending.has(id);
+        run(id, async () => {
+          if (!(await isPending())) return;
+          signal.throwIfAborted();
+          await end(close.topics, close.issuedAt, isPending);
+          signal.throwIfAborted();
+          await saveDone(id);
+        });
+      }
+    if (restoration !== undefined)
+      for (const [id, item] of restore) {
+        if (item.seenAt + DELIVERY_DUPLICATE_WINDOW_MS <= clock.now()) continue;
+        run(`restore:${id}`, async () => {
+          await running.get(id)?.catch(() => undefined);
+          const current = await readView();
+          const kept = pullRequestCloseWork(current).restore.get(id);
+          if (kept === undefined) return;
+          const blocked = new Set(savedFollows(current).state?.blockedPullRequestBases);
+          signal.throwIfAborted();
+          const follows = kept.close.topics.filter((topic) => !blocked.has(topic));
+          if (follows.length > 0) await restoration.restore(follows.map((topic) => ({ topic })));
+          signal.throwIfAborted();
+          await restoration.save(id);
+        });
+      }
   };
 }

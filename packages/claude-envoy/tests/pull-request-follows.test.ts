@@ -180,6 +180,34 @@ testOnBothPaths("retries a displayed close saved by a legacy relay", async (opti
 })
 
 testOnBothPaths(
+  "a legacy pull request base opt-out survives with its wildcard",
+  async (optionsOn) => {
+    const pr = pullRequestFrames()
+    const id = "ses_saved_pr_opt_out"
+    const directory = scratchState()
+    await writeReplayState(replayStateFile(directory, id), {
+      ledger: [],
+      state: { topics: [pr.follow], asked: [pr.follow], blockedPullRequestBases: [pr.topic] },
+    })
+    const held = listener()
+    held.followed.add(pr.follow)
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity(id, "/tmp"), directory, {
+        connection: new FakeNats(),
+        client: held.client,
+        notifier: new FakeNotifier(),
+      }),
+    )
+    try {
+      await session.follow(["notifications.team.alpha"])
+      expect([...held.followed].filter((topic) => topic.startsWith(pr.topic))).toEqual([pr.follow])
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
+
+testOnBothPaths(
   "a session that follows a pull request sees no push or label, a short card of its checks, and the full card once it follows the checks topic",
   async (optionsOn) => {
     const pr = pullRequestFrames()
@@ -214,7 +242,7 @@ testOnBothPaths(
     try {
       await relayed(pr.event("synchronize", HEAD))
       await relayed(pr.settlement(HEAD, "failed"))
-      await relayed(pr.event("synchronize", NEXT_HEAD))
+      await relayed(pr.event("synchronize", NEXT_HEAD, { before: HEAD }))
       await relayed(pr.settlement(HEAD, "passed"))
       await relayed(pr.settlement(NEXT_HEAD, "passed"))
       const cards = cardsOf(pr)

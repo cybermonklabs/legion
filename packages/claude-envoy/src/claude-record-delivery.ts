@@ -81,11 +81,14 @@ import {
   type EndPullRequestFollows,
   pullRequestCloseShown,
   pullRequestReopenSeen,
+  restorePullRequestChecks,
   retryPullRequestCloses,
 } from "@legion/envoy-client/host/saved-card"
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
+import { SkippedChecksCard } from "@legion/envoy-client/host/session-mail-host"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { systemClock } from "@legion/envoy-client/native/clock"
+import { pullRequestMemoryOf } from "@legion/envoy-client/pull-request-view"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import { isCommandBody } from "@legion/envoy-client/shell-host"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
@@ -366,6 +369,7 @@ export function createClaudeRecordRuntime(
   const empty = projected.value
 
   const { opened, knowsTakes = false } = options
+  if (opened !== undefined) restorePullRequestChecks(pullRequestMemoryOf(binding.sessionId), opened)
   const handedOverBefore = opened === undefined ? [] : openHandOvers(opened, knowsTakes, now())
   const unsure: HandledIdentity[] = []
   const tags = new Map<string, string>()
@@ -618,7 +622,9 @@ export function createClaudeRecordRuntime(
     held: options.held,
     read,
     async retryClosedFollows() {
-      retryCloses(await read())
+      if (rowWaits.signal.aborted) return
+      const saved = await untilAborted(records.read(binding), rowWaits.signal)
+      if (saved.kind === "found") retryCloses(saved.value)
     },
     append,
     appendIf,
@@ -926,6 +932,7 @@ export function createClaudeRecordRuntime(
     displaysConfirmed() {
       confirming ??= (async () => {
         const view = await read()
+        retryCloses(view)
         for (const person of view.personAttributions.values()) tag(person.uuid, person)
         noteUndisplayed(view)
         await confirmDisplays()
@@ -1013,6 +1020,7 @@ export interface ClaudeRecordDeliveryOptions {
   readonly endsOnNative?: (identity: HandledIdentity) => Promise<void> | undefined
   readonly follows?: () => readonly string[]
   readonly askedFollows?: () => readonly string[]
+  readonly followedAfter?: ((topic: string, at: number) => boolean) | undefined
 }
 
 type DeliveryMessage = Parameters<ChannelDeliveryPath["enqueue"]>[0]
@@ -1092,7 +1100,7 @@ export function createClaudeRecordDelivery(
   }
 
   const delivery: ClaudeRecordDelivery = {
-    enqueue({ subject, raw, frame, late, deliveryKey, owed }, lifetime) {
+    enqueue({ subject, raw, frame, late, deliveryKey, owed, reoffered }, lifetime) {
       const runtime = input.runtime()
       if (runtime === undefined) {
         return Promise.reject(new Error("this session's delivery records are not open"))
@@ -1103,10 +1111,33 @@ export function createClaudeRecordDelivery(
         renderInbound(raw, recipient, subject, body, {
           late: late === true,
           follows,
+          currentFollows: input.follows,
+          reofferChecks: (again) => {
+            if (!lifetime.isOpen() || input.runtime() !== runtime || input.stopping?.()) return
+            void delivery
+              .enqueue(
+                { subject, raw: again, reoffered: `reinstated-check:${crypto.randomUUID()}` },
+                {
+                  isOpen: lifetime.isOpen,
+                  started: () => undefined,
+                  replyOnClose: () => undefined,
+                },
+              )
+              .catch((error: unknown) =>
+                input.stderr(
+                  `envoy-channel: a reinstated check settlement was not shown: ${messageFor(error)}\n`,
+                ),
+              )
+          },
           askedFollows: input.askedFollows?.(),
+          followedAfter: input.followedAfter,
         })
       const rendered = render()
-      const identity = owed ?? frameIdentity(recipient, rendered, frame)
+      const identity =
+        owed ??
+        (reoffered === undefined
+          ? frameIdentity(recipient, rendered, frame)
+          : noticeIdentity(runtime.binding, reoffered, reoffered))
       const saved = Promise.withResolvers<true>()
       let isAnswered = owed !== undefined
       let isNoted = false
@@ -1452,23 +1483,34 @@ export function createClaudeRecordDelivery(
             ? { dispatchMessageId: target.id }
             : {}),
           ...(by === undefined ? {} : { cameBy: by }),
+          ...(input.notifier.checksAtHandoff === true && {
+            shouldShowChecks: whole.checksCardAtHandoff,
+          }),
         }
         let passedOver = false
         const written = await guard(async () => {
           start()
           if (isHeld) return undefined
-          if (rendered.shouldShowPullRequestCard?.() === false) {
+          const checks =
+            input.notifier.checksAtHandoff === true ? undefined : whole.checksCardAtHandoff
+          const shown = checks === undefined ? content : checks(content)
+          if (shown === undefined) {
             passedOver = true
             return undefined
           }
+          const card = { ...notification, content: shown }
           if (entry !== undefined) entry.isHandedCard = !isBridged
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
-            return await input.notifier.notification(notification, deliveryKey)
+            return await input.notifier.notification(card, deliveryKey)
           }
-          const queued = input.notifier.card(notification, deliveryKey)
+          const queued = input.notifier.card(card, deliveryKey)
           admit()
           return await queued
+        }).catch((error: unknown) => {
+          if (!(error instanceof SkippedChecksCard)) throw error
+          passedOver = true
+          return undefined
         })
         admit()
         if (passedOver)
@@ -1716,7 +1758,10 @@ export function createClaudeRecordDelivery(
               const close =
                 outcome.kind === "conversation" ? pullRequestCloseShown(rendered) : undefined
               savedClose = close !== undefined
-              return { pullRequestClose: close }
+              return {
+                pullRequestClose: close,
+                pullRequestChecks: rendered.pullRequestChecksEvidence?.(),
+              }
             },
             ...(command === undefined
               ? {}

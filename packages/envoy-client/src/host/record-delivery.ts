@@ -48,7 +48,12 @@ export class StartRefusedError extends Error {
 
 export type CompletionFacts = Pick<
   CompletionPayload,
-  "messageId" | "logStoredAt" | "oldestOpenStoredAt" | "listConfirmedAt" | "pullRequestClose"
+  | "messageId"
+  | "logStoredAt"
+  | "oldestOpenStoredAt"
+  | "listConfirmedAt"
+  | "pullRequestClose"
+  | "pullRequestChecks"
 >;
 export interface CommandStarters {
   own(): Promise<CommandProcess | undefined>;

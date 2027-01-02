@@ -582,6 +582,32 @@ describe("what the agent reads on native", () => {
     process.end();
   });
 
+  test("restores a settlement's displayed result and confirming time from its receipts", async () => {
+    const world = new World();
+    const topic = "notifications.github.acme.widgets.pr.93";
+    const check = (id: string, issuedAt: number, group: string) => {
+      const one = checks(id, topic, "a", group);
+      const envelope = { ...one.envelope, issued_at: issuedAt };
+      return message(id, "", {
+        envelope,
+        mail: { ...one.mail, body: JSON.stringify(envelope) },
+      });
+    };
+    const first = await world.start();
+    await first.handle(check("m-before-restart", 1, "passed"));
+    await first.handle(check("m-same-result", 3, "passed"));
+    const receipts = (await world.view()).records.flatMap(({ record }) =>
+      record?.kind === "completion" ? [record.payload.pullRequestChecks] : []
+    );
+    expect(
+      receipts.some((item) => item?.confirmedAt === 3 && item.fingerprint?.result === "passed")
+    ).toBe(true);
+    first.end();
+    const next = await world.start();
+    await next.handle(check("m-older-after-restart", 2, "failed"));
+    expect(world.read).toEqual(["m-before-restart"]);
+    next.end();
+  });
   test("drops a queued check card when its head is replaced before display", async () => {
     const world = new World();
     const process = await world.start();
@@ -595,6 +621,7 @@ describe("what the agent reads on native", () => {
         action: "synchronize",
         before: "a",
         head_sha: "b",
+        updated_at: "2026-12-27T12:00:00Z",
       })
     );
     await world.settle();
@@ -616,8 +643,33 @@ describe("what the agent reads on native", () => {
     await world.settle();
     expect(world.ended).toEqual([[`${PULL_REQUEST}.>`]]);
     expect(world.shown.map(({ rendered }) => rendered.content).join("\n")).toContain(
-      "This session's follows of pull request acme/widgets#7 end now."
+      "This session will end its follows of pull request acme/widgets#7."
     );
+  });
+
+  test("a tied reopen restores follows after a completed close and process restart", async () => {
+    const world = new World();
+    const topics = [`${PULL_REQUEST}.>`];
+    world.follows = topics;
+    world.endFollows = async () => {
+      world.follows = [];
+    };
+    const event = (action: string) =>
+      github(`m-restore-tie-${action}`, PULL_REQUEST, {
+        kind: "pr",
+        action,
+        updated_at: "2026-12-20T08:55:00Z",
+      });
+    const first = await world.start();
+    await first.handle(event("closed"));
+    await world.settle();
+    expect(world.follows).toEqual([]);
+    first.end();
+    const next = await world.start();
+    await next.handle(event("reopened"));
+    await world.settle();
+    expect(world.restored).toEqual([topics]);
+    next.end();
   });
 
   test("retries the removal of a displayed close after restarting without showing the card again", async () => {

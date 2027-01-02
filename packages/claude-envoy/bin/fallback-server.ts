@@ -1,11 +1,12 @@
 import { dlopen, FFIType, toArrayBuffer } from "bun:ffi"
 import { createHash } from "node:crypto"
 import { closeSync, constants as fsConstants, openSync, realpathSync } from "node:fs"
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { platform } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
   normalizeSubscriptionTopic,
   topicForms,
   UNKNOWN_TRANSCRIPT_SOURCES,
@@ -23,7 +24,12 @@ import { messageFor } from "../../envoy-client/src/errors"
 import { mayBeRemoved, type RemovalRequest } from "../../envoy-client/src/host/removals"
 import { inboundUnavailable } from "../../envoy-client/src/inbound-outage"
 import { connectListenerRelay, type ListenerRelay } from "../../envoy-client/src/listener-relay"
-import { pullRequestFollowBase, pullRequestFollows } from "../../envoy-client/src/pull-request-view"
+import {
+  pullRequestFollowBase,
+  pullRequestFollows,
+  pullRequestLifecycleBase,
+  reopenedAfterClose,
+} from "../../envoy-client/src/pull-request-view"
 import { rfc3339MillisIfSet } from "../../envoy-client/src/rfc3339"
 import { sessionConfigFile, sessionDispatchSettings } from "../../envoy-client/src/session-settings"
 import { isInboxOrRoleTopic } from "../../envoy-client/src/stream-topics"
@@ -215,12 +221,18 @@ const identity: FallbackIdentity | undefined = sessionId
   ? { id: sessionId, directory: process.cwd() }
   : undefined
 
+const RestoredFollow = z.object({ topic: z.string(), askedAt: z.number().optional() })
+type RestoredFollow = z.infer<typeof RestoredFollow>
 const PendingRemoval = z.object({
   id: z.string(),
   topics: z.array(z.string()),
   resolvedTopics: z.array(z.string()).optional(),
   closedPullRequest: z.string().optional(),
-  close: z.object({ key: z.string(), at: z.number() }).optional(),
+  close: z
+    .object({ key: z.string(), at: z.number(), merged: z.literal(true).optional() })
+    .optional(),
+  restore: z.array(RestoredFollow).optional(),
+  restoreUntil: z.number().optional(),
   askedAt: z.number().optional(),
   dispatch: z.boolean().optional(),
 })
@@ -232,6 +244,8 @@ const SavedFollows = z.object({
     .array(z.object({ key: z.string(), at: z.number(), events: z.array(z.string()) }))
     .default([]),
   cancelledCloses: z.array(z.string()).default([]),
+  closed: z.array(PendingRemoval).default([]),
+  restoring: z.array(RestoredFollow).default([]),
   blockedPullRequestBases: z.array(z.string()).default([]),
 })
 const sessionHash =
@@ -240,10 +254,8 @@ const savedPath =
   sessionHash === undefined
     ? undefined
     : join(sessionStateRoot(process.env), "fallback-follows", `${sessionHash}.json`)
-const legacyPath =
-  sessionHash === undefined
-    ? undefined
-    : `${resolvedSocketPath}.envoy-${sessionHash.slice(0, 16)}.json`
+const legacySuffix =
+  sessionHash === undefined ? undefined : `.envoy-${sessionHash.slice(0, 16)}.json`
 const readSaved = async (file: string | undefined) =>
   file === undefined
     ? undefined
@@ -254,11 +266,41 @@ const readSaved = async (file: string | undefined) =>
           return undefined
         },
       )
+const readLegacy = async () => {
+  if (legacySuffix === undefined) return undefined
+  const directory = dirname(resolvedSocketPath)
+  const generations = /^g[1-9]\d*$/.test(basename(directory))
+    ? (await readdir(dirname(directory), { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory() && /^g[1-9]\d*$/.test(entry.name))
+        .sort((left, right) => Number(right.name.slice(1)) - Number(left.name.slice(1)))
+        .map(({ name }) => join(dirname(directory), name))
+    : []
+  for (const candidate of new Set([directory, ...generations])) {
+    const files = await readdir(candidate, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return []
+        throw error
+      },
+    )
+    for (const file of files) {
+      if (!file.isFile() || !file.name.endsWith(legacySuffix)) continue
+      const journal = await readSaved(join(candidate, file.name))
+      if (journal !== undefined) return journal
+    }
+  }
+  return undefined
+}
 const kept = await readSaved(savedPath)
-const saved = kept ?? (await readSaved(legacyPath))
+const saved = kept ?? (await readLegacy())
 const pending = new Map(saved?.pending.map((removal) => [removal.id, removal]))
 const reopened = new Map(saved?.reopened.map((event) => [event.key, event]))
 const cancelledCloses = new Set(saved?.cancelledCloses)
+const closed = new Map(
+  saved?.closed
+    .filter((item) => (item.restoreUntil ?? 0) > Date.now())
+    .map((item) => [item.id, item]),
+)
+const restoring = new Map(saved?.restoring.map((item) => [item.topic, item]))
 let interestsKnown = false
 const followsReady = Promise.withResolvers<void>()
 const topicTracker = createTopicTracker(() => saveFollows())
@@ -273,6 +315,8 @@ const saveFollows = async (): Promise<void> => {
       temporary,
       JSON.stringify({
         pending: [...pending.values()],
+        closed: [...closed.values()].filter((item) => (item.restoreUntil ?? 0) > Date.now()),
+        restoring: [...restoring.values()],
         reopened: [...reopened.values()],
         cancelledCloses: [...cancelledCloses].slice(-4_096),
         asked: interestsKnown ? followed.askedTimes() : (saved?.asked ?? []),
@@ -300,6 +344,7 @@ const dispatch = async (): Promise<DispatchClient | undefined> => {
     ? undefined
     : new DispatchClient(active.url, active.credential, fetch, {
         deadlineMs: 5_000,
+        signal: registrationAbort.signal,
       })
 }
 const dispatchRemoval = ({ eventId, topics, askedAt }: RemovalRequest): PendingRemoval => ({
@@ -309,27 +354,97 @@ const dispatchRemoval = ({ eventId, topics, askedAt }: RemovalRequest): PendingR
   dispatch: true,
 })
 
+const applyRestored = (): void => {
+  for (const { topic, askedAt } of restoring.values()) {
+    if (followed.blockedPullRequestBases.has(topic)) continue
+    followed.add(topic)
+    if (askedAt !== undefined) followed.ask([topic], askedAt)
+  }
+}
+
+const registerFollows = async (): Promise<void> => {
+  if (envoyClient === undefined || identity === undefined || stopping) return
+  await envoyClient.subscribe({
+    sessionID: identity.id,
+    topics: [...followed],
+    exactTopics: true,
+    directory: identity.directory,
+    port: 0,
+    title: "envoy-fallback",
+    driving: false,
+    delivery: { consumer: true, epoch: topicTracker.epoch },
+    plugin: { name: "envoy-fallback", version: "1.0.0" },
+    transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+  })
+}
+
+const drainRestored = async (): Promise<void> => {
+  if (restoring.size === 0) return
+  applyRestored()
+  await registerFollows()
+  const previous = [...restoring]
+  restoring.clear()
+  try {
+    await saveFollows()
+  } catch (error) {
+    for (const [topic, follow] of previous) restoring.set(topic, follow)
+    throw error
+  }
+}
+
+const removeRestorations = (removal: PendingRemoval, topics: readonly string[]): void => {
+  const at = removal.askedAt ?? Date.now()
+  const retained = [...pending.values(), ...closed.values()]
+    .filter((item) => (item.restoreUntil ?? 0) > Date.now())
+    .flatMap((item) => item.restore ?? [])
+  const named = removal.topics.map(normalizeSubscriptionTopic)
+  const bases = named.filter((base) => pullRequestLifecycleBase(base) === base)
+  const protectedBases = new Set(
+    bases.filter(
+      (base) =>
+        followed.askedAfter(base, at) ||
+        [...retained, ...restoring.values()].some(
+          ({ topic, askedAt }) =>
+            (topic === base || pullRequestFollowBase(topic) === base) && (askedAt ?? 0) > at,
+        ),
+    ),
+  )
+  const blocked = bases.filter((base) => !protectedBases.has(base))
+  followed.blockRemovedPullRequestBases(blocked, blocked, at)
+  const keep = ({ topic, askedAt }: RestoredFollow): boolean =>
+    !followed.blockedPullRequestBases.has(topic) &&
+    (!topics.includes(topic) || protectedBases.has(topic) || (askedAt ?? 0) > at)
+  for (const ledger of [pending, closed]) {
+    for (const [id, item] of ledger) {
+      if (item.restore !== undefined)
+        ledger.set(id, { ...item, restore: item.restore.filter(keep) })
+    }
+  }
+  for (const [topic, follow] of restoring) if (!keep(follow)) restoring.delete(topic)
+}
+
 const namesToRemove = (removal: PendingRemoval): readonly string[] => {
   if (removal.resolvedTopics !== undefined) return removal.resolvedTopics
   if (removal.closedPullRequest !== undefined)
     return pullRequestFollows(removal.closedPullRequest, [...followed])
-  if (removal.dispatch === true) return followed.endedBy(removal.topics, true).flatMap(topicForms)
+  if (removal.dispatch === true) return followed.endedBy(removal.topics).flatMap(topicForms)
   return removal.topics
+}
+const takeOut = (removal: PendingRemoval, restoring = false): string[] => {
+  const topics = [...new Set(namesToRemove(removal))].filter(
+    (topic) => !followed.askedAfter(topic, removal.askedAt),
+  )
+  pending.set(removal.id, { ...removal, resolvedTopics: topics })
+  if (removal.dispatch === true) removeRestorations(removal, topics)
+  if (restoring || removal.dispatch === true) for (const topic of topics) followed.delete(topic)
+  return topics
 }
 let removalTimer: ReturnType<typeof setTimeout> | undefined
 const drainRemovals = async (): Promise<void> => {
   if (stopping || !interestsKnown || envoyClient === undefined || identity === undefined) return
   for (const removal of [...pending.values()]) {
-    const topics = [...new Set(namesToRemove(removal))].filter(
-      (topic) => !followed.askedAfter(topic, removal.askedAt),
-    )
+    const topics = takeOut(removal)
     try {
-      if (removal.resolvedTopics === undefined)
-        pending.set(removal.id, { ...removal, resolvedTopics: topics })
-      if (removal.dispatch === true) {
-        followed.blockRemovedPullRequestBases(removal.topics, topics)
-        for (const topic of topics) followed.delete(topic)
-      }
       if (topics.length > 0)
         await envoyClient.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
       if (removal.dispatch !== true) for (const topic of topics) followed.delete(topic)
@@ -339,9 +454,16 @@ const drainRemovals = async (): Promise<void> => {
         await client.reportUnsubscribeRequest(identity.id, removal.id)
       }
       pending.delete(removal.id)
+      if (
+        removal.close !== undefined &&
+        removal.restoreUntil !== undefined &&
+        removal.restoreUntil > Date.now()
+      )
+        closed.set(removal.id, removal)
       try {
         await saveFollows()
       } catch (error) {
+        closed.delete(removal.id)
         pending.set(removal.id, { ...removal, resolvedTopics: topics })
         throw error
       }
@@ -357,14 +479,29 @@ const drainRemovals = async (): Promise<void> => {
   }
 }
 const rememberRemoval = async (removal: PendingRemoval): Promise<void> => {
-  if (pending.has(removal.id) || cancelledCloses.has(removal.id)) return
+  if (pending.has(removal.id) || closed.has(removal.id) || cancelledCloses.has(removal.id)) return
   if (
     removal.close !== undefined &&
-    (reopened.get(removal.close.key)?.at ?? -Infinity) >= removal.close.at
+    reopenedAfterClose(
+      reopened.get(removal.close.key)?.at ?? -Infinity,
+      removal.close.at,
+      removal.close.merged,
+    )
   )
     return
   if (removal.topics.length === 0 && removal.closedPullRequest === undefined) return
-  pending.set(removal.id, removal)
+  const asked = new Map(followed.askedTimes())
+  const restore =
+    removal.close === undefined
+      ? undefined
+      : namesToRemove(removal)
+          .filter((topic) => followed.has(topic) && !followed.askedAfter(topic, removal.askedAt))
+          .map((topic) => ({ topic, askedAt: asked.get(topic) }))
+  pending.set(removal.id, {
+    ...removal,
+    restore,
+    restoreUntil: restore === undefined ? undefined : Date.now() + DELIVERY_DUPLICATE_WINDOW_MS,
+  })
   try {
     await saveFollows()
   } catch (error) {
@@ -382,16 +519,22 @@ const rememberReopen: NonNullable<
     previous !== undefined &&
     (previous.at > at || (eventId !== undefined && previous.events.includes(eventId)))
   )
-    return
+    return await drainRestored()
   const events = previous?.at === at ? [...previous.events] : []
   if (eventId !== undefined) events.push(eventId)
-  const cancelled = [...pending.values()].filter(
-    (item) => item.close?.key === key && item.close.at <= at,
+  const cancelled = [...pending.values(), ...closed.values()].filter(
+    (item) => item.close?.key === key && reopenedAfterClose(at, item.close.at, item.close.merged),
   )
   reopened.set(key, { key, at, events })
+  const beforeRestore = new Map(restoring)
+  const wasPending = new Set(pending.keys())
   for (const item of cancelled) {
     cancelledCloses.add(item.id)
     pending.delete(item.id)
+    closed.delete(item.id)
+    if ((item.restoreUntil ?? 0) > Date.now())
+      for (const follow of item.restore ?? [])
+        if (!followed.blockedPullRequestBases.has(follow.topic)) restoring.set(follow.topic, follow)
   }
   try {
     await saveFollows()
@@ -400,10 +543,14 @@ const rememberReopen: NonNullable<
     else reopened.set(key, previous)
     for (const item of cancelled) {
       cancelledCloses.delete(item.id)
-      pending.set(item.id, item)
+      const ledger = wasPending.has(item.id) ? pending : closed
+      ledger.set(item.id, item)
     }
+    restoring.clear()
+    for (const [topic, follow] of beforeRestore) restoring.set(topic, follow)
     throw error
   }
+  await drainRestored()
 }
 
 let dispatchRetry: ReturnType<typeof setTimeout> | undefined
@@ -415,14 +562,17 @@ const readRemovalRequests = async (): Promise<void> => {
       const limit = 200
       for (let offset = 0; ; offset += limit) {
         const page = await client.unsubscribeRequests(identity.id, { limit, offset })
-        for (const row of page)
-          await rememberRemoval(
-            dispatchRemoval({
-              eventId: row.event_id,
-              topics: row.topics,
-              askedAt: rfc3339MillisIfSet(row.requested_at),
-            }),
-          )
+        if (stopping) return
+        await topicTracker.inOrder(async () => {
+          for (const row of page)
+            await rememberRemoval(
+              dispatchRemoval({
+                eventId: row.event_id,
+                topics: row.topics,
+                askedAt: rfc3339MillisIfSet(row.requested_at),
+              }),
+            )
+        })
         if (page.length < limit) break
       }
     }
@@ -431,10 +581,10 @@ const readRemovalRequests = async (): Promise<void> => {
     warn(`could not read Dispatch follow removals: ${messageFor(error)}`)
     dispatchRetry = setTimeout(() => {
       dispatchRetry = undefined
-      void topicTracker.inOrder(readRemovalRequests)
+      void readRemovalRequests()
     }, 1_000)
   }
-  await drainRemovals()
+  await topicTracker.inOrder(drainRemovals)
 }
 
 const restoreFollows = async (): Promise<void> => {
@@ -454,9 +604,16 @@ const restoreFollows = async (): Promise<void> => {
   } else {
     for (const [topic, at] of saved.asked) followed.ask([topic], at)
   }
+  for (const removal of [...pending.values()]) takeOut(removal, true)
+  applyRestored()
   interestsKnown = true
+  try {
+    if ((saved !== undefined && kept === undefined) || pending.size > 0) await saveFollows()
+  } catch (error) {
+    interestsKnown = false
+    throw error
+  }
   followsReady.resolve()
-  await readRemovalRequests()
 }
 
 const serverOptions: FallbackServerOptions =
@@ -471,10 +628,17 @@ const serverOptions: FallbackServerOptions =
               follows: {
                 topics: () => (interestsKnown ? [...followed] : undefined),
                 asked: () => followed.asked(),
+                followedAfter: (topic, at) => followed.askedAfter(topic, at),
                 end: (topics, askedAt, id, closedPullRequest, lifecycle) =>
                   topicTracker.inOrder(async () => {
                     const close =
-                      lifecycle === undefined ? undefined : { key: lifecycle.key, at: lifecycle.at }
+                      lifecycle === undefined
+                        ? undefined
+                        : {
+                            key: lifecycle.key,
+                            at: lifecycle.at,
+                            merged: lifecycle.merged,
+                          }
                     await rememberRemoval({
                       id,
                       topics: [...topics],
@@ -568,20 +732,7 @@ try {
       if (stopping) break
       try {
         await topicTracker.inOrder(restoreFollows)
-        await topicTracker.inOrder(() =>
-          envoyClient.subscribe({
-            sessionID: identity.id,
-            topics: [...followed],
-            exactTopics: true,
-            directory: identity.directory,
-            port: 0,
-            title: "envoy-fallback",
-            driving: false,
-            delivery: { consumer: true, epoch: topicTracker.epoch },
-            plugin: { name: "envoy-fallback", version: "1.0.0" },
-            transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
-          }),
-        )
+        await topicTracker.inOrder(registerFollows)
         registered = true
         break
       } catch (error: unknown) {
@@ -609,7 +760,16 @@ try {
       )
       process.exit(4)
     }
-    if (registered && !stopping) warn("registered with Envoy")
+    if (registered && !stopping) {
+      warn("registered with Envoy")
+      void topicTracker
+        .inOrder(drainRestored)
+        .catch((error: unknown) =>
+          warn(`could not restore follows after a reopen: ${messageFor(error)}`),
+        )
+      void topicTracker.inOrder(drainRemovals)
+      void readRemovalRequests()
+    }
   }
 
   if (!stopping) {

@@ -105,3 +105,21 @@ test.each([
 ] as const)("the pull request of a removed topic: %s", (_, asked, named, ended) => {
   expect([...following(asked).endedBy(named)].sort()).toEqual([...ended].sort());
 });
+
+test("an old restored wildcard request leaves its base off until a new part is requested", () => {
+  const followed = new FollowedTopics([EVERY]);
+  followed.blockRemovedPullRequestBases([PULL_REQUEST], [PULL_REQUEST], 20);
+  followed.ask([EVERY], 10);
+  expect(followed.blockedPullRequestBases.has(PULL_REQUEST)).toBe(true);
+  expect([...followed]).toEqual([EVERY]);
+  const added = followed.follow([CHECKS], "notifications.agent.ses_a", 30);
+  followed.ask([CHECKS], 30, 30);
+  expect(added.fresh).toEqual([PULL_REQUEST, CHECKS]);
+  expect(followed.blockedPullRequestBases.has(PULL_REQUEST)).toBe(false);
+});
+
+test("a Dispatch wildcard removal is distinct from a base opt-out", () => {
+  const followed = following([EVERY]);
+  followed.blockRemovedPullRequestBases([EVERY], [EVERY, PULL_REQUEST], 20);
+  expect(followed.blockedPullRequestBases.size).toBe(0);
+});

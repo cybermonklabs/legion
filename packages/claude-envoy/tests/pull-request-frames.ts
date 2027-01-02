@@ -24,7 +24,7 @@ export interface PullRequestFrames {
   readonly checks: string
   readonly follow: string
   readonly ended: string
-  event(action: string, head?: string): string
+  event(action: string, head?: string, extra?: Readonly<Record<string, unknown>>): string
   settlement(
     head: string,
     result: keyof typeof RUNS,
@@ -61,14 +61,16 @@ export function pullRequestFrames(): PullRequestFrames {
     topic,
     checks,
     follow: `${topic}.>`,
-    ended: `This session's follows of pull request ${name} end now.`,
-    event: (action, head = HEAD) =>
+    ended: `This session will end its follows of pull request ${name}.`,
+    event: (action, head = HEAD, extra = {}) =>
       frame(topic, `${name} ${action}`, {
         kind: "pr",
         action,
         repo: "acme/widgets",
         number,
         head_sha: head,
+        updated_at: new Date(Date.now() + events).toISOString(),
+        ...extra,
       }),
     settlement(head, result, { replaces = false } = {}) {
       const runs = RUNS[result]

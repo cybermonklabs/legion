@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { canonicalTopic } from "@legion/contracts"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { settled, until as waitUntil } from "@legion/test-fixtures/wait"
@@ -2198,6 +2199,7 @@ function mockRelay(session: string) {
 function relayEnvoy(options?: {
   requireAuth?: boolean
   beforeInterest?: () => Promise<void>
+  beforeRemovalList?: () => Promise<void>
   refusesRemovalList?: () => boolean
 }) {
   const requireAuth = options?.requireAuth ?? false
@@ -2290,10 +2292,12 @@ function relayEnvoy(options?: {
       }
       const requestRoute =
         /^\/api\/v2\/agents\/[^/]+\/unsubscribe-requests(?:\/([^/]+)\/report)?$/.exec(path)
-      if (requestRoute !== null && request.method === "GET")
+      if (requestRoute !== null && request.method === "GET") {
+        await options?.beforeRemovalList?.()
         return options?.refusesRemovalList?.() === true
           ? Response.json({ error: "unavailable" }, { status: 400 })
           : Response.json({ items: unsubscribeRequests })
+      }
       if (requestRoute?.[1] !== undefined && request.method === "PUT") {
         unsubscribeReports.push(requestRoute[1])
         return new Response(null, {
@@ -4021,6 +4025,65 @@ describe("binary with Envoy integration", () => {
     }
   })
 
+  test("registers with locally saved removals while Dispatch discovery is still waiting", async () => {
+    useRowGuard(4_000)
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+    const read = Promise.withResolvers<void>()
+    const envoy = relayEnvoy({ beforeRemovalList: () => read.promise })
+    cleanups.push(() => envoy.standIn.stop())
+    const sessionId = "fallback-stalled-discovery"
+    const base = "notifications.github.acme.widgets.pr.77"
+    const keep = `${base}.>`
+    envoy.serviceTopics.add(base)
+    envoy.serviceTopics.add(keep)
+    const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 16)
+    writeFileSync(
+      `${launcher.socketPath}.envoy-${hash}.json`,
+      JSON.stringify({
+        asked: [],
+        pending: [{ id: "locally-removed", topics: [base], dispatch: true }],
+      }),
+    )
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(import.meta.dir, "../bin/fallback-server.ts")],
+      env: {
+        ...process.env,
+        ...brokerEnv(envoy.standIn, dir),
+        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+        [PRIMARY_PLUGIN_VARIABLE]: "",
+        ENVOY_URL: envoy.standIn.url,
+        ENVOY_SESSION_ID: sessionId,
+        DISPATCH_URL: envoy.standIn.url,
+        DISPATCH_TOKEN: fixtureSecret("dispatch"),
+        DISPATCH_STATE_DIR: dir,
+      },
+      stderr: "pipe",
+    })
+    const client = new Client({ name: "fallback-discovery-client", version: "0" })
+    const watching = launcher.nextRequest("conversation")
+    const connecting = client.connect(transport)
+    void connecting.catch(() => undefined)
+    try {
+      await watching
+      launcher.sendConversationUpdate({
+        state: "open",
+        conversation: "conv-discovery",
+        cwd: "/work",
+      })
+      const registration = await settled(
+        "registration with the Dispatch lookup still held",
+        envoy.nextRegistration(),
+      )
+      expect(registration?.["topics"]).toEqual([keep])
+    } finally {
+      read.resolve()
+      await endBinary(client, transport)
+    }
+  })
+
   test("retries reading interest and removes startup and live Dispatch requests before following again", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
@@ -4064,13 +4127,10 @@ describe("binary with Envoy integration", () => {
     await connecting
     try {
       expect(envoy.interestReads()).toBeGreaterThanOrEqual(2)
-      expect(envoy.unsubscribeReports).toContain("startup")
-      expect(envoy.registrations[0]?.["topics"]).toEqual([
-        `${live}.checks`,
-        `${foreign}.checks`,
-        live,
-        foreign,
-      ])
+      await waitUntil("the startup removal to be reported", () =>
+        envoy.unsubscribeReports.includes("startup"),
+      )
+      expect(envoy.serviceTopics.has(`${startup}.checks`)).toBe(false)
 
       const remove = (id: string, topic: string, recipient: string, seq: number) => {
         const frame = deliverFrame(sessionId, id, "", seq)
@@ -4115,11 +4175,16 @@ describe("binary with Envoy integration", () => {
     { reopened: false, legacy: false },
     { reopened: true, legacy: false },
     { reopened: false, legacy: true },
+    { reopened: true, legacy: false, removedFirst: true },
+    { reopened: true, legacy: false, removedFirst: true, dispatchAfterClose: "older" },
+    { reopened: true, legacy: false, removedFirst: true, dispatchAfterClose: "newer" },
   ])(
-    "a saved fallback close survives a new launcher socket unless reopened ($reopened), legacy journal ($legacy)",
-    async ({ reopened, legacy }) => {
+    "a saved fallback close survives a new launcher socket unless reopened ($reopened), legacy journal ($legacy), completed unsubscribe ($removedFirst), Dispatch removal ($dispatchAfterClose)",
+    async ({ reopened, legacy, removedFirst = false, dispatchAfterClose = "" }) => {
       const dir = setup()
-      const launcher = await syntheticLauncher(dir)
+      const next = join(dir, "g2")
+      mkdirSync(next)
+      const launcher = await syntheticLauncher(next)
       launchers.push(launcher)
       const envoy = relayEnvoy()
       cleanups.push(() => envoy.standIn.stop())
@@ -4128,8 +4193,10 @@ describe("binary with Envoy integration", () => {
       envoy.serviceTopics.add(`${topic}.checks`)
       if (legacy) {
         const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 16)
+        const previous = join(dir, "g1")
+        mkdirSync(previous)
         writeFileSync(
-          `${launcher.socketPath}.envoy-${hash}.json`,
+          `${join(previous, "previous.sock")}.envoy-${hash}.json`,
           JSON.stringify({
             asked: [],
             pending: [{ id: "old-close", topics: [topic, `${topic}.checks`] }],
@@ -4147,6 +4214,8 @@ describe("binary with Envoy integration", () => {
             [PRIMARY_PLUGIN_VARIABLE]: "",
             ENVOY_URL: envoy.standIn.url,
             ENVOY_SESSION_ID: sessionId,
+            DISPATCH_URL: envoy.standIn.url,
+            DISPATCH_TOKEN: fixtureSecret("dispatch"),
             DISPATCH_STATE_DIR: dir,
           },
           stderr: "pipe",
@@ -4159,10 +4228,19 @@ describe("binary with Envoy integration", () => {
         await connecting
         return { client, transport }
       }
-      envoy.refuseReleases(true)
+      envoy.refuseReleases(!removedFirst)
       const first = await open(launcher)
+      const earlier = new Date(Date.now() - 60_000).toISOString()
+      const keepBase = reopened && dispatchAfterClose !== "newer"
       try {
-        if (legacy) expect(envoy.unsubscribes.length).toBeGreaterThan(0)
+        if (dispatchAfterClose !== "") {
+          await first.client.callTool({
+            name: "envoy_subscribe",
+            arguments: { topics: [`${topic}.checks`] },
+          })
+        }
+        if (legacy)
+          await waitUntil("the prior socket's removal", () => envoy.unsubscribes.length > 0)
         const frame = deliverFrame(sessionId, "closed", "", 1)
         envoy.standIn.deliver(sessionId, {
           ...frame,
@@ -4179,16 +4257,59 @@ describe("binary with Envoy integration", () => {
         await waitUntil("the close is acknowledged", () =>
           envoy.standIn.receipts.some(({ body }) => body === "done"),
         )
-        await waitUntil("the listener refuses the removal", () => envoy.unsubscribes.length > 0)
-        expect(envoy.serviceTopics.has(`${topic}.checks`)).toBe(true)
-        if (reopened) {
+        await waitUntil(
+          "the listener answers the removal",
+          () =>
+            envoy.unsubscribes.length > 0 &&
+            envoy.serviceTopics.has(`${topic}.checks`) === !removedFirst,
+        )
+        if (dispatchAfterClose !== "") {
+          const frame = deliverFrame(sessionId, "remove-base", "", 2)
+          const by = { kind: "user", id: "alice" }
+          envoy.standIn.deliver(sessionId, {
+            ...frame,
+            data: JSON.stringify({
+              ...JSON.parse(frame.data),
+              source: "dispatch",
+              payload: JSON.stringify({
+                issue_key: "CORE-1",
+                type: "subscription.remove_requested",
+                created_at: dispatchAfterClose === "older" ? earlier : new Date().toISOString(),
+                actor: by,
+                notify: true,
+                payload: { session_id: sessionId, by, topics: [topic] },
+              }),
+            }),
+          })
+          await waitUntil("the Dispatch removal to be reported", () =>
+            envoy.unsubscribeReports.includes("remove-base"),
+          )
+          const doneBefore = envoy.standIn.receipts.filter(({ body }) => body === "done").length
           launcher.sendConversationUpdate({
             state: "open",
             conversation: "conv-close",
             cwd: "/work",
             ended: { turn: "turn-closed", reason: "completed" },
           })
-          const frame = deliverFrame(sessionId, "reopened", "", 2)
+          const removalCard = await launcher.nextRequest("turn")
+          launcher.answer(removalCard.id, { state: "started", turn: "turn-removal", proof: "turn" })
+          await waitUntil(
+            "the Dispatch card is acknowledged",
+            () => envoy.standIn.receipts.filter(({ body }) => body === "done").length > doneBefore,
+          )
+        }
+        if (reopened) {
+          const doneBefore = envoy.standIn.receipts.filter(({ body }) => body === "done").length
+          launcher.sendConversationUpdate({
+            state: "open",
+            conversation: "conv-close",
+            cwd: "/work",
+            ended: {
+              turn: dispatchAfterClose === "" ? "turn-closed" : "turn-removal",
+              reason: "completed",
+            },
+          })
+          const frame = deliverFrame(sessionId, "reopened", "", dispatchAfterClose === "" ? 2 : 3)
           envoy.standIn.deliver(sessionId, {
             ...frame,
             headers: { ...frame.headers, "Envoy-Subject": [topic] },
@@ -4203,7 +4324,7 @@ describe("binary with Envoy integration", () => {
           launcher.answer(card.id, { state: "started", turn: "turn-reopened", proof: "turn" })
           await waitUntil(
             "the reopen is acknowledged",
-            () => envoy.standIn.receipts.filter(({ body }) => body === "done").length === 2,
+            () => envoy.standIn.receipts.filter(({ body }) => body === "done").length > doneBefore,
           )
         }
       } finally {
@@ -4214,12 +4335,16 @@ describe("binary with Envoy integration", () => {
       launchers.push(replacement)
       const restarted = await open(replacement)
       try {
+        await waitUntil(
+          "the removal to agree with the registered topics",
+          () => envoy.serviceTopics.has(`${topic}.checks`) === reopened,
+        )
         expect(envoy.registrations.at(-1)?.["topics"]).toEqual(
-          reopened ? [`${topic}.checks`, topic] : [],
+          reopened ? (keepBase ? [`${topic}.checks`, topic] : [`${topic}.checks`]) : [],
         )
         expect(envoy.serviceTopics.has(`${topic}.checks`)).toBe(reopened)
         expect(launcher.requests.filter(({ kind }) => kind === "turn")).toHaveLength(
-          reopened ? 2 : 1,
+          reopened ? (dispatchAfterClose === "" ? 2 : 3) : 1,
         )
         expect(replacement.requests.filter(({ kind }) => kind === "turn")).toHaveLength(0)
       } finally {

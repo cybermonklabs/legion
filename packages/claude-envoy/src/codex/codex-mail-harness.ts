@@ -8,10 +8,10 @@ import {
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
 import {
-  NeverShownError,
   type PersonEnd,
   type Placed,
   type SessionMailHarness,
+  SkippedChecksCard,
   type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
@@ -84,13 +84,10 @@ function createCodexMailHarness(
     identity: HandledIdentity,
     text: () => Promise<string>,
     give: (content: string) => Promise<void>,
-    shouldShow?: () => boolean,
   ): Placed<DurableEffect> =>
     placeItem<DurableEffect>(identity, async (work) => {
       const content = await runtime.card(identity, await text())
       if (work.isTaken()) return
-      if (shouldShow?.() === false)
-        throw new NeverShownError("the check settlement changed before display")
       const handed = give(content)
       work.hand()
       await handed
@@ -118,26 +115,27 @@ function createCodexMailHarness(
       const eventId = envelope?.event_id
       const messageId =
         isTargetedPost(target) && payloadShownAsText === undefined ? target.id : undefined
-      return show(
-        identity,
-        text,
-        (content) =>
-          delivery.deliver({
+      return show(identity, text, (content) =>
+        delivery.deliver(
+          {
             content,
             cardIdentity: identity,
             ...(eventId === undefined ? {} : { eventId }),
             ...(messageId === undefined ? {} : { cardDispatchMessageId: messageId }),
-          }),
-        rendered.shouldShowPullRequestCard,
+          },
+          undefined,
+          undefined,
+          rendered.checksCardAtHandoff,
+        ),
       )
     },
     line: (identity, text, message) =>
-      show(
-        identity,
-        text,
-        (content) => delivery.showLine({ content, cardIdentity: identity, status: true }),
-        message?.rendered.shouldShowPullRequestCard,
-      ),
+      show(identity, text, (content) => {
+        const checks = message?.rendered.checksCardAtHandoff
+        const shown = checks === undefined ? content : checks(content)
+        if (shown === undefined) throw new SkippedChecksCard()
+        return delivery.showLine({ content: shown, cardIdentity: identity, status: true })
+      }),
     carryOut(message, begin) {
       const run = async (work: PlacedWork<PersonEnd>): Promise<void> => {
         const turns = host.turns()

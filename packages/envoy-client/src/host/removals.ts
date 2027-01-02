@@ -110,6 +110,7 @@ export interface TopicTurns {
   isFollowedAgain(topic: string, turn: number): boolean;
   isLeftSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  isFollowedAfterClose(topic: string, issuedAt: number): boolean;
   ownAskAt(topic: string, leftAt: number): number | undefined;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
@@ -417,6 +418,9 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         ? askedAt <= followedAt + FOLLOW_CLOCK_ALLOWANCE_MS
         : askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
+    isFollowedAfterClose(topic, issuedAt) {
+      return (wishFor(topic).followedAt ?? -Infinity) > issuedAt;
+    },
     ownAskAt(topic, leftAt) {
       const { followedAt, asks, isTakenOver } = wishFor(topic);
       return isTakenOver === true ? undefined : (asks?.find((at) => at >= leftAt) ?? followedAt);
@@ -622,7 +626,7 @@ export async function claimIn(
     const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
     const names = new Set(follows?.asked);
     const ended = new Set(
-      endedTopics(named, (topic) => names.has(topic), follows?.topics, true).filter(
+      endedTopics(named, (topic) => names.has(topic), follows?.topics).filter(
         (topic) => !isKept(topic)
       )
     );
@@ -901,7 +905,7 @@ export function createRemovals(
     const isNewer = (topic: string): boolean =>
       askedAt !== undefined && host.isFollowedAfter(topic, askedAt);
     const { turn, end } = host.turns.waitToRemove(
-      host.followed.endedBy(named, true).filter((topic) => !isNewer(topic)),
+      host.followed.endedBy(named).filter((topic) => !isNewer(topic)),
       { named, askedAt }
     );
     const isFollowedSince = (topic: string): boolean => host.turns.isFollowedAgain(topic, turn);
