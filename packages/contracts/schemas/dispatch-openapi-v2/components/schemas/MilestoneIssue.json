@@ -18,6 +18,13 @@
     "key": {
       "type": "string"
     },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "status": {
       "enum": [
         "triage",
@@ -41,7 +48,8 @@
     "title",
     "status",
     "closed_at",
-    "due_date"
+    "due_date",
+    "started_at"
   ],
   "type": "object"
 }

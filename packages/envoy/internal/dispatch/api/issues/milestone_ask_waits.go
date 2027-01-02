@@ -88,15 +88,31 @@ func visibleMilestoneAsks(ids []string, summaries map[string]MilestoneAsk) ([]st
 }
 
 type milestoneSummaries struct {
-	issues map[string]MilestoneIssue
-	asks   map[string]MilestoneAsk
+	issues      map[string]MilestoneIssue
+	asks        map[string]MilestoneAsk
+	waitTargets map[string]workflowstore.MilestoneWaitTarget
+	local       map[string]*workflowstore.Milestone
 }
 
-func readMilestoneSummaries(ctx context.Context, q store.Queryer, records []workflowstore.Milestone, changes map[string]*MilestoneInput) (milestoneSummaries, error) {
-	issues, err := milestoneIssueSummaries(ctx, q, milestoneIssueKeys(records, changes))
+func readMilestoneSummaries(ctx context.Context, q store.Queryer, owner string, records []workflowstore.Milestone, changes map[string]*MilestoneInput) (milestoneSummaries, error) {
+	keys, members := milestoneIssueKeys(records, changes)
+	var qualified []string
+	for ref := range milestoneWaitRefs(records, changes) {
+		issue, _ := splitMilestoneWait(owner, ref)
+		if issue == owner {
+			keys[owner] = true
+		} else {
+			qualified = append(qualified, ref)
+		}
+	}
+	issues, err := milestoneIssueSummaries(ctx, q, keys, members)
 	if err != nil {
 		return milestoneSummaries{}, err
 	}
 	asks, err := milestoneAskSummaries(ctx, q, milestoneAskKeys(records, changes))
-	return milestoneSummaries{issues: issues, asks: asks}, err
+	if err != nil {
+		return milestoneSummaries{}, err
+	}
+	targets, err := milestoneWaitTargets(ctx, q, qualified)
+	return milestoneSummaries{issues: issues, asks: asks, waitTargets: targets}, err
 }

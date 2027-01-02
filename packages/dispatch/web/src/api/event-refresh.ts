@@ -931,6 +931,15 @@ function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarg
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
 }
 
+const milestoneReads: RefreshTarget = {
+  queryKey: ["issue"],
+  matchesKey: (key) => key.length === 3 && key[2] === "milestones",
+};
+
+function milestoneRows(match: (row: MilestoneRead) => boolean): RefreshTarget {
+  return { ...milestoneReads, when: (data) => rowsOf<MilestoneRead>(data).some(match) };
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -1633,6 +1642,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key] },
       { exact: true, queryKey: ["issue", key, "full"] },
       { exact: true, queryKey: ["issue", key, "milestones"] },
+      milestoneRows(
+        (row) => row.waits_for?.milestones?.includes(`${key}/${event.payload.id}`) === true
+      ),
     ];
   }
   if (event.type === "priority.updated") {
@@ -2277,17 +2289,16 @@ export function newVersionTargets(
 
 function milestoneMemberTargets(event: DispatchEvent): RefreshTarget[] {
   const key = event.issue_key;
-  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || key === null) return [];
+  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || typeof key !== "string")
+    return [];
   return [
-    {
-      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
-      queryKey: ["issue"],
-      when: (data) =>
-        Array.isArray(data) &&
-        data.some((milestone: Partial<MilestoneRead>) =>
-          [...(milestone.issues ?? []), ...(milestone.waits_for?.issues ?? [])].includes(key)
-        ),
-    },
+    milestoneRows(
+      (row) =>
+        row.issues?.includes(key) === true ||
+        row.issue_details?.some((member) => member.key === key) === true ||
+        row.waits_for?.issues?.includes(key) === true ||
+        row.waits_for?.milestones?.some((ref) => ref.startsWith(`${key}/`)) === true
+    ),
   ];
 }
 
@@ -2303,17 +2314,7 @@ function milestoneAskTargets(event: DispatchEvent): RefreshTarget[] {
   if (!MILESTONE_ASK_EVENTS.has(event.type)) return [];
   const id = payloadString(event, "id");
   if (id === undefined) return [];
-  return [
-    {
-      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
-      queryKey: ["issue"],
-      when: (data) =>
-        Array.isArray(data) &&
-        data.some((milestone: Partial<MilestoneRead>) =>
-          (milestone.waits_for?.asks ?? []).includes(id)
-        ),
-    },
-  ];
+  return [milestoneRows((row) => row.waits_for?.asks?.includes(id) === true)];
 }
 
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
