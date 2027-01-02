@@ -182,7 +182,7 @@ create constraint trigger verification_flush_owed after insert on verification_o
 -- requests decide at a head (one opens, closes, moves, changes issue, or its head repository moves)
 -- owes each of them, whichever issue owns it: a pull request that left the head is no longer a head
 -- of its issue, and its issue's mark alone would not reach the head.
--- It also marks a published head with a remaining open pull request, even if none has an owner.
+-- It also marks a published head or one with a write in flight if a pull request remains open.
 create function verification_owe_head(p_repo text, p_head text) returns void language plpgsql as $$
 begin
   if p_repo is null or coalesce(p_head, '') = '' then
@@ -193,9 +193,12 @@ begin
         from pull_request_heads h
         where h.state = 'open' and lower(h.repo) = lower(p_repo) and h.head_sha = p_head) at_head;
   insert into verification_owed_pending (repo, head_sha)
-  select v.repo, v.head_sha from check_run_verdicts v
-  where v.repo = lower(p_repo) and v.head_sha = p_head and v.check_name = 'Dispatch verification'
-    and exists (select from pull_request_heads h where lower(h.repo) = v.repo and h.head_sha = p_head and h.state = 'open');
+  select lower(p_repo), p_head
+  where exists (select from pull_request_heads h where lower(h.repo) = lower(p_repo) and h.head_sha = p_head and h.state = 'open')
+    and (exists (select from check_run_verdicts v
+           where v.repo = lower(p_repo) and v.head_sha = p_head and v.check_name = 'Dispatch verification')
+      or exists (select from check_run_post_attempts a
+           where a.repo = lower(p_repo) and a.head_sha = p_head and a.check_name = 'Dispatch verification' and a.unresolved));
 end $$;
 
 -- verification_owe_pull_request marks the issue of each open pull request at the head of a pull
