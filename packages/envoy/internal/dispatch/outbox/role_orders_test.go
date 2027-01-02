@@ -455,7 +455,7 @@ func playEveryOrder(t *testing.T, part orderPart) {
 
 func playOrders(t *testing.T, part orderPart, byLookup bool) {
 	t.Helper()
-	const worlds = 4
+	const worlds = 8
 	orders, left := everyOrder(part)
 	for index, row := range impossibleOrders {
 		if want := row.orders.of(part); left[index] != want {
