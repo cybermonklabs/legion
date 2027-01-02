@@ -1,0 +1,156 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session that writes, for a caller with a bearer token."
+    },
+    "early_warning": {
+      "description": "Of a risk: the sign that it is seen coming by.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "findings": {
+      "description": "Of a lens: the texts of its findings, in their order.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "heading": {
+      "description": "Of a risk: the failure.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue": {
+      "description": "The key of the issue that the node stands under.",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "constraint",
+        "lens",
+        "risk",
+        "finding"
+      ],
+      "type": "string"
+    },
+    "lens": {
+      "description": "Of a risk and of a finding: the address of the lens that it stands under.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "lens_kind": {
+      "description": "Of a lens: the id of a kind in GET /api/v2/lens-kinds.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "measurement": {
+      "description": "Of a constraint.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "on": {
+      "description": "Of a lens: the address of the node under the issue that it is invoked on.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "prevented_by": {
+      "description": "Of a risk: the address of a check of the issue's project that covers it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "prevention": {
+      "description": "Of a risk: what keeps it from happening.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reference": {
+      "description": "Of a constraint.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "standard": {
+      "description": "Of a constraint.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "taken_where": {
+      "description": "Of a constraint.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "text": {
+      "description": "Of a finding.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "triggered_by": {
+      "description": "Of a lens: the address of the lens under the issue that led to it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "value": {
+      "description": "Of a constraint.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "verdict": {
+      "description": "Of a lens: what it concluded.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "visibility": {
+      "description": "author keeps the node for its author. Without it, a constraint is the project's, a lens takes the visibility of the node in on, and a risk and a finding take their lens's. None can be wider than what it stands under.",
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "kind"
+  ],
+  "type": "object"
+}
