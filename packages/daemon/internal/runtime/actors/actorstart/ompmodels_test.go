@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
@@ -88,15 +89,18 @@ func readWritten(t *testing.T, body string) writtenModels {
 // models.yml in Oh My Pi's agent directory, which no flag or variable moves: its start writes its
 // own copy as a generation's file, with the model-gateway token command as each provider's key and
 // as the header that carried the operator's key, and Oh My Pi's argv first copies it into place.
-// Oh My Pi is still the start's agent executable, and every other key of the file is kept.
+// Oh My Pi is still the start's agent executable, and every other key of the file is kept. An
+// issue's role sends the tags of its issue in x-litellm-tags over the operator's; the controller,
+// which has no LEGION_ISSUE, keeps the operator's.
 func TestAnActorsOhMyPiStartWritesTheModelRoutesOfItsActor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		spec runtime.SpawnSpec
+		tags string
 	}{
-		{"an issue's tester", issueSpec(t, claim.RoleTester, runtime.BackendOmp)},
-		{"the controller", controllerSpec(t)},
+		{"an issue's tester", issueSpec(t, claim.RoleTester, runtime.BackendOmp), "legion-project:LEGION,legion-issue:" + testIssue},
+		{"the controller", controllerSpec(t), "legion"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -137,8 +141,8 @@ func TestAnActorsOhMyPiStartWritesTheModelRoutesOfItsActor(t *testing.T) {
 				t.Errorf("the start's providers are %+v, want the operator's two at their bases", written.Providers)
 			case anthropic.APIKey != key || openai.APIKey != key:
 				t.Errorf("the providers' keys are %q and %q, want the model-gateway token command %q", anthropic.APIKey, openai.APIKey, key)
-			case anthropic.Headers["x-api-key"] != key || anthropic.Headers["x-litellm-tags"] != "legion":
-				t.Errorf("the anthropic headers are %v, want x-api-key the token command and the operator's tags kept", anthropic.Headers)
+			case anthropic.Headers["x-api-key"] != key || anthropic.Headers["x-litellm-tags"] != tc.tags:
+				t.Errorf("the anthropic headers are %v, want x-api-key the token command and x-litellm-tags %q", anthropic.Headers, tc.tags)
 			case len(anthropic.Models) != 1 || anthropic.Models[0].ID != "claude-fable-5" || len(openai.Models) != 1 ||
 				openai.Models[0].BaseURL != "https://MODEL-gateway.legion.example:443/v1" || openai.ModelOverrides["gpt-6.1-sol"]["contextWindow"] != 922000:
 				t.Errorf("the start's models are %+v and %+v, want the operator's", anthropic.Models, openai)
@@ -290,6 +294,50 @@ func TestTheModelRoutesOfAStartCarryItsOwnHeaders(t *testing.T) {
 	if first := readWritten(t, again); first.Providers["anthropic"].Headers["x-litellm-tags"] != "legion" || first.Providers["openai"].Headers != nil {
 		t.Errorf("a later start's headers are %v and %v, want the operator's: an earlier start changed them",
 			first.Providers["anthropic"].Headers, first.Providers["openai"].Headers)
+	}
+}
+
+// TestAnActorsOhMyPiStartSendsTheTagsOfItsSpecsIssue builds the Oh My Pi start of issue A and of
+// issue B in an actor, with the operator's model routes: the models.yml of each start carries
+// x-litellm-tags with legion-project and legion-issue of its own LEGION_ISSUE, on each provider and
+// on each model that names headers of its own, in place of the operator's header of that name in any
+// case. So a start that sends no header, or one fixed issue, fails.
+func TestAnActorsOhMyPiStartSendsTheTagsOfItsSpecsIssue(t *testing.T) {
+	t.Parallel()
+	for _, issue := range []string{testIssue, "LEGION-31"} {
+		t.Run(issue, func(t *testing.T) {
+			t.Parallel()
+			spec := issueSpec(t, claim.RoleTester, runtime.BackendOmp)
+			token, err := claim.NewToken(testProject, issue, claim.RoleTester)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.Claim, spec.Tree, spec.Issue = token, issue, issue
+			frame := frameOf(t, input(t, spec))
+			if got := shimwire.EnvValue(frame.Env, "LEGION_ISSUE"); got != issue {
+				t.Fatalf("the start's LEGION_ISSUE is %q, want the spec's %q", got, issue)
+			}
+			written := readWritten(t, frame.Files["omp-models.yml"])
+			anthropic, openai := written.Providers["anthropic"], written.Providers["openai"]
+			tags := "legion-project:LEGION,legion-issue:" + issue
+			for name, headers := range map[string]map[string]string{
+				"the anthropic provider": anthropic.Headers, "the openai provider": openai.Headers,
+				"the openai model": openai.Models[0].Headers,
+			} {
+				var tagHeaders []string
+				for header := range headers {
+					if strings.EqualFold(header, runtime.SpendTagsHeader) {
+						tagHeaders = append(tagHeaders, header)
+					}
+				}
+				if len(tagHeaders) != 1 || headers[runtime.SpendTagsHeader] != tags {
+					t.Errorf("%s of the start of %s has the headers %v, want one %s, %q", name, issue, headers, runtime.SpendTagsHeader, tags)
+				}
+			}
+			if anthropic.Models[0].Headers != nil {
+				t.Errorf("the anthropic model has the headers %v, want none: it takes the provider's", anthropic.Models[0].Headers)
+			}
+		})
 	}
 }
 
