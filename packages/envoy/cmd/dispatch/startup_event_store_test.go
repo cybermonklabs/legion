@@ -102,8 +102,10 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 			('QQ', 'Q', 'olga@example.com', 'olga@example.com'),
 			('RR', 'R', 'olga@example.com', 'olga@example.com'),
 			('SS', 'S', 'olga@example.com', 'olga@example.com');
+		insert into repo_projects (repo, project, created_by, renamed_to) values
+			('acme/pp-legacy', 'PP', '{"kind":"user","id":"olga@example.com"}', 'acme/pp-legacy-new');
 	`); err != nil {
-		t.Fatalf("seed four projects: %v", err)
+		t.Fatalf("seed four projects and a legacy repo_projects row: %v", err)
 	}
 	setDefaultRepository(t, database.Pool, "PP", "acme/pp-default")
 	setDefaultRepository(t, database.Pool, "SS", "acme/ss-default")

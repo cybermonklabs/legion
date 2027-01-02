@@ -1,22 +1,3 @@
--- 20270101142006_drop_unused_event_tables.up.sql
---
--- The merge bot's store of runner events, and the place of the earlier search for lost CI events.
---
--- No .down.sql: no release at or above the rollback floor uses the tables.
-lock table public.merge_bot_runner_event_failures, public.merge_bot_runner_events_parked, public.merge_bot_runner_events,
-  public.merge_bot_runner_event_positions, public.ci_loss_interior_scan in access exclusive mode nowait;
--- legion-envoy-v73.0.0 stopped using merge_bot_runner_event_failures.
--- squawk-ignore ban-drop-table
-drop table public.merge_bot_runner_event_failures;
--- legion-envoy-v73.0.0 stopped using merge_bot_runner_events_parked.
--- squawk-ignore ban-drop-table
-drop table public.merge_bot_runner_events_parked;
--- legion-envoy-v73.0.0 stopped using merge_bot_runner_events.
--- squawk-ignore ban-drop-table
-drop table public.merge_bot_runner_events;
--- legion-envoy-v73.0.0 stopped using merge_bot_runner_event_positions.
--- squawk-ignore ban-drop-table
-drop table public.merge_bot_runner_event_positions;
--- legion-envoy-v79.0.0 stopped using ci_loss_interior_scan.
--- squawk-ignore ban-drop-table
-drop table public.ci_loss_interior_scan;
+-- replaces: 20270101142006_drop_unused_event_tables.up.sql sha256:d1e7ccc3d686f346032ac870b7c1e7764b39e47b69859c74ecd84ec7bd4cfa2f
+-- Taken back before it ran in production. A database that ran the first text keeps what it did.
+select 1;
