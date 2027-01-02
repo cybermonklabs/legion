@@ -290,7 +290,7 @@ func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any
 		}
 		claims.OwnerOf, claims.LegionStatus = scope.owned, scope.daemon
 	}
-	claims.IssueCreate = !scope.jobs && !scope.daemon && front.Roles.Holds(identity.IssueCreateRole)
+	claims.IssueCreate = front.Roles.Holds(identity.IssueCreateRole)
 	return claims, nil
 }
 
