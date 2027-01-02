@@ -386,9 +386,7 @@ func TestTheKeyCountReadsTheTablesThatAreNamed(t *testing.T) {
 	count("before the step of one of them", 4, only+"key-fill count: the count is not complete: the key fill of asks has not ended\n$", "issue_links", "asks")
 	count("before the end of the fill", 4, "^key-fill count: the count is not complete: the key fill is paused; the key fill of asks has not ended\n$")
 	count("with a name that no table has", 2, "^key-fill count: this release judges no keys of a table \"links\"\n$", "issue_links", "links")
-	if _, err := database.Pool.Exec(t.Context(), `set session_replication_role = replica; update issue_links set project_key = null; reset session_replication_role`, pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatal(err)
-	}
+	changeWithoutTriggers(t, database, `update issue_links set project_key = null`)
 	count("beside a wrong key of another table", 0, "no wrong key in 1 tables", "issues")
 	count("with a wrong key", 1, "wrong or unfinished keys in 1 of 1 tables, issue_links: somebody has to look at them\n$", "issue_links")
 }
@@ -442,7 +440,7 @@ func TestTheKeyCountSaysWhatRepairsAWrongKey(t *testing.T) {
 				"key-fill count: with a second project too many, or without a reader of the row that it was made from, so fewer people read it, and that is not wrong: 4 in table comment_deliveries\n" +
 				"key-fill count: made from an older version of a file in an agent's conversation, and in the project that the file had then, which is right: 3 in table comment_deliveries\n" +
 				"key-fill count: some of the wrong rows of comment_deliveries: comment_id = 'a' and attempt = '1'; comment_id = 'b' and attempt = '1'\n" +
-				"key-fill count: once their sources are right, this gives these rows the keys of them, run whole as the tables' owner: " +
+				"key-fill count: once their sources are right, this gives these 2 rows the keys of them, run whole as the tables' owner. Saves of the table wait until it has ended, and reads go on: " +
 				store.KeyRepair("comment_deliveries", []string{"comment_id = 'a' and attempt = '1'", "comment_id = 'b' and attempt = '1'"}) + "\n" +
 				"key-fill count: with a second project too many, or without a reader of the row that it was made from, so fewer people read it, and that is not wrong: 1 in table events\n" +
 				"key-fill count: made from an older version of a file in an agent's conversation, and in the project that the file had then, which is right: 1 in table events\n" +
@@ -518,7 +516,7 @@ func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
 			t.Errorf("key-fill %q: exit %d with %q, want %d and %q", args, code, out.String(), want, says)
 		}
 	}
-	for _, args := range [][]string{{"begin-again", "now"}, {"count", "--duty", "0"}, {"count", "--duty", "1.5"}, {"count", "--stop", "a stop"}} {
+	for _, args := range [][]string{{"begin-again", "now"}, {"checks", "now"}, {"add-checks", "comments"}, {"count", "--duty", "0"}, {"count", "--duty", "1.5"}, {"count", "--stop", "a stop"}} {
 		run(2, keyFillUsage, args...)
 	}
 	registerServer(t, database, countedServer, "another0commit", true)

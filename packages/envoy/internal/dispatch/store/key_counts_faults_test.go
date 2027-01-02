@@ -515,7 +515,8 @@ const repairParts = 8
 
 // TestThePrintedRepairPutsEachTableRightPart1 and the parts after it: the count prints the repair for the rows that it shows,
 // and an operator runs that text. Each round plants a fault in every row of a table, with hostileBlock in the id of each
-// block, and repairs what the count shows until it shows nothing more.
+// block, and repairs what the count shows until it shows nothing more. The checks stand, and each refuses a row that a repair
+// would leave without keys for a moment.
 func TestThePrintedRepairPutsEachTableRightPart1(t *testing.T) { t.Parallel(); repairsEachTable(t, 1) }
 func TestThePrintedRepairPutsEachTableRightPart2(t *testing.T) { t.Parallel(); repairsEachTable(t, 2) }
 func TestThePrintedRepairPutsEachTableRightPart3(t *testing.T) { t.Parallel(); repairsEachTable(t, 3) }
@@ -529,6 +530,7 @@ func repairsEachTable(t *testing.T, part int) {
 	t.Helper()
 	database := openTestStore(t)
 	conn := seedFaultRows(t, database)
+	addEveryKeyCheck(t, conn)
 	changeRow(t, database, `create table untouched ()`)
 	var blocks []string
 	if err := conn.QueryRow(t.Context(), `select array_agg(distinct i.indrelid::regclass::text) from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indisprimary and a.attname = 'block_id'`).Scan(&blocks); err != nil {
@@ -553,6 +555,9 @@ func repairsEachTable(t *testing.T, part int) {
 				return
 			}
 			count = faultCount(t, conn, name)
+		}
+		if !keyCheckOf(t, conn, name).Validated {
+			t.Errorf("%s %s: after the printed repair the check of the table is not validated, want it untouched", name, fault)
 		}
 		if count.Wrong() {
 			t.Errorf("%s %s: after the printed repair the count says %s, want nothing wrong: %v, as %s", name, fault, count.Found(), count.Some, lastRow(t, conn, name, count.Some))

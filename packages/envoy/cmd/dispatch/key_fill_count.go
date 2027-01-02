@@ -268,7 +268,7 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, stdout io.Writ
 		if len(count.Some) != 0 {
 			fmt.Fprintf(stdout, "key-fill count: some of the wrong rows of %s: %s\n", count.Table, strings.Join(count.Some, "; "))
 			if repair := store.KeyRepair(count.Table, count.Some); repair != "" {
-				fmt.Fprintf(stdout, "key-fill count: once their sources are right, this gives these rows the keys of them, run whole as the tables' owner: %s\n", repair)
+				fmt.Fprintf(stdout, "key-fill count: once their sources are right, this gives these %d rows the keys of them, run whole as the tables' owner. Saves of the table wait until it has ended, and reads go on: %s\n", len(count.Some), repair)
 			}
 		}
 		if count.Wrong() {

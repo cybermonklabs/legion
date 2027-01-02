@@ -14,32 +14,38 @@ var keyRepairStamps = map[string][]string{
 }
 
 // KeyRepair is the statement that gives rows of a table the keys of their sources again, for the tables' owner to run by hand.
-// Each of rows is a condition that finds one, as KeyCount.Some holds them. It is empty where the row alone says which project
+// Each of conditions finds one of them, as KeyCount.Some holds them. It is empty where the row alone says which project
 // it belongs to, and for an agent's session, whose project comes from its first credential and stands nowhere else.
 //
-// A stamp keeps the keys that a row has, so the first update takes them away with the stamp off, and the second has the stamp
-// read the sources. Both stand in one block, because the lock of its first statement keeps every other writer waiting until
-// the stamp is on again. The block calls itself the key fill, which the guards of the comment marks ask for. It stands in one
-// line, because a log holds each line by itself. It is one quoted literal and not in $$, because a row's condition can hold
-// what anybody wrote, such as a block's id, and $$ in there would end the block and run the rest as a statement.
+// A stamp reads the sources only for a row without keys, and the check of the table refuses such a row. So the block takes the
+// keys away in a copy of the rows, has the table's own stamps read the sources there, and gives the table what has changed.
+// It does that with the stamps off, because they would keep the keys from before. The lock of its first statement keeps every
+// other writer waiting until they are on again, and lets readers pass. The block is one transaction, so nobody sees a row, or
+// one that copies its keys, between the old keys and the right ones.
 //
-// The release that installs the checks of RowSecurityKeyCheck has to change this: they refuse a row without keys.
-func KeyRepair(name string, rows []string) string {
+// The block calls itself the key fill, which the guards of the comment marks ask for. It stands in one line, because a log
+// holds each line by itself. It is one quoted literal and not in $$, because a row's condition can hold what anybody wrote,
+// such as a block's id, and $$ in there would end the block and run the rest as a statement.
+func KeyRepair(name string, conditions []string) string {
 	table, known := RowSecurityClasses[name]
-	if !known || len(rows) == 0 {
+	if !known || len(conditions) == 0 {
 		return ""
 	}
-	relation, which := pgx.Identifier{"public", name}.Sanitize(), "("+strings.Join(rows, ") or (")+")"
-	key, home := table.KeyColumn(), "null"
+	relation, which := pgx.Identifier{"public", name}.Sanitize(), "("+strings.Join(conditions, ") or (")+")"
+	key, home, rows := table.KeyColumn(), "null", relation
+	stamped := len(table.edges()) != 0 || table.Writer || table.Owner != "" || len(table.CustomKeyColumns) != 0
+	if stamped {
+		rows = "right_keys"
+	}
 	if item, named := keyCountItems[name]; named {
-		home = item.projectSQL(relation)
+		home = item.projectSQL(rows)
 	} else if name == "issues" {
 		home = "split_part(key, '-', 1)"
 	}
 	if name == "agent_sessions" {
 		return ""
 	}
-	if len(table.edges()) == 0 && !table.Writer && table.Owner == "" && len(table.CustomKeyColumns) == 0 {
+	if !stamped {
 		if home == "null" {
 			return ""
 		}
@@ -67,9 +73,15 @@ func KeyRepair(name string, rows []string) string {
 		off += "alter table " + relation + " disable trigger " + stamp + "; "
 		on += "alter table " + relation + " enable trigger " + stamp + "; "
 	}
-	return "do " + QuoteLiteral("declare places tid[]; begin "+
+	return "do " + QuoteLiteral("declare made text; changed text; begin "+
 		"perform set_config('lock_timeout', '2s', true), set_config('"+keyFillTable+"', "+QuoteLiteral(name)+", true); "+off+
-		"with emptied as (update "+relation+" set "+strings.Join(empty, ", ")+" where "+which+" returning ctid) select array_agg(ctid) into places from emptied; "+
-		"set constraints all immediate; "+on+
-		"update "+relation+" set "+key+" = "+key+" where ctid = any(places); end") + ";"
+		"create temp table right_keys on commit drop as select held.*, held.ctid as place from "+relation+" held where "+which+"; "+
+		"update right_keys set "+strings.Join(empty, ", ")+"; "+
+		"for made in select pg_get_triggerdef(oid) from pg_trigger where tgrelid = "+QuoteLiteral(relation)+"::regclass and tgname in ('"+strings.Join(stamps, "', '")+"') loop "+
+		"execute replace(made, ' ON public."+name+" ', ' ON pg_temp.right_keys '); end loop; "+
+		"update right_keys set "+key+" = "+key+"; "+
+		"select string_agg(distinct format('%1$I = given.%1$I', given.key), ', ') into changed from right_keys join "+relation+" held on held.ctid = right_keys.place, "+
+		"jsonb_each(to_jsonb(right_keys)) given where given.key <> 'place' and given.value is distinct from to_jsonb(held) -> given.key; "+
+		"if changed is not null then execute 'update "+relation+" held set ' || changed || ' from right_keys given where held.ctid = given.place'; end if; "+
+		"set constraints all immediate; "+on+"end") + ";"
 }
