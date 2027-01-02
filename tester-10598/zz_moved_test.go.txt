@@ -6,8 +6,10 @@ import (
 	"testing"
 )
 
-// The decision of INFRA-10598/comment/c172e380: a deleted file is not lost when main holds the same
-// text under another number and no given database records the deleted file.
+// The decision of INFRA-10598/comment/c172e380: a deleted file that once stood alone is not lost when
+// main holds the same text under another number and no given database records the deleted file. Two
+// files that only ever stood side by side pass, and a row that needs a repair is named. A set whose
+// source still holds both stops until each database has run the moved file.
 func TestZZMoved(t *testing.T) {
 	const (
 		mine, keeper       = "20261201000011_mine.up.sql", "20261201000011_keeper.up.sql"
@@ -25,16 +27,18 @@ func TestZZMoved(t *testing.T) {
 		ran   []crafted
 		want  string
 	}{
-		{"the keeper is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "proven"},
+		{"the keeper is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "stops"},
 		{"later: the keeper and the moved file recorded", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText, moved: mineText}}, "proven"},
 		{"later: mine and the moved keeper recorded", []crafted{both, {mine: mineText, keeperMoved: keeperText}}, []crafted{{mine: mineText, keeperMoved: keeperText}}, "proven"},
-		{"later: only the second database ran the moved file", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {keeper: keeperText, moved: mineText}}, "proven"},
-		{"mine is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
-		{"mine is recorded, the keeper moved", []crafted{both, {mine: mineText, keeperMoved: keeperText}}, []crafted{{mine: mineText}}, "proven"},
+		{"later: only the second database ran the moved file", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {keeper: keeperText, moved: mineText}}, "stops"},
+		{"mine is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{mine: mineText}}, "proven"},
+		{"mine is recorded, the keeper moved", []crafted{both, {mine: mineText, keeperMoved: keeperText}}, []crafted{{mine: mineText}}, "stops"},
 		{"neither is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{}}, "proven"},
-		{"one in each database, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {mine: mineText}}, "stops"},
+		{"one in each database, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {mine: mineText}}, "proven"},
 		{"mine alone first, recorded, then moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
 		{"mine alone first, the keeper recorded, mine moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "proven"},
+		{"mine alone first, one in each database, mine moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {mine: mineText}}, "stops"},
+		{"mine alone first, later: the keeper and the moved file recorded", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText, moved: mineText}}, "proven"},
 		{"no twin, recorded, moved", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
 		{"no twin, not recorded, moved", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{}}, "proven"},
 		{"no twin, the second database records it", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{}, {mine: mineText}}, "stops"},
@@ -67,6 +71,11 @@ func TestZZMoved(t *testing.T) {
 				mark = "NOT AS WANTED"
 			}
 			fmt.Printf("ZZ %-58s %s (exit %d) [%s]\n", row.name, verdict, code, mark)
+			for _, line := range strings.Split(stdout+stderr, "\n") {
+				if code == exitDone && strings.Contains(line, "needs a repair before any deploy") {
+					fmt.Printf("ZZ      ! %.300s\n", line)
+				}
+			}
 			if verdict == "stops" {
 				for i, line := range strings.Split(strings.TrimSpace(stderr+stdout), "\n") {
 					if i < 5 {
