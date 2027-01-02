@@ -4808,6 +4808,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
+		if payload.Op == "end_session" && payload.Release && payload.Role == claim.RoleArchitect &&
+			issue.Status == "backlog" && !claim.IsTreeRoot(issue.Key, issue.Tree) &&
+			intake.NamedClaim(held) == "" && held.Session != "" && held.Locator != nil {
+			r.log.Info("fault control skipped the backlog architect session end", "issue", issue.Key, "claim", token, "row", row.ID)
+			return nil
+		}
 		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
