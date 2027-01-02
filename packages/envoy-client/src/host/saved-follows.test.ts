@@ -392,6 +392,17 @@ describe("the time of the agent's last ask for a topic", () => {
     expect(askTimes(change({ topics: [ISSUE, WIDE], asked: ["foo.>", WIDE] }))).toEqual([1, 1, 1]);
   });
 
+  test("is the later one where the agent used the name again, and that line changes nothing else", () => {
+    const again = change({ asked: [WIDE] });
+    expect(askTimes(...asked, again)).toEqual([3, 3, 3]);
+    const follows = (...changes: readonly FollowPayload[]) =>
+      savedFollows({
+        records: changes.map((payload, at) => ({ raw: "", record: lineAt(at + 1, payload) })),
+      });
+    const { lastAskAt: _, ...before } = follows(...asked);
+    expect(follows(...asked, again)).toMatchObject(before);
+  });
+
   test("stays at a later line that brings the topic once more", () => {
     const list = { operation: "replace", topics: [ISSUE, WIDE], asked: [WIDE] } as const;
     expect(askTimes(...asked, list)).toEqual([2, 2, 2]);

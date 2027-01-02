@@ -103,6 +103,7 @@ import {
 import {
   ASKED_FILE_VAR,
   savedFollows,
+  saveRepeatedAsk,
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows"
 import { createSessionInbox, type InboxEntry } from "@legion/envoy-client/host/session-inbox"
@@ -3786,6 +3787,15 @@ function installRelay(
     topicTurns.remove(noLongerFollowed(topics, (topic) => userTopics.has(topic)))
   }
 
+  const saveRepeatedFollows = (asked: readonly string[], askedAt: number): void => {
+    const { native, recorded, relay } = vars
+    if (native === undefined || relay !== undefined || recorded === undefined) return
+    if (asked.length === 0) return
+    void saveRepeatedAsk(recorded, asked, askedAt).catch((error: unknown) =>
+      sessionStderr(`envoy-channel: a repeated follow was not saved - ${messageFor(error)}\n`),
+    )
+  }
+
   const takeSavedFollows = async (): Promise<string | undefined> => {
     const { stateWriter } = vars
     const takeChanges = stateWriter?.takeChanges
@@ -4081,6 +4091,7 @@ function installRelay(
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     takeOverFollows,
     endFollows,
@@ -5670,6 +5681,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
@@ -5998,6 +6010,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         topicTurns.follow(requested, askedAt, asked.turn)
         asked.end()
         for (const topic of fresh) followedTopics.follow(topic)
+        const askedAgain = userTopics.askedAgain(topics)
         const isChanged = userTopics.ask(topics) || fresh.length > 0
         if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
         else if (vars.unopened?.sessionID === sessionID) {
@@ -6036,6 +6049,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         const stays = identity.id === sessionID
         if (isChanged && stays) isSaved = (await ledger.followedChanged()) || isSaved
+        if (stays) saveRepeatedFollows(askedAgain, askedAt)
         return subscribeAnswer({
           requested: stays ? requested : [],
           followedBefore,

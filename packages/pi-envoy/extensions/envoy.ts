@@ -210,6 +210,7 @@ import {
   ASKED_FILE_VAR,
   type SavedFollows,
   savedFollows,
+  saveRepeatedAsk,
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
@@ -13382,6 +13383,16 @@ function installEnvoyToolExecute(
                 pending.claimed.add(subject);
               }
             }
+            const { relay } = vars;
+            const native = relay === undefined ? nativeOf(vars) : undefined;
+            const askedAgain = followed.askedAgain(
+              named.filter((topic) => !waiting.isOvertaken(topic))
+            );
+            if (native !== undefined && askedAgain.length > 0) {
+              void saveRepeatedAsk(native.records, askedAgain, askedAt).catch((error: unknown) =>
+                logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) })
+              );
+            }
             const isNewlyAsked = followed.ask(
               named.filter((topic) => !waiting.isOvertaken(topic)),
               waiting.turn
@@ -13396,7 +13407,6 @@ function installEnvoyToolExecute(
             ];
             let warnings: readonly string[] = notes;
             let error: string | undefined;
-            const { relay } = vars;
             const saving = (
               isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
             ).then(() => {

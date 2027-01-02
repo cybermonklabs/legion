@@ -13,9 +13,12 @@ import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
 import { expandSubscriptionTopics, WildcardTopicError } from "../transport";
 import {
+  type Binding,
+  type ConfirmedHostRecords,
   type FollowLists,
   type FollowPayload,
   type HostRecordPayloads,
+  hostRecord,
   type RecordView,
 } from "./records";
 import { newsOf } from "./records-native";
@@ -331,6 +334,20 @@ export function asksAlone(
       ? []
       : [{ change: addedLine({ asked, unnamed }), askedAt: at }]
   );
+}
+
+export async function saveRepeatedAsk(
+  { binding, records }: { readonly binding: Binding; readonly records: ConfirmedHostRecords },
+  names: readonly string[],
+  askedAt: number
+): Promise<void> {
+  const change = { operation: "change", added: { asked: names }, removed: {} } as const;
+  const line = hostRecord(binding, "follow-change", change, askedAt);
+  const saved = await records.appendIf(binding, [line], (view) => {
+    const { asked } = savedFollows(view);
+    return names.every((name) => asked.includes(name));
+  });
+  if (saved.kind === "unavailable") throw new Error(saved.reason);
 }
 
 export function relayPosition({
