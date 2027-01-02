@@ -378,55 +378,52 @@ func (m *mover) models(first *role) error {
 }
 
 type watched struct {
-	mu     sync.Mutex
+	from   side
+	bucket string
 	seen   uint64
+	asked  int
 	values map[string][]byte
 }
 
 func (s side) watch(bucket string) (*watched, error) {
-	kv, err := s.js.KeyValue(bucket)
-	if err != nil {
-		return nil, err
-	}
-	w := &watched{values: map[string][]byte{}}
-	from, err := kv.WatchAll()
-	if err != nil {
-		return nil, err
-	}
-	go func() {
-		for entry := range from.Updates() {
-			if entry == nil {
-				continue
-			}
-			w.mu.Lock()
-			w.seen = entry.Revision()
-			w.values[entry.Key()] = entry.Value()
-			w.mu.Unlock()
-		}
-	}()
-	return w, nil
+	w := &watched{from: s, bucket: bucket, values: map[string][]byte{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return w, w.until(ctx, 0)
 }
 
 func (w *watched) until(ctx context.Context, seq uint64) error {
+	prefix := "$KV." + w.bucket + "."
 	for {
-		w.mu.Lock()
-		seen := w.seen
-		w.mu.Unlock()
-		if seen >= seq {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("the records are read up to %d, not to %d: %w", w.seen, seq, err)
+		}
+		w.asked++
+		var said struct {
+			Error   *nats.APIError `json:"error"`
+			Message *struct {
+				Subject string `json:"subject"`
+				Seq     uint64 `json:"seq"`
+				Data    []byte `json:"data"`
+			} `json:"message"`
+		}
+		reply, err := w.from.conn.Request("$JS.API.STREAM.MSG.GET.KV_"+w.bucket, fmt.Appendf(nil, `{"seq":%d,"next_by_subj":"%s>"}`, w.seen+1, prefix), readWait)
+		if err == nil {
+			err = json.Unmarshal(reply.Data, &said)
+		}
+		switch {
+		case err == nil && said.Message != nil:
+			w.seen = said.Message.Seq
+			w.values[strings.TrimPrefix(said.Message.Subject, prefix)] = said.Message.Data
+			continue
+		case err == nil && said.Error != nil && said.Error.ErrorCode == nats.JSErrCodeMessageNotFound && w.seen >= seq:
 			return nil
 		}
-		if ctx.Err() != nil {
-			return fmt.Errorf("the watch stands at %d, not at %d", seen, seq)
-		}
-		time.Sleep(200 * time.Microsecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
-func (w *watched) get(key string) []byte {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.values[key]
-}
+func (w *watched) get(key string) []byte { return w.values[key] }
 
 type mover struct {
 	o        options
@@ -887,6 +884,9 @@ func (m *mover) once(back bool, how string, count, changed int) (t try) {
 		}
 	}
 
+	if t.err = errors.Join(m.holders.until(prepare, 0), m.leases.until(prepare, 0)); t.err != nil {
+		return t
+	}
 	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
 	defer stop()
 	lost := m.lost.Load()
