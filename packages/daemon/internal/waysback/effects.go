@@ -13,8 +13,8 @@ import (
 // fenceText is what the runner reads, from the migration 20261222035058_tree_fence that this
 // release embeds, of the functions of the fence triggers (fenceBodies): the body of
 // legion_tree_fence, and of legion_fence_cascades where the first calls it; and the names in them
-// that PostgreSQL finds by the search path (names): the functions they call but those two, the
-// operators they use, and the relations they read.
+// that PostgreSQL finds by the search path: the functions they call but those two and the
+// operators they use (names), and the relations they read (relations).
 type fenceText struct {
 	body, cascades          string
 	calls, operators, reads []string
@@ -403,7 +403,7 @@ func widens(ctx context.Context, tx *pg.MigrationTx, changes []change) (string, 
 // fenceBodies returns the body of legion_tree_fence, and of legion_fence_cascades where the first
 // calls it, as the migration 20261222035058_tree_fence that this release embeds creates them, and
 // the names in them; a fence with no body where the runner cannot read them, or cannot read a
-// body in full (lex), so that no trigger is a fence trigger.
+// body in full (lex) or its relations in full (relations), so that no trigger is a fence trigger.
 func fenceBodies() fenceText {
 	all, err := migrations.All()
 	if err != nil {
@@ -428,7 +428,11 @@ func fenceBodies() fenceText {
 			if !ok {
 				return fenceText{}
 			}
-			calls, operators, _, reads := names(tokens)
+			calls, operators, _ := names(tokens)
+			reads, whole := relations(tokens)
+			if !whole {
+				return fenceText{}
+			}
 			f.calls = append(f.calls, calls...)
 			f.operators = append(f.operators, operators...)
 			f.reads = append(f.reads, reads...)

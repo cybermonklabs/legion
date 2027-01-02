@@ -7,9 +7,9 @@ import (
 
 // change is what one statement of a way back that localChanges reads does: it deletes rows of the
 // table, or updates them. It also holds the names in the statement that the database finds by the
-// search path (names), for the runner to ask whether one of them finds code it cannot read
-// (widens): the functions it calls, the operators it uses, the types it names, and the relations
-// it reads other than table.
+// search path, for the runner to ask whether one of them finds code it cannot read (widens): the
+// functions it calls, the operators it uses and the types it names (names), and the relations it
+// reads other than table (relations).
 type change struct {
 	table     string
 	delete    bool
@@ -171,10 +171,11 @@ var calls = []string{"split_part", "jsonb_set", "coalesce", "now", "in", "any", 
 // alias where the statement has a FROM, whose tables could hold the same columns), or two of them
 // join it to a table issues of the FROM and hold that to the project: <table>.issue = <issues>.key
 // and <issues>.project = '<PROJECT>'. An UPDATE does not set a project or an issue key, or a column
-// to its DEFAULT, and the statement calls no function but those that write nothing (calls). It
-// returns the table the statement changes, by its name, not its alias, and the names in it that the
-// database finds by the search path (names). Every other statement may change what every project
-// shares.
+// to its DEFAULT, the statement calls no function but those that write nothing (calls), and it
+// holds no FROM list or TABLE command that relations cannot read in full. It returns the table the
+// statement changes, by its name, not its alias, the names in it that the database finds by the
+// search path (names), and the relations it reads but that table (relations). Every other
+// statement may change what every project shares.
 func oneProjectsRows(statement string) (change, bool) {
 	tokens, ok := lex(statement)
 	if !ok {
@@ -268,8 +269,12 @@ func oneProjectsRows(statement string) (change, bool) {
 	if !local {
 		return change{}, false
 	}
-	changed.calls, changed.operators, changed.types, changed.reads = names(tokens)
-	changed.reads = slices.DeleteFunc(changed.reads, func(read string) bool { return read == changed.table })
+	reads, whole := relations(tokens)
+	if !whole {
+		return change{}, false
+	}
+	changed.calls, changed.operators, changed.types = names(tokens)
+	changed.reads = slices.DeleteFunc(reads, func(read string) bool { return read == changed.table })
 	return changed, true
 }
 
@@ -317,18 +322,16 @@ var implicitOperators = []string{"=", "<>", "<", ">", "<=", ">=", "~~", "~~*", "
 
 // names returns what tokens, the text of a statement or of a PL/pgSQL body, name that PostgreSQL
 // finds by the search path, or in the schema the text gives them: each name before a parenthesis
-// (calls), keywords among them; its operators, with implicitOperators; the type of each cast
-// (::type) and of each typed string (type 'text'); and each relation it reads (fromList). A call,
-// a type or a relation keeps the schema the text gives it. Each list is sorted, without repeats.
-func names(tokens []lexeme) (calls, operators, types, reads []string) {
+// (calls), keywords among them; its operators, with implicitOperators; and the type of each cast
+// (::type) and of each typed string (type 'text'). A call or a type keeps the schema the text gives
+// it. Each list is sorted, without repeats.
+func names(tokens []lexeme) (calls, operators, types []string) {
 	operators = slices.Clone(implicitOperators)
 	for i, t := range tokens {
 		switch {
 		case t.quoted:
 		case strings.IndexByte(operatorBytes, t.text[0]) >= 0:
 			operators = append(operators, t.text)
-		case t == word("from") || t == word("join"):
-			reads = append(reads, fromList(tokens[i+1:])...)
 		case identifierStart(t.text[0]) && (i == 0 || tokens[i-1] != word(".")):
 			name, last := t.text, i
 			for last+2 < len(tokens) && tokens[last+1] == word(".") && label(tokens[last+2]) {
@@ -345,36 +348,186 @@ func names(tokens []lexeme) (calls, operators, types, reads []string) {
 		}
 	}
 	sorted := func(s []string) []string { return slices.Compact(slices.Sorted(slices.Values(s))) }
-	return sorted(calls), sorted(operators), sorted(types), sorted(reads)
+	return sorted(calls), sorted(operators), sorted(types)
 }
 
-// fromList returns the relations that tokens, the text after a FROM or a JOIN, read: each name,
-// with the schema the text gives it, of a list of items joined by commas, each item a name and an
-// alias (aliasLength), up to the first item that is no plain name or that a parenthesis follows,
-// as one follows a function.
-func fromList(tokens []lexeme) []string {
+// relations returns the relations that tokens, the text of a statement or of a PL/pgSQL body,
+// read, each by the name the text gives it, with its schema: each that an item of a FROM list
+// (listItem) or a TABLE command (TABLE [ONLY] name) names, sorted, without repeats. It says false
+// where it cannot read a FROM list or a TABLE command in full, as a relation that it misses could
+// run code the runner cannot read (readCheck). The FROM of IS [NOT] DISTINCT FROM lists nothing.
+func relations(tokens []lexeme) ([]string, bool) {
 	var reads []string
-	for j := 0; j < len(tokens); j++ {
-		if tokens[j] == word("only") {
-			j++
+	for i, t := range tokens {
+		if i > 0 && tokens[i-1] == word(".") {
+			continue
 		}
-		if j >= len(tokens) || !named(tokens[j]) {
-			break
-		}
-		name := tokens[j].text
-		for j+2 < len(tokens) && tokens[j+1] == word(".") && label(tokens[j+2]) {
-			j += 2
-			name += "." + tokens[j].text
-		}
-		if j+1 < len(tokens) && tokens[j+1] == word("(") {
-			break
-		}
-		reads = append(reads, name)
-		if j += 1 + aliasLength(tokens[j+1:]); j >= len(tokens) || tokens[j] != word(",") {
-			break
+		switch {
+		case t == word("table"):
+			j := i + 1
+			if j < len(tokens) && tokens[j] == word("only") {
+				j++
+			}
+			name, n := qualified(tokens[j:])
+			if n == 0 {
+				return nil, false
+			}
+			reads = append(reads, name)
+		case t == word("from") && (i == 0 || tokens[i-1] != word("distinct")):
+			list := tokens[i+1:]
+			for _, item := range splitAt(list[:nextTop(list, 0, listEnds)], ",") {
+				more, ok := listItem(item)
+				if !ok {
+					return nil, false
+				}
+				reads = append(reads, more...)
+			}
 		}
 	}
-	return reads
+	return slices.Compact(slices.Sorted(slices.Values(reads))), true
+}
+
+// listEnds are the words and the semicolon that end a FROM list: the clauses that can follow it.
+var listEnds = []lexeme{word("where"), word("group"), word("having"), word("window"), word("order"), word("limit"), word("offset"),
+	word("fetch"), word("for"), word("union"), word("intersect"), word("except"), word("returning"), word("into"), word(";")}
+
+// joinStarts are the words that start a JOIN of a FROM list.
+var joinStarts = []lexeme{word("natural"), word("cross"), word("inner"), word("left"), word("right"), word("full"), word("join")}
+
+// nextTop returns the place, from start on, of the first token of tokens outside every parenthesis
+// and bracket opened from start on that is one of ends, where no dot comes before it (a word after a
+// dot is a name, as in review_other.where), or that closes a parenthesis or a bracket opened before
+// start; len(tokens) where none is.
+func nextTop(tokens []lexeme, start int, ends []lexeme) int {
+	depth := 0
+	for j := start; j < len(tokens); j++ {
+		switch t := tokens[j]; {
+		case t == word("(") || t == word("["):
+			depth++
+		case t == word(")") || t == word("]"):
+			if depth == 0 {
+				return j
+			}
+			depth--
+		case depth == 0 && slices.Contains(ends, t) && (j == 0 || tokens[j-1] != word(".")):
+			return j
+		}
+	}
+	return len(tokens)
+}
+
+// listItem returns the relations that item, an item of a FROM list, reads: those of a table
+// reference (tableRef), then those of each JOIN of another, whose ON condition runs to the next
+// JOIN, and whose subqueries relations reads on their own. It says false where item is not so.
+func listItem(item []lexeme) ([]string, bool) {
+	reads, j, ok := tableRef(item)
+	for ok && j < len(item) {
+		if item[j] == word("natural") {
+			j++
+		}
+		if j < len(item) && slices.Contains(joinStarts[1:6], item[j]) {
+			j++
+		}
+		if j < len(item) && item[j] == word("outer") {
+			j++
+		}
+		if j >= len(item) || item[j] != word("join") {
+			return nil, false
+		}
+		var more []string
+		var n int
+		more, n, ok = tableRef(item[j+1:])
+		reads, j = append(reads, more...), j+1+n
+		if ok && j < len(item) && item[j] == word("on") {
+			j = nextTop(item, j+1, joinStarts)
+		}
+	}
+	return reads, ok
+}
+
+// tableRef reads a table reference at the start of tokens: [ONLY] name [*], a relation that it
+// reads; [LATERAL] name(...) [WITH ORDINALITY], a function, which names reads as a call; a
+// subquery in parentheses, whose FROM lists and TABLE commands relations reads on their own; or an
+// item of a FROM list in parentheses (listItem); each with an alias, or AS and an alias, which the
+// names of its columns in parentheses can follow. It returns the relations that it reads and the
+// count of its tokens, or false where tokens start with none of these.
+func tableRef(tokens []lexeme) ([]string, int, bool) {
+	var reads []string
+	j := 0
+	if j < len(tokens) && tokens[j] == word("lateral") {
+		j++
+	}
+	if j < len(tokens) && tokens[j] == word("(") {
+		end := nextTop(tokens, j+1, nil)
+		if end == len(tokens) || end == j+1 {
+			return nil, 0, false
+		}
+		if inner := tokens[j+1 : end]; !slices.Contains([]lexeme{word("select"), word("values"), word("with"), word("table")}, inner[0]) {
+			var ok bool
+			if reads, ok = listItem(inner); !ok {
+				return nil, 0, false
+			}
+		}
+		j = end + 1
+	} else {
+		only := j < len(tokens) && tokens[j] == word("only")
+		if only {
+			j++
+		}
+		name, n := qualified(tokens[j:])
+		if n == 0 {
+			return nil, 0, false
+		}
+		switch j += n; {
+		case !only && j < len(tokens) && tokens[j] == word("("):
+			if j = nextTop(tokens, j+1, nil); j == len(tokens) {
+				return nil, 0, false
+			}
+			if j++; j+1 < len(tokens) && tokens[j] == word("with") && tokens[j+1] == word("ordinality") {
+				j += 2
+			}
+		default:
+			if j < len(tokens) && tokens[j] == word("*") {
+				j++
+			}
+			reads = append(reads, name)
+		}
+	}
+	switch {
+	case j+1 < len(tokens) && tokens[j] == word("as") && plainName(tokens[j+1]):
+		j += 2
+	case j < len(tokens) && plainName(tokens[j]):
+		j++
+	default:
+		return reads, j, true
+	}
+	if j < len(tokens) && tokens[j] == word("(") {
+		if j = nextTop(tokens, j+1, nil); j == len(tokens) {
+			return nil, 0, false
+		}
+		j++
+	}
+	return reads, j, true
+}
+
+// qualified reads the name of a relation or a function at the start of tokens, with the schema
+// the text gives it: a plain name (plainName), then each dot and label. It returns the name and the
+// count of its tokens, or 0 where tokens start with no plain name.
+func qualified(tokens []lexeme) (string, int) {
+	if len(tokens) == 0 || !plainName(tokens[0]) {
+		return "", 0
+	}
+	name, n := tokens[0].text, 1
+	for n+1 < len(tokens) && tokens[n] == word(".") && label(tokens[n+1]) {
+		name, n = name+"."+tokens[n+1].text, n+2
+	}
+	return name, n
+}
+
+// plainName says whether t can start the name of a relation or be an alias in a FROM list: a plain
+// name (named) that is no word of a JOIN.
+func plainName(t lexeme) bool {
+	return named(t) && !slices.Contains(joinStarts, t) && t != word("outer") && t != word("on")
 }
 
 // topLevel returns the places, from start on, of each word text outside every parenthesis and
