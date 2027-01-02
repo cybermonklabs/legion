@@ -34,7 +34,7 @@ export function PropertyGroup({ children, fold, id, marks, title }: PropertyGrou
     <section
       {...marks}
       aria-labelledby={heading}
-      className="@container/property-group flex min-w-0 flex-col gap-1"
+      className="@container/property-group flex min-w-0 flex-col gap-1 any-pointer-coarse:gap-2"
       id={id}
     >
       <h2

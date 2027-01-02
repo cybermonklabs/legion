@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  On the one issue page, the notes below a Spec or Verification document, such as "This spec marks
+  no requirements.", the checks and the children's checks, wait until the document has drawn, so
+  the document no longer pushes them down as it arrives. A Verification view with no document
+  draws its children's checks at once. The one page records its first load on each view: its
+  title, the plan chart's rows and the empty plan line carry the marks the first-load record
+  waits for, so the record no longer ends at its 15-second cap without a first-screen time.
+time: 2027-01-02T12:39:45Z
+custom:
+  Issue: INFRA-1253

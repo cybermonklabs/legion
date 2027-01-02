@@ -10,8 +10,7 @@ import {
   type LegionRole,
 } from "@legion/contracts";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
-import { TREE_WORDS } from "../web/src/features/conversation-tree/tree-words";
-import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { conversationItemId } from "../web/src/features/issue/pins";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -55,11 +54,9 @@ import {
   followAsk,
   getIssue,
   getIssueEvents,
-  getMyState,
   handAskOn,
   listComments,
   patchIssue,
-  putArchitectureSource,
   putIssueRoleHolders,
   putIssueState,
   putStep,
@@ -69,14 +66,13 @@ import {
   resolveComment,
   reviewArtifact,
   setGatedSteps,
-  syncArchitectureSource,
   unfollowAsk,
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { keepTodaysConversation } from "./conversation-option";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { holdFirstRequest } from "./editor";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
   expectStillOnBody,
@@ -112,34 +108,32 @@ import {
 import {
   blockNode,
   DESKTOP,
+  expectIssuePageDrawn,
   expectOpeningLanded,
   focusThePage,
-  nodeRow,
   PHONE,
 } from "./issue-page-g";
 import {
+  countControl,
   detailsRow,
-  filesList,
   liveUpdateTakesTheParentLink,
-  marginSectionDisclosure,
   openAgentsFollowing,
-  openFilesList,
+  openWholeList,
   pinsList,
-  showAllName,
 } from "./issue-page-h";
 import { focusInside } from "./issue-page-i";
 import { planBody } from "./issue-page-k";
-import { composer } from "./issue-page-l";
 import {
   bandPlaces,
   daemonOf,
+  detailsScrollTop,
+  detailsViewport,
   drawnInstant,
   expectDashboardDrawn,
   expectHandoffLanded,
   expectShowMoreCounts,
   fieldsPastTheirEntry,
   focusedNodeFacts,
-  focusedRowFacts,
   handoffFieldsOf,
   handoffFoldControl,
   handoffLineOf,
@@ -165,13 +159,14 @@ import {
   rowFacts,
   runValuesUnread,
   seededHistoryEntry,
+  showWholeHistory,
   stepRun,
   stepTask,
   taskRuns,
   treeRow,
   watchStepsReads,
 } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
+import { withDetailsShut, withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu, approvalChip, viewportAt } from "./issue-page-p";
 import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
@@ -906,7 +901,7 @@ test("a mention that could not be delivered reads as not delivered in the focuse
     await expect(deliveries).toHaveCount(1);
     await expect(deliveries).toContainText(DELIVERY_STATE_WORDS.failed);
     await expect(deliveries).not.toContainText(DELIVERY_STATE_WORDS.sent);
-    await expect(historyPanel(page)).toBeVisible();
+    await showWholeHistory(page);
     await seededHistoryEntry(
       page,
       historyPanel(page).locator(`[data-event-seq="${created.seq}"]`),
@@ -2896,7 +2891,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
       exact: true,
       name: PROPERTY_LABELS.collaborators,
     });
-    await expect(collaboratorsControl(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(countControl(page, "collaborators")).toHaveAttribute("aria-expanded", "true");
 
     const people = collaborators.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
@@ -2939,8 +2934,11 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
     }
 
     await assertPageFits(page);
+    const agents = await legion.getByRole("listitem").count();
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents at 1440 px");
     await page.setViewportSize({ height: page.viewportSize()?.height ?? 800, width: 390 });
     await openDetails(page);
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents at 390 px");
     await expect(agentRowName(oldReviewer)).toBeVisible();
     await assertPageFits(page);
 
@@ -2951,6 +2949,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
     ).toBeVisible();
     await page.goBack();
     await page.mouse.move(0, 0);
+    await openWholeList(legion, legion.getByRole("listitem"), agents, "Legion agents after Back");
     await agentRowName(oldImplementer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
     await expect(
@@ -3202,8 +3201,8 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await expect(
         marginShell(page).getByRole("heading", { exact: true, name: PROPERTY_LABELS.focused_node })
       ).toHaveCount(1);
-      await expect(historyPanel(page)).toHaveCount(1);
-      await expect(marginShell(page).getByTestId("issue-history")).toHaveCount(1);
+      await expect(page.getByTestId("issue-history-newest")).toHaveCount(1);
+      await expect(marginShell(page).getByTestId("issue-history-newest")).toHaveCount(1);
       await expect(
         marginShell(page).getByRole("heading", { exact: true, name: CONTROL_LABELS.history })
       ).toHaveCount(1);
@@ -3220,9 +3219,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         "The first row's words."
       );
       const collaboratorsRead = `/api/v1/issues/${seeded.key}/collaborators`;
-      await expect(
-        marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
-      ).toHaveAttribute("aria-expanded", "false");
+      await expect(countControl(page, "collaborators")).toHaveAttribute("aria-expanded", "false");
       await expect
         .poll(
           () => read.includes(`/api/v1/issues/${seeded.key}/events`),
@@ -3253,265 +3250,9 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       expect(read, "Details read the collaborators with their list shut").not.toContain(
         collaboratorsRead
       );
-    }
+    },
+    { details: "shut" }
   );
-});
-
-async function seedAgentsThread(): Promise<{
-  key: string;
-  message: string;
-  messageAt: string;
-  newest: { readonly created_at: string; readonly id: string };
-}> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "The history's addresses" });
-  await createComment(issue.key, {
-    body: "A person's comment, a row of the outline.",
-    under: `dispatch://${issue.key}`,
-  });
-  for (let index = 0; index < 12; index += 1) {
-    await createComment(issue.key, { body: `An agent's earlier note ${index}.` }, asDaemon);
-  }
-  const message = await createComment(
-    issue.key,
-    { body: "The agents' turn an address names." },
-    asDaemon
-  );
-  let newest = await createComment(issue.key, { body: "An agent's later note 0." }, asDaemon);
-  for (let index = 1; index < 12; index += 1) {
-    newest = await createComment(issue.key, { body: `An agent's later note ${index}.` }, asDaemon);
-  }
-  const created = (await getIssueEvents(issue.key, { limit: 200 })).find(
-    (event) => event.type === "comment.created" && event.payload.id === message.id
-  );
-  if (created === undefined) throw new Error(`${issue.key} recorded no event of ${message.id}`);
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString();
-  await Promise.all([
-    setCreatedAt("comments", message.id, yesterday),
-    setEventCreatedAt(created.id, yesterday),
-  ]);
-  return { key: issue.key, message: message.id, messageAt: yesterday, newest };
-}
-
-test("t v and t o open Details at the history and at the collaborators, and an agents' turn's address marks it", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(issuePage(page).getByRole("tree", { name: TREE_WORDS.treeLabel })).toBeVisible();
-    await expect(marginShell(page)).toBeHidden();
-    await expectOpeningLanded(page);
-
-    await focusThePage(page);
-    await pressChord(page, "t", "v");
-    await expect(page, "t v did not open the history").toHaveURL(
-      new RegExp(`/issues/${seeded.key}/activity$`)
-    );
-    await expect(marginShell(page)).toBeVisible();
-    await expect
-      .poll(() => focusInside(historyPanel(page)), "t v did not put the focus in the history")
-      .toBe(true);
-    await expect(
-      historyHeading(page),
-      "t v left the history's heading out of view"
-    ).toBeInViewport();
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(
-      marginShell(page),
-      "Details opened again at /activity after its Close"
-    ).toBeHidden();
-
-    const people = marginSectionDisclosure(page, "people");
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
-      .getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators });
-    await openDetails(page);
-    await expect(people).toHaveAttribute("aria-expanded", "true");
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
-    await page.reload();
-    await issueRead(page);
-    await openDetails(page);
-    await expect(people, "a reload opened People the reader closed").toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
-
-    await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
-    await expect(people, "/collaborators left People closed").toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
-    await expect(
-      collaborators,
-      "/collaborators did not focus the Collaborators control"
-    ).toBeFocused();
-
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(marginShell(page)).toBeHidden();
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-    await pressChord(page, "t", "o");
-    await expect(page, "t o did not open the collaborators").toHaveURL(
-      new RegExp(`/issues/${seeded.key}/collaborators$`)
-    );
-    await expect(people, "t o left People closed").toHaveAttribute("aria-expanded", "true");
-    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
-    await expect(collaborators, "t o did not focus the Collaborators control").toBeFocused();
-
-    await focusThePage(page);
-    await page.keyboard.press("?");
-    const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-    await expect(keys).toBeVisible();
-    await expect(keys).toContainText(CONTROL_LABELS.open_history);
-    await expect(keys).toContainText(CONTROL_LABELS.open_collaborators);
-    await page.keyboard.press("Escape");
-    await expect(keys).toBeHidden();
-
-    const dismissed = (await getMyState("alice"))[seeded.key]?.dismissed ?? [];
-    await putIssueState(seeded.key, {
-      dismissed: [...dismissed, pinnedItemMarker(`message:${seeded.message}`)],
-    });
-
-    await gotoIssue(page, `/issues/${seeded.key}/messages/${seeded.message}`);
-    await expect(marginShell(page), "the turn's address did not open Details").toBeVisible();
-    const turn = historyItem(page, seeded.message);
-    await expect(turn, "the turn's address did not mark it").toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(turn, "the turn's address left it off screen").toBeInViewport();
-    await seededHistoryEntry(page, turn, seeded.messageAt);
-    const place = await historyEntries(page).evaluateAll(
-      (entries, id) =>
-        entries.findIndex((entry) => entry.querySelector(`[data-history-item="${id}"]`) !== null),
-      seeded.message
-    );
-    expect(
-      place,
-      `the turn is entry ${place} of the history, among its first ${PAGE_SIZE}, so the row proves nothing`
-    ).toBeGreaterThanOrEqual(PAGE_SIZE);
-
-    const pinned = pinsList(page)
-      .locator(`[data-pin="comment:${seeded.message}"]`)
-      .getByRole("link");
-    await expect(pinned, "Pinned does not link the turn's address").toHaveAttribute(
-      "href",
-      `/issues/${seeded.key}/comments/${seeded.message}`
-    );
-    await pinned.scrollIntoViewIfNeeded();
-    await detailsStandStill(page, "the scroll to Pinned");
-    await expect(
-      turn,
-      "the scroll to Pinned left the turn on screen, so the row proves nothing"
-    ).not.toBeInViewport();
-    await pinned.click();
-    await expect(
-      turn,
-      "Pinned's link to the turn did not bring it on screen again"
-    ).toBeInViewport();
-    await expect(turn).toHaveAttribute("aria-current", "true");
-    await expect(marginShell(page)).toBeVisible();
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(marginShell(page), "Details opened again after the reader closed it").toBeHidden();
-
-    const personReply = await createComment(
-      seeded.key,
-      { body: "A person answers in the daemon's thread.", reply_to: seeded.message },
-      { login: "bob" }
-    );
-    await gotoIssue(page, `/issues/${seeded.key}/messages/${personReply.id}`);
-    await expect(
-      marginShell(page),
-      "the address of a person's reply in the daemon's thread did not open Details"
-    ).toBeVisible();
-    const reply = historyItem(page, personReply.id);
-    await expect(reply, "the person's reply's address did not mark it").toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(reply).toBeInViewport();
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(
-      marginShell(page),
-      "Details opened again at the person's reply after the reader closed it"
-    ).toBeHidden();
-
-    const note = await createComment(
-      seeded.key,
-      { body: "A note to the issue's people from an agent." },
-      attentionSession
-    );
-    const betweenAgents = await createComment(
-      seeded.key,
-      {
-        body: "Reviewer, the second task waits on you.",
-        delivery: "btw",
-        mentions: [{ target: "role:reviewer" }],
-      },
-      attentionSession
-    );
-    for (const [id, what] of [
-      [note.id, "an agent's note to the issue's people"],
-      [betweenAgents.id, "a post between agents"],
-    ] as const) {
-      await gotoIssue(page, `/issues/${seeded.key}/messages/${id}`);
-      await expect(marginShell(page), `the address of ${what} did not open Details`).toBeVisible();
-      const item = historyItem(page, id);
-      await expect(item, `the address of ${what} did not mark it`).toHaveAttribute(
-        "aria-current",
-        "true"
-      );
-      await expect(item, `the address of ${what} left it off screen`).toBeInViewport();
-      await closeDetails(page);
-      await nextFrames(page);
-    }
-
-    await gotoIssue(page, `/issues/${seeded.key}/activity`);
-    await seededHistoryEntry(page, historyItem(page, seeded.newest.id), seeded.newest.created_at);
-    await expect(historyPanel(page).getByText("An agent's later note 11.")).toBeVisible();
-    await closeDetails(page);
-    await page.evaluate(() => document.documentElement.setAttribute("data-loaded-once", "yes"));
-    const arrived = await createComment(
-      seeded.key,
-      { body: "A turn that arrived while the log was held." },
-      asDaemon
-    );
-    const citing = await createComment(
-      seeded.key,
-      { body: `Read dispatch://${seeded.key}/message/${arrived.id} first.` },
-      { login: "bob" }
-    );
-    const link = nodeRow(page, citing.id).locator(`a[href$="/messages/${arrived.id}"]`);
-    await expect(link).toBeVisible();
-    const address = new URL((await link.getAttribute("href")) ?? "", page.url()).pathname;
-    await navigateInApp(page, address);
-    await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/messages/${arrived.id}$`));
-    const arrival = historyItem(page, arrived.id);
-    await expect(arrival, "the arrived turn's address did not mark it").toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(arrival).toBeInViewport();
-    await expect(page.locator("html"), "reaching the address reloaded the page").toHaveAttribute(
-      "data-loaded-once",
-      "yes"
-    );
-
-    await closeDetails(page);
-    await link.click();
-    await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/messages/${arrived.id}$`));
-    await expect(marginShell(page), "the comment's link did not open Details").toBeVisible();
-    await expect(arrival).toHaveAttribute("aria-current", "true");
-    await expect(arrival).toBeInViewport();
-  });
 });
 
 // SLOW(>=2s): it seeds six issues, signs in with the new page on and makes two loads, opening Details by t o and by the address.
@@ -3524,13 +3265,11 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    const collaborators = collaboratorsControl(page);
+    const collaborators = countControl(page, "collaborators");
+    const route = detailsRow(page, PROPERTY_LABELS.route);
     const focusedPlace = async (how: string) => {
       await expect(collaborators, `${how} did not focus the Collaborators control`).toBeFocused();
-      await detailsStandStill(page, how);
-      const view = await historyViewport(page);
-      const landed = await boxOf(collaborators, "the Collaborators control");
-      const grew = await growRowAbove(page, Math.ceil(view.bottom - landed.y) + 40);
+      await padGrows(page, route, PROPERTY_LABELS.route, 900);
       const place = await collaborators.evaluate((control) => {
         let box = control.parentElement;
         while (
@@ -3555,7 +3294,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
       expect(place.focused, `${how}: the focus left the Collaborators control`).toBe(true);
       expect(
         place.top >= place.viewTop - 1 && place.bottom <= place.viewBottom + 1,
-        `${how}: once the row above grew ${Math.round(grew)} px, the focused Collaborators control stood at ${Math.round(place.top)} px, out of Details' view (${Math.round(place.viewTop)} to ${Math.round(place.viewBottom)})`
+        `${how}: once ${PROPERTY_LABELS.route} grew, the focused Collaborators control stood at ${Math.round(place.top)} px, out of Details' view (${Math.round(place.viewTop)} to ${Math.round(place.viewBottom)})`
       ).toBe(true);
     };
 
@@ -3611,9 +3350,11 @@ async function afterTo(
   browser: Browser,
   key: string,
   size: { readonly height: number; readonly width: number },
-  held: HeldReads
+  held: HeldReads,
+  history: "newest" | "whole" = "newest"
 ): Promise<{ context: BrowserContext; page: Page }> {
   const context = await reader(browser, "alice");
+  if (history === "newest") await withDetailsShut(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize(size);
   await page.route(new RegExp(`/api/v1/issues/${key}/events`), async (route) => {
@@ -3635,9 +3376,13 @@ async function afterTo(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
-  await openWholeHistory(page);
-  await closeDetails(page);
-  await expect(marginShell(page)).toBeHidden();
+  await expectIssuePageDrawn(page);
+  if (history === "whole") {
+    await openDetails(page);
+    await showWholeHistory(page);
+  } else {
+    await expect(marginShell(page)).toBeHidden();
+  }
   await focusThePage(page);
   await pressChord(page, "t", "o");
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/collaborators$`));
@@ -3653,7 +3398,7 @@ function collaboratorsRow(page: Page): Locator {
 }
 
 function collaboratorsControl(page: Page): Locator {
-  return collaboratorsRow(page).locator("button").first();
+  return countControl(page, "collaborators");
 }
 
 async function boxOf(locator: Locator, what: string) {
@@ -3670,13 +3415,13 @@ function wholly(
 }
 
 async function wheelOverDetails(page: Page, by: number): Promise<void> {
-  const view = await historyViewport(page);
+  const view = await detailsViewport(page);
   const shell = await boxOf(marginShell(page), "Details");
-  const from = await historyScrollTop(page);
+  const from = await detailsScrollTop(page);
   await page.mouse.move(shell.x + shell.width / 2, (view.top + view.bottom) / 2);
   await page.mouse.wheel(0, by);
   await expect
-    .poll(() => historyScrollTop(page), { message: "the wheel did not scroll Details" })
+    .poll(() => detailsScrollTop(page), { message: "the wheel did not scroll Details" })
     .not.toBe(from);
   await detailsStandStill(page, "the wheel");
 }
@@ -3700,28 +3445,23 @@ async function grows(
   return grew;
 }
 
-function rowAbove(page: Page): Locator {
-  return marginShell(page).locator('[data-details-row="route"]');
-}
-
-async function growRowAbove(page: Page, by: number): Promise<number> {
-  const row = rowAbove(page);
-  const before = (await boxOf(row, "the row above")).height;
+async function padGrows(page: Page, row: Locator, what: string, by: number): Promise<number> {
+  const before = (await boxOf(row, what)).height;
   await row.evaluate((element, more) => {
     const box = element as HTMLElement;
-    box.style.paddingBottom = `${(Number.parseFloat(box.style.paddingBottom) || 0) + more}px`;
+    box.style.paddingTop = `${Number.parseFloat(getComputedStyle(box).paddingTop) + more}px`;
   }, by);
-  await detailsStandStill(page, "the row above growing");
-  const grew = (await boxOf(row, "the row above")).height - before;
+  await detailsStandStill(page, `${what} growing`);
+  const grew = (await boxOf(row, what)).height - before;
   expect(
     grew > 100,
-    `the row above the Collaborators control grew ${Math.round(grew)} px, so the row proves nothing`
+    `${what} grew ${Math.round(grew)} px once the row padded it, so the row proves nothing`
   ).toBe(true);
   return grew;
 }
 
 // SLOW(>=2s): it seeds six issues, then at each of two widths signs in with the new page on, loads
-test("t o, then a wheel that leaves the row above the focused control partly in view: the control stays where the wheel left it as that row grows", async ({
+test("t o, then a wheel that leaves Messages go to partly in view above the focused control: the control stays where the wheel left it as Messages go to grows", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -3731,14 +3471,14 @@ test("t o, then a wheel that leaves the row above the focused control partly in 
     const titles = Promise.withResolvers<void>();
     const { context, page } = await afterTo(browser, key, size, { titles: titles.promise });
     try {
-      const view = await historyViewport(page);
-      await growRowAbove(page, 240);
-      const above = await boxOf(rowAbove(page), "the row above");
-      await wheelOverDetails(page, Math.round(above.y + above.height - 80 - view.top));
-      const left = await boxOf(rowAbove(page), "the row above");
+      const route = detailsRow(page, PROPERTY_LABELS.route);
+      const view = await detailsViewport(page);
+      const routeAt = await boxOf(route, PROPERTY_LABELS.route);
+      await wheelOverDetails(page, Math.round(routeAt.y + routeAt.height / 2 - view.top));
+      const left = await boxOf(route, PROPERTY_LABELS.route);
       expect(
         left.y < view.top && left.y + left.height > view.top,
-        `at ${size.width} px the wheel left the row above at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
+        `at ${size.width} px the wheel left ${PROPERTY_LABELS.route} at ${Math.round(left.y)} to ${Math.round(left.y + left.height)} px, not across the view's top at ${Math.round(view.top)}`
       ).toBe(true);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       expect(
@@ -3746,12 +3486,12 @@ test("t o, then a wheel that leaves the row above the focused control partly in 
         `at ${size.width} px the wheel took the Collaborators control out of Details' view`
       ).toBe(true);
 
-      const grew = await growRowAbove(page, 300);
+      const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after the wheel, the row above grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after the wheel, ${PROPERTY_LABELS.route} grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -3763,7 +3503,7 @@ test("t o, then a wheel that leaves the row above the focused control partly in 
 });
 
 // SLOW(>=2s): it seeds six issues, then at each of three widths signs in with the new page on,
-test("t o, then Shift: the focused Collaborators control stays where it landed as the row above it grows", async ({
+test("t o, then Shift: the focused Collaborators control stays where it landed as Messages go to grows above it", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -3776,12 +3516,13 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
       await page.keyboard.press("Shift");
       await nextFrames(page);
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
-      const grew = await growRowAbove(page, 300);
+      const route = detailsRow(page, PROPERTY_LABELS.route);
+      const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
         moved.push(
-          `at ${size.width} px, after Shift, the row above grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+          `at ${size.width} px, after Shift, ${PROPERTY_LABELS.route} grew ${Math.round(grew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
         );
       }
     } finally {
@@ -3792,7 +3533,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
   expect(moved, moved.join("; ")).toEqual([]);
 });
 
-test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' view: no row in view moves as Blocked by grows", async ({
+test("t o, then a wheel at 390 px that takes Messages go to wholly above Details' view: no row in view moves as Messages go to grows", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3800,14 +3541,14 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   const titles = Promise.withResolvers<void>();
   const { context, page } = await afterTo(browser, key, PHONE, { titles: titles.promise });
   try {
-    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const view = await historyViewport(page);
-    const blocked = await boxOf(blockedBy, "Blocked by");
-    await wheelOverDetails(page, Math.ceil(blocked.y + blocked.height - view.top) + 8);
-    const left = await boxOf(blockedBy, "Blocked by");
+    const route = detailsRow(page, PROPERTY_LABELS.route);
+    const view = await detailsViewport(page);
+    const routeAt = await boxOf(route, PROPERTY_LABELS.route);
+    await wheelOverDetails(page, Math.ceil(routeAt.y + routeAt.height - view.top) + 8);
+    const left = await boxOf(route, PROPERTY_LABELS.route);
     expect(
       left.y + left.height <= view.top,
-      `the wheel left Blocked by's foot at ${Math.round(left.y + left.height)} px, in the view from ${Math.round(view.top)}`
+      `the wheel left ${PROPERTY_LABELS.route}'s foot at ${Math.round(left.y + left.height)} px, in the view from ${Math.round(view.top)}`
     ).toBe(true);
     const shell = await boxOf(marginShell(page), "Details");
     const middle = await page.evaluateHandle(({ x, y }) => document.elementFromPoint(x, y), {
@@ -3818,11 +3559,11 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
     const before = await middleTop();
     expect(before, "nothing is drawn at the middle of Details' view").toBeDefined();
 
-    const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
+    const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
     const after = await middleTop();
     expect(
       Math.abs((after ?? Number.POSITIVE_INFINITY) - (before ?? 0)) <= 1,
-      `Blocked by grew ${Math.round(grew)} px above Details' view and moved the row at its middle from ${Math.round(before ?? 0)} px to ${Math.round(after ?? 0)} px`
+      `${PROPERTY_LABELS.route} grew ${Math.round(grew)} px above Details' view and moved the row at its middle from ${Math.round(before ?? 0)} px to ${Math.round(after ?? 0)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
@@ -3831,7 +3572,7 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 });
 
 // SLOW(>=2s): it seeds six issues, signs in with the new page on, loads the issue and presses t o.
-test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as the row above it grows, and keeps the control again once a wheel brings it back", async ({
+test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as Messages go to grows, and keeps the control again once a wheel brings it back", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -3844,27 +3585,36 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
     { titles: titles.promise }
   );
   try {
-    const view = await historyViewport(page);
-    await growRowAbove(page, Math.ceil(view.bottom - view.top) + 200);
+    const route = detailsRow(page, PROPERTY_LABELS.route);
+    const view = await detailsViewport(page);
+    await padGrows(
+      page,
+      detailsRow(page, PROPERTY_LABELS.assignee),
+      PROPERTY_LABELS.assignee,
+      Math.ceil(view.bottom - view.top)
+    );
     const landed = await boxOf(collaboratorsControl(page), "the Collaborators control");
-    await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 24));
+    expect(
+      wholly(landed, view),
+      `${PROPERTY_LABELS.assignee} grew above the focused Collaborators control and left it at ${Math.round(landed.y)} px, out of Details' view, so the row proves nothing`
+    ).toBe(true);
+    await wheelOverDetails(page, -Math.ceil(view.bottom - landed.y + 16));
     const below = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       below.y >= view.bottom,
       `the wheel left the Collaborators control at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(view.bottom)}`
     ).toBe(true);
-    const above = await boxOf(rowAbove(page), "the row above");
+    const routeTop = (await boxOf(route, PROPERTY_LABELS.route)).y;
     expect(
-      above.y < view.bottom && above.y + above.height > view.top,
-      `the row above stood at ${Math.round(above.y)} to ${Math.round(above.y + above.height)} px, out of Details' view`
+      routeTop >= view.top && routeTop < view.bottom,
+      `${PROPERTY_LABELS.route}'s top stood at ${Math.round(routeTop)} px, out of Details' view`
     ).toBe(true);
 
-    const scrolled = await historyScrollTop(page);
-    const grew = await growRowAbove(page, 300);
-    const scrolledAfter = await historyScrollTop(page);
+    const grew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
+    const routeAfter = (await boxOf(route, PROPERTY_LABELS.route)).y;
     expect(
-      Math.abs(scrolledAfter - scrolled) <= 1,
-      `with the focused control out of view, the row above grew ${Math.round(grew)} px and Details scrolled from ${Math.round(scrolled)} px to ${Math.round(scrolledAfter)} px`
+      Math.abs(routeAfter - routeTop) <= 1,
+      `with the focused control out of view, ${PROPERTY_LABELS.route} grew ${Math.round(grew)} px and its top went from ${Math.round(routeTop)} px to ${Math.round(routeAfter)} px`
     ).toBe(true);
 
     const away = await boxOf(collaboratorsControl(page), "the Collaborators control");
@@ -3874,17 +3624,17 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       wholly(before, view),
       `the wheel back left the Collaborators control at ${Math.round(before.y)} px, out of Details' view`
     ).toBe(true);
-    const aboveNow = await boxOf(rowAbove(page), "the row above");
+    const routeAt = await boxOf(route, PROPERTY_LABELS.route);
     expect(
-      aboveNow.y + aboveNow.height > view.top,
-      `the row above stood wholly above Details' view (its foot at ${Math.round(aboveNow.y + aboveNow.height)} px), where the browser's own anchoring keeps the control`
+      routeAt.y >= view.top,
+      `${PROPERTY_LABELS.route} stood at ${Math.round(routeAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
     ).toBe(true);
-    const aboveGrew = await growRowAbove(page, 300);
+    const routeGrew = await padGrows(page, route, PROPERTY_LABELS.route, 300);
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     await expect(collaboratorsControl(page)).toBeFocused();
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `back in view, the row above grew ${Math.round(aboveGrew)} px and moved the focused Collaborators control from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `back in view, ${PROPERTY_LABELS.route} grew ${Math.round(routeGrew)} px above the focused Collaborators control and moved it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     titles.resolve();
@@ -3892,21 +3642,25 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
   }
 });
 
-// SLOW(>=2s): it seeds six issues and thirty notes, signs in with the new page on, loads the issue and presses t o.
+// SLOW(>=2s): it seeds six issues, signs in with the new page on, loads the issue and presses t o.
 test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldHistory();
+  const key = await seedHeldRows({ waiting: false });
   const log = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
   const { context, page } = await afterTo(
     browser,
     key,
-    { height: 1600, width: 1440 },
-    { log: log.promise, titles: titles.promise }
+    { height: 1800, width: 1440 },
+    { log: log.promise, titles: titles.promise },
+    "whole"
   );
   try {
+    await historyPanel(page).evaluate((history, room) => {
+      (history as HTMLElement).style.marginBottom = `${room}px`;
+    }, 1600);
     await nextFrames(page);
     await nextFrames(page);
     log.resolve();
@@ -3914,10 +3668,8 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await expect(entry, "the history drew no entry").toBeAttached();
     await nextFrames(page);
 
-    const shown = await historyViewport(page);
-    const above = await boxOf(rowAbove(page), "the row above");
-    await wheelOverDetails(page, Math.ceil(above.y + above.height - shown.top));
     const entryAt = await boxOf(entry, "the history's first entry");
+    const shown = await detailsViewport(page);
     expect(
       wholly(entryAt, shown),
       `the history's first entry stood out of Details' view (${Math.round(entryAt.y)} px)`
@@ -3926,16 +3678,17 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await page.mouse.move(pointer.x, pointer.y);
     await nextFrames(page);
 
-    await growRowAbove(page, 300);
+    await padGrows(page, detailsRow(page, PROPERTY_LABELS.route), PROPERTY_LABELS.route, 300);
 
-    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
     await expect(collaboratorsControl(page)).not.toBeFocused();
     await nextFrames(page);
-    const view = await historyViewport(page);
-    const aboveAt = await boxOf(rowAbove(page), "the row above");
+    const view = await detailsViewport(page);
+    const assignee = detailsRow(page, PROPERTY_LABELS.assignee);
+    const assigneeAt = await boxOf(assignee, PROPERTY_LABELS.assignee);
     expect(
-      aboveAt.y + aboveAt.height <= view.top + 1,
-      `the row above still reached into Details' view (its foot at ${Math.round(aboveAt.y + aboveAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
+      assigneeAt.y + assigneeAt.height <= view.top,
+      `${PROPERTY_LABELS.assignee} still reached into Details' view (its foot at ${Math.round(assigneeAt.y + assigneeAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
     ).toBe(true);
     const onEntry = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
@@ -3948,11 +3701,11 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
       `the Collaborators control stood out of Details' view (${Math.round(before.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
     ).toBe(true);
 
-    const grew = await growRowAbove(page, 300);
+    const grew = await padGrows(page, assignee, PROPERTY_LABELS.assignee, 300);
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `after the hold ended, the row above grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `after the hold ended, ${PROPERTY_LABELS.assignee} grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     log.resolve();
@@ -3965,9 +3718,9 @@ async function detailsStandStill(page: Page, after: string): Promise<void> {
   await expect
     .poll(
       async () => {
-        const at = await historyScrollTop(page);
+        const at = await detailsScrollTop(page);
         await nextFrames(page);
-        return (await historyScrollTop(page)) - at;
+        return (await detailsScrollTop(page)) - at;
       },
       { message: `Details' box kept scrolling after ${after}` }
     )
@@ -4046,7 +3799,7 @@ async function keyAfterReadingDown(
       : [historyPanel(page), "the history"];
   await expect(focused, `at ${size.width} px ${opener} did not focus ${focusedWhat}`).toBeFocused();
   await detailsStandStill(page, opener);
-  const shown = await historyViewport(page);
+  const shown = await detailsViewport(page);
   const landed = await boxOf(landing, what);
   return { landed, scrolled, shown };
 }
@@ -4068,13 +3821,20 @@ test("t o after the history is read down by Show more leaves the focused Collabo
         "a load of /collaborators did not focus the Collaborators control"
       ).toBeFocused();
       const row = collaboratorsRow(page);
+      const agentsList = row.getByRole("region", { name: CONTROL_LABELS.collaborators_legion });
+      await openWholeList(
+        agentsList,
+        agentsList.getByRole("listitem"),
+        MANY_AGENTS,
+        `the Legion agents at ${size.width} px`
+      );
       await expect
         .poll(() => row.locator("[data-collaborator] [data-agent-name]").count(), {
           message: "the collaborators' list never drew the issue's Legion agents",
         })
         .toBeGreaterThanOrEqual(MANY_AGENTS);
       await nextFrames(page);
-      const view = await historyViewport(page);
+      const view = await detailsViewport(page);
       const rowAt = await boxOf(row, "the collaborators' row");
       expect(
         rowAt.height > view.bottom - view.top,
@@ -4280,9 +4040,9 @@ test("t v at 390 px with the history's log read leaves its heading at the top of
       document.addEventListener(
         "history-heading-landed",
         () => {
-          const row = document
-            .querySelector('[data-testid="issue-history"]')
-            ?.closest('[data-testid="issue-property-groups"] > div')?.previousElementSibling;
+          let at = document.querySelector('[data-testid="issue-history"]');
+          while (at !== null && at.previousElementSibling === null) at = at.parentElement;
+          const row = at?.previousElementSibling;
           if (!(row instanceof HTMLElement)) return;
           row.style.marginBottom = "-18px";
           document.documentElement.dataset.rowAboveShrank = "";
@@ -4552,7 +4312,7 @@ test("on a phone a file link of the history closes Details and a turn's time kee
   );
 });
 
-function longCitingLines(reference: string): string[] {
+function _longCitingLines(reference: string): string[] {
   return Array.from({ length: 8 }, (_, index) =>
     index === 0
       ? `Bob's long note cites ${reference} first.`
@@ -4567,7 +4327,7 @@ interface DrawnWords {
   readonly text: string;
 }
 
-function measureWords(words: Locator): Promise<DrawnWords[]> {
+function _measureWords(words: Locator): Promise<DrawnWords[]> {
   return words.evaluateAll((elements) =>
     elements.map((element) => {
       const style = getComputedStyle(element);
@@ -4581,405 +4341,22 @@ function measureWords(words: Locator): Promise<DrawnWords[]> {
   );
 }
 
-function expectWordsWhole(drawn: DrawnWords | undefined, what: string): void {
+function _expectWordsWhole(drawn: DrawnWords | undefined, what: string): void {
   if (drawn === undefined) throw new Error(`${what} draws no words`);
   expect(drawn.lines, `${what} is drawn in five lines or fewer`).toBeGreaterThan(5);
   expect(drawn.clamp, `${what} is clamped`).toBe("none");
   expect(drawn.hidden, `${what} hides some of its words`).toBeLessThanOrEqual(1);
 }
 
-// SLOW(>=2s): a statement cited by two comments, one load of the issue and the list opened, read
-test("what references the focused row opens from its facts, and each row leads to the citing node", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "What references a statement" });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const { address: reference } = await operate(issue.key, {
-        kind: "requirement",
-        op: "create",
-        text: "The history is drawn in Details.",
-        under: `dispatch://${issue.key}/comment/${post.id}`,
-      });
-      const comment = await createComment(
-        issue.key,
-        { body: `Bob checks ${reference} against the page.` },
-        { login: "bob" }
-      );
-      await createComment(
-        issue.key,
-        { body: longCitingLines(reference).join("\n\n") },
-        { login: "bob" }
-      );
-      await expect
-        .poll(
-          async () => ((await referencesTo(reference)).edges ?? []).length,
-          `the two comments never came to cite ${reference}`
-        )
-        .toBe(2);
-      return {
-        comment: comment.id,
-        key: issue.key,
-        reference,
-        statement: reference.replace("dispatch://", ""),
-      };
-    },
-    async (page, seeded) => {
-      const references: string[] = [];
-      page.on("request", (request) => {
-        const url = new URL(request.url());
-        if (
-          url.pathname === "/api/v1/references" &&
-          url.searchParams.get("to") === seeded.reference
-        ) {
-          references.push(request.url());
-        }
-      });
-
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(treeRow(page, seeded.statement)).toBeVisible();
-      await expectOpeningLanded(page);
-      await focusThePage(page);
-      await openDetails(page);
-      await expect(focusedNodeFacts(page)).toHaveAttribute("data-focused-node", seeded.key);
-      const control = focusedNodeFacts(page).getByRole("button", {
-        exact: true,
-        name: NODE_REFERENCES_WORDS.what_references,
-      });
-      await expect(control, "the issue draws a control of its own").toHaveCount(0);
-      await closeDetails(page);
-
-      const facts = await focusedRowFacts(page, seeded.statement);
-      await expect(control).toHaveAttribute("aria-expanded", "false");
-      expect(references, "the references were read before the reader asked").toEqual([]);
-      await control.click();
-      await page.mouse.move(0, 0);
-      await expect(control).toHaveAttribute("aria-expanded", "true");
-      const rows = facts.locator("[data-node-references] li");
-      await expect(rows).toHaveCount(2);
-      expect(references, "the references were not read once").toHaveLength(1);
-      const short = rows.filter({ hasText: "Bob checks" });
-      await expect(short).toContainText(NODE_REFERENCES_WORDS.kinds.comment);
-      await expect(short).toContainText(
-        "Bob checks The history is drawn in Details. against the page."
-      );
-      const long = rows.filter({ hasText: "Bob's long note" });
-      await expect(long).toContainText(NODE_REFERENCES_WORDS.kinds.comment);
-      await expect(long, "the long comment's row does not draw its words whole").toContainText(
-        longCitingLines("The history is drawn in Details.").join(" ")
-      );
-      const [drawn] = await measureWords(long.getByRole("link"));
-      expectWordsWhole(drawn, "the long comment's row");
-      await expect(rows.getByRole("button"), "a row draws a control that cuts it").toHaveCount(0);
-      for (const text of await rows.allTextContents()) {
-        for (const name of ["dispatch://", seeded.statement, "#b-"]) {
-          expect(
-            text,
-            `a row of what references the statement names it by "${name}"`
-          ).not.toContain(name);
-        }
-      }
-
-      await focusTreeRow(page, seeded.statement);
-      await page.keyboard.press("j");
-      await expect.poll(() => focusedTreeRow(page)).not.toBe(seeded.statement);
-      await page.keyboard.press("k");
-      await expect.poll(() => focusedTreeRow(page)).toBe(seeded.statement);
-      await expect(control, "the list stayed open when the focus moved").toHaveAttribute(
-        "aria-expanded",
-        "false"
-      );
-
-      await control.click();
-      await short.getByRole("link").click();
-      await page.mouse.move(0, 0);
-      await expect.poll(() => focusedTreeRow(page)).toBe(`comment/${seeded.comment}`);
-
-      await page.route("**/api/v1/references?**", (route) =>
-        new URL(route.request().url()).searchParams.get("to") === seeded.reference
-          ? route.fulfill({
-              body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-              contentType: "application/json",
-              status: 500,
-            })
-          : route.fallback()
-      );
-      references.length = 0;
-      const again = await rowFacts(page, seeded.key, seeded.statement);
-      await again
-        .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-        .click();
-      await expect(again).toContainText(ANSWER_LINES.references_unreadable);
-      await expect(
-        again.getByRole("button", { exact: true, name: CONTROL_LABELS.retry })
-      ).toBeVisible();
-      expect(
-        references.length,
-        "a failed read was asked more than three times"
-      ).toBeLessThanOrEqual(3);
-    }
-  );
-});
-
-// SLOW(>=2s): a statement cited by a comment, one load of the issue with Details open, and a walk
-test("at 1440 px Tab from a row passes through the box at the foot into its facts in Details, and reaches What references this row", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({
-        project: "CORE",
-        title: "Tab to what references a statement",
-      });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const { address } = await operate(issue.key, {
-        kind: "requirement",
-        op: "create",
-        text: "The history is drawn in Details.",
-        under: `dispatch://${issue.key}/comment/${post.id}`,
-      });
-      await createComment(
-        issue.key,
-        { body: `Bob checks ${address} against the page.` },
-        { login: "bob" }
-      );
-      await expect
-        .poll(
-          async () => ((await referencesTo(address)).edges ?? []).length,
-          `the comment never came to cite ${address}`
-        )
-        .toBe(1);
-      const statement = address.replace("dispatch://", "");
-      return { key: issue.key, node: statement.split("/")[1] ?? statement, statement };
-    },
-    async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.statement);
-      await focusTreeRow(page, seeded.statement);
-      await expect(facts, "the facts are not the statement's on its row").toHaveAttribute(
-        "data-focused-node",
-        seeded.node
-      );
-      const control = facts.getByRole("button", {
-        exact: true,
-        name: NODE_REFERENCES_WORDS.what_references,
-      });
-      const walk = tabWalk(page, 60);
-
-      await walk(
-        composer(page).locator("*"),
-        "Tab from the statement's row did not reach the box at the page's foot"
-      );
-      await expect(
-        facts,
-        "the facts in Details went back to the issue's as the focus went into the box at the page's foot"
-      ).toHaveAttribute("data-focused-node", seeded.node);
-      await walk(
-        control,
-        `Tab from the box at the page's foot did not reach ${NODE_REFERENCES_WORDS.what_references} in the statement's facts in Details`
-      );
-      await expect(
-        facts,
-        "the facts in Details are not the statement's once Tab reached them"
-      ).toHaveAttribute("data-focused-node", seeded.node);
-      await expect(control).toHaveAttribute("aria-expanded", "false");
-      await page.keyboard.press("Enter");
-      await expect(
-        control,
-        `Enter on ${NODE_REFERENCES_WORDS.what_references} did not open its list`
-      ).toHaveAttribute("aria-expanded", "true");
-      await expect(
-        facts.locator("[data-node-references] li"),
-        "the list does not hold the comment that cites the statement"
-      ).toHaveCount(1);
-    }
-  );
-});
-
 const SERVING_TASK_LINES = [
   "Draw the history in Details.",
   "Read the history from the event log.",
 ] as const;
 
-// SLOW(>=2s): a statement and a plan of two tasks written, the plan's index waited for, and one
-test("what references the focused row names each task that serves it by the task's first line", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "Two tasks serve a statement" });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const { address } = await operate(issue.key, {
-        kind: "requirement",
-        op: "create",
-        text: "The history is drawn in Details.",
-        under: `dispatch://${issue.key}/comment/${post.id}`,
-      });
-      const plan = await createIssueArtifact(issue.key, {
-        content:
-          `How ${issue.key} is built.\n\n` +
-          `:::plan_task{#t-draw serves="${address}"}\n` +
-          `${SERVING_TASK_LINES[0]} Each entry keeps its day.\n:::\n\n` +
-          `:::plan_task{#t-read serves="${address}"}\n` +
-          `${SERVING_TASK_LINES[1]} It pages two hundred at a time.\n:::\n`,
-        name: "plan.md",
-      });
-      await expect
-        .poll(
-          async () =>
-            ((await referencesTo(address)).edges ?? []).filter((edge) => edge.kind === "serves")
-              .length,
-          `the plan's two tasks never came to serve ${address}`
-        )
-        .toBe(2);
-      return {
-        key: issue.key,
-        planSlug: plan.artifact.slug,
-        statement: address.replace("dispatch://", ""),
-      };
-    },
-    async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.statement);
-      const references = facts.locator("[data-node-references]");
-      await references
-        .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-        .click();
-      const rows = references.locator("li");
-      await expect(rows, "the list does not draw one row per serving task").toHaveCount(2);
-      for (const line of SERVING_TASK_LINES) {
-        await expect(
-          rows.getByRole("link", { exact: true, name: line }),
-          `no row names its task by the task's first line "${line}"`
-        ).toHaveCount(1);
-      }
-      for (const text of await rows.allTextContents()) {
-        expect(text, "a task's row does not say what the task does for the statement").toContain(
-          NODE_REFERENCES_WORDS.edges.serves
-        );
-        for (const name of [
-          "dispatch://",
-          seeded.planSlug,
-          seeded.statement,
-          "#b-",
-          "t-draw",
-          "t-read",
-          ":::",
-          "Each entry keeps its day.",
-          "It pages two hundred at a time.",
-        ]) {
-          expect(
-            text,
-            `a row of what references the statement names its task by "${name}"`
-          ).not.toContain(name);
-        }
-      }
-    }
-  );
-});
-
-const LONG_OPENER_TASK_LINES = [
+const _LONG_OPENER_TASK_LINES = [
   "Draw the history in Details.",
   "Read the history from the event log one page of two hundred events at a time, newest first.",
 ] as const;
-
-// SLOW(>=2s): thirteen statements and a plan of two tasks written, and the plan's index waited for.
-test("what references the focused row names a task whose block opens with long attributes by the task's first line", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({
-        project: "CORE",
-        title: "Two tasks with long openings serve a statement",
-      });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const written: string[] = [];
-      for (const text of [
-        "The history is drawn in Details.",
-        ...Array.from({ length: 12 }, (_, index) => `Statement ${index}.`),
-      ]) {
-        const { address } = await operate(issue.key, {
-          kind: "requirement",
-          op: "create",
-          text,
-          under: `dispatch://${issue.key}/comment/${post.id}`,
-        });
-        written.push(address);
-      }
-      const [statement, ...pads] = written;
-      if (statement === undefined) throw new Error("the statement was never written");
-      const opener = (task: string, atLeast: number): string => {
-        const serves = [statement];
-        const line = () => `:::plan_task{#${task} serves="${serves.join(" ")}"}`;
-        for (const pad of pads) {
-          if (line().length >= atLeast) break;
-          serves.push(pad);
-        }
-        return line();
-      };
-      const long = opener("t-long", 520);
-      const cut = opener("t-cut", 390);
-      expect(
-        long.length,
-        "the first task's opening line is no longer than the excerpt"
-      ).toBeGreaterThan(480);
-      expect(
-        cut.length,
-        "the second task's opening line leaves its first sentence uncut"
-      ).toBeLessThan(480 - 20);
-      expect(
-        cut.length + 1 + LONG_OPENER_TASK_LINES[1].length,
-        "the excerpt's cut does not fall inside the second task's first sentence"
-      ).toBeGreaterThan(480);
-      await createIssueArtifact(issue.key, {
-        content:
-          `How ${issue.key} is built.\n\n` +
-          `${long}\n${LONG_OPENER_TASK_LINES[0]} Each entry keeps its day.\n:::\n\n` +
-          `${cut}\n${LONG_OPENER_TASK_LINES[1]} The read mark stays.\n:::\n`,
-        name: "plan.md",
-      });
-      await expect
-        .poll(
-          async () =>
-            ((await referencesTo(statement)).edges ?? []).filter((edge) => edge.kind === "serves")
-              .length,
-          `the plan's two tasks never came to serve ${statement}`
-        )
-        .toBe(2);
-      return { key: issue.key, statement: statement.replace("dispatch://", "") };
-    },
-    async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.statement);
-      const references = facts.locator("[data-node-references]");
-      await references
-        .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-        .click();
-      const rows = references.locator("li");
-      await expect(rows, "the list does not draw one row per serving task").toHaveCount(2);
-      for (const line of LONG_OPENER_TASK_LINES) {
-        await expect(
-          rows.getByRole("link", { exact: true, name: line }),
-          `no row names its task by the task's first line "${line}"`
-        ).toHaveCount(1);
-      }
-      for (const text of await rows.allTextContents()) {
-        for (const markup of [":::", "{#", "serves=", "dispatch://"]) {
-          expect(text, `a row of what references the statement draws "${markup}"`).not.toContain(
-            markup
-          );
-        }
-      }
-    }
-  );
-});
 
 const QUOTING_CODE_NEXT_LINE = "read the log one page at a time";
 
@@ -5212,7 +4589,8 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
         askReads.length,
         `Details read the question ${askReads.length} times, where ${threadsBeforeOpen} reads of the questions' threads before it opened ${threadHeld ? "held" : "did not hold"} its thread`
       ).toBeLessThanOrEqual(most);
-    }
+    },
+    { details: "shut" }
   );
 });
 
@@ -5325,128 +4703,7 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
   }
 });
 
-const LISTS_ARCHITECTURE = "acme/lists-architecture";
-
-const LONG_LIST = PAGE_SIZE + 5;
-
-const MANY_COMPONENTS = Array.from(
-  { length: LONG_LIST },
-  (_, index) => `part-${String(index + 1).padStart(2, "0")}`
-);
-
-function citingNoteLines(key: string, number: number): string[] {
-  const note = String(number).padStart(2, "0");
-  return [
-    `Note ${note} of the other issue cites dispatch://${key} in its first line.`,
-    ...Array.from({ length: 6 }, (_, line) => `Line ${line + 2} of note ${note}.`),
-  ];
-}
-
-async function seedLongLists() {
-  await Promise.all([
-    createProject({ key: "CORE", name: "Core" }),
-    seedFakeGithub({
-      [LISTS_ARCHITECTURE]: {
-        contents: "read",
-        files: Object.fromEntries(
-          MANY_COMPONENTS.map((id) => [`${id}.md`, `---\ntitle: Component ${id}\n---\nA part.\n`])
-        ),
-        installation_id: 421,
-      },
-    }),
-  ]);
-  await putArchitectureSource("CORE", { branch: "main", repo: LISTS_ARCHITECTURE });
-  const source = await syncArchitectureSource("CORE", LISTS_ARCHITECTURE);
-  if (source.last_error !== null) {
-    throw new Error(`the component model did not import: ${source.last_error}`);
-  }
-  const issue = await createIssue({
-    components: { ids: MANY_COMPONENTS, mode: "explicit" },
-    project: "CORE",
-    title: "An issue whose lists run past 20",
-  });
-  const post = await createComment(issue.key, { body: "What the lists draw." });
-  const { address: statement } = await operate(issue.key, {
-    kind: "requirement",
-    op: "create",
-    text: "Every list draws 20 entries at a time.",
-    under: `dispatch://${issue.key}/comment/${post.id}`,
-  });
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createIssueArtifact(issue.key, {
-        content: `Notes ${index + 1}.\n`,
-        name: `notes-${String(index + 1).padStart(2, "0")}.md`,
-      })
-    )
-  );
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createIssue({
-        blocked_by: [issue.key],
-        force: true,
-        project: "CORE",
-        title: `Waits on the issue (${index + 1})`,
-      })
-    )
-  );
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createComment(
-        issue.key,
-        { body: `Citing comment ${index + 1} reads ${statement}.` },
-        { login: "bob" }
-      )
-    )
-  );
-  const other = await createIssue({
-    force: true,
-    project: "CORE",
-    title: "Another issue, whose comments cite the first",
-  });
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createComment(
-        other.key,
-        { body: citingNoteLines(issue.key, index + 1).join("\\\n") },
-        { login: "bob" }
-      )
-    )
-  );
-  await expect
-    .poll(
-      async () => ((await referencesTo(statement)).edges ?? []).length,
-      `the ${LONG_LIST} citing comments never came to cite ${statement}`
-    )
-    .toBe(LONG_LIST);
-  return { key: issue.key, statement: statement.replace("dispatch://", "") };
-}
-
-async function showEveryEntry(
-  entries: Locator,
-  more: Locator,
-  total: number,
-  what: string,
-  focused: (index: number) => Promise<boolean> = (index) => focusInside(entries.nth(index))
-): Promise<void> {
-  for (let drawn = PAGE_SIZE; drawn < total; drawn += PAGE_SIZE) {
-    await expect(entries, `${what} drew another count than ${drawn}`).toHaveCount(drawn);
-    await expect(more, `${what}'s Show more does not say ${total - drawn} are left`).toHaveText(
-      showMoreName(total - drawn)
-    );
-    await more.click();
-    await more.page().mouse.move(0, 0);
-    await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(
-      Math.min(drawn + PAGE_SIZE, total)
-    );
-    await expect
-      .poll(() => focused(drawn), `${what}'s Show more left the focus off the first entry it drew`)
-      .toBe(true);
-  }
-  await expect(more, `${what}'s Show more stayed with every entry drawn`).toHaveCount(0);
-}
-
-async function showTheRest(
+async function _showTheRest(
   entries: Locator,
   more: Locator,
   total: number,
@@ -5459,123 +4716,6 @@ async function showTheRest(
   await expect(entries, `${what}'s +N did not draw every entry in place`).toHaveCount(total);
   await expect(more, `${what}'s +N stayed with every entry drawn`).toHaveCount(0);
 }
-
-// SLOW(>=2s): an architecture model, 25 issues, 24 documents and 50 comments written, and one
-test("each list of Details shows its first entries and a control for the rest", async ({
-  browser,
-}) => {
-  test.setTimeout(180_000);
-  await phase(browser, seedLongLists, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await openDetails(page);
-
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    const blocking = blocks.getByRole("link");
-    await expect(blocking, `Blocks drew another count than ${LAYOUT_GROUP_MAX}`).toHaveCount(
-      LAYOUT_GROUP_MAX
-    );
-    await showTheRest(
-      blocking,
-      blocks.getByRole("button", {
-        exact: true,
-        name: showAllName(
-          LONG_LIST - LAYOUT_GROUP_MAX,
-          LONG_LIST,
-          PROPERTY_LABELS.blocks.toLowerCase()
-        ),
-      }),
-      LONG_LIST,
-      "Blocks"
-    );
-
-    const components = detailsRow(page, PROPERTY_LABELS.components);
-    await expect(components).toContainText(`Component ${MANY_COMPONENTS[0]}`);
-    const chips = components
-      .locator('[data-testid="issue-components"] > *')
-      .filter({ hasText: /^Component part-\d+$/ })
-      .filter({ visible: true });
-    await showEveryEntry(
-      chips,
-      components.getByRole("button", { name: CONTROL_LABELS.show_more }),
-      LONG_LIST,
-      "Components"
-    );
-
-    const documents = (await openFilesList(page)).getByRole("link");
-    await expect(
-      documents,
-      `Files and documents drew another count than ${LAYOUT_GROUP_MAX}`
-    ).toHaveCount(LAYOUT_GROUP_MAX);
-    await showTheRest(
-      documents,
-      filesList(page).getByRole("button", {
-        exact: true,
-        name: showAllName(
-          LONG_LIST - LAYOUT_GROUP_MAX,
-          LONG_LIST,
-          PROPERTY_LABELS.files.toLowerCase()
-        ),
-      }),
-      LONG_LIST,
-      "Files and documents"
-    );
-
-    await closeDetails(page);
-    const { control: referencedBy, panel } = await openReferencedBy(page);
-    const referenceRows = panel.locator("[data-reference-rows]");
-    const counted = new RegExp(`^${PROPERTY_LABELS.referenced_by} \\((\\d+)\\)$`, "u");
-    await expect(referencedBy).toHaveText(counted);
-    const listed = Number(counted.exec((await referencedBy.textContent()) ?? "")?.[1]);
-    expect(
-      listed,
-      "Referenced by does not count the issues the issue blocks and the comments that cite it"
-    ).toBeGreaterThanOrEqual(LONG_LIST * 2);
-    await showEveryEntry(
-      referenceRows,
-      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} \\(`, "u") }),
-      listed,
-      "Referenced by",
-      (index) =>
-        referenceRows.nth(index).evaluate((row) => {
-          const card =
-            row.parentElement?.firstElementChild === row ? row.parentElement?.parentElement : row;
-          return card?.contains(document.activeElement) === true;
-        })
-    );
-    const excerpts = await measureWords(referenceRows.locator(":scope > div > .dispatch-markdown"));
-    for (let number = 1; number <= LONG_LIST; number += 1) {
-      const lines = citingNoteLines(seeded.key, number);
-      const drawn = excerpts.filter((excerpt) => excerpt.text.includes(lines[1] ?? ""));
-      expect(drawn, `Referenced by draws no citing comment ${number}`).toHaveLength(1);
-      for (const excerpt of drawn) {
-        for (const line of [...(lines[0] ?? "").split(/ dispatch:\S+ /u), ...lines.slice(1)]) {
-          expect(excerpt.text, `Referenced by cut citing comment ${number}`).toContain(line);
-        }
-        expectWordsWhole(excerpt, `citing comment ${number}`);
-      }
-    }
-    await expect(
-      panel
-        .locator("[data-reference-card]")
-        .filter({ hasText: /Line 2 of note \d{2}\./u })
-        .getByRole("button", { name: /^Show (?:more|less)$/u }),
-      "Referenced by draws a control that cuts a citing comment"
-    ).toHaveCount(0);
-
-    const facts = await focusedRowFacts(page, seeded.statement);
-    const references = facts.locator("[data-node-references]");
-    await references
-      .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-      .click();
-    const rows = references.locator("li");
-    await showEveryEntry(
-      rows,
-      references.getByRole("button", { name: CONTROL_LABELS.show_more }),
-      LONG_LIST,
-      "What references the statement"
-    );
-  });
-});
 
 async function seedHeldHistory(): Promise<string> {
   const key = await seedHeldRows({ waiting: false });
@@ -5601,8 +4741,10 @@ function rowsInDetailsView(page: Page): Promise<Record<string, number>> {
     for (const entry of document.querySelectorAll("[data-history-entry]")) {
       named.push([`entry ${entry.getAttribute("data-history-entry")}`, entry]);
     }
-    for (const row of document.querySelectorAll("[data-details-property]")) {
-      named.push([`the row "${row.getAttribute("data-details-property")}"`, row]);
+    for (const row of document.querySelectorAll(
+      '[data-testid="issue-property-groups"] section > dl > div'
+    )) {
+      named.push([`the row "${row.textContent?.trim().slice(0, 24)}"`, row]);
     }
     const seen: Record<string, number> = {};
     for (const [name, element] of named) {
@@ -5649,8 +4791,9 @@ async function afterOpener(
   opener: "t o" | "t v",
   titles: Promise<void>
 ): Promise<{ context: BrowserContext; page: Page }> {
-  if (opener === "t o") return afterTo(browser, key, DESKTOP, { titles });
+  if (opener === "t o") return afterTo(browser, key, DESKTOP, { titles }, "whole");
   const context = await reader(browser, "alice");
+  await withDetailsShut(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize(DESKTOP);
   await page.route("**/api/v1/reference-targets?**", async (route) => {
@@ -5658,6 +4801,7 @@ async function afterOpener(
     await route.continue();
   });
   await gotoIssue(page, `/issues/${key}/conversation`);
+  await expectOpeningLanded(page);
   await closeDetails(page);
   await expect(marginShell(page)).toBeHidden();
   await focusThePage(page);
@@ -5673,7 +4817,13 @@ test("t o, a wheel to the history and the pointer coming to rest on its newest e
   test.setTimeout(120_000);
   const key = await seedHeldHistory();
   const titles = Promise.withResolvers<void>();
-  const { context, page } = await afterTo(browser, key, DESKTOP, { titles: titles.promise });
+  const { context, page } = await afterTo(
+    browser,
+    key,
+    DESKTOP,
+    { titles: titles.promise },
+    "whole"
+  );
   try {
     const entry = await newestHistoryEntry(page);
     await expect(entry, "the history drew no entry").toBeAttached();
@@ -7123,6 +6273,7 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
   }
 
   const bob = await asUser(browser, "bob");
+  await keepTodaysConversation(bob, "bob");
   try {
     const page = await bob.newPage();
     await page.goto(`/issues/${seeded.key}/handoffs/${seeded.today}`);

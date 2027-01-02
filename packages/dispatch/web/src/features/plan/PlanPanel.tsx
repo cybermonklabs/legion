@@ -33,7 +33,7 @@ import {
 import { landOnRow } from "../issue-page/plan-filter/chart-landing";
 import { useFollowingReaderActs } from "../issue-page/reader-acts";
 import { blockNodeId } from "../issue-page/statement-rules";
-import { Timeline } from "../issue-page/timeline/Timeline";
+import { Timeline, TimelineLate } from "../issue-page/timeline/Timeline";
 import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { StepReadNotice, TaskSection } from "../steps/StepsTab";
@@ -576,11 +576,14 @@ export default function PlanPanel({
         </div>
       ) : null}
       <ChildPlansLine read={steps.childPlans} />
+      {!hasRows && milestonesAnswered && work.read !== undefined ? (
+        <TimelineLate read={work.read} />
+      ) : null}
       {empty ? (
         <p
           className={`py-1 text-sm ${textMutedOnCanvas}`}
           tabIndex={-1}
-          {...{ [PLAN_EMPTY]: "" }}
+          {...{ [PLAN_EMPTY]: "", elementtiming: "issue-panel-empty" }}
           {...pageChrome}
         >
           {EMPTY_STATE_LINES.plan}

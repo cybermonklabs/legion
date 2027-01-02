@@ -13,6 +13,7 @@ import { useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, useSaidFailure } from "./details-error";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { OpensDetailsAt } from "./sidebar/refusal-opens";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 export const RELEASE_FAILED = "Could not release this claim.";
@@ -103,6 +104,7 @@ export function IssueClaimControl({
           {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
         </TextButton>
       </PaletteScope>
+      {failure === null || words === undefined ? null : <OpensDetailsAt row="claim" />}
       {failure === null || words === undefined ? null : (
         <DetailsErrorLine
           failure={failure.count}

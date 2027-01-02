@@ -179,6 +179,7 @@ export function renderProofDocument({
   isClosed = false,
   onAskAnswered,
   onBusy,
+  onSettled,
   onUnavailable,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
@@ -194,6 +195,7 @@ export function renderProofDocument({
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
   onBusy?(): void;
+  onSettled?(): void;
   onUnavailable?(reason: string): void;
   owner?: MarginOwner;
   queryClient?: QueryClient;
@@ -238,6 +240,7 @@ export function renderProofDocument({
                 isClosed={next.isClosed ?? isClosed}
                 onAskAnswered={onAskAnswered}
                 onBusy={onBusy}
+                onSettled={onSettled}
                 onToolbarChange={onToolbarChange}
                 onUnavailable={onUnavailable}
                 owner={owner}

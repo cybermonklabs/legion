@@ -49,6 +49,7 @@ interface Reads {
   asks: number;
   tree: number;
   asksHeld: Promise<void>;
+  treeHeld: Promise<void>;
   refuseAsks: boolean;
   waitingOnAgent: boolean;
   person?: string;
@@ -61,6 +62,7 @@ function reads(nodes: ConversationNode[] = sampleNodes()): Reads {
     nodes,
     refuseAsks: false,
     tree: 0,
+    treeHeld: Promise.resolve(),
     waitingOnAgent: false,
   };
 }
@@ -127,6 +129,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     given.tree += 1;
+    await given.treeHeld;
     return conversationPage(given.nodes);
   }) as never);
   restores.push(() => get.mockRestore());
@@ -383,6 +386,25 @@ test("the tree's first focus goes to the current row when the page itself put th
     const tab = await drawAfter(null, () => place.focus());
     expect(document.activeElement).toBe(tab.row(Q2));
   });
+});
+
+test("an empty tree opens no first line with the caret over the control the reader moved to while its read was out", async () => {
+  const given = reads([]);
+  const held = Promise.withResolvers<void>();
+  given.treeHeld = held.promise;
+  const tab = openTab(given, treeClient());
+  await waitFor(() => expect(given.tree).toBe(1), SEEN);
+  const control = pageControl('<button type="button">Close</button>', "button");
+  act(() => {
+    pressKey(control, "M");
+    control.focus();
+  });
+  await act(async () => held.resolve());
+  await rest(300);
+  expect(document.activeElement, "the empty tree's first line took the reader's focus").toBe(
+    control
+  );
+  expect(tab.box.querySelector("textarea"), "the empty tree opened a first line").toBeNull();
 });
 
 test("an address leaves the reader in the text field that took the focus while the tree waited", async () => {
