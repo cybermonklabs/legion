@@ -1,0 +1,34 @@
+{
+  "name": "refresher-lock-junk",
+  "hook": "answers",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers",
+    "--host",
+    "codex"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"startup\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\": {\"serverUrl\": \"${DISPATCH_URL}\", \"token\": \"!printf dsp_command_token_0123456789\"}}"
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.lock",
+      "text": "x",
+      "mode": "0600"
+    }
+  ],
+  "note": "H6; a lock whose text is no pid counts as held (detached-reader.ts:47-66); codex reads $HOME/.config/legion/envoy.json.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (a \\\"!\\\" command in envoy.json had not finished 800 ms after the hook started); run `dispatch answers`.]\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "refresher-lock-held",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"startup\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "${ROOT}/config",
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "files": [
+    {
+      "path": "config/envoy.json",
+      "text": "{\"dispatch\": {\"serverUrl\": \"${DISPATCH_URL}\", \"token\": \"!printf dsp_command_token_0123456789\"}}"
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.lock",
+      "text": "1",
+      "mode": "0600"
+    }
+  ],
+  "note": "H5; readerLockHeld (detached-reader.ts:47-66): a fresh lock naming pid 1 (EPERM for a normal user, alive for root) is held, so no refresher starts and the hook gives the had-not-finished failure line.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (a \\\"!\\\" command in envoy.json had not finished 800 ms after the hook started); run `dispatch answers`.]\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
