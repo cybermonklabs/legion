@@ -139,16 +139,17 @@ func holderTook(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, ho
 	if err != nil {
 		return false, err
 	}
-	return holderTookUnder(ctx, cfg, role, holder, frame.Envelope(), kept.Keep, forwards)
-}
-
-// holderTookUnder reports whether the holder still holds a copy of forward, the message under its key, at a sequence
-// that the delivery ledger's forwards record for the pair: a copy that went out under that key, that is the same
-// message, and that was not withdrawn.
-func holderTookUnder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forward contracts.Envelope, keep bus.Keep, forwards []dedupe.Forward) (bool, error) {
+	forward := frame.Envelope()
 	if publisherNamesMessage(forward) {
 		return true, nil
 	}
+	return holderHoldsCopy(ctx, cfg, role, holder, forward, kept.Keep, forwards)
+}
+
+// holderHoldsCopy reports whether the holder still holds a copy of forward, the message under its key, at a sequence
+// that the delivery ledger's forwards record for the pair: a copy that went out under that key, that is the same
+// message, and that was not withdrawn.
+func holderHoldsCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forward contracts.Envelope, keep bus.Keep, forwards []dedupe.Forward) (bool, error) {
 	senders := []string{forward.SourceSession}
 	if provenDaemons(forward, keep) {
 		senders = append(senders, "")
@@ -202,16 +203,25 @@ type keptOriginal struct {
 }
 
 // took asks the ledger for the pair of the holder and the key that the message of the takeover's copy stored first
-// went out under, and reports whether the holder holds a copy of it under that key. It asks nothing for any other copy.
+// went out under, and reports whether the holder holds a copy of it under that key that reached it after the frame
+// that the takeover copied. It asks nothing for any other copy.
+//
+// A copy from before that frame does not count. The message went on after it: a copy that a holder got before it
+// lost the role does not stop the copy of the next holder's unread frame when the role comes back to it. The frame
+// itself does not count either: a takeover's copy of a frame stored late on the holder's own subject (lateFrameWithdrawn)
+// is how the holder gets the message again, since its reader may have started past that frame. A key that names the
+// message is no exception: the ledger records no copy for it, so the check finds none and the hand-over forwards.
 func (o *keptOriginal) took(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage) (bool, error) {
 	taken, err := bus.ReadKeptCopy(stored, role)
 	if err != nil {
 		return false, nil
 	}
-	original := takenFrameOriginal(taken, stored, role)
-	if original.DedupeKey == taken.DedupeKey {
+	key, frame, ok := bus.KeptFrameOriginal(stored, taken, role)
+	if !ok || key == "" || key == taken.DedupeKey {
 		return false, nil
 	}
+	original := taken
+	original.DedupeKey = key
 	attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(original).String(), holder)
 	if err != nil {
 		cfg.logger.Warn(ledgerUnavailableLine,
@@ -228,9 +238,20 @@ func (o *keptOriginal) took(ctx context.Context, cfg listenerDeliveryHandlerConf
 	case dedupe.InFlight, dedupe.Deferred:
 		o.busy = true
 	case dedupe.Delivered:
-		return holderTookUnder(ctx, cfg, role, holder, original, stored.Keep, attempt.Forwards)
+		return holderHoldsCopy(ctx, cfg, role, holder, original, stored.Keep, forwardsAfter(attempt.Forwards, frame))
 	}
 	return false, nil
+}
+
+// forwardsAfter is the forwards stored after sequence seq.
+func forwardsAfter(forwards []dedupe.Forward, seq uint64) []dedupe.Forward {
+	var after []dedupe.Forward
+	for _, forward := range forwards {
+		if forward.Sequence > seq {
+			after = append(after, forward)
+		}
+	}
+	return after
 }
 
 // clear gives up an attempt that took proceeds with, where the drain forwards nothing.
