@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -276,6 +277,80 @@ func TestATakeBackReachesTheArchitectAfterTheDaemonStopsBetweenTheCatchUpsSendAn
 	formerHolderToldOnce(t, d, takenBackRef)
 	if sent := d.publisher.published(); len(sent) != 1 {
 		t.Errorf("the listener delivered %s, want the one catch-up: the start repeats it under its key", publishesText(sent))
+	}
+}
+
+func TestAnUnsentPinnedCatchUpReportsTheOpenGateWithoutItsWithdrawnApproval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		withdraw bool
+		approved int
+	}{
+		{name: "standing approval", approved: 3},
+		{name: "withdrawn approval", withdraw: true, approved: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			d := newCatchUpDelivery(t)
+			given, restored := carryApprovalToRestoredVersion(t, d.pool, d.records, takeBackRoot, d.runner.engine)
+			if _, err := d.pool.Exec(ctx, `delete from outbox where issue = $1 and kind = $2 and payload->>'kind' = 'design-approved'`,
+				takeBackRoot, record.OutboxKindNotice); err != nil {
+				t.Fatalf("clear the standalone approval notices from setup: %v", err)
+			}
+			d.architectHolds(t, nextArchitectSession)
+			keptCatchUp(t, d.pool, d.records, takeBackRoot, 1, d.now)
+			row, queued := leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+
+			allow := refuseKeptKeys(t, d.pool)
+			err := d.runner.notice(ctx, row, queued)
+			allow()
+			if sent := d.publisher.published(); err == nil || !strings.Contains(err.Error(), "the test refuses to keep this key") || len(sent) != 0 {
+				t.Fatalf("first attempt returned %v and delivered %s, want the key write to fail before any publication", err, publishesText(sent))
+			}
+			d.write(t, "make the unsent catch-up due again", func(ctx context.Context, tx pgx.Tx) error {
+				return d.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, d.now, err.Error(), nil)
+			})
+			if tc.withdraw {
+				takeBackCarriedApproval(t, d.pool, d.records, takeBackRoot, d.runner.engine, given, restored)
+			}
+
+			row, queued = leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+			if row.FirstPublish == nil {
+				t.Fatal("retry has no saved publication from the first attempt")
+			}
+			var saved markedNotice
+			if err := json.Unmarshal([]byte(row.FirstPublish.Payload), &saved); err != nil {
+				t.Fatalf("decode the saved catch-up: %v", err)
+			}
+			if queued.NamesKept() || saved.NamesKept() || saved.CatchUp == nil || len(saved.CatchUp.Gates) != 1 ||
+				!saved.CatchUp.Gates[0].Open || saved.CatchUp.Gates[0].Approved != 3 {
+				t.Fatalf("queued catch-up %+v, saved catch-up %+v, want the open gate's version 3 approval in the snapshot alone", queued.CatchUp, saved.CatchUp)
+			}
+
+			restarted := d.restarted(d.records)
+			if err := restarted.notice(ctx, row, queued); err != nil {
+				t.Fatalf("retry the unsent catch-up: %v", err)
+			}
+			if len(d.publisher.published()) == 0 {
+				row, queued = leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+				if err := restarted.notice(ctx, row, queued); err != nil {
+					t.Fatalf("deliver the replacement catch-up: %v", err)
+				}
+			}
+			sent := d.publisher.published()
+			if len(sent) != 1 || sent[0].topic != architectTopic(t, takeBackRoot) {
+				t.Fatalf("the listener delivered %s, want one catch-up to the root architect", publishesText(sent))
+			}
+			notice, ok := sent[0].payload.(record.Notice)
+			if !ok || notice.CatchUp == nil || len(notice.CatchUp.Gates) != 1 {
+				t.Fatalf("the architect received %+v, want a catch-up with the spec gate", sent[0].payload)
+			}
+			gate := notice.CatchUp.Gates[0]
+			if gate.Step != record.DesignStepSpec || gate.Artifact != carriedApprovalDocument || gate.Version != 3 || !gate.Open || gate.Approved != tc.approved {
+				t.Errorf("the architect received gate %+v, want the spec open at version 3 with approved version %d", gate, tc.approved)
+			}
+		})
 	}
 }
 

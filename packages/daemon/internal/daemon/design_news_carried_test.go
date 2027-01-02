@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -114,6 +115,71 @@ func (r *newsPathRig) sweepNews() {
 		log: quietLogger()}
 	if err := w.queueOwedDesignNews(r.ctx); err != nil {
 		r.t.Fatalf("the sweep's queue of owed news: %v", err)
+	}
+}
+
+func TestAnArchitectStartDoesNotNameAWithdrawnApprovalInAnOwedOpening(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		withdraw bool
+	}{
+		{name: "standing approval"},
+		{name: "withdrawn approval", withdraw: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newNewsPathRig(t, 1, pathMember{key: pathRoot, at: phase.Admitted},
+				pathMember{key: pathChild, parent: pathRoot, at: phase.Planning})
+			r.told(pathRoot, record.AudienceArchitect, 1)
+			given, restored := carryApprovalToRestoredVersion(t, r.pool, r.records, pathRoot, r.engine)
+			r.wantTold("after the restored review reopened the gate", pathRoot, record.AudienceArchitect, 1, true)
+			r.told(pathRoot, record.AudienceArchitect, 3)
+			r.wantTold("after credit for the version alone", pathRoot, record.AudienceArchitect, 3, true)
+
+			root := readIssue(t, r.pool, pathRoot)
+			r.inTx(func(tx pgx.Tx) error {
+				start, err := workflow.ArchitectStartOf(r.ctx, tx, r.records, r.engine.RepositoryRenames(), r.engine.GatedSteps(), *root)
+				if err != nil {
+					return err
+				}
+				task := workflow.ArchitectStartTask(start)
+				row, err := workflow.StartRow(r.ctx, tx, r.records, pathRoot, record.SuperviseRequest{
+					Op: "start", Tree: pathRoot, Role: claim.RoleArchitect, Generation: root.Generation, Entry: 1, Task: task,
+				}, time.Now())
+				if err != nil {
+					return err
+				}
+				return r.records.Enqueue(r.ctx, tx, row)
+			})
+			if tc.withdraw {
+				takeBackCarriedApproval(t, r.pool, r.records, pathRoot, r.engine, given, restored)
+				r.wantTold("after the take-back", pathRoot, record.AudienceArchitect, 3, true)
+			}
+
+			if rows := r.run(startOf(pathRoot, claim.RoleArchitect, false)); len(rows) != 1 {
+				t.Fatalf("the root architect's queued starts = %+v, want the one start of its entry", rows)
+			}
+			architect, conn := r.connect(pathRoot, claim.RoleArchitect)
+			delivery := r.delivered(architect)
+			prompts := conn.Prompts()
+			if len(prompts) != 1 || prompts[0].DeliveryID != delivery.ID {
+				t.Fatalf("the architect's prompts = %+v, want its start once", prompts)
+			}
+			body := prompts[0].Message
+			if !strings.Contains(body, workflow.ArchitectGateOpenLabel) {
+				t.Fatalf("the architect read %q, want its gate to stay open", body)
+			}
+			const openingApproval = "The design gate of LEGION-800 opened: a person approved version 3 of its spec document (artifact-1)"
+			if !tc.withdraw {
+				if !strings.Contains(body, openingApproval) {
+					t.Errorf("the architect read %q, want the owed opening to tell the standing approval of version 3", body)
+				}
+				return
+			}
+			if strings.Contains(body, "a person approved version 3") || strings.Contains(body, "a person has approved") {
+				t.Errorf("the architect read %q, want the withdrawn approval omitted from the open gate's start and owed opening", body)
+			}
+		})
 	}
 }
 
