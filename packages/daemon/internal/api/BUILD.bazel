@@ -91,11 +91,11 @@ go_test(
         "//packages/contracts:schemas/daemon-state/observed-state.schema.json",  # keep
         "//packages/contracts:schemas/daemon-state/state.schema.json",  # keep
         "//packages/contracts:schemas/daemon-state/state-message.schema.json",  # keep
-        "//packages/contracts:src/legion-api.ts",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
         "//packages/daemon/internal/projection:project.go",  # keep
         "//packages/daemon/internal/projection:project_test.go",  # keep
+        "//packages/daemon/internal/record:files_any_go_but_all_any_test_go",  # keep
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
     ],
     deadline = 300,  # keep

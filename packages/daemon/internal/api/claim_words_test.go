@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,31 +171,7 @@ func TestTheStateLaneServesAClaimsWordAndInTurn(t *testing.T) {
 
 func claimStates(t *testing.T) []supervise.ClaimState {
 	t.Helper()
-	entries, err := os.ReadDir(supervisePackage)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var states []supervise.ClaimState
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(supervisePackage, name), nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, decl := range file.Decls {
-			declared, ok := decl.(*ast.GenDecl)
-			if !ok || declared.Tok != token.CONST {
-				continue
-			}
-			states = append(states, claimStatesOf(t, name, declared)...)
-		}
-	}
-	if len(states) == 0 {
-		t.Fatalf("read no ClaimState from %s, where they are declared", supervisePackage)
-	}
+	states := constantsOf[supervise.ClaimState](t, supervisePackage)
 	for _, state := range slices.Concat(supervise.LiveStates(), supervise.RunsNothingStates()) {
 		if !slices.Contains(states, state) {
 			t.Fatalf("the scan of %s missed %s, which the package itself publishes", supervisePackage, state)
@@ -203,10 +180,41 @@ func claimStates(t *testing.T) []supervise.ClaimState {
 	return states
 }
 
-func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise.ClaimState {
+func constantsOf[Word ~string](t *testing.T, directory string) []Word {
 	t.Helper()
-	var states []supervise.ClaimState
-	claimState := false
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var words []Word
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(directory, name), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			declared, ok := decl.(*ast.GenDecl)
+			if !ok || declared.Tok != token.CONST {
+				continue
+			}
+			words = append(words, constantsIn[Word](t, name, declared)...)
+		}
+	}
+	if len(words) == 0 {
+		t.Fatalf("read no %s from %s, where they are declared", reflect.TypeFor[Word]().Name(), directory)
+	}
+	return words
+}
+
+func constantsIn[Word ~string](t *testing.T, file string, declared *ast.GenDecl) []Word {
+	t.Helper()
+	wanted := reflect.TypeFor[Word]().Name()
+	var words []Word
+	ofType := false
 	for _, spec := range declared.Specs {
 		value, ok := spec.(*ast.ValueSpec)
 		if !ok {
@@ -214,25 +222,25 @@ func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise
 		}
 		named, _ := value.Type.(*ast.Ident)
 		switch {
-		case named != nil && named.Name == "ClaimState":
-			claimState = true
-		case claimState && value.Type == nil && len(value.Values) == 0:
-			t.Fatalf("%s: %v repeats the ClaimState above it, which this scan does not read", file, value.Names)
+		case named != nil && named.Name == wanted:
+			ofType = true
+		case ofType && value.Type == nil && len(value.Values) == 0:
+			t.Fatalf("%s: %v repeats the %s above it, which this scan does not read", file, value.Names, wanted)
 		default:
-			claimState = false
+			ofType = false
 			continue
 		}
 		for _, expr := range value.Values {
 			literal, ok := expr.(*ast.BasicLit)
 			if !ok || literal.Kind != token.STRING {
-				t.Fatalf("%s: %v is a ClaimState this scan cannot read", file, value.Names)
+				t.Fatalf("%s: %v is a %s this scan cannot read", file, value.Names, wanted)
 			}
 			text, err := strconv.Unquote(literal.Value)
 			if err != nil {
 				t.Fatal(err)
 			}
-			states = append(states, supervise.ClaimState(text))
+			words = append(words, Word(text))
 		}
 	}
-	return states
+	return words
 }

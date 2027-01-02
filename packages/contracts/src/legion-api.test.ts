@@ -118,6 +118,8 @@ const stateProjectionGolden = z.strictObject({
     .min(1),
 });
 
+const stateIssue = LegionStateResponse.shape.issues.valueType.shape;
+
 const schemas: Record<string, z.ZodType> = {
   "worker-events.json": legionWorkerMessage,
   "state.json": LegionStateResponse,
@@ -185,6 +187,18 @@ const schemas: Record<string, z.ZodType> = {
     outcomes: z.array(z.enum(LEGION_RELEASE_OUTCOMES)),
     endedBy: z.array(z.enum(LEGION_PROJECT_RELEASE_ENDERS)),
     ended: z.array(z.enum(LEGION_RELEASED_CLAIM_ENDS)),
+  }),
+  "state-words.json": z.strictObject({
+    phases: z.array(stateIssue.phase),
+    claimStates: z.array(stateIssue.workers.unwrap().valueType.shape.claim.unwrap().shape.state),
+    holdReasons: z.array(stateIssue.holdReason),
+    heldReasons: z.array(
+      LegionStateResponse.shape.admission.unwrap().shape.held.unwrap().element.shape.reason
+    ),
+    waitAnswers: z.array(stateIssue.waitingOn.unwrap().options[0].shape.answeredBy),
+    intakeGiveUps: z.array(
+      LegionStateResponse.shape.intakeGiveUps.unwrap().shape.newest.unwrap().element.shape.reason
+    ),
   }),
 };
 

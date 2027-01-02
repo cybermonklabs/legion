@@ -460,3 +460,17 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+filegroup(
+    name = "files_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/daemon/internal/api:__pkg__",
+    ],
+)

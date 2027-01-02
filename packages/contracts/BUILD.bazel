@@ -688,16 +688,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "src/legion-api.ts",
-    ],
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
         "src/dispatch-api-issues.ts",
     ],
     visibility = [

@@ -1,0 +1,66 @@
+{
+  "phases": [
+    "admitted",
+    "awaiting_person",
+    "awaiting_children",
+    "planning",
+    "implementing",
+    "testing",
+    "reviewing",
+    "step",
+    "accepting",
+    "retro",
+    "merging",
+    "verifying",
+    "done",
+    "held",
+    "unrecorded"
+  ],
+  "claimStates": [
+    "queued",
+    "starting",
+    "running",
+    "failed to start",
+    "exhausted"
+  ],
+  "holdReasons": [
+    "escalated",
+    "task-stopped",
+    "children",
+    "plan-sinks"
+  ],
+  "heldReasons": [
+    "tree_closed",
+    "tree_parked",
+    "label_off",
+    "ancestry",
+    "root_awaiting_person",
+    "awaiting_children",
+    "design_gate",
+    "dispatch_blocker",
+    "children_first",
+    "task_stopped",
+    "close_waits",
+    "at_work",
+    "unclassified"
+  ],
+  "waitAnswers": [
+    "ask",
+    "retracted",
+    "closed",
+    "reply",
+    "turn",
+    "approved",
+    "changes_requested",
+    "version",
+    "declined"
+  ],
+  "intakeGiveUps": [
+    "bound",
+    "did not end",
+    "retention",
+    "undecodable",
+    "consumer moved past",
+    "gone"
+  ]
+}
