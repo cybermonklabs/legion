@@ -32,11 +32,11 @@ func (l late) Deadline() (time.Time, bool) {
 	return end.Add(testwait.Margin() - reportSpare), bounded
 }
 
-func onAHubOfItsOwn(t *testing.T, name string, runs int, body func(t testing.TB, accounts []*cluster)) {
+func onAHubOfItsOwn(t *testing.T, name string, body func(t testing.TB, c *cluster)) {
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
 		waits := late{t}
-		body(waits, startHub(waits, processhub.FindBinaries(waits, moduleRoot), runs))
+		body(waits, startHub(waits, processhub.FindBinaries(waits, moduleRoot), 1)[0])
 	})
 }
 
@@ -52,37 +52,31 @@ func (c *cluster) startRun(t testing.TB, p process, grant natsgrant.Permissions)
 	return c.judge(t, p, run{hub: hubStart, grant: grant, starts: 1, window: mergeWindow})
 }
 
-func startHubRuns(t testing.TB, p process, accounts []*cluster) {
-	t.Helper()
-	whole := grantOf(t, p)
-	printOutcomes(t, p, []outcome{accounts[0].startRun(t, p, whole), accounts[1].startRun(t, p, less(whole))})
-}
-
 func makesNoStoreOnTheFullHub(t *testing.T, name string) {
 	p := processNamed(t, name)
-	onAHubOfItsOwn(t, "full", 1, func(t testing.TB, accounts []*cluster) {
-		printOutcomes(t, p, []outcome{accounts[0].fullRun(t, p)})
+	onAHubOfItsOwn(t, "full", func(t testing.TB, c *cluster) {
+		printOutcomes(t, p, []outcome{c.fullRun(t, p)})
 	})
 }
 
 func makesNoStoreOnTheStartHub(t *testing.T, name string) {
 	p := processNamed(t, name)
 	whole := grantOf(t, p)
-	onAHubOfItsOwn(t, "start", 1, func(t testing.TB, accounts []*cluster) {
-		printOutcomes(t, p, []outcome{accounts[0].startRun(t, p, whole)})
+	onAHubOfItsOwn(t, "start", func(t testing.TB, c *cluster) {
+		printOutcomes(t, p, []outcome{c.startRun(t, p, whole)})
 	})
-	onAHubOfItsOwn(t, "start with less", 1, func(t testing.TB, accounts []*cluster) {
-		printOutcomes(t, p, []outcome{accounts[0].startRun(t, p, less(whole))})
+	onAHubOfItsOwn(t, "start with less", func(t testing.TB, c *cluster) {
+		printOutcomes(t, p, []outcome{c.startRun(t, p, less(whole))})
 	})
 }
 
 func TestTheWebhookListenerMakesNoStore(t *testing.T) {
 	makesNoStoreOnTheFullHub(t, webhookListener)
 	p := processNamed(t, webhookListener)
-	onAHubOfItsOwn(t, "without ENVOY_CI_EVENTS", 1, func(t testing.TB, accounts []*cluster) {
-		accounts[0].fillFull(t, p)
-		accounts[0].remove(t, "ENVOY_CI_EVENTS")
-		printOutcomes(t, p, []outcome{accounts[0].judge(t, p, run{hub: hubMissing, lacks: "ENVOY_CI_EVENTS", grant: grantOf(t, p), starts: 1, window: mergeWindow})})
+	onAHubOfItsOwn(t, "without ENVOY_CI_EVENTS", func(t testing.TB, c *cluster) {
+		c.fillFull(t, p)
+		c.remove(t, "ENVOY_CI_EVENTS")
+		printOutcomes(t, p, []outcome{c.judge(t, p, run{hub: hubMissing, lacks: "ENVOY_CI_EVENTS", grant: grantOf(t, p), starts: 1, window: mergeWindow})})
 	})
 }
 
@@ -92,9 +86,10 @@ func TestTheWebhookListenerMakesNoStoreOnTheStartHub(t *testing.T) {
 
 func TestTheListenerBesideDispatchMakesNoStore(t *testing.T) {
 	makesNoStoreOnTheFullHub(t, dispatchListener)
-	onAHubOfItsOwn(t, "start", 2, func(t testing.TB, accounts []*cluster) {
-		startHubRuns(t, processNamed(t, dispatchListener), accounts)
-	})
+}
+
+func TestTheListenerBesideDispatchMakesNoStoreOnTheStartHub(t *testing.T) {
+	makesNoStoreOnTheStartHub(t, dispatchListener)
 }
 
 func TestDispatchsWorkerMakesNoStore(t *testing.T) { makesNoStoreOnTheFullHub(t, dispatchWorker) }

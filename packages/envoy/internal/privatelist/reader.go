@@ -101,7 +101,8 @@ func (r *Reader) NowOrAbsent() visible.PrivateList {
 	return r.counting(connection, now)
 }
 
-// Await is Now, but waits, until ctx ends, for the first reading of this connection to end.
+// Await is Now, but waits, until ctx ends, for the first reading of this connection to end, or for NATS to deny its
+// question.
 func (r *Reader) Await(ctx context.Context) visible.PrivateList {
 	for {
 		connection, now := r.connection(), r.clock.Now()
@@ -144,8 +145,19 @@ func (r *Reader) ask(ctx context.Context, asked time.Time) {
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrNoStreamID):
 		r.answered(version{}, asked)
+	case errors.Is(err, bus.ErrPublishDenied):
+		r.denied()
 	case err == nil && r.answered(versionOf(info), asked):
 		r.readWhole(ctx)
+	}
+}
+
+func (r *Reader) denied() {
+	connection := r.connection()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.last.connection != connection {
+		r.ends(outcome{connection: connection})
 	}
 }
 

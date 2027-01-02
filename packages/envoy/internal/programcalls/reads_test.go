@@ -3,6 +3,7 @@ package programcalls
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,6 +37,12 @@ func (behindFollowers) Lists(context.Context) (map[string]store.SessionList, err
 }
 
 func (behindFollowers) AnyUndecoded() bool { return false }
+
+type deniedFollowers struct{ behindFollowers }
+
+func (deniedFollowers) Lists(context.Context) (map[string]store.SessionList, error) {
+	return nil, fmt.Errorf("%w: %w", store.ErrListsBehind, bus.ErrPublishDenied)
+}
 
 type slowFollowers struct {
 	Followers
@@ -267,12 +274,14 @@ func TestTheFirstReadsAreAwaited(t *testing.T) {
 	end()
 	require.ErrorIs(t, h.front.AwaitFirstReads(ended), store.ErrListsBehind)
 
+	bounded, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	h.open(func(config *Config) { config.Followers = deniedFollowers{} })
+	require.ErrorIs(t, h.front.AwaitFirstReads(bounded), bus.ErrPublishDenied)
 	require.NoError(t, h.js.DeleteKeyValue(native.PresenceBucket))
 	h.open()
-	untilMissing, stop := context.WithTimeout(t.Context(), 10*time.Second)
-	defer stop()
-	require.ErrorIs(t, h.front.AwaitFirstReads(untilMissing), jetstream.ErrStreamNotFound)
-	require.NoError(t, untilMissing.Err(), "a stream that the hub does not have was waited for")
+	require.ErrorIs(t, h.front.AwaitFirstReads(bounded), jetstream.ErrStreamNotFound)
+	require.NoError(t, bounded.Err(), "a read that the hub denies or has no stream for was waited for")
 }
 
 func TestASessionThatWentQuietIsShownOnlyToThoseWhoAsk(t *testing.T) {

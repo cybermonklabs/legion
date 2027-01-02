@@ -133,7 +133,7 @@ func New(ctx context.Context, config Config) (*Front, error) {
 
 // AwaitFirstReads waits until the lists and the presence of the sessions and the list of private
 // projects were read once, so that the first requests are not refused for want of them. Where ctx
-// ends first, or the hub has no such stream, it says what could not be read.
+// ends first, the hub has no such stream or NATS denies a read, it says what could not be read.
 func (f *Front) AwaitFirstReads(ctx context.Context) error {
 	f.awaitPrivate(ctx)
 	for {
@@ -141,7 +141,8 @@ func (f *Front) AwaitFirstReads(ctx context.Context) error {
 		if err == nil {
 			_, err = f.running.get(ctx)
 		}
-		if err == nil || errors.Is(err, jetstream.ErrStreamNotFound) || f.clock.Sleep(ctx, firstReadsPause) != nil {
+		ended := err == nil || errors.Is(err, jetstream.ErrStreamNotFound) || errors.Is(err, bus.ErrPublishDenied)
+		if ended || f.clock.Sleep(ctx, firstReadsPause) != nil {
 			return err
 		}
 	}

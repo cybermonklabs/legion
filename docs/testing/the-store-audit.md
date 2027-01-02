@@ -10,7 +10,7 @@ The audit reads what the servers recorded and what each process printed, and non
 | Process | Its target at a merge | Its release check |
 | --- | --- | --- |
 | The webhook listener | `storeaudit_test_webhook_listener`, `storeaudit_test_webhook_listener_start` | `TestReleaseCheckOfTheWebhookListener` |
-| The listener beside Dispatch | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
+| The listener beside Dispatch | `storeaudit_test_dispatch_listener`, `storeaudit_test_dispatch_listener_start` | `TestReleaseCheckOfTheListenerBesideDispatch` |
 | Dispatch with the role `worker` | `storeaudit_test_dispatch_worker`, `storeaudit_test_dispatch_worker_start` | `TestReleaseCheckOfDispatchsWorker` |
 | Dispatch with the roles `api,rooms` | `storeaudit_test_dispatch_api`, `storeaudit_test_dispatch_api_start` | `TestReleaseCheckOfDispatchsAPI` |
 

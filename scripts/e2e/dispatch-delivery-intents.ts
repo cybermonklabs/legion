@@ -230,7 +230,7 @@ function copiesDiffer(marker: string, want: Record<string, number>): string | un
 type Stored = { subject: string; text: string };
 type Mark = Map<string, number>;
 
-const streams = [logStream, "ENVOY_ROLE_MAILBOXES"];
+const streams = [logStream, ...[0, 1, 2, 3].map((n) => `ENVOY_ROLE_MAILBOXES_${n}`)];
 
 async function streamCall(call: string, stream: string, request: Json): Promise<Json> {
   const answer = await nats.request(`$JS.API.STREAM.${call}.${stream}`, JSON.stringify(request), {
@@ -392,6 +392,7 @@ async function roleServiceFault(from: Mark): Promise<string | undefined> {
 const sessionRights: CanonicalScope = {
   approve_only: false,
   binding_generation: 0,
+  member: "full",
   on_behalf_of: "person:fixture@example.com",
   projects: [],
   read_only: false,

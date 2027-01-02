@@ -92,7 +92,7 @@ func eachActAfterAStop(t *testing.T, connection string) {
 	requireMail(t, mail, item)
 	var sent listenerwire.PublishResponse
 	require.NoError(t, json.Unmarshal([]byte(answers["send"]), &sent))
-	require.Equal(t, holder.identity, sent.Holder, "%s", answers["send"])
+	require.Contains(t, []string{"", holder.identity}, sent.Holder, "a listener that cannot read the lists yet names no holder: %s", answers["send"])
 	require.False(t, sent.Kept, "%s", answers["send"])
 	var found listenerwire.RoleHolder
 	require.NoError(t, json.Unmarshal([]byte(answers["lookup"]), &found))
