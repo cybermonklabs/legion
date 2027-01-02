@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,9 +29,11 @@ type groupMark struct {
 	failures   int
 }
 
-// groupWork is one owed group a round decided and handed the publisher.
+// groupWork is one owed group a round decided. post says that its run changed, so the round handed
+// the publisher its post.
 type groupWork struct {
 	groupMark
+	post    bool
 	failed  bool
 	retryAt time.Time
 }
@@ -185,8 +188,10 @@ func jsonEqual(a, b any) bool {
 // R28 (4)). A group that is no longer live ends its mark. A group owed a record, a member's
 // decision at its queued head or a queue read that binds it, writes nothing and ends its mark: the
 // trigger on that record marks it again when it comes. A decided group stores its decision where it
-// changed and goes to the publisher at its commit with no pull request, once per repository; a post
-// that GitHub took ends the mark, and a failed one keeps it with a back-off.
+// changed and goes to the publisher at its commit with no pull request, once per repository, where
+// its run changed. After each repository's publish step, logPosted logs each decided group's posted
+// run that it has not logged. A post that GitHub took and whose run logPosted read ends the mark; a
+// failed post, or a run logPosted could not read or record, keeps it with a back-off.
 func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, error) {
 	if len(w.Repos) == 0 {
 		return false, nil
@@ -209,7 +214,7 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 		return false, nil
 	}
 	var order []string
-	posts := map[string][]headPost{}
+	planned := map[string][]headPost{}
 	works := map[string][]*groupWork{}
 	var ended []int64
 	for _, m := range marks {
@@ -236,30 +241,42 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 		if err != nil {
 			return false, err
 		}
-		if unchanged {
-			ended = append(ended, m.mark)
-			continue
-		}
-		if _, seen := posts[m.repo]; !seen {
+		if _, seen := works[m.repo]; !seen {
 			order = append(order, m.repo)
 		}
-		posts[m.repo] = append(posts[m.repo], headPost{HeadPost: post})
-		works[m.repo] = append(works[m.repo], &groupWork{groupMark: m})
+		planned[m.repo] = append(planned[m.repo], headPost{HeadPost: post})
+		works[m.repo] = append(works[m.repo], &groupWork{groupMark: m, post: !unchanged})
 	}
 	var again []*groupWork
 	for _, repo := range order {
-		out, err := w.publish(ctx, lease, repo, posts[repo])
+		var posts []headPost
+		for i, work := range works[repo] {
+			if work.post {
+				posts = append(posts, planned[repo][i])
+			}
+		}
+		out, err := w.publish(ctx, lease, repo, posts)
 		if err != nil {
 			w.log().Warn("dispatch: verification: publish the merge groups", "repository", repo, "error", err)
 		}
+		failed := err != nil || !out.Complete || !out.RetryAt.IsZero()
 		for _, work := range works[repo] {
-			if err != nil || !out.Complete || !out.RetryAt.IsZero() {
-				work.failed, work.retryAt = true, out.RetryAt
+			if !work.post {
 				continue
 			}
-			ended = append(ended, work.mark)
-			if out.Superseded > 0 {
+			if failed {
+				work.failed, work.retryAt = true, out.RetryAt
+			} else if out.Superseded > 0 {
 				again = append(again, work)
+			}
+		}
+		unlogged := w.logPosted(ctx, lease, repo, planned[repo])
+		for _, work := range works[repo] {
+			if slices.Contains(unlogged, work.head) {
+				work.failed = true
+			}
+			if !work.failed {
+				ended = append(ended, work.mark)
 			}
 		}
 	}
