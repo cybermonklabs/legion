@@ -214,6 +214,31 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 	}
 }
 
+func TestARefusalRecordKeepsPersonAddressesPrivate(t *testing.T) {
+	const address = "ada@example.com"
+	const reason = "dispatch could not read Ada@Example.COM"
+	out := &logtest.Buffer{}
+	line := answer.RefusalLine{
+		Status: http.StatusForbidden, Code: "MEMBERSHIP_HELD",
+		Person: address, MemberKind: "full", Caller: "person:" + address,
+	}
+	slog.New(logging.NewCloudHandler(out)).Warn(answer.RefusalMessage, line.Fields([]any{"reason", reason})...)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &fields); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := fields["person"].(string)
+	if !regexp.MustCompile(`^p_[0-9a-f]{16}$`).MatchString(id) {
+		t.Errorf("person %q is not an opaque ID", id)
+	}
+	if strings.Contains(strings.ToLower(out.String()), address) {
+		t.Errorf("refusal record contains the fixture address: %s", out.String())
+	}
+	if fields["member_kind"] != "full" || fields["reason"] == "MEMBERSHIP_HELD" {
+		t.Errorf("refusal record lost the member kind or the specific reason: %v", fields)
+	}
+}
+
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	text, err := json.Marshal(value)
