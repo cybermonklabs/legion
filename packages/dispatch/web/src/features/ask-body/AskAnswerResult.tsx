@@ -181,6 +181,14 @@ export function AskAnswerResult({
           </p>
         </div>
       </div>
+      <AskOptionList
+        label="Options"
+        options={ask.options ?? []}
+        palette={palette}
+        renderText={renderText}
+        selected={chosen}
+        source={source}
+      />
       {others.length === 0 ? null : (
         <div className="mx-px mt-3 flex gap-2 px-3">
           <span aria-hidden className="size-5 shrink-0" />
