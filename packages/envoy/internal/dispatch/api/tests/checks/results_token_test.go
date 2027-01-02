@@ -32,7 +32,7 @@ func resultsLimitedToken() testserver.LimitedToken {
 		},
 		Seed: func(t *testing.T, rig *testserver.BrokerTokenRig) {
 			t.Helper()
-			if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.ResultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
+			if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.ResultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
 				t.Fatalf("create project %s: status=%d body=%s", apitest.ResultsTokenProject, created.Code, created.Body.String())
 			}
 		},

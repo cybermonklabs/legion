@@ -278,7 +278,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 		apitest.CheckStatesBlock("alpha", "", "The first check runs.")+apitest.CheckStatesBlock("zeta", "", "The last check runs.")).Artifact.ID
 	var children, plans []string
 	for _, name := range []string{"last", "first"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": project, "title": "The " + name + " reviewer's results", "parent": parent.Key, "force": true,
 		}, "alice")
 		apitest.RequireTaken(t, "file the "+name+" descendant", response, http.StatusCreated)

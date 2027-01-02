@@ -642,12 +642,7 @@ func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
 			basis string
 		}{
 			{"complete and attributed to another issue keeps the check's answer", func(t *testing.T, rig *discoveryRig) {
-				response := apitest.DispatchRequest(t, rig.stack.rig.Handler, http.MethodPost, "/api/v1/issues",
-					map[string]any{"project": "FDQ", "title": "Another issue's work", "spec": "A spec\n"}, "alice")
-				if response.Code != http.StatusCreated {
-					t.Fatalf("create the other issue: status=%d body=%s", response.Code, response.Body.String())
-				}
-				storeParityHead(t, rig.stack.rig.Database, 71, unheadedCommit, apitest.DecodeBody[model.Issue](t, response).Key, rig.clock.Now().Add(-time.Hour))
+				storeParityHead(t, rig.stack.rig.Database, 71, unheadedCommit, apitest.CreateIssue(t, rig.stack.rig.Handler, map[string]any{"project": "FDQ", "title": "Another issue's work", "spec": "A spec\n"}, "alice").Key, rig.clock.Now().Add(-time.Hour))
 			}, ""},
 			{"complete and attributed to this issue keeps the check's answer", func(t *testing.T, rig *discoveryRig) {
 				storeParityHead(t, rig.stack.rig.Database, 62, unheadedCommit, rig.issue, rig.clock.Now().Add(-time.Hour))

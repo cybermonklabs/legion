@@ -151,9 +151,7 @@ func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 		!strings.Contains(refused.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("request of the closed issue's spec: status=%d body=%s, want 409 ISSUE_CLOSED", refused.Code, refused.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v1/issues/"+change.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("reopen %s: status=%d body=%s", change.Key, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, tree.Handler, change.Key, map[string]string{"status": "todo"}, "alice")
 	apitest.ReviseDocument(t, tree.Handler, change.PrimaryArtifactID, apitest.TermLine("lease", apitest.LeaseDefinition), apitest.TermLine("lease", apitest.OtherLease), 2)
 	testserver.AwaitSettled(t, tree.Database, change.PrimaryArtifactID)
 	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, change.PrimaryArtifactID, nil))
@@ -635,7 +633,7 @@ func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 			approved = apitest.ReviewFormDocument(t, tree.Handler, inside.PrimaryArtifactID, "approved", "")
 		})
 		wg.Go(func() {
-			moved = apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v1/issues/"+outside.Key, map[string]any{"parent": tree.Root}, "alice")
+			moved = apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v2/issues/"+outside.Key, map[string]any{"parent": tree.Root}, "alice")
 		})
 		wg.Wait()
 		if moved.Code != http.StatusOK {

@@ -50,7 +50,7 @@ func TestACloseOfSeveralIssuesLetsTheWritesGoFirstForOneTime(t *testing.T) {
 			parent := rig.Issue(t, "The parent that is closed", answersAtItsHead("k1"))
 			child := rig.Issue(t, "Its child", answersAtItsHead("k2"))
 			apitest.RequireTaken(t, "put the child under its parent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
-				"/api/v1/issues/"+child, map[string]any{"parent": parent}, "alice"), http.StatusOK)
+				"/api/v2/issues/"+child, map[string]any{"parent": parent}, "alice"), http.StatusOK)
 			busy := make([]store.Owner, 0, 2)
 			for index, closing := range []struct{ issue, check string }{{child, "k2"}, {parent, "k1"}} {
 				commit, head := strings.Repeat(fmt.Sprint(index+7), 40), strings.Repeat(fmt.Sprint(index+1), 40)
