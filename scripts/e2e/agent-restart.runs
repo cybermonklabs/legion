@@ -25,17 +25,18 @@ agent-restart.sh --program claude-code --case daemon-restart --run pod-ends --sp
 agent-restart.sh --program claude-code --case frozen-pod --run paused --spec-file agent-restart-texts/paused.md
 agent-restart.sh --program claude-code --case frozen-pod --run tool-call --spec-file agent-restart-texts/tool-call.md
 alone agent-restart.sh --program claude-code --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon.md
-agent-restart.sh --program codex --case hung-call --run tool-call-hangs --spec-file agent-restart-texts/tool-call-hangs.md
-alone agent-restart.sh --program codex --case hung-call --run daemon-down --spec-file agent-restart-texts/daemon-down.md
-agent-restart.sh --program codex --case hung-call --run model-call-hangs --spec-file agent-restart-texts/model-call-hangs.md
-agent-restart.sh --program codex --case hung-call --run subagent-hangs --spec-file agent-restart-texts/subagent-hangs.md
-agent-restart.sh --program codex --case hung-call --run slow-model --spec-file agent-restart-texts/slow-model.md
-agent-restart.sh --program codex --case hung-call --run own-deadline --spec-file agent-restart-texts/own-deadline.md
-agent-restart.sh --program codex --case hung-call --run slow-subagent --spec-file agent-restart-texts/slow-subagent.md
-alone agent-restart.sh --program codex --case daemon-restart --run daemon-stops --spec-file agent-restart-texts/daemon-stops.md
-alone agent-restart.sh --program codex --case daemon-restart --run daemon-rollout --spec-file agent-restart-texts/daemon-rollout.md
-agent-restart.sh --program codex --case daemon-restart --run daemon-cut --spec-file agent-restart-texts/daemon-cut.md
-agent-restart.sh --program codex --case daemon-restart --run pod-ends --spec-file agent-restart-texts/pod-ends.md
-agent-restart.sh --program codex --case frozen-pod --run paused --spec-file agent-restart-texts/paused.md
-agent-restart.sh --program codex --case frozen-pod --run tool-call --spec-file agent-restart-texts/tool-call.md
-alone agent-restart.sh --program codex --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon.md
+agent-restart.sh --program codex --case hung-call --run tool-call-hangs --spec-file agent-restart-texts/tool-call-hangs-codex.md
+alone agent-restart.sh --program codex --case hung-call --run daemon-down --spec-file agent-restart-texts/daemon-down-codex.md
+agent-restart.sh --program codex --case hung-call --run model-call-hangs --spec-file agent-restart-texts/model-call-hangs-codex.md
+agent-restart.sh --program codex --case hung-call --run subagent-hangs --spec-file agent-restart-texts/subagent-hangs-codex.md
+agent-restart.sh --program codex --case hung-call --run slow-model --spec-file agent-restart-texts/slow-model-codex.md
+agent-restart.sh --program codex --case hung-call --run own-deadline --spec-file agent-restart-texts/own-deadline-codex.md
+agent-restart.sh --program codex --case hung-call --run slow-subagent --spec-file agent-restart-texts/slow-subagent-codex.md
+alone agent-restart.sh --program codex --case daemon-restart --run daemon-stops --spec-file agent-restart-texts/daemon-stops-codex.md
+alone agent-restart.sh --program codex --case daemon-restart --run daemon-rollout --spec-file agent-restart-texts/daemon-rollout-codex.md
+agent-restart.sh --program codex --case daemon-restart --run daemon-cut --spec-file agent-restart-texts/daemon-cut-codex.md
+agent-restart.sh --program codex --case daemon-restart --run pod-ends --spec-file agent-restart-texts/pod-ends-codex.md
+agent-restart.sh --program codex --case frozen-pod --run paused --spec-file agent-restart-texts/paused-codex.md
+agent-restart.sh --program codex --case frozen-pod --run tool-call --spec-file agent-restart-texts/tool-call-codex.md
+agent-restart.sh --program codex --case hung-call --run architect-hangs --spec-file agent-restart-texts/architect-hangs-codex.md
+alone agent-restart.sh --program codex --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon-codex.md
