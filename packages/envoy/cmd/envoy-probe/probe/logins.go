@@ -134,7 +134,8 @@ func (p *Probe) loginConnects(urls []string) []loginConnect {
 	for i, server := range natsurl.Named(urls) {
 		connects[i] = func(ctx context.Context, credential nats.Option) error {
 			dialer := &reachDialer{Dialer: &net.Dialer{}}
-			options := natsdial.Options{Dialer: dialer, NATS: slices.Concat([]nats.Option{nats.Name(pluginName + "-login"), credential}, asListed)}
+			quiet := nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {})
+			options := natsdial.Options{Dialer: dialer, NATS: slices.Concat([]nats.Option{nats.Name(pluginName + "-login"), quiet, credential}, asListed)}
 			if through != "" {
 				options.Resolver, dialer.Dialer = through, through
 			}
@@ -153,7 +154,7 @@ func (p *Probe) loginConnects(urls []string) []loginConnect {
 }
 
 func sessionLogin(client *cipherclient.Client, mailPath string, connect loginConnect) func(context.Context) (string, error) {
-	credential, keeper := natscred.Session(client)
+	credential, _ := natscred.Session(client)
 	return func(ctx context.Context) (string, error) {
 		token, err := client.Token(ctx)
 		switch {
@@ -168,7 +169,9 @@ func sessionLogin(client *cipherclient.Client, mailPath string, connect loginCon
 			return "", nil
 		}
 		if err := connect(ctx, credential); err != nil {
-			keeper.Failed(err)
+			if errors.Is(err, nats.ErrAuthorization) {
+				client.Drop(token)
+			}
 			return loginFailure(err), err
 		}
 		return LoginAdmitted, nil

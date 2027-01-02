@@ -132,10 +132,12 @@ It sends nothing and subscribes to nothing on it.
 Each login goes to the one server that the setting names, never to another one that this server names, and ends after 10 seconds without an answer.
 The logins of a round run beside each other, so a server that does not answer delays none at another server.
 They begin before the probe dials the hub for its own work.
-A hub that refuses everybody at that moment ends the probe after about 10 seconds, before its second round of test logins, and each restart of the probe ends the same way.
+A hub that refuses everybody at once at that moment ends the probe after about 10 seconds, before its second round of test logins, and each restart of the probe ends the same way.
 So nothing there counts as a repeated failure, and the case shows as `envoy_probe_stopped`.
+Where each refusal takes its time, as while the auth service does not answer, the second round can come before that end, and it counts.
 The test logins trade for broker tokens of their own.
-After a second refusal a client drops its token and needs a new one from the broker, and the probe's own sends must not lose theirs to a test.
+A refusal can mean only that the token is older than a move of the session or a change of its projects, so a test login drops its token at the first one, and only the refusal of a new token is a repeated failure.
+The probe's own sends must not lose their token to a test.
 
 A server that takes no connection is away, as each server is during its own restart, and the sessions are at the other servers meanwhile.
 So that alone is no failure of the login: it counts as one only when no server of the same setting takes a connection, since then nobody gets in.

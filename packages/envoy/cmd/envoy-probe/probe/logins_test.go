@@ -472,6 +472,52 @@ func TestTheSessionsLoginFollowsWhatTheBrokerNames(t *testing.T) {
 	}
 }
 
+// A token that the client kept can be older than a move of its session or a change of its projects, and the
+// server refuses it then. Only the refusal of a new token says something about the server.
+func TestOnlyANewTokensRefusalIsARepeatedFailure(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		later    map[string]any
+		results  []string
+		repeated map[string]float64
+	}{
+		{"the session moved back to the old path", map[string]any{"envoy_path": MailPathLegacy}, []string{LoginAdmitted, LoginRefused, "", ""}, nil},
+		{"the session's list of projects changed", anotherList(), []string{LoginAdmitted, LoginRefused, "", ""}, nil},
+		{"the server refuses a new token too", offeredNative(), []string{LoginAdmitted, LoginRefused, LoginRefused, LoginRefused}, map[string]float64{LoginRefused: 2}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				broker := &stubBroker{status: http.StatusOK, answer: offeredNative()}
+				var refusal error
+				login := sessionLogin(stubClient(t, broker, nativeID, MailPathLegacy, MailPathNative), MailPathNative, func(context.Context, nats.Option) error { return refusal })
+				var results []string
+				r := newLoginRig(&loginTry{server: loginServer, kind: LoginSession, login: func(ctx context.Context) (string, error) {
+					result, err := login(ctx)
+					results = append(results, result)
+					return result, err
+				}})
+				ctx, stop := context.WithCancel(t.Context())
+				ended := make(chan struct{})
+				go func() { defer close(ended); r.run(ctx) }()
+				time.Sleep(LoginInterval / 2)
+				broker.says(http.StatusOK, row.later)
+				refusal = nats.ErrAuthorization
+				time.Sleep(time.Duration(len(row.results)-1) * LoginInterval)
+				stop()
+				<-ended
+				if !slices.Equal(results, row.results) {
+					t.Errorf("the logins are %q, want %q", results, row.results)
+				}
+				if got := r.repeated(t, loginServer, LoginSession); !maps.Equal(got, row.repeated) {
+					t.Errorf("the repeated failures are %v, want %v", got, row.repeated)
+				}
+			})
+		})
+	}
+}
+
 func TestTheSettingsRefuseLoginsThatCannotRun(t *testing.T) {
 	t.Parallel()
 	const today, second, native = "nats://hub-0.example:4222", "nats://hub-1.example:4222", "nats://native-0.example:4222"
