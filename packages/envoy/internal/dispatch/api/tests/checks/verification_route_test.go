@@ -3,6 +3,7 @@
 package checks_test
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -14,11 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type verificationAnswer struct {
@@ -42,6 +46,7 @@ type verificationCounted struct {
 	Carried *struct {
 		From string `json:"from"`
 	} `json:"carried"`
+	resultID string
 }
 
 type verificationMissing struct {
@@ -693,7 +698,15 @@ type storedVerification struct {
 // storeVerification writes the row as the writer stores a decision and gives its revision.
 func storeVerification(t *testing.T, r gateRig, row storedVerification) int64 {
 	t.Helper()
-	counted, err := json.Marshal(row.counted)
+	type storedRecord struct {
+		verificationCounted
+		ResultID string `json:"result_id,omitempty"`
+	}
+	records := make([]storedRecord, len(row.counted))
+	for index, record := range row.counted {
+		records[index] = storedRecord{verificationCounted: record, ResultID: record.resultID}
+	}
+	counted, err := json.Marshal(records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,16 +749,16 @@ func TestTheVerificationRouteAnswersTheNewestStoredDecisionAndAGivenRevision(t *
 	t.Parallel()
 	const gadgets = "acme/gadgets"
 	r := newVerificationRig(t, gateCheck, gadgets)
-	r.Pass(t, "k1", apitest.HeadCommit)
+	result := r.Pass(t, "k1", apitest.HeadCommit)
 	if live := readVerification(t, r.handler, "alice", r.repo, 70); live.Revision != 0 || live.Pass {
 		t.Fatalf("precondition: with nothing stored #70 reads %+v; want the live decision, revision 0, failing", live)
 	}
-	olderCounted := []verificationCounted{{Kind: "check", ID: "k0", Commit: apitest.NewHeadCommit, Source: "session ses-former (implementer)", Detail: "pass"}}
+	olderCounted := []verificationCounted{{Kind: "check", ID: "k0", Commit: apitest.NewHeadCommit, Source: "ci job former: run 1 (ci-run:1)", Detail: "pass"}}
 	olderMissing := []verificationMissing{{Kind: "check", Detail: "k1 reads no result at the head"}}
 	older := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.NewHeadCommit, issue: r.issue,
 		counted: olderCounted, missing: olderMissing})
 	newestCounted := []verificationCounted{
-		{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"},
+		{Kind: "check", ID: "k1/" + result, resultID: result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"},
 		{Kind: "acceptance", ID: "acceptance", Commit: apitest.HeadCommit, Source: "alice through ses-stored", Detail: "accepts #70"},
 	}
 	newest := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, pass: true,
@@ -802,7 +815,8 @@ func TestTheVerificationRouteAnswersTheNewestStoredDecisionAndAGivenRevision(t *
 func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
-	counted := []verificationCounted{{Kind: "check", ID: "k-secret", Commit: apitest.HeadCommit, Source: "session ses-secret (implementer)",
+	result := r.Pass(t, "k1", apitest.HeadCommit)
+	counted := []verificationCounted{{Kind: "check", ID: "k1/" + result, resultID: result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)",
 		Detail: "pass", Carried: &struct {
 			From string `json:"from"`
 		}{From: apitest.NewHeadCommit}}}
@@ -823,7 +837,7 @@ func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.
 		if response.Code != http.StatusOK {
 			t.Fatalf("bob read #70 with %v: HTTP %d %s; want 200", query, response.Code, response.Body.String())
 		}
-		for _, word := range []string{r.issue, "k-secret", "ses-secret", "hidden plan", apitest.NewHeadCommit} {
+		for _, word := range []string{r.issue, result, "ses-implementer", "hidden plan", apitest.NewHeadCommit} {
 			if strings.Contains(response.Body.String(), word) {
 				t.Errorf("bob read #70 with %v, whose body holds %q: %s", query, word, response.Body.String())
 			}
@@ -849,12 +863,12 @@ func TestTheVerificationRouteRedactsAStoredRevisionAfterItsIssueIsDeleted(t *tes
 	}
 	revision := storeVerification(t, r, storedVerification{
 		repo: r.repo, number: 70, head: apitest.HeadCommit, issue: issue,
-		counted: []verificationCounted{{Kind: "check", ID: "k-private", Commit: apitest.HeadCommit, Source: "session private", Detail: "pass"}},
+		counted: []verificationCounted{{Kind: "check", ID: "k-private/ci-run:41", Commit: apitest.HeadCommit, Source: "ci job private: run 41 (ci-run:41)", Detail: "pass"}},
 		missing: []verificationMissing{{Kind: "acceptance", Detail: "no acceptance in the private plan"}},
 	})
 	byRevision := url.Values{"revision": {strconv.FormatInt(revision, 10)}}
 	before := readVerificationWith(t, r.handler, "bob", r.repo, 70, byRevision)
-	if before.Issue == nil || *before.Issue != issue || len(before.Counted) != 1 || before.Counted[0].Source != "session private" {
+	if before.Issue == nil || *before.Issue != issue || len(before.Counted) != 1 || before.Counted[0].Source != "ci job private: run 41 (ci-run:41)" {
 		t.Fatalf("before deleting %s, bob read %+v; want the issue and the stored check's source", issue, before)
 	}
 	if _, err := pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`); err != nil {
@@ -883,7 +897,8 @@ func TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnme
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
 	pool := api.ServerDepsForTest(r.served).Store.Pool
-	counted := []verificationCounted{{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: "session ses-closed (implementer)", Detail: "pass"}}
+	result := r.Pass(t, "k1", apitest.HeadCommit)
+	counted := []verificationCounted{{Kind: "check", ID: "k1/" + result, resultID: result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"}}
 	missing := []verificationMissing{{Kind: "acceptance", Detail: "no acceptance names #70 in the closed plan"}}
 	revision := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue,
 		counted: counted, missing: missing})
@@ -927,7 +942,7 @@ func TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnme
 	if response.Code != http.StatusOK {
 		t.Fatalf("bob read closed #70 at revision=%d: HTTP %d %s; want 200", revision, response.Code, response.Body.String())
 	}
-	for _, word := range []string{r.issue, "ses-closed", "closed plan"} {
+	for _, word := range []string{r.issue, result, "ses-implementer", "closed plan"} {
 		if strings.Contains(response.Body.String(), word) {
 			t.Errorf("bob read closed #70 at revision=%d, whose body holds %q: %s", revision, word, response.Body.String())
 		}
@@ -937,5 +952,108 @@ func TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnme
 		!sameItems(t, hidden.Counted, []verificationCounted{{Kind: "check", Commit: apitest.HeadCommit}}) ||
 		!slices.Equal(hidden.Missing, []verificationMissing{{Kind: "acceptance"}}) {
 		t.Errorf("bob, who does not see GATE, read closed #70 at revision=%d as %+v; want each item's kind, a counted item's commit, and no issue", revision, hidden)
+	}
+}
+
+func TestTheVerificationRevisionHidesTheSessionOfACrossProjectResult(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	w := newAPIWriter(t, r.served, "GATE")
+	apitest.CreateTestProject(t, r.handler, "VAULT")
+	child := apitest.CreatedIssue(t, "create the issue that records the result", apitest.DispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "VAULT", "title": "Records the passing result", "parent": r.issue, "force": true}, "alice"))
+	const session = "ses-private-verification"
+	const source = "session " + session + " (implementer)"
+	testserver.HoldRole(t, r.handler, child.Key, "implementer", session)
+	result := apitest.RecordResultAsSession(t, r.handler, child.Key, session, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
+	if result.IssueKey != child.Key || result.CheckIssueKey != r.issue {
+		t.Fatalf("result recorded on %s against %s, want %s against %s", result.IssueKey, result.CheckIssueKey, child.Key, r.issue)
+	}
+	w.exec(`update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
+	requireHidden := func(reply verificationAnswer, revision int64, reader string) {
+		t.Helper()
+		if reply.Revision != revision || !reply.Pass || reply.Issue == nil || *reply.Issue != r.issue {
+			t.Fatalf("%s read %+v, want the passing revision %d of the public issue", reader, reply, revision)
+		}
+		if checks := reply.counted("check"); !slices.Equal(checks, []string{"k1 at " + apitest.HeadCommit + " by "}) {
+			t.Errorf("%s read check provenance %q at revision %d, want the check and commit without the result identifier, session or role", reader, checks, revision)
+		}
+	}
+	requireHidden(readVerificationWith(t, r.handler, "bob", r.repo, 70, url.Values{"live": {"true"}}), 0, "Bob")
+	w.pass()
+	written := w.revision(70)
+	if written == 0 {
+		t.Fatal("the writer stored no decision for #70")
+	}
+	row := storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, pass: true,
+		counted: []verificationCounted{{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: source, Detail: "pass"}},
+		missing: []verificationMissing{}}
+	legacy := storeVerification(t, r, row)
+	ambiguousID := "k1/" + r.Pass(t, "k1", apitest.HeadCommit)
+	row.counted[0].ID = ambiguousID
+	ambiguous := storeVerification(t, r, row)
+	row.counted[0].ID = "k1/" + result.ID
+	row.counted[0].resultID = result.ID
+	referenced := storeVerification(t, r, row)
+	requireHidden(readVerification(t, r.handler, "bob", r.repo, 70), referenced, "Bob")
+	w.exec(`update pull_request_heads set state = 'closed' where lower(repo) = $1 and number = 70`, r.repo)
+	for _, revision := range []int64{written, referenced} {
+		at := url.Values{"revision": {strconv.FormatInt(revision, 10)}}
+		requireHidden(readVerificationWith(t, r.handler, "bob", r.repo, 70, at), revision, "Bob")
+	}
+	at := url.Values{"revision": {strconv.FormatInt(referenced, 10)}}
+	alice := readVerificationWith(t, r.handler, "alice", r.repo, 70, at)
+	if checks := alice.counted("check"); !slices.Equal(checks, []string{"k1/" + result.ID + " at " + apitest.HeadCommit + " by " + source}) {
+		t.Errorf("Alice read check provenance %q, want the source because she sees both projects", checks)
+	}
+	legacyAt := url.Values{"revision": {strconv.FormatInt(legacy, 10)}}
+	requireHidden(readVerificationWith(t, r.handler, "alice", r.repo, 70, legacyAt), legacy, "Alice")
+	ambiguousAt := url.Values{"revision": {strconv.FormatInt(ambiguous, 10)}}
+	reply := readVerificationWith(t, r.handler, "bob", r.repo, 70, ambiguousAt)
+	if checks := reply.counted("check"); !slices.Equal(checks, []string{ambiguousID + " at " + apitest.HeadCommit + " by "}) {
+		t.Errorf("Bob read %q for a legacy block ID ending in a visible result's UUID, want the block ID preserved and no source", checks)
+	}
+}
+
+func TestTheVerificationRouteRedactsARevisionWrittenAfterAccessWasRevoked(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	r := newGateRigWith(t, gateCheck, nil, func(options *testserver.TestServerOptions) {
+		options.Store = apitest.TracePublicSocketStore(t, database, gate)
+		options.Verification = true
+	})
+	apitest.SeedExec(t, database, "make the deciding project private",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`)
+	apitest.SeedExec(t, database, "give Bob access to the deciding project", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('GATE', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+	row := storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue,
+		counted: []verificationCounted{},
+		missing: []verificationMissing{{Kind: "check", Detail: "initial private details"}}}
+	initial := storeVerification(t, r, row)
+	if before := readVerification(t, r.handler, "bob", r.repo, 70); before.Revision != initial || before.Issue == nil ||
+		!slices.Equal(before.Missing, row.missing) {
+		t.Fatalf("before revocation Bob read %+v, want initial revision %d with private details", before, initial)
+	}
+	var newest int64
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "from verification_decisions") && len(query.Args) >= 3 &&
+			query.Args[0] == r.repo && query.Args[1] == 70
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		if tag, err := database.Pool.Exec(ctx, `
+			delete from project_access where project_key = 'GATE' and principal_kind = 'person' and principal = 'bob'`); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("revoke Bob's grant before the decision query: %v (%v)", tag, err)
+		}
+		row.missing[0].Detail = "written after the revocation"
+		newest = storeVerification(t, r, row)
+	})
+	got := readVerification(t, r.handler, "bob", r.repo, 70)
+	if newest <= initial || got.Revision != newest {
+		t.Fatalf("the request read revision %d, want the new revision %d committed after revocation (initial %d)", got.Revision, newest, initial)
+	}
+	if got.Issue != nil || !slices.Equal(got.Missing, []verificationMissing{{Kind: "check"}}) {
+		t.Errorf("Bob's in-flight request read revision %d with issue %v and missing items %+v, want no issue and only the missing item's kind", got.Revision, got.Issue, got.Missing)
 	}
 }
