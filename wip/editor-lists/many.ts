@@ -30,6 +30,7 @@ for (const t of texts) {
   const reads = (w: string) => { if (!seen.has(w)) { let ok = false; try { ok = J(E[0].parseMarkdown(w)) === want; } catch {} seen.set(w, ok); } return seen.get(w)!; };
   const r = E.map((e: any) => { const w = e.serializeMarkdown(d); return [w, reads(w)] as const; });
   for (let i = 1; i < r.length; i++) {
+    if (process.env.KEEP && r[0][1] && r[0][0] !== r[i][0]) console.log("KEEP " + JSON.stringify(t));
     const k = `${r[0][1] ? "right" : "wrong"} -> ${r[i][1] ? "right" : "wrong"}${r[0][0] === r[i][0] ? "" : ", bytes changed"}`; const n = srcs[i].split("/").pop()!.replace(/^lib-headless--/, "src-");
     (c[n] ??= {})[k] = (c[n][k] ?? 0) + 1;
     if (r[0][0] !== r[i][0]) { const at = `${n} | ${k}${process.env.BEFORE && r[1][0] === r[0][0] && r[0][1] ? " (right before too)" : ""}`; if (!best[at] || best[at].t.length > t.length) best[at] = { t, ref: r[0][0], got: r[i][0] }; }

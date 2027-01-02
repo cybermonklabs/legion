@@ -16,7 +16,7 @@ I=set()
 for b in bodies():
     I.add(b); I.add(note(b)); I.add(panel(b) if b else panel(''))
     I.add(note(panel(b))); I.add(note(note(b,'k'))); I.add(panel(panel(b),5)); I.add(note(item(b)))
-ctx={'q':q,'f':lambda s:note(s,'o'),'qf':lambda s:q(note(s,'o')),'fq':lambda s:note(q(s),'o'),'qp':lambda s:q(panel(s,7)),'pq':lambda s:panel(q(s),7),'fp':lambda s:note(panel(s,7),'o'),'qq':lambda s:q(q(s)),'iq':lambda s:item(q(s)),'qi':lambda s:q('- w\n'+ind(s,'  ','  '))}
+ctx={'q':q,'f':lambda s:note(s,'o'),'qf':lambda s:q(note(s,'o')),'fq':lambda s:note(q(s),'o'),'qp':lambda s:q(panel(s,7)),'pq':lambda s:panel(q(s),7),'fp':lambda s:note(panel(s,7),'o'),'qq':lambda s:q(q(s)),'iq':lambda s:item(q(s)),'qi':lambda s:q('- w\n'+ind(s,'  ','  ')),'qs':lambda s:q('- w\n\n'+ind(s,'  ','  ')),'fi':lambda s:note('- w\n'+ind(s,'  ','  '),'o'),'qfi':lambda s:q(note('- w\n'+ind(s,'  ','  '),'o')),'fqi':lambda s:note(q('- w\n'+ind(s,'  ','  ')),'o'),'qpi':lambda s:q(panel('- w\n'+ind(s,'  ','  '),7)),'i':lambda s:s}
 after=['- z','p','> q','# h','+ c','[^m]: k',None]
 T=[]
 for name,c in ctx.items():

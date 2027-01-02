@@ -1,16 +1,6 @@
 import { readFileSync } from "node:fs";
-const P = process.argv[2];
-const { createHeadlessProof } = await import(`${P}/proof-editor/src/lib-headless.ts`);
-const { markdownWriterSettings } = await import(`${P}/proof-editor/src/markdown-writer.ts`);
-const { engineReader } = await import(`${P}/proof-editor/src/engine-reader.ts`);
-const blockSchema = JSON.parse(readFileSync(`${P}/envoy/internal/dispatch/pmdoc/schema/blocks.json`, "utf8"));
-const engine = await createHeadlessProof({ blockSchema, blockId: () => "b-1" });
-const bare = (n: any): any => Array.isArray(n) ? n.map(bare) : n && typeof n === "object" ? Object.fromEntries(Object.entries(n).filter(([k]) => k !== "position").map(([k, v]) => [k, bare(v)])) : n;
-const seen: any[] = []; const h = markdownWriterSettings.handlers as any; const p = h.paragraph;
-h.paragraph = Object.assign((node: any, parent: any, state: any, info: any) => { seen.push({ parent: parent?.type, node: bare(node) }); return p(node, parent, state, info); }, p);
-const e2 = await createHeadlessProof({ blockSchema, blockId: () => "b-1" });
-for (const t of ["a **b** `c` [d](e \"t\") ![x](y) <b>h</b>\\\ni\nj ~~k~~ <https://x.test>", "x[^a&b]\n\n[^a&b]: n", "| a **b** |\n| - |", "- [x] a", "a &#x1F600; *b _c_*", "[![x](y)](z)", "a \\[b]"]) {
-  seen.length = 0; const w = e2.serializeMarkdown(e2.parseMarkdown(t)); console.log(JSON.stringify(t)); console.log("  held ", JSON.stringify(seen[0])); console.log("  wrote", JSON.stringify(w));
-  console.log("  read ", JSON.stringify(bare(engineReader.runSync(engineReader.parse(w), w))));
-}
+const [S, file, src] = process.argv.slice(2);
+const e = await (await import(`${src}/lib-headless.ts`)).createHeadlessProof({ blockSchema: JSON.parse(readFileSync(`${S}/envoy/internal/dispatch/pmdoc/schema/blocks.json`, "utf8")), blockId: () => "b-1" });
+const shape = (n: any): string => n.type === "text" ? n.text : n.type + (n.attrs?.spread !== undefined ? (String(n.attrs.spread) === "true" ? "+" : "-") : "") + (n.content ? "(" + n.content.map(shape).join(",") + ")" : "");
+for (const t of JSON.parse(readFileSync(file, "utf8"))) { const d = e.parseMarkdown(t); const w = e.serializeMarkdown(d); console.log(JSON.stringify(t), "\n  ", shape(d.toJSON()), "\n  ", JSON.stringify(w), "\n  ", shape(e.parseMarkdown(w).toJSON())); }
 process.exit(0);
