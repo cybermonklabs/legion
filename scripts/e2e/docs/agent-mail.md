@@ -23,7 +23,7 @@ In each case three messages go to it: a person's comment that mentions its role,
 |`idle`|The messages come one by one to an agent without a turn|Each starts a turn and is in the conversation once|
 |`busy`|The messages come while the agent runs a command|Each is in the conversation once, in the turn of the command|
 |`stop`|A person stops the turn in which a command runs|The turn ends as cancelled, the command is gone, and the next message gets a turn|
-|`send`|The agent runs `envoy send` to the session of the issue's planner|The message is in the planner's conversation once|
+|`send`|The agent runs `envoy session send` to the session of the issue's planner|The message is in the planner's conversation once|
 |`killed`|The messages come right after SIGKILL to `envoy-agent`|Each is in the conversation once|
 |`pod`|The messages come after the deletion of the pod|Each is in the conversation of the next pod once|
 |`server`|Envoy's NATS servers, its listener and the broker stop and start again, and messages are sent while they are away and right after|Each message that was taken is in the conversation once, and no refused one is there twice|

@@ -726,7 +726,7 @@ async function send(agent: Agent, other: Agent): Promise<Found> {
     const first = word("sends");
     await agent.write(
       "person",
-      `${first}: run this one command in your shell, once: \`envoy send ${session} '${text}: no answer is needed.'\`. Then answer DONE.`
+      `${first}: run this one command in your shell, once: \`printf %s '${text}: no answer is needed.' | envoy session send ${session} --message-file -\`. Then answer DONE.`
     );
     await agent.gets([first], 300, 2);
   };
