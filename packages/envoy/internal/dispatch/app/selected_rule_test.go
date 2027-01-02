@@ -15,23 +15,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func newRuledRemarks(t *testing.T, kept routing.KeptAnswer) *keptRemarks {
+func newRuledRemarks(t *testing.T) *keptRemarks {
 	t.Helper()
 	served := &keptRemarks{database: storetest.Open(t), committed: func() {}, keep: func(_ context.Context, bind func() error) error { return bind() }}
 	served.exec(t, `insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`)
 	served.exec(t, `create table scratch_remarks (id uuid primary key default gen_random_uuid(), text text not null)`)
+	served.server = apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch", served.ruled(routing.KeptUnstated))))
+	return served
+}
+
+func (served *keptRemarks) ruled(kept routing.KeptAnswer) routing.Binding {
 	recovery := routing.Recover(served.read, routing.ReplaysEach)
 	rules := map[string]routing.KeyedRule{
 		"recovered": {Recovery: recovery},
 		"resumed":   {Recovery: recovery, Resumes: true},
-		"judged": {AuthorizeStoredSuccess: func(context.Context, *routing.Request, []byte) ([]byte, error) {
-			return []byte(`{"id":"","text":"cut"}`), nil
-		}},
+		"pointless": {Recovery: recovery},
+		"unlisted":  {Recovery: routing.Recover(served.read, routing.ReplaysEach)},
+		"alone":     {Resumes: true},
+		"silent":    {},
 		"held": {ReadsRow: func(context.Context, *routing.Request) error {
 			return apicode.Refuse(apicode.NotFound, "the remark is out of sight")
 		}},
@@ -41,11 +48,15 @@ func newRuledRemarks(t *testing.T, kept routing.KeptAnswer) *keptRemarks {
 		"unkeyed": {Unkeyed: true},
 	}
 	hooks := scratchHooks
+	hooks.Recoveries = []*routing.Recovery{recovery}
+	hooks.AuthorizeStoredSuccess = func(context.Context, *routing.Request, []byte) ([]byte, error) {
+		return []byte(`{"id":"","text":"cut"}`), nil
+	}
 	hooks.KeyedFor = func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
 		rule, selected := rules[request.Body.(newKeptRemark).Text]
 		return rule, selected
 	}
-	binding := routing.Bind(routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[keepRemarkInput, keepRemarkOutput]{
+	return routing.Bind(routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[keepRemarkInput, keepRemarkOutput]{
 		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/kept-remarks", DefaultStatus: http.StatusCreated, Description: "Keep a remark of a project."},
 		Policy: routing.Policy{
 			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
@@ -53,13 +64,12 @@ func newRuledRemarks(t *testing.T, kept routing.KeptAnswer) *keptRemarks {
 		},
 	}), func(ctx context.Context, in *keepRemarkInput) (*keepRemarkOutput, error) {
 		return served.add(ctx, in.Body.Text)
-	}, hooks)
-	served.server = apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch", binding.AtServedAddress())))
-	return served
+	}, hooks).AtServedAddress()
 }
 
 // TestASelectedRuleAnswersTheRepeatOfItsRequestAlone sends each request twice. All of them go to one operation, whose
-// own hooks answer the repeat of a request that selects no rule.
+// own hooks answer the repeat of a request that selects no rule. Their judge decides each kept success, under a
+// selected rule too, unless the selected Recovery answers from the point that the write kept.
 func TestASelectedRuleAnswersTheRepeatOfItsRequestAlone(t *testing.T) {
 	t.Parallel()
 	for _, sent := range []struct {
@@ -69,12 +79,13 @@ func TestASelectedRuleAnswersTheRepeatOfItsRequestAlone(t *testing.T) {
 		says           string
 		runs, replayed int32
 	}{
-		{"plain", false, http.StatusCreated, `"plain"`, 1, 0},
+		{"plain", false, http.StatusCreated, `"cut"`, 1, 0},
 		{"plain", true, apicode.KeyCommitted.Status(), apicode.KeyCommitted.Name(), 1, 0},
 		{"recovered", false, http.StatusCreated, `"recovered"`, 1, 1},
 		{"recovered", true, http.StatusCreated, `"recovered"`, 1, 1},
 		{"resumed", true, http.StatusCreated, `"resumed"`, 2, 0},
-		{"judged", false, http.StatusCreated, `"cut"`, 1, 0},
+		{"pointless", false, http.StatusCreated, `"cut"`, 1, 0},
+		{"silent", false, http.StatusCreated, `"cut"`, 1, 0},
 		{"held", false, apicode.NotFound.Status(), "out of sight", 1, 0},
 		{"unkeyed", false, http.StatusCreated, `"unkeyed"`, 2, 0},
 	} {
@@ -84,10 +95,10 @@ func TestASelectedRuleAnswersTheRepeatOfItsRequestAlone(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			served := newRuledRemarks(t, routing.KeptUnstated)
+			served := newRuledRemarks(t)
 			served.keep = func(ctx context.Context, bind func() error) error {
 				core.MarkReadCheckPassed(ctx)
-				if served.handled.Load() > 1 {
+				if served.handled.Load() > 1 || sent.text == "pointless" {
 					return nil
 				}
 				return bind()
@@ -119,7 +130,7 @@ func TestARepeatOfAHiddenRowIsMarkedAsAReplay(t *testing.T) {
 	}{{"held", "?1", apicode.NotFound}, {"barred", "", apicode.StatusWriteNotPermitted}} {
 		t.Run(sent.text, func(t *testing.T) {
 			t.Parallel()
-			served := newRuledRemarks(t, routing.KeptUnstated)
+			served := newRuledRemarks(t)
 			served.keep = func(ctx context.Context, bind func() error) error {
 				core.MarkReadCheckPassed(ctx)
 				return bind()
@@ -136,27 +147,30 @@ func TestARepeatOfAHiddenRowIsMarkedAsAReplay(t *testing.T) {
 	}
 }
 
-// TestASelectedRuleNeverAnswersPastTheKeptAnswer: a rule that answers a repeat itself is refused before its first run
-// where the operation states what its kept answer names, and is served where the operation states nothing.
-func TestASelectedRuleNeverAnswersPastTheKeptAnswer(t *testing.T) {
+// TestASelectedRuleThatNothingCheckedIsRefused before the first run of its write: a Recovery that the binding does not
+// list, and a Resumes with no Recovery.
+func TestASelectedRuleThatNothingCheckedIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []struct {
-		name   string
-		kept   routing.KeptAnswer
-		refuse bool
-	}{{"names a project", routing.KeptProject, true}, {"names nothing", routing.KeptUnstated, false}} {
-		for text, answersItself := range map[string]bool{"judged": true, "recovered": true, "held": false, "unkeyed": false, "plain": false} {
-			t.Run(operation.name+", "+text, func(t *testing.T) {
-				t.Parallel()
-				served := newRuledRemarks(t, operation.kept)
-				status, runs := http.StatusCreated, int32(1)
-				if operation.refuse && answersItself {
-					status, runs = http.StatusInternalServerError, 0
-				}
-				if answer := served.text(t.Context(), text); answer.Code != status || served.handled.Load() != runs {
-					t.Errorf("the write answered %d %s after %d runs, want %d after %d", answer.Code, answer.Body, served.handled.Load(), status, runs)
-				}
-			})
+	served := newRuledRemarks(t)
+	for _, text := range []string{"unlisted", "alone"} {
+		if answer := served.text(t.Context(), text); answer.Code != http.StatusInternalServerError || served.handled.Load() != 0 {
+			t.Errorf("the write of %s answered %d %s after %d runs, want 500 and no run", text, answer.Code, answer.Body, served.handled.Load())
+		}
+	}
+}
+
+// TestAWriteWhoseKeptAnswerNamesAProjectListsNoRecovery: such a Recovery would answer a repeat past the check of what
+// the kept answer names, so the server does not start.
+func TestAWriteWhoseKeptAnswerNamesAProjectListsNoRecovery(t *testing.T) {
+	t.Parallel()
+	const refused = "api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: "
+	for kept, want := range map[routing.KeptAnswer]string{
+		routing.KeptProject:  refused + "POST /api/v2/projects/{key}/kept-remarks",
+		routing.KeptUnstated: "",
+	} {
+		modules := append(app.Modules(), apptest.Serving("scratch", (&keptRemarks{}).ruled(kept)))
+		if refusal := apptest.StartRefusal(t, modules, core.Deps{}); refusal != want {
+			t.Errorf("the server's start refused %q, want %q", refusal, want)
 		}
 	}
 }

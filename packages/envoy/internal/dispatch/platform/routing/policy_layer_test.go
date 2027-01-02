@@ -171,6 +171,9 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		{"a Recovery that merges the kept answer of a write that resumes", Bind(resuming, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], ReplaysMerged)}), nil, "Resumes"},
 		{"a Recovery that does not say which repeats it answers", Bind(scoped, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], 0)}), nil, "no Replays"},
 		{"a Recovery with a value after the last", Bind(scoped, handler, Hooks{Recovery: Recover(recoverNothing[boundOutput], ReplaysMerged+1)}), nil, "no Replays"},
+		{"a listed Recovery of another operation's answer", Bind(scoped, handler, Hooks{
+			Recoveries: []*Recovery{Recover(recoverNothing[boundOutput], ReplaysEach), Recover(recoverNothing[generatedOutput], ReplaysEach)},
+		}), nil, "routing.generatedOutput"},
 		{"a Recovery with no replay", Bind(scoped, handler, Hooks{Recovery: Recover[keptPoint, boundOutput](nil, ReplaysEach)}), nil, "no replay"},
 	}
 	for _, c := range cases {
@@ -191,9 +194,12 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 	}
 	recovered := all
 	recovered.Recovery = Recover(recoverNothing[boundOutput], ReplaysMerged)
+	selecting := all
+	selecting.Recoveries = []*Recovery{Recover(recoverNothing[boundOutput], ReplaysEach), Recover(recoverNothing[boundOutput], ReplaysLost)}
 	for name, binding := range map[string]Binding{
 		"a binding with every hook its policy reads":                     Bind(scoped, handler, all),
 		"a typed binding with a Recovery":                                Bind(scoped, handler, recovered),
+		"a binding that lists two Recoveries":                            Bind(scoped, handler, selecting),
 		"a binding of generated code with a Recovery":                    BindHandler(generated, func(http.ResponseWriter, *http.Request) {}, recovered),
 		"a Recovery of each repeat beside a judge of the answer it kept": judged(ReplaysEach),
 		"a Recovery of a word, which adds nothing": Bind(word, func(context.Context, *BoundInput) (*recoveredPaint, error) { return nil, nil }, Hooks{

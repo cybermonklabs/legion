@@ -185,6 +185,9 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
 // and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
 // cannot read there selects nothing, since Huma refuses the request next.
+//
+// Recoveries lists each Recovery that KeyedFor can give. The composition checks them as it checks Recovery, and the
+// server refuses a request whose rule gives one that is not listed, since nothing has checked it.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
@@ -193,50 +196,34 @@ type Hooks struct {
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
+	Recoveries             []*Recovery
 	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
 	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
 	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
 }
 
-// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request. It changes the binding's own rule in what
+// it states, and each hook that it does not state holds as it does where nothing is selected.
 //
 // Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
 // write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
 // a step takes its key, and the binding's own hooks are its rule.
+//
+// Recovery takes the place of Hooks.Recovery, and is one of Hooks.Recoveries. Resumes is Policy.Resumes for this
+// request alone, and stands with such a Recovery under ReplaysEach.
 //
 // ReadsRow is whether the caller may still read what the write is on, and its error refuses the repeat. It runs
 // before an answer of Recovery, and before a kept answer whose handler called core.MarkReadCheckPassed. Any other
 // kept answer goes back with no such check, a success too, so a handler under this rule makes that call as soon as
 // it has let the caller through. A refusal that answers 404 says that the row is out of the caller's sight, and goes
 // back with Idempotency-Replayed, as the refusal of a row's own HidesRow does.
-//
-// AuthorizeStoredSuccess and Recovery are as in Hooks, and stand together under ReplaysEach alone. The Recovery
-// may answer another type than the operation's output, so whoever returns the rule answers a form that the
-// operation's document states. Neither goes with a KeptAnswer that names something, since the repeat would then
-// pass its check. Resumes is Policy.Resumes for this request alone.
 type KeyedRule struct {
-	Unkeyed                bool
-	KeyedInInvocation      bool
-	Resumes                bool
-	ReadsRow               func(ctx context.Context, request *Request) error
-	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
-	Recovery               *Recovery
-}
-
-// Fault is why the rule cannot hold, for the server, which then refuses the request before its handler runs.
-func (rule KeyedRule) Fault() error {
-	if rule.Recovery == nil {
-		return nil
-	}
-	body, has := rule.Recovery.output.FieldByName("Body")
-	switch {
-	case rule.AuthorizeStoredSuccess != nil && rule.Recovery.Replays != ReplaysEach:
-		return errors.New("the rule that KeyedFor selected gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
-	case !has || body.Type.Kind() == reflect.Func:
-		return fmt.Errorf("the rule that KeyedFor selected gives a Recovery that answers the Body of a %s, which has no JSON there", rule.Recovery.output)
-	}
-	return nil
+	Unkeyed           bool
+	KeyedInInvocation bool
+	Resumes           bool
+	ReadsRow          func(ctx context.Context, request *Request) error
+	Recovery          *Recovery
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
@@ -416,7 +403,11 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 				return fmt.Errorf("%s %s of module %s at %s: %w", facts.Ref.Method, facts.Ref.Path, facts.Module, at.Huma.Path, err)
 			}
 		}
+		recoveries := binding.hooks.Recoveries
 		if recovery := binding.hooks.Recovery; recovery != nil {
+			recoveries = append([]*Recovery{recovery}, recoveries...)
+		}
+		for _, recovery := range recoveries {
 			if err := recovery.fits(binding); err != nil {
 				return fmt.Errorf("%s %s of module %s: %w", facts.Ref.Method, facts.Ref.Path, facts.Module, err)
 			}

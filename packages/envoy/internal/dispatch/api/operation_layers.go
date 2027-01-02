@@ -55,13 +55,6 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 		}
 	}
 	route.Recovery.Keyed = s.withRecovery(route.Recovery.Keyed, route, route.Hooks.Recovery, route.Hooks.AuthorizeStoredSuccess != nil)
-	if selects := route.Hooks.KeyedFor; selects != nil {
-		mounted := route
-		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
-			rule, selected := selects(r.Context(), s.requestValue(r))
-			return s.keyedByRule(mounted, rule), selected
-		}
-	}
 	if keeps := route.Hooks.KeepsDecision; keeps != nil {
 		route.KeepsDecision = func(r *http.Request, owner, key string) (bool, error) {
 			return keeps(r.Context(), s.requestValue(r), owner, key)
@@ -70,12 +63,22 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 	if decision := route.Hooks.BeforeClaim; decision != nil {
 		route.Recovery.Keyed.ReplayBeforeClaim = s.replayDecision(route.Shape.Status, decision)
 	}
+	if selects := route.Hooks.KeyedFor; selects != nil {
+		mounted := route
+		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
+			rule, selected := selects(r.Context(), s.requestValue(r))
+			return s.keyedByRule(mounted, rule), selected
+		}
+	}
 	return route
 }
 
 func (s *server) keyedByRule(route core.ApiRoute, rule routing.KeyedRule) core.KeyedRoute {
-	keyed := s.withRecovery(core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, route, rule.Recovery, rule.AuthorizeStoredSuccess != nil)
-	keyed.Resumes, keyed.Fault = rule.Resumes, ruleFault(route, rule)
+	if rule.Unkeyed {
+		return core.KeyedRoute{Unkeyed: true, NeverKeyed: !rule.KeyedInInvocation}
+	}
+	keyed := s.withRecovery(route.Keyed(), route, rule.Recovery, route.Hooks.AuthorizeStoredSuccess != nil)
+	keyed.Resumes, keyed.Fault = keyed.Resumes || rule.Resumes, ruleFault(route, rule)
 	if check := rule.ReadsRow; check != nil {
 		keyed.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
 			refused := &core.ReplayedRefusal{ResponseWriter: w}
@@ -87,18 +90,17 @@ func (s *server) keyedByRule(route core.ApiRoute, rule routing.KeyedRule) core.K
 			}, s.answersOwnError)
 		}
 	}
-	if check := rule.AuthorizeStoredSuccess; check != nil {
-		keyed = keyed.JudgingKeptSuccess(s.judgesStoredSuccess(check))
-	}
 	return keyed
 }
 
 func ruleFault(route core.ApiRoute, rule routing.KeyedRule) error {
-	if namesKept(route) && (rule.Recovery != nil || rule.AuthorizeStoredSuccess != nil) {
-		return fmt.Errorf("the rule that KeyedFor selected answers a repeat of %s %s itself, past the check of what its KeptAnswer names",
-			route.Method, route.Pattern)
+	switch {
+	case rule.Recovery != nil && !slices.Contains(route.Hooks.Recoveries, rule.Recovery):
+		return fmt.Errorf("the rule that KeyedFor selected gives a Recovery that the Recoveries of %s %s do not list", route.Method, route.Pattern)
+	case rule.Resumes && (rule.Recovery == nil || rule.Recovery.Replays != routing.ReplaysEach):
+		return fmt.Errorf("the rule that KeyedFor selected for %s %s Resumes, which stands with a Recovery under ReplaysEach alone", route.Method, route.Pattern)
 	}
-	return rule.Fault()
+	return nil
 }
 
 func (s *server) judgesStoredSuccess(

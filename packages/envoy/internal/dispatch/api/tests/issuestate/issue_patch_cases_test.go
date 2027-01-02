@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"slices"
 	"testing"
@@ -373,6 +374,75 @@ func TestARepeatedChangeOfAnIssueNamesOnlyWhatItsCallerStillSees(t *testing.T) {
 			}
 			hide(own)
 			apitest.RequireRefused(t, send(), http.StatusNotFound, "ISSUE_NOT_FOUND")
+		})
+	}
+}
+
+func changesThatChooseARecovery() map[string]map[string]any {
+	return map[string]map[string]any{
+		"a state":             {"state": "in_progress", "reason": "Work starts."},
+		"a status change":     {"status": "in_progress", "include_children": true},
+		"a checked admission": {"status": "in_progress", "check_admission": true},
+	}
+}
+
+func sentByTheDaemon(t *testing.T, rig *testserver.LegionStatusRig, issue, key string, body map[string]any, project string) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := testserver.NewBrokerCaller(t)
+	answer, token := testserver.LiveDaemonToken(caller.Jkt), "token."+caller.Jkt
+	answer.Projects = []string{project}
+	rig.Broker.Says(token, answer)
+	request := caller.Presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, token, body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	return rig.Serve(request)
+}
+
+// TestEachChangeThatChoosesARecoveryAnswersTheRepeatOfItsLostAnswer: the repeat has the first answer, and the issue
+// stays as the first request left it.
+func TestEachChangeThatChoosesARecoveryAnswersTheRepeatOfItsLostAnswer(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ChildStatusRig(t)
+	for name, body := range changesThatChooseARecovery() {
+		t.Run(name, func(t *testing.T) {
+			issue, key := rig.Issue(t, []string{"legion"}, "", "todo"), uuid.NewString()
+			body := apitest.WithFields(body, map[string]any{"expected_sequence": readIssueSequence(t, rig.Database, issue)})
+			send := func(what string) (*httptest.ResponseRecorder, map[string]any) {
+				response := apitest.WantStatus(t, what, sentByTheDaemon(t, rig, issue, key, body, apitest.BrokerTestProject), http.StatusOK)
+				return response, apitest.DecodeBody[map[string]any](t, response)
+			}
+			_, first := send("the change")
+			left := readIssueSequence(t, rig.Database, issue)
+			apitest.LoseAnswer(t, rig.Database, key)
+			if response, repeat := send("its repeat"); !apitest.Replayed(response) || !reflect.DeepEqual(repeat, first) {
+				t.Errorf("the repeat answered %v, replayed: %t, want the first answer %v", repeat, apitest.Replayed(response), first)
+			}
+			if now := readIssueSequence(t, rig.Database, issue); now != left {
+				t.Errorf("the repeat moved the issue to event %d, want %d, where the first request left it", now, left)
+			}
+		})
+	}
+}
+
+// TestARepeatByACallerWhoLostTheProjectIsAnsweredAsAFreshRequest: the daemon's session repeats each change that chooses
+// a Recovery with a token that no longer covers the project. It gets the refusal of the same write under a new key.
+func TestARepeatByACallerWhoLostTheProjectIsAnsweredAsAFreshRequest(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ChildStatusRig(t)
+	for name, body := range changesThatChooseARecovery() {
+		t.Run(name, func(t *testing.T) {
+			issue, key := rig.Issue(t, []string{"legion"}, "", "todo"), uuid.NewString()
+			body := apitest.WithFields(body, map[string]any{"expected_sequence": readIssueSequence(t, rig.Database, issue)})
+			send := func(key, project string) *httptest.ResponseRecorder {
+				return sentByTheDaemon(t, rig, issue, key, body, project)
+			}
+			apitest.WantStatus(t, "the change", send(key, apitest.BrokerTestProject), http.StatusOK)
+			if again := apitest.WantStatus(t, "its repeat", send(key, apitest.BrokerTestProject), http.StatusOK); !apitest.Replayed(again) {
+				t.Fatalf("premise: a second token of the session gets no kept answer, but %s", again.Body)
+			}
+			fresh, repeat := send(uuid.NewString(), apitest.LegionOtherProject), send(key, apitest.LegionOtherProject)
+			if fresh.Code < http.StatusBadRequest || repeat.Code != fresh.Code || repeat.Body.String() != fresh.Body.String() {
+				t.Errorf("the repeat answered %d %s, want the refusal of a fresh request, %d %s", repeat.Code, repeat.Body, fresh.Code, fresh.Body)
+			}
 		})
 	}
 }
