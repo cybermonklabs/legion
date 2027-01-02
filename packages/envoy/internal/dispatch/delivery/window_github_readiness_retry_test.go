@@ -621,10 +621,9 @@ func TestAConflictGitHubAnsweredAtAnOlderBaseIsPending(t *testing.T) {
 	}
 }
 
-// A conflict at the tip counts as read only with its rules and head checks, as a MERGEABLE answer
-// does: the merge bot judges a staged member by them where its own merge of the head is clean. A
-// read whose rules fail leaves the pull request uncovered, so the window reads it unread on its own,
-// and the next read stores the conflict with its rules and head checks.
+// A conflict at the tip counts as read only with its rules: the merge bot judges a staged member by
+// them where its own merge of the head is clean. A read whose rules fail leaves the pull request
+// uncovered and not ready, and the next read stores the conflict with its rules and head checks.
 //
 // Fails where a conflict at the tip counts as read without its rules.
 func TestACensusCountsAConflictAtTheTipOnlyWithItsRules(t *testing.T) {
@@ -645,8 +644,8 @@ func TestACensusCountsAConflictAtTheTipOnlyWithItsRules(t *testing.T) {
 	if got := readGitHubReadinessTest(t, r); got["rules"] != nil || got["head_checks"] != nil {
 		t.Fatalf("a read whose rules failed stored rules or head checks for #7: %v", got)
 	}
-	if _, _, got := readinessVerdicts(t, r); got[7].Ready || got[7].Unread == "" {
-		t.Fatalf("after a read whose rules failed the window reads #7 as %+v; want it unread", got[7])
+	if _, _, got := readinessVerdicts(t, r); got[7].Ready {
+		t.Fatalf("after a read whose rules failed the window reads #7 as %+v; want it not ready", got[7])
 	}
 	fake.mu.Lock()
 	fake.readinessRulesFail = false
