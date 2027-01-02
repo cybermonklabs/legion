@@ -59,24 +59,30 @@ type mixItem struct {
 	values   []string
 	requests int64
 	bytes    *int64
+	plain    *int64
 }
 
-// MarshalJSON writes [values, requests, bytes].
+// MarshalJSON writes [values, requests, bytes], and the requests without gzip after them where the item has their number.
 func (i mixItem) MarshalJSON() ([]byte, error) {
-	return json.Marshal([]any{i.values, i.requests, i.bytes})
+	parts := []any{i.values, i.requests, i.bytes}
+	if i.plain != nil {
+		parts = append(parts, *i.plain)
+	}
+	return json.Marshal(parts)
 }
 
-// UnmarshalJSON reads [values, requests, bytes].
+// UnmarshalJSON reads [values, requests, bytes] and [values, requests, bytes, requests without gzip].
 func (i *mixItem) UnmarshalJSON(b []byte) error {
 	var parts []json.RawMessage
 	if err := json.Unmarshal(b, &parts); err != nil {
 		return err
 	}
-	if len(parts) != 3 {
-		return fmt.Errorf("an item has %d parts, and not its values, its requests and its bytes", len(parts))
+	into := []any{&i.values, &i.requests, &i.bytes, &i.plain}
+	if len(parts) != len(into) && len(parts) != len(into)-1 {
+		return fmt.Errorf("an item has %d parts, and not its values, its requests, its bytes and, where the file counts them, its requests without gzip", len(parts))
 	}
-	for at, into := range []any{&i.values, &i.requests, &i.bytes} {
-		if err := json.Unmarshal(parts[at], into); err != nil {
+	for at, part := range parts {
+		if err := json.Unmarshal(part, into[at]); err != nil {
 			return err
 		}
 	}
@@ -143,6 +149,8 @@ func (in *mixItemsInput) check() error {
 				return fmt.Errorf("item %d of %s %s has %d values for %d parameters", at+1, r.Method, r.Route, len(item.values), len(r.Holes))
 			case item.requests < 1:
 				return fmt.Errorf("item %d of %s %s has %d requests", at+1, r.Method, r.Route, item.requests)
+			case item.plain != nil && (*item.plain < 0 || *item.plain > item.requests):
+				return fmt.Errorf("item %d of %s %s has %d of its %d requests without gzip", at+1, r.Method, r.Route, *item.plain, item.requests)
 			}
 		}
 		in.routes[key] = r
@@ -164,9 +172,12 @@ func (in *mixItemsInput) checkHour(doc mixDocument, hour int) error {
 	return nil
 }
 
-func (s *mixSetup) plainShare(e *mixEntry) float64 {
+func (s *mixSetup) plainShare(e *mixEntry, item *mixItem) float64 {
 	if s.opt.items == nil || e.source == nil || e.Kind == kindWrite {
 		return 0
+	}
+	if item != nil && item.plain != nil {
+		return float64(*item.plain) / float64(item.requests)
 	}
 	for _, key := range []mixKey{{e.source.Method, e.source.Route}, {e.Method, e.Route}} {
 		if r := s.opt.items.routes[key]; r != nil {
@@ -174,6 +185,18 @@ func (s *mixSetup) plainShare(e *mixEntry) float64 {
 		}
 	}
 	return 0
+}
+
+func (s *mixSetup) drawnPlainShare(e *mixEntry) float64 {
+	if e.items == nil {
+		return s.plainShare(e, nil)
+	}
+	var plain, requests float64
+	for i, item := range e.items.items {
+		requests += float64(item.requests)
+		plain += float64(item.requests) * s.plainShare(e, &e.items.items[e.items.sent[i]])
+	}
+	return plain / requests
 }
 
 func (s *mixSetup) itemRoute(e *mixEntry) *mixItemsRoute {

@@ -23,8 +23,8 @@ type mixItemsTally struct {
 }
 
 type mixPathTally struct {
-	requests       int64
-	gzipped, plain []float64
+	requests, withoutGzip int64
+	gzipped, plain        []float64
 }
 
 func newMixItemsTally() *mixItemsTally {
@@ -44,9 +44,13 @@ func (t *mixItemsTally) add(line requestLine, path string) {
 		t.routes[key][path] = p
 	}
 	p.requests++
+	withoutGzip := slices.Contains(mixNoGzipProducts, parseUserAgent(line.UserAgent).Product)
+	if withoutGzip {
+		p.withoutGzip++
+	}
 	switch {
 	case line.Status/100 != 2 || !line.HasBytes:
-	case slices.Contains(mixNoGzipProducts, parseUserAgent(line.UserAgent).Product):
+	case withoutGzip:
 		p.plain = append(p.plain, float64(line.Bytes))
 	default:
 		p.gzipped = append(p.gzipped, float64(line.Bytes))
@@ -79,15 +83,9 @@ func (t *mixItemsTally) noGzipRatio() float64 {
 	return median(ratios)
 }
 
-func (p *mixPathTally) sizes(ratio float64) []int64 {
+func (p *mixPathTally) sizes() []int64 {
 	var out []int64
-	for _, bytes := range p.gzipped {
-		out = append(out, int64(bytes))
-	}
-	for _, bytes := range p.plain {
-		if bytes > mixGzipFrom {
-			bytes = math.Round(bytes / ratio)
-		}
+	for _, bytes := range slices.Concat(p.gzipped, p.plain) {
 		out = append(out, int64(bytes))
 	}
 	slices.Sort(out)
@@ -95,22 +93,23 @@ func (p *mixPathTally) sizes(ratio float64) []int64 {
 }
 
 func (t *mixItemsTally) document(hour time.Time, source mixHourSource) mixItemsDocument {
-	ratio := t.noGzipRatio()
 	d := mixItemsDocument{Schema: mixItemsSchema, Hour: hour, View: source.View, ReadAt: source.ReadAt, Lines: t.lines, Complete: source.Complete,
-		NoGzip: &mixNoGzip{Products: mixNoGzipProducts, Ratio: math.Round(100*ratio) / 100}, Routes: []mixItemsRoute{}}
+		NoGzip: &mixNoGzip{Products: mixNoGzipProducts, Ratio: math.Round(100*t.noGzipRatio()) / 100, AsSent: true}, Routes: []mixItemsRoute{}}
 	var polls, answered int
 	for key, paths := range t.routes {
 		route := mixItemsRoute{Method: key.method, Route: key.route, Holes: mixItemHoles(key.route), Items: []mixItem{}}
 		var all []int64
+		var withoutGzip int64
 		for path, p := range paths {
-			sizes := p.sizes(ratio)
+			sizes := p.sizes()
 			all = append(all, sizes...)
 			route.Requests += p.requests
+			withoutGzip += p.withoutGzip
 			values := pathHoles(key.route, path)
 			if len(values) == 0 {
 				continue
 			}
-			item := mixItem{requests: p.requests}
+			item := mixItem{requests: p.requests, plain: &p.withoutGzip}
 			for _, value := range values {
 				item.values = append(item.values, value.Value)
 			}
@@ -120,6 +119,7 @@ func (t *mixItemsTally) document(hour time.Time, source mixHourSource) mixItemsD
 			}
 			route.Items = append(route.Items, item)
 		}
+		route.Plain = math.Round(10000*float64(withoutGzip)/float64(route.Requests)) / 10000
 		if slices.Sort(all); len(all) > 0 {
 			route.Answers = mixItemAnswers{Lines: int64(len(all)), P50: nearestRank(all, 0.5), P90: nearestRank(all, 0.9), P95: nearestRank(all, 0.95)}
 		}

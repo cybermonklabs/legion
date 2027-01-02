@@ -839,7 +839,7 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 		{"path": "/api/v1/issues/FIXT-2", "bytes": "30000", "user_agent": "curl/8.5.0"},
 		{"path": "/api/v1/issues/FIXT-3", "bytes": "6000", "user_agent": "Python-urllib/3.12"},
 		{"path": "/api/v1/issues/FIXT-4", "bytes": "1500", "user_agent": "curl/8.5.0"},
-		{"path": "/api/v1/issues/FIXT-5", "bytes": "90", "status": "404"},
+		{"path": "/api/v1/issues/FIXT-5", "bytes": "90", "status": "404", "user_agent": "curl/8.5.0"},
 		{"route": "/api/v1/issues/{key}/artifacts/{slug}", "path": "/api/v1/issues/FIXT-1/artifacts/release-notes", "bytes": "700"},
 		{"route": agentsTestPolls, "path": agentsTestPolls, "bytes": "158"},
 		{"route": agentsTestPolls, "path": agentsTestPolls, "bytes": "200"},
@@ -867,22 +867,24 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 	if polls := items.doc.AnsweredPolls; polls == nil || *polls != (mixAnsweredPolls{OverBytes: 200, Share: 0.3333}) {
 		t.Errorf("the items hold the answered polls as %+v, want two of the six answers over 200 bytes", polls)
 	}
-	if items.doc.Lines != 26 || !items.doc.Hour.Equal(agentsTestHour) || items.doc.NoGzip == nil || items.doc.NoGzip.Ratio != 3 {
-		t.Errorf("the items are of %d lines of %s with the ratio %+v, want the hour's 26 and the 3 of the issue that both kinds of client read", items.doc.Lines, items.doc.Hour, items.doc.NoGzip)
+	if items.doc.Lines != 26 || !items.doc.Hour.Equal(agentsTestHour) || items.doc.NoGzip == nil || items.doc.NoGzip.Ratio != 3 || !items.doc.NoGzip.AsSent {
+		t.Errorf("the items are of %d lines of %s with the ratio %+v, want the hour's 26, sizes as sent and the 3 of the issue that both kinds of client read", items.doc.Lines, items.doc.Hour, items.doc.NoGzip)
 	}
 	for route, want := range map[string]struct {
 		answers mixItemAnswers
+		plain   float64
 		items   string
 	}{
-		"/api/v1/issues/{key}":                  {mixItemAnswers{Lines: 12, P50: 10954, P90: 10954, P95: 10954}, `[[["FIXT-1"],8,10954],[["FIXT-2"],2,10000],[["FIXT-3"],1,2000],[["FIXT-4"],1,1500],[["FIXT-5"],1,null]]`},
-		"/api/v1/issues/{key}/artifacts/{slug}": {mixItemAnswers{Lines: 1, P50: 700, P90: 700, P95: 700}, `[[["FIXT-1","release-notes"],1,700]]`},
+		"/api/v1/issues/{key}": {mixItemAnswers{Lines: 12, P50: 10954, P90: 10954, P95: 30000}, 0.3077,
+			`[[["FIXT-1"],8,10954,0],[["FIXT-2"],2,10000,1],[["FIXT-3"],1,6000,1],[["FIXT-4"],1,1500,1],[["FIXT-5"],1,null,1]]`},
+		"/api/v1/issues/{key}/artifacts/{slug}": {mixItemAnswers{Lines: 1, P50: 700, P90: 700, P95: 700}, 0, `[[["FIXT-1","release-notes"],1,700,0]]`},
 	} {
 		got := items.routes[mixKey{http.MethodGet, route}]
 		if got == nil {
 			t.Fatalf("the items' file lacks GET %s", route)
 		}
-		if b, err := json.Marshal(got.Items); err != nil || string(b) != want.items || got.Answers != want.answers {
-			t.Errorf("GET %s has the items %s and the answers %+v (%v), want %s and %+v", route, b, got.Answers, err, want.items, want.answers)
+		if b, err := json.Marshal(got.Items); err != nil || string(b) != want.items || got.Answers != want.answers || got.Plain != want.plain {
+			t.Errorf("GET %s has the items %s, the answers %+v and the share %g without gzip (%v), want %s, %+v and %g", route, b, got.Answers, got.Plain, err, want.items, want.answers, want.plain)
 		}
 	}
 

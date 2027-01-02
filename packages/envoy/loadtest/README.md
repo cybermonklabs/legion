@@ -674,6 +674,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    - `--mix-items FILE` (`loadgen run`, `replay-plan` and `mix-targets`: `-mix-items FILE`) draws each request's address from the items that production's requests of the mix's hour named, each by its number of requests.
      `loadgen mix-fetch -whole-hour` writes the file, for example *mix-items-2026-12-29T00.json*: it holds production's keys, slugs and ids, so keep it private.
      An item that the copy does not hold, or does not show, gives its requests to the held item of the same route whose answers are nearest in size.
+     Each item is `[values, requests, bytes, plain]`: `bytes` is the median size of its answers as sent, and `plain` how many of its requests came from clients that take no gzip, which `mix-fetch` knows by their names: `curl`, `Python-urllib` and `https-probe`.
+     A read of an item goes without gzip with the chance `plain` / `requests`, and one sent to another item with that item's. A file whose items have no `plain`, and a read drawn without an item, keep the share of the route's own `plain`. A browser's read always takes gzip.
      A read that names an issue in its query takes it from the items of `GET /api/v1/issues/{key}`.
      A write that names its issue by key goes to that issue at most as many times as in production's hour for each replica of the copy. The writes above that go to other issues that take the write, as the mix draws them without the file and with the same limit. Reads have no limit.
      *summary.json*'s `mix.issue_writes` gives both shares and, where no other issue was free, the writes over the limit.

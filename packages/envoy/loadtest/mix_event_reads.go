@@ -10,7 +10,7 @@ const (
 	eventPagePlace = "Each item asks after=<seq>&limit=<n>: of the newest 600 events of its issue, the page whose estimated size as sent is nearest to the item's median answer in production. " +
 		"An item of at most 200 bytes asks from its issue's newest event."
 	eventPageLacks = "Production's log does not hold the query of these reads, so the page is known by its size alone. " +
-		"An item with no size, or with no event on the copy, asks after=0&limit=200. The size is estimated from the events' text and a sample compressed as the server compresses, for the share of the route's requests that read without gzip."
+		"An item with no size, or with no event on the copy, asks after=0&limit=200. The size is estimated from the events' text and a sample compressed as the server compresses, for the share of the item's requests that read without gzip, or of the route's where the file does not give the item's."
 	eventPollPlace = "Each poll asks for the events after the newest event that its production session has read; the first asks after the newest event at the run's start. " +
 		"The replicas of one of production's sessions share that cursor, so a poll finds as many events as in production, while a client with a cursor of its own that read every project's events of a log ten times as busy would read about 20 times as much for each poll."
 	eventPollLacks = "The copy's events end at its snapshot, so the new events of a poll are those that the run writes. " +

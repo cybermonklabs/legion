@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,11 @@ func itemOf(requests, bytes int64, values ...string) mixItem {
 	if bytes > 0 {
 		item.bytes = &bytes
 	}
+	return item
+}
+
+func itemReadPlain(item mixItem, plain int64) mixItem {
+	item.plain = &plain
 	return item
 }
 
@@ -225,12 +231,29 @@ func TestARouteWithNoItemToDrawKeepsTheMixsOwnDraw(t *testing.T) {
 	}
 }
 
+func entryWithBrowsers(t *testing.T, s *mixSetup, mount string) *mixEntry {
+	t.Helper()
+	at := slices.IndexFunc(s.entries, func(e *mixEntry) bool { return e.Name == mount })
+	if at < 0 {
+		t.Fatalf("UNKNOWN: the mix plans no entry for %s", mount)
+	}
+	e := s.entries[at]
+	e.rates[mixPersonKind] = e.total
+	e.finish()
+	e.browserDraw = 0.6
+	if share := e.browserShare(); math.Abs(share-0.3) > 0.001 {
+		t.Fatalf("UNKNOWN: %g of the requests of %s come from a browser, want 0.3", share, mount)
+	}
+	return e
+}
+
 func TestAReadIsSentWithoutGzipForTheShareOfItsRoute(t *testing.T) {
 	t.Parallel()
 	const some, none = "GET /api/v1/issues/{key}", "GET /api/v1/issues/{key}/comments"
 	plain := itemsRoute(some, itemOf(1, 100, "ACME-1"))
 	plain.Plain = 0.25
 	d := itemsDrawer(t, itemsOf(t, plain, itemsRoute(none, itemOf(1, 100, "ACME-1"))), 1, some, none)
+	entryWithBrowsers(t, d.s, some)
 	r := rand.New(rand.NewPCG(3, 17))
 	sent, without := map[string]float64{}, map[string]float64{}
 	for range 10000 {
@@ -242,12 +265,80 @@ func TestAReadIsSentWithoutGzipForTheShareOfItsRoute(t *testing.T) {
 		if req.plain {
 			without[req.entry.Name]++
 		}
+		if req.plain && req.browser {
+			t.Fatalf("a browser's request of %s goes without gzip", req.entry.Name)
+		}
 	}
 	if share := without[some] / sent[some]; math.Abs(share-0.25) > 0.03 {
 		t.Errorf("%.3f of the requests of %s go without gzip, want the file's 0.25", share, some)
 	}
 	if without[none] > 0 {
 		t.Errorf("%g requests of %s go without gzip, and the file gives the route no such share", without[none], none)
+	}
+}
+
+func TestAReadOfAnItemIsSentWithoutGzipForTheShareOfTheItem(t *testing.T) {
+	t.Parallel()
+	const issue, comments, resolve = "GET /api/v1/issues/{key}", "GET /api/v1/issues/{key}/comments", "GET /api/v1/issues/resolve"
+	issues := itemsRoute(issue, itemReadPlain(itemOf(400, 50000, "ACME-1"), 0), itemReadPlain(itemOf(300, 2000, "ACME-2"), 90),
+		itemReadPlain(itemOf(300, 900, "ACME-3"), 300), itemReadPlain(itemOf(200, 50100, "GONE-1"), 200))
+	some := itemsRoute(comments, itemOf(1, 5000, "ACME-1"), itemReadPlain(itemOf(1, 900, "ACME-2"), 0))
+	named := itemsRoute(resolve)
+	issues.Plain, some.Plain, named.Plain = 0.5, 0.4, 0.6
+	d := itemsDrawer(t, itemsOf(t, issues, some, named), 1, issue, comments, resolve)
+	e := entryWithBrowsers(t, d.s, issue)
+	if got := d.s.drawnPlainShare(e); math.Abs(got-0.325) > 1e-9 {
+		t.Errorf("the draw of %s plans %g of its reads without gzip, want the items' 390 of 1,200", issue, got)
+	}
+	r, sent, without := rand.New(rand.NewPCG(3, 17)), map[string]float64{}, map[string]float64{}
+	for range 40000 {
+		req, drawn := d.draw(r)
+		if !drawn {
+			t.Fatalf("%s drew no address", req.entry.Name)
+		}
+		path, _, _ := strings.Cut(req.path, "?")
+		sent[path]++
+		if req.plain {
+			without[path]++
+		}
+		if req.plain && req.browser {
+			t.Fatalf("a browser's request of %s goes without gzip", path)
+		}
+	}
+	for path, want := range map[string]float64{
+		"/api/v1/issues/ACME-1": 0, "/api/v1/issues/ACME-2": 0.3, "/api/v1/issues/ACME-3": 0.7,
+		"/api/v1/issues/ACME-1/comments": 0.4, "/api/v1/issues/ACME-2/comments": 0, mountPath(resolve): 0.6,
+	} {
+		if sent[path] < 1000 {
+			t.Fatalf("UNKNOWN: %g requests went to %s, too few to tell their share", sent[path], path)
+		}
+		if got := without[path] / sent[path]; want == 0 && got > 0 || math.Abs(got-want) > 0.04 {
+			t.Errorf("%.3f of the requests of %s go without gzip, want %g", got, path, want)
+		}
+	}
+}
+
+func TestAnItemHasThreeNumbersOrFour(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]mixItem{
+		`[["ACME-1"],7,500]`:    itemOf(7, 500, "ACME-1"),
+		`[["ACME-1"],7,null]`:   itemOf(7, 0, "ACME-1"),
+		`[["ACME-1"],7,500,0]`:  itemReadPlain(itemOf(7, 500, "ACME-1"), 0),
+		`[["ACME-1"],7,null,3]`: itemReadPlain(itemOf(7, 0, "ACME-1"), 3),
+	} {
+		var got mixItem
+		if err := json.Unmarshal([]byte(text), &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s reads as %+v (%v), want %+v", text, got, err, want)
+		}
+		if b, err := json.Marshal(want); err != nil || string(b) != text {
+			t.Errorf("the item %+v is written as %s (%v), want %s", want, b, err, text)
+		}
+	}
+	for text, want := range map[string]string{`[["ACME-1"],7]`: "2 parts", `[["ACME-1"],7,500,3,1]`: "5 parts", `[["ACME-1"],7,500,"3"]`: "string"} {
+		var got mixItem
+		if err := json.Unmarshal([]byte(text), &got); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s reads as %+v (%v), want a refusal that names %q", text, got, err, want)
+		}
 	}
 }
 
@@ -283,6 +374,8 @@ func TestTheReplayRefusesItemsThatAreNotItsWholeHours(t *testing.T) {
 		"an item of no request":   {func(d *mixItemsDocument) { d.Routes[0].Items[0].requests = 0 }, "0 requests"},
 		"polls beyond the whole":  {func(d *mixItemsDocument) { d.AnsweredPolls = &mixAnsweredPolls{Share: 54.2} }, "54.2"},
 		"plain reads past all":    {func(d *mixItemsDocument) { d.Routes[0].Plain = 27.4 }, "27.4"},
+		"an item's past its own":  {func(d *mixItemsDocument) { d.Routes[0].Items[0].plain = new(int64(3)) }, "3 of its 2 requests without gzip"},
+		"an item's below none":    {func(d *mixItemsDocument) { d.Routes[0].Items[0].plain = new(int64(-1)) }, "-1 of its 2 requests without gzip"},
 		"a route named twice":     {func(d *mixItemsDocument) { d.Routes = append(d.Routes, d.Routes[0]) }, "twice"},
 	} {
 		doc := good()

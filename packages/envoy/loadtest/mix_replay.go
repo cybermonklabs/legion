@@ -123,7 +123,8 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 		credentialFiles: map[string]*string{},
 		topUp:           fs.String("mix-top-up", "", "file of route rates already at ten times. Each read or write keeps the higher of its mix rate and this rate"),
 		items: fs.String(mixItemsFlag, "", "the items of production's requests in the mix's hour, mix-items-<day>T<HH>.json of loadgen mix-fetch -whole-hour, plain or gzipped. Each read whose path has a parameter, and each write that an issue's key names, "+
-			"draws its whole address from them by their requests. An item that the copy does not hold gives its requests to the held item of the route with the nearest answer size"),
+			"draws its whole address from them by their requests. An item that the copy does not hold gives its requests to the held item of the route with the nearest answer size. "+
+			"A read of an item goes without gzip for the share of the item's requests that did, or of the route's where the file does not give the item's"),
 		searchProfile:        fs.String("search-profile", "", "aggregate production search-text profile JSON; recorded by SHA-256, version, observation interval, population and exclusions"),
 		searchReplaceMissing: fs.Bool("search-replace-missing", false, "diagnostic seed runs only: replace missing search classes or project groups with the nearest available, counting replacements separately; counted campaigns refuse this switch"),
 		searchPoolPath:       fs.String("search-pools", "", "private pool file prepared for this copy and profile before neighbour load"),

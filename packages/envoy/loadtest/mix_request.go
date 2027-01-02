@@ -64,6 +64,7 @@ type mixDrawer struct {
 	pollGroups *mixPollGroups
 	issueUses  map[*mixItemsRoute]*mixIssueUse
 	issueWrite mixIssueWrite
+	item       *mixItem
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
@@ -142,7 +143,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
-	d.search, d.issueWrite = nil, mixIssueWrite{}
+	d.search, d.issueWrite, d.item = nil, mixIssueWrite{}, nil
 	e := d.pick(r.Float64())
 	req := e.drawCaller(r, d.senders(e), s.pools.people)
 	req.topUp = e.toppedUp
@@ -252,8 +253,8 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		return req, false
 	}
 	query := e.Query
-	if share := s.plainShare(e); share > 0 && !req.browser {
-		req.plain = r.Float64() < share
+	if share := s.plainShare(e, d.item); share > 0 && !req.browser {
+		req.plain = r.Float64()*(1-e.browserShare()) < share
 	}
 	modeled, person := s.sizedQuery(r, e, req, b.String())
 	if person != "" {
@@ -345,6 +346,13 @@ func (e *mixEntry) drawCaller(r *rand.Rand, ids, people []string) mixRequest {
 
 func (e *mixEntry) drawBrowser(r *rand.Rand) bool {
 	return e.browserDraw > 0 && r.Float64() < e.browserDraw
+}
+
+func (e *mixEntry) browserShare() float64 {
+	if e.total == 0 {
+		return 0
+	}
+	return e.browserDraw * (e.rates[mixPersonKind] + e.rates[mixAnonymousKind]) / e.total
 }
 
 var mixAsksReads = map[string]bool{
