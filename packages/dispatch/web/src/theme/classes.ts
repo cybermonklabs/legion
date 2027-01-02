@@ -757,6 +757,10 @@ export const pageGanttLinkFocused = "stroke-page-step forced-colors:stroke-[Canv
 export const pageTimelineClosed = "bg-page-passed forced-colors:bg-[CanvasText]";
 export const pageTimelineDocument = "bg-page-muted forced-colors:bg-[CanvasText]";
 export const pageTimelineLate = "bg-page-failed forced-colors:bg-[Highlight]";
+export const pageTimelineExpected =
+  "border-[1.5px] border-solid border-page-muted bg-page-paper forced-colors:border-[CanvasText]";
+export const pageTimelineExpectedLate =
+  "border-[1.5px] border-solid border-page-failed bg-page-paper forced-colors:border-[Highlight]";
 export const pageTimelineMeter =
   "bg-page-mark forced-colors:border forced-colors:border-[CanvasText]";
 export const pageTimelinePullOpen = "bg-page-decision forced-colors:bg-[LinkText]";

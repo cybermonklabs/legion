@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/github-account", Caller: routing.Caller{Kind: routing.CallerBrowser},
-		Sight: routing.SightOwn,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightOwn, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "The GitHub account linked to the caller's verified browser principal: the immutable account " +
 			"(the sign-in issuer and its subject) that the browser's verified sign-in, or Identity-Aware Proxy's " +
 			"verified assertion, names, never an email, a header or a token's owner. state is connected, " +

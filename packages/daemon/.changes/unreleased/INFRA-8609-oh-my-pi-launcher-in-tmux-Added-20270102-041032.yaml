@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    `acp_roles` also takes roles on Oh My Pi, the default, on a machine with tmux: the launcher runs in
+    the agent's pane and starts Oh My Pi itself. Before, such a daemon refused to start and asked for
+    Claude Code or Kubernetes. The agent goes on with the conversation that the role had before, in
+    Oh My Pi's files or in the sessions database, and a stop ends every process of the agent. Each such
+    agent presents the token of `dispatch_token_file` to Dispatch, as Claude Code does, so the daemon
+    refuses `acp_roles` under tmux without that file.
+time: 2027-01-02T04:10:32Z
+custom:
+    Issue: INFRA-8609
