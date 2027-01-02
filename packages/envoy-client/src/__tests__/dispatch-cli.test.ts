@@ -645,7 +645,7 @@ const server = Bun.serve({
     }
     const byId = handoffs.find((handoff) => pathname === `/api/v2/handoffs/${handoff.id}`);
     if (byId !== undefined) return Response.json(byId);
-    if (pathname === "/v1/interests/ses-1") return interests();
+    if (pathname === "/v1/registry/ses-1") return interests();
     if (pathname === "/api/v2/issues/DSP-4/references") {
       return Response.json({ code: "INVALID_QUERY", error: NO_MENTION_PAGES }, { status: 400 });
     }
@@ -4608,7 +4608,7 @@ describe("the dispatch CLI's subscription note", () => {
         noted,
         noted,
       ]);
-      expect(requests.some((request) => request.path === "/v1/interests/ses-1")).toBe(true);
+      expect(requests.some((request) => request.path === "/v1/registry/ses-1")).toBe(true);
     }
   });
 
@@ -4616,7 +4616,7 @@ describe("the dispatch CLI's subscription note", () => {
     const { code, stdout } = await run(message, omp);
     expect(code).toBe(0);
     expect(stdout).not.toContain("not subscribed");
-    expect(requests.some((request) => request.path.startsWith("/v1/interests/"))).toBe(false);
+    expect(requests.some((request) => request.path.startsWith("/v1/registry/"))).toBe(false);
   });
 
   test("with no login for the listener, a write lands without the note and sends the listener nothing", async () => {
@@ -4657,7 +4657,7 @@ describe("the dispatch CLI's subscription note", () => {
       ]);
       expect(stdout).not.toContain("not subscribed");
       expect(listener.heard).toEqual([
-        { path: "/v1/interests/ses-1", authorization: `Bearer ${LISTENER_TOKEN}` },
+        { path: "/v1/registry/ses-1", authorization: `Bearer ${LISTENER_TOKEN}` },
       ]);
     }
   });
@@ -4679,13 +4679,13 @@ describe("the dispatch CLI's subscription note", () => {
       expect(code).toBe(0);
       expect(stdout).toContain("Following ask ask-a");
       expect([label, stdout.split(line).length - 1]).toEqual([label, named ? 2 : 0]);
-      expect(requests.filter((request) => request.path === "/v1/interests/ses-1")).toHaveLength(1);
+      expect(requests.filter((request) => request.path === "/v1/registry/ses-1")).toHaveLength(1);
     }
   });
 
   test("a listener read that throws leaves the landed write reported as written", async () => {
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).includes("/v1/interests/")) throw "listener exploded";
+      if (String(input).includes("/v1/registry/")) throw "listener exploded";
       return fetch(input, init);
     }) as typeof fetch;
     let stdout = "";
@@ -4842,7 +4842,7 @@ describe("the dispatch CLI's subscription note", () => {
     interests = listed([]);
     const { code } = await run(["projects"], withListener);
     expect(code).toBe(0);
-    expect(requests.some((request) => request.path.startsWith("/v1/interests/"))).toBe(false);
+    expect(requests.some((request) => request.path.startsWith("/v1/registry/"))).toBe(false);
   });
 });
 

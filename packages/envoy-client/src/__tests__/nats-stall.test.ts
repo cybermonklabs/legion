@@ -12,8 +12,9 @@ import {
   useEnvoyStackDirectory,
 } from "../../test/envoy-stack";
 import { startStallProxy } from "../../test/stall-proxy";
-import { RECOVERY_BOUND_MS } from "../../test/stall-scenario";
 import { natsConnectionOptions } from "../nats-connection";
+
+const RECOVERY_BOUND_MS = 60_000;
 
 const stackDirectory = useEnvoyStackDirectory();
 

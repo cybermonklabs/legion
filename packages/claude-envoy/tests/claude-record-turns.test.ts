@@ -88,7 +88,7 @@ async function fixture(
     attempt: options.attempt ?? 1,
   }).replaceAll("steer", options.mode ?? "steer")
   const rendered = renderInbound(raw, sessionId, subject)
-  const identity = frameIdentity(binding.sessionId, rendered)
+  const identity = frameIdentity(binding.sessionId, rendered, "mail:1")
   return { configDir, transcriptPath, records, runtime, raw, rendered, identity, body }
 }
 function routerOn(
@@ -575,7 +575,7 @@ test("a Retry of a person's message whose line Claude Code keeps back is answere
     attempt: 2,
   })
   const rendered = renderInbound(raw, sessionId, subject)
-  const identity = frameIdentity(sessionId, rendered)
+  const identity = frameIdentity(sessionId, rendered, "mail:1")
   let delivered = 0
   const router = routerOn(f, f.runtime, {
     deliver: async () => {

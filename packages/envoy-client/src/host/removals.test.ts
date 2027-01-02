@@ -1,15 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
-import {
-  EnvoyApiError,
-  EnvoyNoAnswerError,
-  EnvoyStoppingError,
-  EnvoyUnansweredError,
-  EnvoyUnreachedError,
-  roleClaimMayLand,
-  type UnsubscribeInput,
-} from "../transport";
 import { FollowedTopics, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import {
@@ -21,21 +12,20 @@ import {
 } from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
+  claimIn,
   createFollowWriter,
   createRemovals,
-  createRoleHandBacks,
   createTopicTurns,
   type FollowRecords,
   REMOVAL_PAGE,
   type Removal,
   type RemovalHost,
+  type RemovalRequest,
   removalClaim,
   removalRequest,
-  removeTopics,
   savedRemovals,
   type TopicTurns,
   type UnfollowAnswer,
-  unfollowRefusal,
 } from "./removals";
 import { followChange, savedFollows } from "./saved-follows";
 
@@ -72,7 +62,6 @@ const followRecords = (
   records: readonly HostRecord[],
   add: (batch: readonly HostRecord[]) => void
 ): FollowRecords => ({
-  binding: BINDING,
   now: () => T0,
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
@@ -81,12 +70,29 @@ const followRecords = (
     add(
       lines.map(({ change, askedAt = T0 }) => hostRecord(BINDING, "follow-change", change, askedAt))
     ),
-  async appendIf(batch, may) {
-    const isAllowed = may(viewOf(records));
-    if (isAllowed) add(batch);
-    return isAllowed;
-  },
 });
+
+const claimFrom = (
+  records: readonly HostRecord[],
+  add: (batch: readonly HostRecord[]) => void,
+  request: RemovalRequest,
+  isKept: (topic: string) => boolean = () => false
+): Promise<Removal> =>
+  claimIn(
+    {
+      binding: BINDING,
+      now: () => T0,
+      async appendIf(batch, may) {
+        const isAllowed = may(viewOf(records));
+        if (isAllowed) add(batch);
+        return isAllowed;
+      },
+    },
+    request,
+    savedFollows(viewOf(records)).state,
+    isKept,
+    () => []
+  );
 
 function removalHost(
   saved: ReadonlyMap<string, Removal> = new Map(),
@@ -99,14 +105,12 @@ function removalHost(
   const turns = createTopicTurns();
   const topicsOfAgent = new FollowedTopics();
   const followed: Set<string> = topicsOfAgent;
-  const owed = new Set<string>();
   const pauses: { readonly ms: number; readonly end: () => void }[] = [];
   const stopping = new AbortController();
   const answers = {
     unfollow: async (): Promise<UnfollowAnswer> => "committed",
     open: async (_offset: number): Promise<readonly UnsubscribeRequest[]> => [],
     report: async (): Promise<void> => undefined,
-    tell: async (): Promise<void> => undefined,
   };
   const clock = { now: 0 };
   let turn: Promise<unknown> = Promise.resolve();
@@ -118,7 +122,6 @@ function removalHost(
       steps.push(`${record.payload.eventId} ${record.payload.state}`);
     }
   };
-  const { claim } = createFollowWriter(followRecords(records, saves));
   const host: RemovalHost = {
     sessionID: BINDING.sessionId,
     signal: stopping.signal,
@@ -136,10 +139,7 @@ function removalHost(
     turns,
     isFollowed: (topic) => followed.has(topic),
     isFollowedAfter: (topic, askedAt) => turns.isFollowedAfter(topic, askedAt),
-    async cleared(topics) {
-      for (const topic of topics) owed.delete(topic);
-    },
-    claim,
+    claim: (request, isKept) => claimFrom(records, saves, request, isKept),
     async takeOut(topics) {
       for (const topic of topics) followed.delete(topic);
     },
@@ -154,10 +154,6 @@ function removalHost(
     async unfollow(topics) {
       steps.push(`unfollow ${topics.join(" ")}`);
       return await answers.unfollow();
-    },
-    async tell(text, eventId) {
-      steps.push(`tell ${eventId} ${text}`);
-      await answers.tell();
     },
     log: (text) => steps.push(`log ${text}`),
     pause: (ms, signal) => {
@@ -190,7 +186,6 @@ function removalHost(
     ask,
     asked,
     turns,
-    owed,
     pauses,
     answers,
     clock,
@@ -201,8 +196,6 @@ function removalHost(
 const settled = async (): Promise<void> => {
   for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
 };
-const told = (steps: readonly string[]): readonly string[] =>
-  steps.filter((step) => step.startsWith("tell"));
 const reports = (steps: readonly string[]): readonly string[] =>
   steps.filter((step) => step.startsWith("report"));
 
@@ -431,48 +424,6 @@ describe("an unsubscribe request", () => {
     });
   });
 
-  test("waits for its save while an unsubscribe of its topic is answered: that call's debt is cleared, and only an older follow is overtaken", async () => {
-    const f = removalHost();
-    f.owed.add(TOPIC);
-    const answer = Promise.withResolvers<UnfollowAnswer>();
-    const saved = Promise.withResolvers<void>();
-    const { claim } = f.host;
-    const removals = createRemovals({
-      ...f.host,
-      claim: async (...asked) => {
-        await saved.promise;
-        return await claim(...asked);
-      },
-    });
-    f.turns.remove([TOPIC]);
-    const unsubscribing = removeTopics(f.turns, {
-      topics: [TOPIC],
-      isFollowed: (topic) => f.followed.has(topic),
-      send: () => answer.promise,
-      cleared: f.host.cleared,
-    });
-    const older = f.turns.wait([TOPIC], ASKED);
-    const carried = removals.carryOut(REQUEST);
-    await settled();
-    const newer = f.turns.wait([TOPIC], ASKED);
-    const overtaken = () => [older, newer].map(({ isOvertaken }) => isOvertaken(TOPIC));
-
-    answer.resolve("committed");
-    await unsubscribing;
-    expect({ owed: [...f.owed], overtaken: overtaken() }).toEqual({
-      owed: [],
-      overtaken: [true, false],
-    });
-    f.follow(TOPIC);
-    newer.end();
-    saved.resolve();
-    await carried;
-    expect({ followed: [...f.followed], overtaken: overtaken() }).toEqual({
-      followed: [TOPIC],
-      overtaken: [false, false],
-    });
-  });
-
   test("whose save failed leaves the time of a follow, and a follow that waits", async () => {
     const f = removalHost();
     f.follow(TOPIC, ASKED);
@@ -665,40 +616,6 @@ describe("an unsubscribe request", () => {
     expect(savedFollows(viewOf(f.records)).state?.topics).toEqual([TOPIC]);
   });
 
-  test("whose answer comes late clears no debt that a newer unfollow left", async () => {
-    const f = removalHost();
-    const answer = Promise.withResolvers<UnfollowAnswer>();
-    f.answers.unfollow = () => answer.promise;
-    f.follow(TOPIC);
-    await createRemovals(f.host).carryOut(REQUEST);
-    await settled();
-    f.follow(TOPIC);
-    f.turns.remove([TOPIC]);
-    f.followed.delete(TOPIC);
-    f.owed.add(TOPIC);
-    answer.resolve("committed");
-    await settled();
-    expect([...f.owed]).toEqual([TOPIC]);
-    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
-  });
-
-  test("whose repeat is answered clears the debt of an unfollow from before that repeat", async () => {
-    const f = removalHost();
-    f.answers.unfollow = async () => "unanswered";
-    f.follow(TOPIC);
-    await createRemovals(f.host).carryOut(REQUEST);
-    await settled();
-    f.follow(TOPIC);
-    f.turns.remove([TOPIC]);
-    f.followed.delete(TOPIC);
-    f.owed.add(TOPIC);
-    f.answers.unfollow = async () => "committed";
-    f.pauses[0]?.end();
-    await settled();
-    expect([...f.owed]).toEqual([]);
-    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
-  });
-
   test("waits until the start has brought the follows back, and the question for requests does not", async () => {
     const other = "notifications.dispatch.issue.CORE-3.message";
     const f = removalHost(
@@ -834,49 +751,6 @@ describe("an unsubscribe request", () => {
     f.pauses.at(-1)?.end();
     await settled();
     expect(reports(f.steps)).toEqual(["report dispatch-7"]);
-  });
-
-  test("that the listener refuses is told once and tried at the next start", async () => {
-    const f = removalHost();
-    f.answers.unfollow = async () => ({ refused: "the topic is locked" });
-    await createRemovals(f.host).carryOut(REQUEST);
-    await settled();
-    expect(f.store.get(REQUEST.eventId)?.state).toBe("refused");
-    expect(told(f.steps)).toHaveLength(1);
-    createRemovals(f.host, f.store).start();
-    await settled();
-    expect(told(f.steps)).toHaveLength(1);
-    expect(reports(f.steps)).toEqual([]);
-
-    f.answers.unfollow = async () => "committed";
-    createRemovals(f.host, f.store).start();
-    await settled();
-    expect(f.store.get(REQUEST.eventId)?.state).toBe("reported");
-  });
-
-  test.each([
-    ["was not shown before a kill", () => new Promise<void>(() => undefined)],
-    ["could not be shown", () => Promise.reject(new Error("the terminal is gone"))],
-    [
-      "was cut off as the session was left",
-      async (stopping: AbortController) => stopping.abort(new Error("the session was left")),
-    ],
-  ] as const)("whose refusal %s is told at the next start", async (_, tell) => {
-    const refused = async (): Promise<UnfollowAnswer> => ({ refused: "the topic is locked" });
-    const first = removalHost();
-    first.answers.unfollow = refused;
-    first.answers.tell = () => tell(first.stopping);
-    await createRemovals(first.host).carryOut(REQUEST);
-    await settled();
-    expect(told(first.steps)).toHaveLength(1);
-    expect(first.store.get(REQUEST.eventId)?.state).toBe("taken-out");
-
-    const next = removalHost(first.store);
-    next.answers.unfollow = refused;
-    createRemovals(next.host, next.store).start();
-    await settled();
-    expect(told(next.steps)).toEqual(told(first.steps));
-    expect(next.store.get(REQUEST.eventId)?.state).toBe("refused");
   });
 });
 
@@ -1049,114 +923,6 @@ test("the topics of a removal are named once each, with the base of a wildcard a
   expect(removalTopics([])).toEqual([]);
 });
 
-describe("a session's own removal", () => {
-  function ownRemoval(turns: TopicTurns, topics: readonly string[]) {
-    const followed = new Set<string>();
-    const sent: (readonly string[])[] = [];
-    const cleared: (readonly string[])[] = [];
-    const answer = Promise.withResolvers<UnfollowAnswer>();
-    const ask = (shortKeys?: readonly string[]) => {
-      turns.remove(topics);
-      return removeTopics(turns, {
-        topics,
-        ...(shortKeys === undefined ? {} : { shortKeys }),
-        isFollowed: (topic) => followed.has(topic),
-        send: (left) => {
-          sent.push(left);
-          return answer.promise;
-        },
-        cleared: async (left) => {
-          cleared.push(left);
-        },
-      });
-    };
-    return { followed, sent, cleared, answer, ask };
-  }
-
-  test("sends exactly what is not followed, says what went and what stayed, and clears its debt", async () => {
-    const f = ownRemoval(createTopicTurns(), [ISSUE, TOPIC, TEAM]);
-    f.followed.add(OTHER_ISSUE);
-    const removing = f.ask();
-    expect(f.sent).toEqual([[TOPIC, TEAM]]);
-    expect(f.cleared).toEqual([]);
-    f.answer.resolve("committed");
-    expect(await removing).toEqual({ went: [TOPIC, TEAM], stayed: [ISSUE], answer: "committed" });
-    expect(f.cleared).toEqual([[TOPIC, TEAM]]);
-  });
-
-  test("with nothing left sends nothing, and one that names a raw key of the row does", async () => {
-    const f = ownRemoval(createTopicTurns(), [TEAM]);
-    f.followed.add(TEAM);
-    f.answer.resolve("committed");
-    expect(await f.ask()).toEqual({ went: [], stayed: [TEAM], answer: "committed" });
-    expect(f.sent).toEqual([]);
-    await f.ask(["team.alpha"]);
-    expect(f.sent).toEqual([[]]);
-  });
-
-  test.each([
-    ["unanswered", async () => "unanswered" as const],
-    ["refused", async () => ({ refused: "the topic is locked" })],
-  ])("that the listener left %s keeps its debt", async (_, answered) => {
-    const f = ownRemoval(createTopicTurns(), [TEAM]);
-    f.answer.resolve(await answered());
-    expect((await f.ask()).answer).toEqual(await answered());
-    expect(f.cleared).toEqual([]);
-  });
-
-  test.each([
-    ["followed again", (turns: TopicTurns) => turns.follow([OTHER_ISSUE])],
-    [
-      "followed and removed again",
-      (turns: TopicTurns) => {
-        turns.follow([ISSUE]);
-        turns.remove([OTHER_ISSUE]);
-      },
-    ],
-  ] as const)("clears nothing of a topic that was %s before its answer", async (_, newer) => {
-    const turns = createTopicTurns();
-    const f = ownRemoval(turns, [ISSUE, TEAM]);
-    const removing = f.ask();
-    newer(turns);
-    f.answer.resolve("committed");
-    await removing;
-    expect(f.cleared).toEqual([[TEAM]]);
-  });
-
-  test("clears the debt of a topic for which a newer follow only waits, also where that follow is given up", async () => {
-    for (const givesUp of [false, true]) {
-      const turns = createTopicTurns();
-      const f = ownRemoval(turns, [ISSUE, TEAM]);
-      const removing = f.ask();
-      const waiting = turns.wait([OTHER_ISSUE], ASKED);
-      if (givesUp) waiting.end();
-      f.answer.resolve("committed");
-      await removing;
-      expect(f.cleared).toEqual([[ISSUE, TEAM]]);
-    }
-  });
-
-  test("keeps the debt of a topic that the call left out for a follow that waits", async () => {
-    const turns = createTopicTurns();
-    const f = ownRemoval(turns, [ISSUE, TEAM]);
-    turns.wait([ISSUE], ASKED);
-    f.followed.add(ISSUE);
-    f.answer.resolve("committed");
-    expect(await f.ask()).toMatchObject({ went: [TEAM], stayed: [ISSUE] });
-    expect(f.cleared).toEqual([[TEAM]]);
-  });
-
-  test("clears its debt though the same topic was removed once more before its answer", async () => {
-    const turns = createTopicTurns();
-    const f = ownRemoval(turns, [ISSUE, TEAM]);
-    const removing = f.ask();
-    turns.remove([OTHER_ISSUE]);
-    f.answer.resolve("committed");
-    await removing;
-    expect(f.cleared).toEqual([[ISSUE, TEAM]]);
-  });
-});
-
 test.each([
   [ISSUE, OTHER_ISSUE],
   [OTHER_ISSUE, ISSUE],
@@ -1171,56 +937,6 @@ test.each([
   turns.remove([follow]);
   expect(turns.isFollowedAgain(other, removal)).toBe(true);
   expect(turns.isFollowedAfter(other, ASKED - MINUTE_MS)).toBe(false);
-});
-
-test.each([
-  ["no call for it was lost", undefined, []],
-  ["one was lost before its removal", -1_000, [TEAM]],
-  ["one was lost after its removal was asked for", 1_000, [TEAM]],
-  ["one was lost so long before its removal that it cannot arrive after it", -20_000, []],
-])(
-  "a removed topic on the row is the work of a late call only where one can still arrive: %s",
-  (_case, lostAt, named) => {
-    const clock = { now: ASKED };
-    const turns = createTopicTurns(() => clock.now);
-    turns.follow([TEAM]);
-    for (const at of [-20_000, -1_000, 0, 1_000]) {
-      clock.now = ASKED + at;
-      if (at === lostAt) turns.expectLateCall("", [TEAM]);
-      if (at === 0) turns.remove([TEAM]);
-    }
-    clock.now = ASKED + MINUTE_MS;
-    expect(turns.returned([TEAM])).toEqual(named);
-  }
-);
-
-test("a removed topic that the row holds again is named once, when no call from before the removal can still arrive, and not where it is followed again or a follow of it waits", () => {
-  const clock = { now: ASKED };
-  const turns = createTopicTurns(() => clock.now);
-  const waits = "notifications.team.waits";
-  const row = [
-    ISSUE,
-    TEAM,
-    waits,
-    "notifications.team.never-removed",
-    "notifications.role.reviewer",
-  ];
-  turns.expectLateCall("", row);
-  turns.remove([OTHER_ISSUE, TEAM, waits, "notifications.role.reviewer"]);
-  const early = turns.returned(row);
-  turns.follow([TEAM], ASKED);
-  turns.wait([waits], ASKED);
-  clock.now += 20_000;
-  const topics = turns.returned(row);
-  const turn = turns.newest();
-  expect({ early, topics, again: turns.returned(row) }).toEqual({
-    early: [],
-    topics: [ISSUE],
-    again: [],
-  });
-  expect(turns.isFollowedAgain(ISSUE, turn)).toBe(false);
-  turns.follow([ISSUE], clock.now);
-  expect(turns.isFollowedAgain(ISSUE, turn)).toBe(true);
 });
 
 test("a follow that waits for its turn stands over an older removal, is overtaken by a newer one, and leaves nothing behind", () => {
@@ -1265,28 +981,9 @@ describe("the save of a request", () => {
     ["is saved, where it does not say when it was asked for", undefined, T0],
   ])("ends its topics at the time at which it %s", async (_when, askedAt, leftAt) => {
     const saved: HostRecord[] = [followed];
-    const records = followRecords(saved, (batch) => saved.push(...batch));
-    await createFollowWriter(records).claim({ ...REQUEST, askedAt });
+    await claimFrom(saved, (batch) => saved.push(...batch), { ...REQUEST, askedAt });
     expect(savedFollows(viewOf(saved)).leftAt.get(TOPIC)).toBe(leftAt);
     expect(saved.at(-1)).toMatchObject({ kind: "removal", recordedAt: T0 });
-  });
-
-  test("leaves a topic that the agent asked for by a name that no save holds yet", async () => {
-    const saved: HostRecord[] = [followRecord([ISSUE, TOPIC])];
-    const writer = createFollowWriter({
-      ...followRecords(saved, (batch) => saved.push(...batch)),
-      append: async () => {
-        throw new Error("the disk is full");
-      },
-    });
-    const list = { topics: [ISSUE, TOPIC], asked: [ISSUE] };
-    await expect(writer.save(list)).rejects.toThrow("the disk is full");
-    expect(await writer.claim(REQUEST)).toEqual({
-      eventId: REQUEST.eventId,
-      topics: [TOPIC, OTHER_TOPIC],
-      state: "taken-out",
-    });
-    expect(savedFollows(viewOf(saved)).state?.topics).toEqual([ISSUE]);
   });
 
   test("that a kill cuts in two leaves the topic out and the request open", () => {
@@ -1366,155 +1063,6 @@ describe("the save of a list beside another process of the session", () => {
     turn.resolve();
     await saved;
     expect(times).toEqual([T0]);
-  });
-});
-
-test.each([404, 503, 401])("the listener's %d to an unfollow confirms nothing", (status) => {
-  const details = { method: "POST", url: "http://listener/v1", status, responseBody: "" };
-  expect(unfollowRefusal(new EnvoyApiError(details))).toBe("unanswered");
-});
-
-test("the listener's 400 to an unfollow is a refusal for good", () => {
-  const details = { method: "POST", url: "http://listener/v1", status: 400, responseBody: "" };
-  expect(unfollowRefusal(new EnvoyApiError(details))).toHaveProperty("refused");
-});
-
-describe("a role's hand-back", () => {
-  const HELD = { role: "CORE.reviewer", sessionID: "ses_a", leftBy: "process-1", epoch: 7 };
-  const CALL: UnsubscribeInput = {
-    sessionID: "ses_a",
-    topics: ["notifications.role.CORE.reviewer"],
-    clientInstanceID: "process-1",
-    holderEpochs: { "CORE.reviewer": 7 },
-  };
-  const answered = (status: number, afterUnanswered = false) =>
-    new EnvoyApiError(
-      { method: "POST", url: "http://listener/v1", status, responseBody: "" },
-      { afterUnanswered }
-    );
-  const timedOut = () => new EnvoyUnansweredError("the listener did not answer");
-
-  function listener(...answers: (Error | undefined)[]) {
-    const calls: UnsubscribeInput[] = [];
-    const handBacks = createRoleHandBacks(async (input) => {
-      calls.push(input);
-      const answer = answers.shift();
-      if (answer !== undefined) throw answer;
-    });
-    const send = (handBack = HELD) => handBacks.send(handBack).catch((error: unknown) => error);
-    return { calls, handBacks, send };
-  }
-
-  test("that got no answer is sent once more, as it was, before the role is claimed again", async () => {
-    const lost = timedOut();
-    const { calls, handBacks, send } = listener(lost);
-    expect(await send()).toBe(lost);
-    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(true);
-    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
-    expect(calls).toEqual([CALL, CALL]);
-    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(false);
-    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(false);
-    expect(calls).toHaveLength(2);
-  });
-
-  test("whose claim the listener gave no epoch names none", async () => {
-    const { calls, send } = listener();
-    const { epoch: _, ...unnumbered } = HELD;
-    await send(unnumbered as typeof HELD);
-    expect(calls).toEqual([
-      { sessionID: "ses_a", topics: CALL.topics, clientInstanceID: "process-1" },
-    ]);
-  });
-
-  test.each([
-    ["no answer", timedOut()],
-    ["a 503", answered(503)],
-    ["a 408", answered(408)],
-    ["a 401", answered(401)],
-    ["a 429", answered(429)],
-    ["a 429 after a try without an answer", answered(429, true)],
-    ["a refusal after a try without an answer", answered(400, true)],
-    ["a call that was not sent", new EnvoyNoAnswerError("it waited past its deadline")],
-  ])(
-    "whose repeat meets %s stays owed, and the claim that waits for it did not land",
-    async (_, answer) => {
-      const { calls, handBacks, send } = listener(timedOut(), answer);
-      await send();
-      const failure = await handBacks.settle("CORE.reviewer", "ses_a").catch((error) => error);
-      expect(failure).toBeInstanceOf(EnvoyUnreachedError);
-      expect(failure.message).toContain("CORE.reviewer");
-      expect(failure.message).toContain(answer.message);
-      expect(roleClaimMayLand(failure)).toBe(false);
-      expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
-      expect(calls).toEqual([CALL, CALL, CALL]);
-    }
-  );
-
-  test("whose repeat the listener refuses holds no claim up", async () => {
-    const { handBacks, send } = listener(timedOut(), answered(400));
-    await send();
-    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(true);
-    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(false);
-  });
-
-  test("whose repeat a stop cuts off ends the claim as the stop does", async () => {
-    const stopping = new EnvoyStoppingError("unsubscribe", "POST", "http://listener/v1");
-    const { handBacks, send } = listener(timedOut(), stopping);
-    await send();
-    const settling = handBacks.settle("CORE.reviewer", "ses_a").catch((error: unknown) => error);
-    expect(await settling).toBe(stopping);
-  });
-
-  test.each([
-    ["was answered", undefined],
-    ["never reached the listener", new EnvoyUnreachedError("connection refused")],
-    ["was refused", answered(400)],
-  ])("that %s needs no repeat", async (_, answer) => {
-    const { calls, handBacks, send } = listener(answer);
-    await send();
-    expect(await handBacks.settle("CORE.reviewer", "ses_a")).toBe(false);
-    expect(calls).toHaveLength(1);
-  });
-
-  test("holds up only the claims of its own role and session, in either spelling of the role", async () => {
-    const { calls, handBacks, send } = listener(timedOut());
-    await send({ ...HELD, role: "_.reviewer" });
-    expect(await handBacks.settle("reviewer", "ses_b")).toBe(false);
-    expect(await handBacks.settle("merger", "ses_a")).toBe(false);
-    expect(calls).toHaveLength(1);
-    expect(await handBacks.settle("reviewer", "ses_a")).toBe(true);
-  });
-
-  test.each([
-    ["an answer", undefined, 1],
-    ["no answer", timedOut(), 2],
-  ])("that is still open holds the claim up until it has %s", async (_, answer, sent) => {
-    const open = Promise.withResolvers<void>();
-    const calls: UnsubscribeInput[] = [];
-    const handBacks = createRoleHandBacks((input) => {
-      calls.push(input);
-      return calls.length === 1 ? open.promise : Promise.resolve();
-    });
-    const sending = handBacks.send(HELD).catch((error: unknown) => error);
-    let isSettled = false;
-    const settling = handBacks.settle("CORE.reviewer", "ses_a").then(() => {
-      isSettled = true;
-    });
-    await turn();
-    expect(isSettled).toBe(false);
-    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(true);
-    if (answer === undefined) open.resolve();
-    else open.reject(answer);
-    await Promise.all([sending, settling]);
-    expect(calls).toHaveLength(sent);
-    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(false);
-  });
-
-  test("that is answered later settles the one before it", async () => {
-    const { handBacks, send } = listener(timedOut());
-    await send();
-    await send();
-    expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(false);
   });
 });
 
@@ -1764,32 +1312,6 @@ describe("what a process keeps for each session that it opens", () => {
     return { clock, turns };
   };
 
-  test("a late call of a session takes a topic off no other session's row, also where the call ends after the move", () => {
-    const { clock, turns } = inSession();
-    turns.expectLateCall("ses_a", [TEAM]);
-    turns.remove([TEAM, TOPIC]);
-    turns.moveTo("ses_b", false);
-    turns.expectLateCall("ses_a", [TOPIC]);
-    clock.now += MINUTE_MS;
-    const inOther = turns.returned([TEAM, TOPIC]);
-    turns.moveTo("ses_a", false);
-    expect({ inOther, back: turns.returned([TEAM, TOPIC]) }).toEqual({
-      inOther: [],
-      back: [TEAM, TOPIC],
-    });
-  });
-
-  test("a follow in the session between does not hide a topic that came back in the session that left it", () => {
-    const { clock, turns } = inSession();
-    turns.expectLateCall("ses_a", [TEAM]);
-    turns.remove([TEAM]);
-    turns.moveTo("ses_b", false);
-    turns.follow([TEAM]);
-    turns.moveTo("ses_a", false);
-    clock.now += MINUTE_MS;
-    expect(turns.returned([TEAM])).toEqual([TEAM]);
-  });
-
   test("a follow that still waits in the session that was left is awaited there alone, and a removal that was asked there overtakes it", () => {
     const { turns } = inSession();
     const waiting = turns.wait([TEAM, TOPIC], ASKED);
@@ -1871,26 +1393,4 @@ describe("the time of a follow", () => {
       ]);
     }
   );
-
-  test("is forgotten with the session that made it, and its number and the wait for a late call stay", () => {
-    let now = FOLLOWED_AT;
-    const turns = createTopicTurns(() => now);
-    const [left, again] = ["notifications.team.left", "notifications.team.again"];
-    turns.expectLateCall("", [left, again]);
-    const before = turns.remove([left, again]);
-    turns.follow([TOPIC, again]);
-    now += 60_000;
-
-    turns.forgetFollowTimes();
-    expect(turns.returned([left, again])).toEqual([left]);
-    expect(turns.isFollowedAfter(TOPIC, 0)).toBe(false);
-    expect([left, again].map((topic) => turns.isFollowedAgain(topic, before))).toEqual([
-      false,
-      true,
-    ]);
-
-    turns.follow([TOPIC], FOLLOWED_AT - 60_000);
-    expect(turns.isFollowedAfter(TOPIC, FOLLOWED_AT - 30_000)).toBe(false);
-    expect(turns.isFollowedAfter(TOPIC, FOLLOWED_AT - 90_000)).toBe(true);
-  });
 });

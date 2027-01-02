@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import {
-  controllerToken,
-  legionControllerNoticeSubject,
-  uncapturedTopicWarning,
-} from "@legion/contracts";
+import { controllerToken, legionControllerNoticeSubject } from "@legion/contracts";
 import {
   controllerNoticeRole,
   reachesPrivateStreamSubject,
@@ -13,7 +9,6 @@ import {
   rememberedTopics,
   replayFollowedSubjects,
   STORED_TOPIC_KINDS,
-  warningsForNamedTopics,
 } from "../stream-topics";
 
 // If this test fails because it is brittle, delete it.
@@ -154,42 +149,5 @@ describe("the topics a registration carries", () => {
       registrationTopics(OWN, ["notifications.agent.ses-other", lane, "notifications.agent.*"])
     ).toEqual([OWN]);
     expect(registrationTopics(OWN, [lane], [controllerToken("acme")])).toEqual([OWN, lane]);
-  });
-});
-
-describe("the warnings a subscribe tool shows", () => {
-  const session = "ses-1";
-  const base = uncapturedTopicWarning("notifications.y.z", session);
-  const named = uncapturedTopicWarning("notifications.lxspec.probe", session);
-  const followed = uncapturedTopicWarning("notifications.team", session);
-  const privateSubject =
-    "notifications.agent.ses-other was not registered: it reaches a private stream subject";
-  const wiring =
-    "no GitHub event for acme/site in the stream's retention window; is the App installed there?";
-  const answered = (...warnings: string[]) => ({ session_id: session, warnings });
-
-  test("leave out the uncaptured-topic warning of a topic the caller did not name", () => {
-    expect(
-      warningsForNamedTopics(answered(base, named, followed), [
-        "notifications.y.z.>",
-        "notifications.lxspec.probe",
-      ])
-    ).toEqual([named]);
-  });
-
-  test("show the warning of a base the caller named itself, and every warning of another kind", () => {
-    expect(warningsForNamedTopics(answered(base), ["notifications.y.z"])).toEqual([base]);
-    expect(
-      warningsForNamedTopics(answered(privateSubject, wiring), ["notifications.y.z.>"])
-    ).toEqual([privateSubject, wiring]);
-    expect(warningsForNamedTopics({ session_id: session }, ["notifications.y.z.>"])).toEqual([]);
-  });
-
-  test("show a warning that is not the uncaptured-topic text for the answer's session, word for word", () => {
-    const otherSession = uncapturedTopicWarning("notifications.y.z", "ses-2");
-    const otherWords = "notifications.y.z is registered, but nothing captures it";
-    expect(
-      warningsForNamedTopics(answered(otherSession, otherWords), ["notifications.y.z.>"])
-    ).toEqual([otherSession, otherWords]);
   });
 });

@@ -1060,7 +1060,7 @@ test.each([
     if (taken.kind !== "found") throw new Error(JSON.stringify(taken))
 
     const decided = (eventId: string, name: string, at: number) =>
-      decideDelivery(taken.value, frameIdentity(sessionId, rendered(eventId, name)), undefined, at)
+      decideDelivery(taken.value, frameIdentity(sessionId, rendered(eventId, name), "mail:1"), undefined, at)
         .kind
     expect({
       again: decided("second-envelope", SAME, SHOWN_AT + 71 * HOUR),

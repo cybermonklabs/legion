@@ -2,11 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import {
-  type BrokerNatsCredential,
-  followNatsCredential,
-  keepNatsCredential,
-} from "../nats-credential";
+import { type BrokerNatsCredential, keepNatsCredential } from "../nats-credential";
 import { type CountingNatsServer, startCountingNats } from "./counting-nats-server";
 import { standIn } from "./nats-keeper-stand-ins";
 
@@ -50,40 +46,19 @@ const BURSTS = [
 
 describe("what a session published in the tick its token was renewed reaches the server", () => {
   for (const { name, count, bytes } of BURSTS) {
-    for (const [how, reconnects] of [
-      [
-        "a renewal",
-        (nc: NatsConnection, credential: BrokerNatsCredential) => {
-          ended.push(keepNatsCredential(nc, credential, () => {}));
-          return Promise.resolve();
-        },
-      ],
-      [
-        "a session switch",
-        async (nc: NatsConnection, credential: BrokerNatsCredential) => {
-          void (async () => {
-            for await (const status of nc.status()) {
-              if (status.type === "reconnect") reconnected = true;
-            }
-          })();
-          await followNatsCredential(nc, credential);
-        },
-      ],
-    ] as const) {
-      test(`${name}, before the reconnect of ${how}`, async () => {
-        reconnected = false;
-        const { nc, server } = await connected();
-        const body = new Uint8Array(bytes);
-        const credential = renewing(() => {
-          server.pause();
-          setTimeout(server.read, 50);
-          for (let sent = 0; sent < count; sent++) nc.publish("a.b", body);
-        });
-        await reconnects(nc, credential);
-        await until("the reconnect", () => server.connections() === 2);
-        await nc.flush();
-        expect(server.published()).toBe(count);
+    test(`${name}, before the reconnect of a renewal`, async () => {
+      reconnected = false;
+      const { nc, server } = await connected();
+      const body = new Uint8Array(bytes);
+      const credential = renewing(() => {
+        server.pause();
+        setTimeout(server.read, 50);
+        for (let sent = 0; sent < count; sent++) nc.publish("a.b", body);
       });
-    }
+      ended.push(keepNatsCredential(nc, credential, () => {}));
+      await until("the reconnect", () => server.connections() === 2);
+      await nc.flush();
+      expect(server.published()).toBe(count);
+    });
   }
 });

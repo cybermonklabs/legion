@@ -18,7 +18,6 @@ import {
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
-import { consumerDelivery } from "../../test/subscribe-answer";
 import { brokerCredential, brokerTokenFor, forgetBrokerSession } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient } from "../dispatch-http";
@@ -565,7 +564,9 @@ function sessionBoundListener(sessionOf: ReadonlyMap<string, string>): {
       const token = (request.headers.get("Authorization") ?? "").replace(/^DPoP /, "");
       const sent: unknown = JSON.parse(await request.text());
       const named =
-        typeof sent === "object" && sent !== null && "session_id" in sent ? sent.session_id : "";
+        typeof sent === "object" && sent !== null && "source_session" in sent
+          ? sent.source_session
+          : "";
       const body = typeof named === "string" ? named : "";
       acted.push({ path: new URL(request.url).pathname, body, token });
       if (sessionOf.get(token) !== body) {
@@ -575,11 +576,16 @@ function sessionBoundListener(sessionOf: ReadonlyMap<string, string>): {
         );
       }
       return Response.json({
-        session_id: body,
-        machine_id: "box",
-        dir: "/work",
-        topics: [],
-        delivery: consumerDelivery(body),
+        event_id: `event-${acted.length}`,
+        source: "agent",
+        source_session: body,
+        source_event_id: `agent.event-${acted.length}`,
+        topic: "notifications.agent.ses_peer",
+        dedupe_key: `agent.ses_peer.event-${acted.length}`,
+        issued_at: 1,
+        payload_summary: "hello",
+        trace_id: "trace",
+        recipient: "ses_peer",
       });
     },
   });
@@ -587,7 +593,7 @@ function sessionBoundListener(sessionOf: ReadonlyMap<string, string>): {
   return { url: `http://127.0.0.1:${server.port}`, acted };
 }
 
-test("a role handed back for the session this process left presents that session's credential", async () => {
+test("a call for the session this process left presents that session's credential", async () => {
   const broker = sessionBroker();
   const listener = sessionBoundListener(broker.sessionOf);
   const env = podEnvironment(broker.url, listener.url);
@@ -604,30 +610,19 @@ test("a role handed back for the session this process left presents that session
     ...(resolution.credential === undefined ? {} : { credential: resolution.credential }),
   });
 
-  await client.setRole({ sessionID: "session-one", role: "controller" });
+  const send = (sourceSessionID: string) =>
+    client.send({ sourceSessionID, targetSessionID: "ses_peer", message: "hello" });
+  await send("session-one");
   current = "session-two";
-  await client.unsubscribe({
-    sessionID: "session-one",
-    topics: ["notifications.role.controller"],
-  });
-  await client.subscribe({
-    sessionID: "session-two",
-    directory: "/work",
-    topics: [],
-    port: 0,
-    title: "",
-    driving: false,
-    plugin: { name: "@sjawhar/pi-envoy", version: "0.0.0" },
-    transcriptSources: { kind: "none" },
-    delivery: { consumer: true, epoch: "epoch-1" },
-  });
+  await send("session-one");
+  await send("session-two");
 
   expect(
     listener.acted.map((one) => [one.path, one.body, broker.sessionOf.get(one.token)])
   ).toEqual([
-    ["/v1/roles/set", "session-one", "session-one"],
-    ["/v1/interests/unsubscribe", "session-one", "session-one"],
-    ["/v1/interests/subscribe", "session-two", "session-two"],
+    ["/v1/messages/send", "session-one", "session-one"],
+    ["/v1/messages/send", "session-one", "session-one"],
+    ["/v1/messages/send", "session-two", "session-two"],
   ]);
   expect(broker.sessions).toEqual(["session-one", "session-two"]);
 });
@@ -648,30 +643,17 @@ test("a session the host has left keeps no key and no renewing token", async () 
     fetch,
     ...(resolution.credential === undefined ? {} : { credential: resolution.credential }),
   });
-  const subscribeAs = (sessionID: string) =>
-    client.subscribe({
-      sessionID,
-      directory: "/work",
-      topics: [],
-      port: 0,
-      title: "",
-      driving: false,
-      plugin: { name: "@sjawhar/pi-envoy", version: "0.0.0" },
-      transcriptSources: { kind: "none" },
-      delivery: { consumer: true, epoch: "epoch-1" },
-    });
+  const send = (sourceSessionID: string) =>
+    client.send({ sourceSessionID, targetSessionID: "ses_peer", message: "hello" });
 
-  await client.setRole({ sessionID: "session-one", role: "controller" });
+  await send("session-one");
   current = "session-two";
-  await subscribeAs("session-two");
+  await send("session-two");
   expect(broker.sessions).toEqual(["session-one", "session-two"]);
 
   forgetBrokerSession("session-one");
-  await client.unsubscribe({
-    sessionID: "session-one",
-    topics: ["notifications.role.controller"],
-  });
-  await subscribeAs("session-two");
+  await send("session-one");
+  await send("session-two");
   expect(broker.sessions).toEqual(["session-one", "session-two", "session-one"]);
 });
 

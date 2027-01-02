@@ -7681,7 +7681,8 @@ function installSubagentRelays(
     deliver: async (frame, direct) => {
       const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;
-      const identity = direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered);
+      const identity =
+        direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered, frame.streamID);
       try {
         await subagentInbox.deliver(
           identity,

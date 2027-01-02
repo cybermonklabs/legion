@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   type DispatchDelivery,
   type RenderInboundResult,
@@ -35,7 +34,8 @@ const TOO_LARGE_NOTICE_KEY = "envoy.too_large.";
 
 export function frameIdentity(
   sessionId: string,
-  rendered: RenderInboundResult
+  rendered: RenderInboundResult,
+  mailId: string
 ): HandledIdentity {
   const { envelope, delivery } = rendered;
   const source = named(envelope?.source) ?? "envoy";
@@ -80,7 +80,7 @@ export function frameIdentity(
           ),
         }
       : {}),
-    eventId: named(envelope?.event_id) ?? `delivery:${randomUUID()}`,
+    eventId: named(envelope?.event_id) ?? mailId,
     ...(sourceEventId === undefined ? {} : { sourceEventId }),
     ...(dedupeKey === undefined ? {} : { dedupeKey }),
     ...(replaced === undefined ? {} : { publicationDigest: digestOfWords(replaced) }),

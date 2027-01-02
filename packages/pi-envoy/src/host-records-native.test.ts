@@ -1,11 +1,11 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
-import { NO_NATIVE_SERVER } from "@legion/envoy-client/envoy-settings";
 import { renderInbound } from "@legion/envoy-client/delivery";
+import { NO_NATIVE_SERVER } from "@legion/envoy-client/envoy-settings";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
@@ -36,7 +36,6 @@ import {
   configDirectory,
   holdPlainTimeouts,
   onPassClock,
-  type PassClock,
   rowProbe,
   settle,
   settleUntil,
@@ -47,13 +46,10 @@ import { NEXT_SESSION, start, startAgain } from "../test/native-rows";
 import {
   cutShort,
   HOUR,
-  holdRequest,
   issueComment,
   names,
   type RecordedTestHost,
   reached,
-  settlement,
-  typedRows,
   useRecordedRows,
   WORDS,
 } from "../test/recorded-rows";
@@ -718,7 +714,7 @@ describe("mail on the native path", () => {
     return createMailHarness(host as MailHarnessHost).carryOut(
       {
         delivery,
-        identity: frameIdentity(RECORDED_SESSION, rendered),
+        identity: frameIdentity(RECORDED_SESSION, rendered, "mail:1"),
         lines: [],
         rendered,
         startsTurn: true,

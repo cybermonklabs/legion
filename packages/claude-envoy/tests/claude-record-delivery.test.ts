@@ -100,7 +100,7 @@ async function fixture() {
 
 async function savedCard(runtime: ClaudeRecordRuntime, mail: ReturnType<typeof frame>) {
   const { subject, raw } = mail
-  const owed = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
+  const owed = frameIdentity(sessionId, renderInbound(raw, sessionId, subject), "mail:1")
   await runtime.owe(owed, { kind: "card", subject, raw })
   return { ...mail, owed }
 }
@@ -655,7 +655,7 @@ test.each([
 
   const withdrawn = delivery.markWaitingPersonMessages().finish([])
   if (!isBefore) {
-    const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
+    const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject), "mail:1")
     await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
     await endsNatively()
   }
@@ -1347,7 +1347,7 @@ test("a row that is away is looked for less and less often, and another message'
 test("a repeat whose row is away is confirmed less and less often, and is not shown again once the row is back", async () => {
   const f = await fixture()
   const again = frame("again")
-  const identity = frameIdentity(sessionId, renderInbound(again.raw, sessionId, subject))
+  const identity = frameIdentity(sessionId, renderInbound(again.raw, sessionId, subject), "mail:1")
   await f.row("row", await f.runtime.card(identity, "envoy:\n  id: again\n  from: agent"))
   const store = storeCalls()
   const records = store.of(f.records)

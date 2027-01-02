@@ -13,8 +13,6 @@ import {
   currentReceipt,
   known,
   page,
-  STORED,
-  list as standing,
   withOptions,
 } from "../../test/native/session-bench";
 import { bearerCredential } from "../bearer";
@@ -41,7 +39,7 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
-import { BINDING, EFFECT, found, HOUR, RECEIPT, ROW, T0 } from "./records-test-fixtures";
+import { BINDING, EFFECT, found, HOUR, T0 } from "./records-test-fixtures";
 import { followChange, savedFollows } from "./saved-follows";
 import type { SessionItem, SessionNews } from "./session-mail";
 import type {
@@ -765,7 +763,7 @@ describe("what the agent reads on native", () => {
       mail.host.tellSession(refused);
       mail.host.tellSession(refused);
       await world.settle();
-      outage.connectionOf("native")(true);
+      outage.connection()(true);
       await world.settle();
       mail.host.tellSession(refused);
       await world.settle();
@@ -4734,7 +4732,6 @@ describe("what a start gives back", () => {
       view: () => world.view(),
       directory: () => "/work",
       listener: {} as NativeRegistryOptions["listener"],
-      wasNative: () => true,
       clock: systemClock,
       began: () => undefined,
       ended: () => undefined,
@@ -4752,18 +4749,12 @@ describe("what a start gives back", () => {
   });
 
   test.each([
-    ["the listener has closed the unfollow", "closed", []],
-    [
-      "the listener has closed it and Envoy gives its older list again",
-      "closed",
-      ["alerts", "builds"],
-    ],
-    ["the unfollow is open", "open", []],
-    ["the unfollow is open and Envoy gives its older list again", "open", ["alerts", "builds"]],
-    ["the unfollow is open and Envoy gives a list without the topic", "open", ["alerts"]],
+    ["the unfollow is open", []],
+    ["the unfollow is open and Envoy gives its older list again", ["alerts", "builds"]],
+    ["the unfollow is open and Envoy gives a list without the topic", ["alerts"]],
   ] as const)(
     "a topic that is left here, and that another process follows on the relay since, stays where %s before Envoy answers",
-    async (_when, unfollow, between) => {
+    async (_when, between) => {
       const world = new World(
         follows("alerts", "builds"),
         native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
@@ -4772,7 +4763,6 @@ describe("what a start gives back", () => {
       const [left] = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
       if (left === undefined) throw new Error("the unsubscribe was not saved");
       const relay = world.relayRecords();
-      if (unfollow === "closed") await relay.followsAnswered(["alerts", "builds"]);
       await relay.saveFollows({ topics: ["alerts", "builds"] });
       if (between.length > 0) await mail.host.save(news({ list: list(...between) }));
       const waiting = notAtEnvoy(await world.view());
@@ -4907,22 +4897,16 @@ describe("what a start gives back", () => {
     await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
   };
 
-  test.each(
-    [
-      { between: "while the ask is open", isClosed: false },
-      { between: "after the listener has answered for the ask", isClosed: true },
-    ].flatMap((row) => [
-      { ...row, word: "with a list", listed: { list: newer("alerts") } },
-      { ...row, word: "without a list", listed: {} },
-    ])
-  )(
-    "a topic that is left and followed again on the relay, and that Envoy is asked for, stays without a word where Envoy says $word, $between, that it was changed elsewhere, and ends by the next such word after Envoy's answer",
-    async ({ isClosed, listed }) => {
+  test.each([
+    { word: "with a list", listed: { list: newer("alerts") } },
+    { word: "without a list", listed: {} },
+  ])(
+    "a topic that is left and followed again on the relay, and that Envoy is asked for, stays without a word where Envoy says $word, while the ask is open, that it was changed elsewhere, and ends by the next such word after Envoy's answer",
+    async ({ listed }) => {
       const world = withBuilds();
       const { mail } = await world.start();
       await followsAgain(world);
       const asked = await handedOn(mail, [{ topic: "builds", kind: "follow" }]);
-      if (isClosed) await world.relayRecords().followsAnswered(["alerts", "builds"]);
       await mail.host.save(news({ ...listed, takenOff: [goneElsewhere("builds")] }));
       const before = { saved: await topicsOf(world), told: await toldIn(world) };
       await mail.host.save(news({ list: later(1n, "alerts", "builds"), answered: idsOf(asked) }));
@@ -4938,14 +4922,13 @@ describe("what a start gives back", () => {
     }
   );
 
-  test("a topic that is asked for, left here and followed again on the relay stays where Envoy answers the ask first and the unsubscribe then, after the listener's answer", async () => {
+  test("a topic that is asked for, left here and followed again on the relay stays where Envoy answers the ask first and the unsubscribe then", async () => {
     const world = withBuilds();
     const { mail } = await world.start();
     await followsAgain(world);
     const asked = await handedOn(mail, [{ topic: "builds", kind: "follow" }]);
     const left = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
     await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
-    await world.relayRecords().followsAnswered(["alerts", "builds"]);
     await mail.host.save(news({ list: later(1n, "alerts", "builds"), answered: idsOf(asked) }));
     await mail.host.save(news({ list: later(2n, "alerts"), answered: idsOf(left) }));
     expect({ saved: await topicsOf(world), told: await toldIn(world) }).toEqual({
@@ -6908,32 +6891,6 @@ describe("a card that waits and is saved as a debt", () => {
 describe("a change that waits when the session goes back to the relay", () => {
   const kindsOf = (changes: readonly TopicChange[]) =>
     changes.map(({ topic, kind }) => [topic, kind]);
-
-  test("the listener's answer ends it, also one that the whole list made", async () => {
-    const world = new World(follows("alerts", "deploys"));
-    const { mail } = await world.start();
-    await mail.host.wholeList();
-    await handedOn(mail, [
-      { topic: "builds", kind: "follow" },
-      { topic: "deploys", kind: "unfollow" },
-    ]);
-    await mail.close();
-    const relay = world.relayRecords();
-    expect(savedFollows(await relay.view()).state?.topics).toEqual(["alerts", "builds"]);
-    await relay.followsAnswered(["alerts", "builds"]);
-    const { options } = (await world.start()).mail;
-    expect(kindsOf(options.changes)).toEqual([
-      ["deploys", "follow"],
-      ["deploys", "unfollow"],
-    ]);
-  });
-
-  test("an answer of the listener writes nothing for a session without waiting changes", async () => {
-    const world = new World(follows("alerts"));
-    const saved = world.store.raw.length;
-    await world.relayRecords().followsAnswered(["alerts"]);
-    expect(world.store.raw).toHaveLength(saved);
-  });
 
   test("a list ends what the one before had, and leaves what another process followed on the relay", async () => {
     const world = new World(

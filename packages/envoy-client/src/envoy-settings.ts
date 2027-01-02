@@ -268,7 +268,14 @@ export async function envoySettings(
     return offWithError(messageFor(error));
   }
   const nativeInbound = (): EnvoyInbound => {
-    if (nativeServers === undefined) return { off: NO_NATIVE_SERVER };
+    if (nativeServers === undefined) {
+      return {
+        off:
+          section.natsSeed === undefined
+            ? NO_NATIVE_SERVER
+            : `${NO_NATIVE_SERVER}; ${config.path}: envoy.natsSeed signs in to no server of that path, so it is not read`,
+      };
+    }
     if (codexThread === undefined) {
       const fault =
         brokerAuthFault(env, section, config.path) ?? nativeListLeftOut(env, section, config.path);

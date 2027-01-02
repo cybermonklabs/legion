@@ -852,7 +852,7 @@ describe("the Codex router of a person's messages", () => {
       async prepare(rendered: RenderInboundResult) {
         return await router.prepareRecorded({
           rendered,
-          identity: frameIdentity(THREAD, rendered),
+          identity: frameIdentity(THREAD, rendered, "mail:1"),
           view: await runtime.read(),
           check: () => undefined,
           start: () => undefined,
@@ -895,7 +895,7 @@ describe("the Codex router of a person's messages", () => {
           dispatchMessageId: MESSAGE,
           dispatchAttempt: attempt,
           eventId,
-          identity: frameIdentity(THREAD, rendered),
+          identity: frameIdentity(THREAD, rendered, "mail:1"),
           take: { sessionId: THREAD, messageId: MESSAGE },
         },
       ])

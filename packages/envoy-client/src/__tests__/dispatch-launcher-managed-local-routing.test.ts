@@ -110,7 +110,7 @@ describe("managed command routing", () => {
               },
               { headers: { "Idempotency-Key": request.headers.get("Idempotency-Key") ?? "" } }
             );
-          if (path.startsWith("/v1/interests/")) {
+          if (path.startsWith("/v1/registry/")) {
             interests.push(path);
             return Response.json({ session_id: native, machine_id: "m", dir: "/", topics: [] });
           }
@@ -137,7 +137,7 @@ describe("managed command routing", () => {
         const write = await spawnDispatch(["message", "--issue", "DSP-1", "--body", "hello"], env);
         expect([first.code, second.code, write.code]).toEqual([0, 0, 0]);
         expect(sessions).toEqual([launcher, launcher]);
-        expect(interests).toEqual([`/v1/interests/${native}`]);
+        expect(interests).toEqual([`/v1/registry/${native}`]);
         const local = join(dir, "sessions", native);
         expect(
           readFileSync(join(local, "results.jsonl"), "utf8")

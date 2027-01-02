@@ -693,7 +693,7 @@ describe("the dispatch command's token files", () => {
     const posted = await run(message, env, copy.dir);
     expect(posted.code, posted.stdout).toBe(0);
     expect(posted.stdout).toContain("not subscribed to DSP-1");
-    expect(listener.presented.map(({ url }) => url.pathname)).toContain("/v1/interests/ses-1");
+    expect(listener.presented.map(({ url }) => url.pathname)).toContain("/v1/registry/ses-1");
     for (const { authorization, dpop } of listener.presented) {
       expect([authorization, dpop]).toEqual([`Bearer ${listenerToken}`, null]);
     }

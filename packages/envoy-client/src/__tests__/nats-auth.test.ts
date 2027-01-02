@@ -1,8 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
-import * as path from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { nkeys } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import {
@@ -12,13 +9,11 @@ import {
   natsServer,
   useNatsServerDirectory,
 } from "../../test/nats-server";
-import { natsSeedFromEnvironment } from "../envoy-settings";
 import { natsAuthOptions } from "../nats-auth";
 import type { NatsCredential } from "../nats-credential";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
-const makeDirectory = temporaryDirectories("nats-seed");
 const serverDirectory = useNatsServerDirectory();
 
 function createUser(): { readonly seed: string; readonly publicKey: string } {
@@ -26,22 +21,16 @@ function createUser(): { readonly seed: string; readonly publicKey: string } {
   return { seed: new TextDecoder().decode(user.getSeed()), publicKey: user.getPublicKey() };
 }
 
-function seedFile(contents: string): string {
-  const file = path.join(makeDirectory(), "seed");
-  writeFileSync(file, contents, { mode: 0o600 });
-  return file;
-}
+const seedOf = (value: string, source = "the test's seed"): NatsCredential => ({
+  kind: "seed",
+  seed: { value, source },
+});
 
-async function seedCredential(env: NodeJS.ProcessEnv): Promise<NatsCredential> {
-  const seed = await natsSeedFromEnvironment(env);
-  return seed === undefined ? { kind: "none" } : { kind: "seed", seed };
-}
-
-async function connectWith(url: string, env: NodeJS.ProcessEnv) {
+async function connectWith(url: string, credential: NatsCredential) {
   const connection = await connect({
     servers: [url],
     name: "nats-auth-test",
-    ...natsAuthOptions(await seedCredential(env)),
+    ...natsAuthOptions(credential),
     reconnect: false,
   });
   await connection.flush();
@@ -73,24 +62,19 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("natsAuthOptions against a re
 
   // If this test fails because it is brittle, delete it.
   test("with no seed, connects to a server that asks for no credential", async () => {
-    const connection = await connectWith(open.url, {});
+    const connection = await connectWith(open.url, { kind: "none" });
     await connection.close();
   });
 
   // If this test fails because it is brittle, delete it.
-  test("with the user's seed, from the file (which wins) or the variable, connects to a server that requires it", async () => {
-    for (const env of [
-      { NATS_NKEY_SEED_FILE: seedFile(`\n  ${user.seed}\n`), NATS_NKEY_SEED: "not a seed" },
-      { NATS_NKEY_SEED: user.seed },
-    ]) {
-      const connection = await connectWith(authorized.url, env);
-      await connection.close();
-    }
+  test("with the user's seed, connects to a server that requires it", async () => {
+    const connection = await connectWith(authorized.url, seedOf(user.seed));
+    await connection.close();
   });
 
   // If this test fails because it is brittle, delete it.
   test("with no seed, is refused by a server that requires one", async () => {
-    await expect(connectWith(authorized.url, {})).rejects.toThrow(/authorization violation/i);
+    await expect(connectWith(authorized.url, { kind: "none" })).rejects.toThrow(/authorization violation/i);
   });
 });
 
@@ -109,43 +93,21 @@ describe("natsAuthOptions", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("refuses an unusable seed naming its variable, never its path, never falling back", async () => {
-    const dir = makeDirectory();
-    const missing = path.join(dir, "missing");
-    const blank = seedFile(" \n");
-    const notASeed = seedFile("SUNOTASEED");
-    const account = seedFile(new TextDecoder().decode(nkeys.createAccount().getSeed()));
-    const cases: [NodeJS.ProcessEnv, string][] = [
-      [
-        { NATS_NKEY_SEED_FILE: missing, NATS_NKEY_SEED: user.seed },
-        "NATS_NKEY_SEED_FILE names a file that could not be read (ENOENT)",
-      ],
-      [{ NATS_NKEY_SEED_FILE: blank }, "NATS_NKEY_SEED_FILE names a file that is empty"],
-      [{ NATS_NKEY_SEED_FILE: "" }, "NATS_NKEY_SEED_FILE is set but empty"],
-      [
-        { NATS_NKEY_SEED_FILE: notASeed },
-        "the file NATS_NKEY_SEED_FILE names does not hold a valid nkey seed",
-      ],
-      [
-        { NATS_NKEY_SEED_FILE: account },
-        "the file NATS_NKEY_SEED_FILE names holds an nkey seed that is not a user's",
-      ],
-      [{ NATS_NKEY_SEED: "  " }, "NATS_NKEY_SEED is set but empty"],
-      [{ NATS_NKEY_SEED: "hunter2" }, "NATS_NKEY_SEED does not hold a valid nkey seed"],
-    ];
-    for (const [env, message] of cases) {
+  test("refuses an unusable seed naming its source, never its value", () => {
+    const account = new TextDecoder().decode(nkeys.createAccount().getSeed());
+    for (const [value, message] of [
+      ["SUNOTASEED", "the test's seed does not hold a valid nkey seed"],
+      [account, "the test's seed holds an nkey seed that is not a user's"],
+    ] as const) {
       let thrown: unknown;
       try {
-        natsAuthOptions(await seedCredential(env));
+        natsAuthOptions(seedOf(value));
       } catch (error) {
         thrown = error;
       }
-      if (!(thrown instanceof Error)) throw new Error(`accepted ${JSON.stringify(env)}`);
-      const text = thrown.message;
-      expect(text).toContain(message);
-      expect(text).not.toContain(user.seed);
-      expect(text).not.toContain("hunter2");
-      expect(text).not.toContain(dir);
+      if (!(thrown instanceof Error)) throw new Error("an unusable seed was accepted");
+      expect(thrown.message).toContain(message);
+      expect(thrown.message).not.toContain(value);
     }
   });
 });

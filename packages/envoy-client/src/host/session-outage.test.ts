@@ -16,7 +16,6 @@ const ROLE = { role: "deployer", project: "project-a" };
 const SILENCE = silentWords(T0);
 const MAIL_SILENCE = mailSilentWords(T0);
 const AGAIN = movingWords();
-const PATHS = ["relay", "native"] as const;
 
 function sessionIn(told: ToldSilences = new Set(), saved: string[] = []) {
   const clock = new Timeline(T0, 20);
@@ -44,9 +43,9 @@ function resumed(saved: string[]) {
 }
 
 describe("an outage that lasts beyond the library that told it", () => {
-  test.each(PATHS.flatMap((path) => [1, 5].map((minutes) => ({ path, minutes }))))(
-    "a silent connection is two lines where one stands on the $path path after $minutes minutes",
-    async ({ path, minutes }) => {
+  test.each([1, 5])(
+    "a silent connection is two lines where one stands after %d minutes",
+    async (minutes) => {
       const { outage, read, pass } = sessionIn();
       outage.silent("presence", T0);
       outage.libraryStopped();
@@ -57,7 +56,7 @@ describe("an outage that lasts beyond the library that told it", () => {
       expect(read).toEqual([SILENCE]);
 
       if (isToldByPath) outage.tellPath({ kind: "recovered", text: AGAIN });
-      outage.connectionOf(path)(true);
+      outage.connection()(true);
       await pass(0);
       expect(read).toEqual([SILENCE, AGAIN]);
       await pass(MAIL_WAIT);
@@ -68,7 +67,7 @@ describe("an outage that lasts beyond the library that told it", () => {
   );
 
   test.each([1, 5])(
-    "silent mail is two lines where the relay stands after %d minutes",
+    "a silent connection with silent mail is two lines where one stands after %d minutes",
     async (minutes) => {
       const { outage, read, pass } = sessionIn();
       outage.silent("presence", T0);
@@ -77,7 +76,8 @@ describe("an outage that lasts beyond the library that told it", () => {
       await pass(minutes * MINUTE);
       await pass(0);
       expect(read).toEqual([SILENCE]);
-      outage.connectionOf("relay")(true);
+      outage.connection()(true);
+      await pass(MAIL_WAIT);
       await pass(0);
       expect(read).toEqual([SILENCE, AGAIN]);
     }
@@ -90,7 +90,7 @@ describe("an outage that lasts beyond the library that told it", () => {
       outage.silent("mail", T0);
       outage.libraryStopped();
       await pass(minutes * MINUTE);
-      outage.connectionOf("native")(true);
+      outage.connection()(true);
       await pass(MAIL_WAIT - 1);
       await pass(0);
       expect(read).toEqual([MAIL_SILENCE]);
@@ -107,7 +107,7 @@ describe("an outage that lasts beyond the library that told it", () => {
       outage.silent("mail", T0);
       outage.libraryStopped();
       await pass(minutes * MINUTE);
-      outage.connectionOf("native")(true);
+      outage.connection()(true);
       await pass(2 * MINUTE);
       outage.silent("mail", T0 + MINUTE);
       await pass(10 * MINUTE);
@@ -121,7 +121,7 @@ describe("an outage that lasts beyond the library that told it", () => {
 
   test("a break of the new connection begins the wait for silent mail again", async () => {
     const { outage, read, pass } = sessionIn(new Set(["mail"]));
-    const report = outage.connectionOf("native");
+    const report = outage.connection();
     report(true);
     await pass(2 * MINUTE);
     report(false);
@@ -139,13 +139,14 @@ describe("an outage that lasts beyond the library that told it", () => {
 
   test("a new library that stops before the wait is over leaves the silent mail to the next one", async () => {
     const { outage, read, pass } = sessionIn(new Set(["mail"]));
-    outage.connectionOf("native")(true);
+    outage.connection()(true);
     await pass(MINUTE);
     outage.libraryStopped();
     await pass(MAIL_WAIT);
     await pass(0);
     expect(read).toEqual([]);
-    outage.connectionOf("relay")(true);
+    outage.connection()(true);
+    await pass(MAIL_WAIT);
     await pass(0);
     expect(read).toEqual([AGAIN]);
   });
@@ -158,7 +159,8 @@ describe("a role's silence when its library stops", () => {
     await pass(2 * MINUTE);
     outage.libraryStopped();
     outage.tellPath({ kind: "silent", text: "a second line" });
-    outage.connectionOf("relay")(true);
+    outage.connection()(true);
+    await pass(MAIL_WAIT);
     await pass(0);
     expect(read).toEqual([silentWords(T0, "deployer"), AGAIN]);
   });
@@ -173,7 +175,8 @@ describe("a role's silence when its library stops", () => {
     await pass(0);
     expect(read).toEqual([silentWords(T0, "deployer")]);
     outage.libraryStopped();
-    outage.connectionOf("relay")(true);
+    outage.connection()(true);
+    await pass(MAIL_WAIT);
     await pass(0);
     expect(read).toEqual([silentWords(T0, "deployer"), AGAIN]);
   });
@@ -184,7 +187,7 @@ describe("a role's silence when its library stops", () => {
     await pass(MINUTE);
     outage.libraryStopped();
     await pass(5 * MINUTE);
-    outage.connectionOf("native")(true);
+    outage.connection()(true);
     outage.roleHeld(ROLE);
     await pass(5 * MINUTE);
     await pass(0);
@@ -264,7 +267,8 @@ describe("a line that did not reach the conversation", () => {
     outage.libraryStopped();
     line.resolve(false);
     await pass(0);
-    outage.connectionOf("relay")(true);
+    outage.connection()(true);
+    await pass(MAIL_WAIT);
     await pass(0);
     expect(read).toEqual([ROLE_SILENCE]);
   });
@@ -278,7 +282,7 @@ describe("a refusal after which no messages arrive", () => {
     {
       side: "the path",
       refuse: (outage: SessionOutage, text = REFUSED) => outage.refused("path", text),
-      end: (outage: SessionOutage) => outage.connectionOf("relay")(true),
+      end: (outage: SessionOutage) => outage.connection()(true),
     },
     {
       side: "the mail",
@@ -287,19 +291,19 @@ describe("a refusal after which no messages arrive", () => {
     },
   ] as const;
 
-  test.each(PATHS)("of a path has its end once the %s path stands", async (path) => {
+  test("of a path has its end once a connection stands", async () => {
     const { outage, read, pass } = sessionIn();
     outage.tellPath({ kind: "unknown", text: NO_PATH });
     await pass(MAIL_WAIT);
     expect(read).toEqual([NO_PATH]);
-    outage.connectionOf(path)(true);
+    outage.connection()(true);
     await pass(0);
     expect(read).toEqual([NO_PATH, AGAIN]);
   });
 
   test("of a sign-in has its end where the next connection takes the place of one that stands", async () => {
     const { outage, read, pass } = sessionIn();
-    const report = outage.connectionOf("native");
+    const report = outage.connection();
     report(true);
     outage.refused("path", REFUSED);
     report(true);
@@ -310,7 +314,7 @@ describe("a refusal after which no messages arrive", () => {
   test("of the mail stays while only the connection stands", async () => {
     const { outage, read, pass } = sessionIn();
     outage.refused("refusal", REFUSED);
-    outage.connectionOf("native")(true);
+    outage.connection()(true);
     await pass(2 * MAIL_WAIT);
     expect(read).toEqual([REFUSED]);
     outage.mailFlows();
@@ -339,7 +343,8 @@ describe("a refusal after which no messages arrive", () => {
     for (const reads of [[AGAIN], []]) {
       const next = sessionIn(new Set(), saved);
       next.outage.resume([...saved]);
-      next.outage.connectionOf("relay")(true);
+      next.outage.connection()(true);
+      await next.pass(MAIL_WAIT);
       await next.pass(0);
       expect(next.read).toEqual(reads);
     }
@@ -353,7 +358,7 @@ describe("a refusal after which no messages arrive", () => {
       await pass(0);
       const next = sessionIn(new Set(), saved);
       next.outage.resume([...saved]);
-      next.outage.connectionOf("native")(true);
+      next.outage.connection()(true);
       next.outage.refused("refusal", REFUSED);
       await next.pass(minutes * MINUTE);
       expect(next.read).toEqual([]);
@@ -376,7 +381,7 @@ describe("a refusal after which no messages arrive", () => {
       await next.pass(0);
       expect(next.read).toEqual([OTHER]);
       end(next.outage);
-      await next.pass(0);
+      await next.pass(MAIL_WAIT);
       expect(next.read).toEqual([OTHER, AGAIN]);
       const last = resumed(saved);
       refuse(last.outage);
@@ -442,7 +447,8 @@ describe("a refusal after which no messages arrive", () => {
     await pass(0);
     expect(read).toEqual([REFUSED]);
     const next = resumed([...saved]);
-    next.outage.connectionOf("relay")(true);
+    next.outage.connection()(true);
+    await next.pass(MAIL_WAIT);
     await next.pass(0);
     expect(next.read).toEqual([AGAIN]);
     outage.mailFlows();
@@ -453,7 +459,7 @@ describe("a refusal after which no messages arrive", () => {
 
   test.each([
     { next: "mail", comes: (outage: SessionOutage) => outage.mailFlows() },
-    { next: "connection", comes: (outage: SessionOutage) => outage.connectionOf("relay")(true) },
+    { next: "connection", comes: (outage: SessionOutage) => outage.connection()(true) },
   ])(
     "whose end did not reach the conversation has it with the next $next, once",
     async ({ comes }) => {
@@ -516,11 +522,12 @@ describe("a refusal after which no messages arrive", () => {
     }
   );
 
-  test("of the mail ends with the relay's connection once its library has stopped", async () => {
+  test("of the mail ends once a later connection has stood for its time, where its library has stopped", async () => {
     const { outage, read, pass } = sessionIn();
     outage.refused("refusal", REFUSED);
     outage.libraryStopped();
-    outage.connectionOf("relay")(true);
+    outage.connection()(true);
+    await pass(MAIL_WAIT);
     await pass(0);
     expect(read).toEqual([REFUSED, AGAIN]);
   });
@@ -535,12 +542,14 @@ test("what was told belongs to the session and not to its open host", async () =
   await before.pass(0);
 
   const other = sessionIn(toldIn("session-b"));
-  other.outage.connectionOf("relay")(true);
+  other.outage.connection()(true);
+  await other.pass(MAIL_WAIT);
   await other.pass(0);
   expect(other.read).toEqual([]);
 
   const again = sessionIn(toldIn("session-a"));
-  again.outage.connectionOf("relay")(true);
+  again.outage.connection()(true);
+  await again.pass(MAIL_WAIT);
   await again.pass(0);
   expect([before.read, again.read]).toEqual([[SILENCE], [AGAIN]]);
 });
@@ -557,11 +566,13 @@ describe("an outage that the program before this one told", () => {
     const next = resumed(saved);
     await next.pass(0);
     expect(next.read).toEqual([]);
-    next.outage.connectionOf("relay")(true);
+    next.outage.connection()(true);
+    await next.pass(MAIL_WAIT);
     await next.pass(0);
     expect(next.read).toEqual([AGAIN]);
     const last = resumed(saved);
-    last.outage.connectionOf("relay")(true);
+    last.outage.connection()(true);
+    await last.pass(MAIL_WAIT);
     await last.pass(0);
     expect(last.read).toEqual([]);
   });
@@ -571,7 +582,7 @@ describe("an outage that the program before this one told", () => {
     outage.silent("mail", T0);
     await pass(0);
     const next = resumed(saved);
-    next.outage.connectionOf("native")(true);
+    next.outage.connection()(true);
     await next.pass(MAIL_WAIT - 1);
     expect(next.read).toEqual([]);
     await next.pass(1);
@@ -636,7 +647,8 @@ describe("an outage that the program before this one told", () => {
     end.resolve(true);
     await pass(0);
     const next = resumed(saved);
-    next.outage.connectionOf("relay")(true);
+    next.outage.connection()(true);
+    await next.pass(MAIL_WAIT);
     await next.pass(0);
     expect(next.read).toEqual([AGAIN]);
   });
@@ -646,7 +658,8 @@ describe("an outage that the program before this one told", () => {
     outage.silent("presence", T0);
     await pass(0);
     const other = resumed([]);
-    other.outage.connectionOf("relay")(true);
+    other.outage.connection()(true);
+    await other.pass(MAIL_WAIT);
     await other.pass(0);
     expect(other.read).toEqual([]);
   });

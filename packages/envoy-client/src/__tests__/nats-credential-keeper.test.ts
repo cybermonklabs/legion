@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { projectedToken } from "@legion/cipher-client/projected-token";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
@@ -11,14 +11,12 @@ import {
   type BrokerNatsCredential,
   brokerNatsCredential,
   brokerTokenRefusals,
-  followNatsCredential,
   keepNatsCredential,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import {
   askedOf,
   EXPIRED,
-  ending,
   endsBeforeConnect,
   fakeConnection,
   readerAtRest,
@@ -1148,155 +1146,6 @@ describe("keepNatsCredential renewal interruption by counted.dropped", () => {
       expect(renewals).toBeLessThanOrEqual(renewalsBefore + 1);
     } finally {
       stop();
-    }
-  });
-});
-
-describe("followNatsCredential within a bound", () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a new session's token that never comes fails at the trade's share of the bound", async () => {
-    const broker = stubBroker(600);
-    let session = "ses_from";
-    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    broker.state.down = true;
-    session = "ses_to";
-    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
-    let refused = false;
-    const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
-      if (String(line).includes("trading again")) refused = true;
-    });
-    try {
-      const follow = ending(followNatsCredential(fake.connection, credential, 4_000));
-      await turnsUntil("the new session's first trade answered", () => refused);
-      jest.advanceTimersByTime(1_999);
-      await turn();
-      expect(follow.outcome()).toBeUndefined();
-      jest.advanceTimersByTime(1);
-      await turnsUntil("the follow's end at 2 s", () => follow.outcome() !== undefined);
-      expect(String(follow.outcome())).toContain(
-        "the NATS connection could not take the new session's token: "
-      );
-      expect(String(follow.outcome())).toContain("HTTP 503");
-      expect(fake.reconnects).toEqual([]);
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a connection that never comes back fails at what is left of the bound", async () => {
-    const broker = stubBroker(600);
-    let session = "ses_from";
-    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    session = "ses_to";
-    const fake = fakeConnection(() => {});
-    const follow = ending(followNatsCredential(fake.connection, credential, 4_000));
-    await turnsUntil("asked to reconnect", () => fake.reconnects.length === 1);
-    jest.advanceTimersByTime(3_999);
-    await turn();
-    expect(follow.outcome()).toBeUndefined();
-    expect(fake.readerStopped()).toBe(false);
-    jest.advanceTimersByTime(1);
-    await turnsUntil("the follow's end at 4 s", () => follow.outcome() !== undefined);
-    expect(String(follow.outcome())).toContain(
-      "the NATS connection did not come back as the new session within 4 s"
-    );
-    expect(fake.reconnects.length).toBe(1);
-    expect(fake.readerStopped()).toBe(true);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a session handoff whose trade takes 25 seconds times out at the trade's share of the bound, and the keeper running beside it produces no warning", async () => {
-    const DELAY_MS = 25_000;
-    const broker = stubBroker(600);
-    let session = "ses_from";
-    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    let handoffInFlight = false;
-    const wrapped: BrokerNatsCredential = {
-      ...credential,
-      renew: (signal, force) => {
-        handoffInFlight = true;
-        const { promise, resolve, reject } = Promise.withResolvers<void>();
-        const timer = setTimeout(() => {
-          handoffInFlight = false;
-          credential.renew(undefined, force).then(resolve, reject);
-        }, DELAY_MS);
-        signal?.addEventListener(
-          "abort",
-          () => {
-            handoffInFlight = false;
-            clearTimeout(timer);
-            reject(signal.reason);
-          },
-          { once: true }
-        );
-        return promise;
-      },
-    };
-    const fake = fakeConnection(() => credential.authenticator("nonce-reconnect"));
-    const warnings: string[] = [];
-    const logged: string[] = [];
-    const stopKeeper = keepNatsCredential(
-      fake.connection,
-      wrapped,
-      (text) => warnings.push(text),
-      (text) => logged.push(text)
-    );
-    try {
-      const generationBefore = credential.tokenGeneration();
-      const sessionBefore = credential.tokenSession();
-      session = "ses_to";
-      const follow = ending(followNatsCredential(fake.connection, wrapped, 60_000));
-
-      jest.advanceTimersByTime(1);
-      await turn();
-      expect(handoffInFlight).toBe(true);
-
-      jest.advanceTimersByTime(19_998);
-      await turn();
-      expect(handoffInFlight).toBe(true);
-      expect(follow.outcome()).toBeUndefined();
-      expect(warnings).toEqual([]);
-
-      jest.advanceTimersByTime(1);
-      await turnsUntil("the follow's end", () => follow.outcome() !== undefined);
-      expect(handoffInFlight).toBe(false);
-      expect(follow.outcome()).toBeInstanceOf(Error);
-      expect(String(follow.outcome())).toContain(
-        "the NATS connection could not take the new session's token"
-      );
-
-      expect(warnings).toEqual([]);
-      expect(credential.tokenGeneration() === generationBefore).toBe(true);
-      expect(credential.tokenSession() === sessionBefore).toBe(true);
-      const auth = credential.authenticator("nonce-check");
-      expect(auth !== undefined).toBe(true);
-      expect(auth && typeof auth === "object" && "auth_token" in auth).toBe(true);
-
-      jest.advanceTimersByTime(5_000);
-      await turn();
-      expect(warnings).toEqual([]);
-      expect(logged).toEqual([]);
-      expect(credential.tokenGeneration() === generationBefore).toBe(true);
-      expect(credential.tokenSession() === sessionBefore).toBe(true);
-      const authAfter = credential.authenticator("nonce-after");
-      expect(authAfter !== undefined).toBe(true);
-      expect(authAfter && typeof authAfter === "object" && "auth_token" in authAfter).toBe(true);
-    } finally {
-      stopKeeper();
     }
   });
 });

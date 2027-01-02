@@ -1583,10 +1583,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       mail,
       rendered,
       identity: saved ?? {
-        ...frameIdentity(sessionId, rendered),
+        ...frameIdentity(sessionId, rendered, `mail:${mail.id}`),
         ...(mentionKey === undefined ? {} : { dedupeKey: mentionKey }),
         publicationDigest: mail.digest,
-        eventId: rendered.envelope?.event_id || `mail:${mail.id}`,
       },
       person: isPersonsTurn(rendered) ? rendered.delivery : undefined,
       recipient,

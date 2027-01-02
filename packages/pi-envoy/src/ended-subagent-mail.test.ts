@@ -20,7 +20,7 @@ function messageOf(envelope: Parameters<typeof subagentMessage>[0]) {
     "ses_parent",
     "notifications.agent.ses_parent"
   );
-  return subagentMessage(envelope, frameIdentity("ses_parent", rendered));
+  return subagentMessage(envelope, frameIdentity("ses_parent", rendered, "mail:7"));
 }
 
 function mail(texts: readonly string[], from = "ses_peer", title?: string): SubagentMessage[] {
@@ -370,16 +370,16 @@ describe("the message of an ended subagent's envelope", () => {
     expect(messageOf({ ...envelope, payload_summary, payload }).text).toBe(text);
   });
 
-  test("a message with no event id is known by its place in the stream", () => {
+  test("a message with no event id is known by its mail", () => {
     const message = messageOf({ source: "agent", payload_summary: "hello" });
-    expect(message.identity.eventId).toBe("relay:stream-1:7");
+    expect(message.identity.eventId).toBe("mail:7");
     expect(messageOf({ source: "agent", payload_summary: "hello" }).key).toBe(message.key);
     expect(
       messageOf({ source: "agent", source_session: "other", payload_summary: "hello" }).key
     ).not.toBe(message.key);
   });
 
-  test("mail at one restored stream place retains sender and words in its key", () => {
+  test("mail under one event id retains sender and words in its key", () => {
     const first = messageOf({ ...envelope, payload_summary: "one" });
     const otherWords = messageOf({ ...envelope, payload_summary: "two" });
     const otherSender = messageOf({

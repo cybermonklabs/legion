@@ -59,7 +59,7 @@ describe("the relay's notice of a message too large to relay", () => {
       });
     };
     const identityOf = (raw: string) =>
-      frameIdentity(session, renderInbound(raw, session, subject));
+      frameIdentity(session, renderInbound(raw, session, subject), "mail:1");
     const shown = heldAs(identityOf(full.notice), STILL_HELD);
     expect(repeats(shown, identityOf(again(full.event_id)), 0)).toBe(true);
     expect(repeats(shown, identityOf(again("another-event")), 0)).toBe(false);

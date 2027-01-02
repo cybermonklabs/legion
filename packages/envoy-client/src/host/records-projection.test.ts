@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import type { LedgerState } from "../delivery-ledger";
 import {
   attemptKey,
   decideDelivery,
@@ -33,6 +32,7 @@ import {
   ROW,
   T0,
 } from "./records-test-fixtures";
+import type { LedgerState } from "./relay-records";
 import { followChange, relayPosition, savedFollows } from "./saved-follows";
 
 describe("a new record", () => {

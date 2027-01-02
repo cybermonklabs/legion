@@ -358,7 +358,7 @@ test("each start takes in the cards that a release without records wrote, keeps 
     const { kind } = outcome
     const raw = personPostFrame({ session: sessionId, eventId: kind, postId, body: kind })
     const rendered = renderInbound(raw, sessionId, `notifications.agent.${sessionId}`)
-    const identity = frameIdentity(sessionId, rendered)
+    const identity = frameIdentity(sessionId, rendered, "mail:1")
     const payload = { identity, confirmation: "confirmed", outcome } as const
     await f.records.append(binding, [hostRecord(binding, "completion", payload, 100)])
     cards.push(rendered.content)

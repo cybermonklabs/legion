@@ -11,7 +11,11 @@ import { CODEX_ROLE_IDENTITY_REFUSAL } from "../codex-pane";
 import { runDispatchCli } from "../dispatch-cli";
 import type { ActiveDispatchConfig, DispatchConfigResolution } from "../dispatch-config";
 import type { SectionOff } from "../envoy-config";
-import type { EnabledEnvoySettings, EnvoySettings } from "../envoy-settings";
+import {
+  type EnabledEnvoySettings,
+  type EnvoySettings,
+  NO_NATIVE_SERVER,
+} from "../envoy-settings";
 import {
   handedConfigFile,
   sessionConfigFile,
@@ -61,7 +65,7 @@ const dispatchOn = {
 const envoyOn = {
   enabled: true,
   url: "http://listener.internal.example:9020",
-  natsUrls: ["nats://nats.internal.example:4222"],
+  inbound: "off",
 };
 
 describe("sessionConfigFile", () => {
@@ -184,7 +188,12 @@ async function nativePod() {
   const file = {
     path: writeFile(path.join(home, "envoy.json"), {
       dispatch: dispatchOn,
-      envoy: { ...envoyOn, token: FILE_TOKEN },
+      envoy: {
+        ...envoyOn,
+        inbound: "nats",
+        nativeNatsUrls: ["nats://native.internal.example:4222"],
+        token: FILE_TOKEN,
+      },
     }),
     error: null,
   };
@@ -209,14 +218,9 @@ test.each([
     const headers = await result.credential.headers("GET", result.url);
     expect(headers["Authorization"]).toStartWith("DPoP ");
   }
-  if (
-    !envoy.enabled ||
-    !("natsCredential" in envoy.inbound) ||
-    envoy.inbound.natsCredential.kind !== "broker"
-  ) {
-    throw new Error("expected a brokered NATS connection");
-  }
-  await envoy.inbound.natsCredential.broker.ready();
+  expect(envoy).toMatchObject({
+    inbound: { servers: { urls: ["nats://native.internal.example:4222"] } },
+  });
   expect(broker.trades.length).toBeGreaterThan(0);
   for (const { form } of broker.trades) {
     expect(form.get("session")).toBe(nativeThread);
@@ -238,7 +242,7 @@ test.each([
   expect(workload).toMatchObject({
     enabled: true,
     credential: { scheme: "Bearer" },
-    inbound: { natsCredential: { kind: "seed" } },
+    inbound: { off: expect.stringContaining("NATS_AUTH is not broker") },
   });
 });
 
@@ -426,7 +430,7 @@ describe("sessionSettings", () => {
     const file = path.join(tempDir(), "envoy.json");
     const settings = await sessionSettings(
       { path: file, error: null },
-      { ENVOY_URL: "http://listener.internal.example:9020", ENVOY_NATS_URL: "nats://n:4222" },
+      { ENVOY_URL: "http://listener.internal.example:9020", ENVOY_INBOUND: "off" },
       { cwd: tempDir() }
     );
     expect(settings.envoy.enabled).toBe(true);
@@ -469,7 +473,7 @@ describe("sessionSettings", () => {
       {
         DISPATCH_URL: "https://dispatch.example",
         ENVOY_URL: "http://listener.internal.example:9020",
-        ENVOY_NATS_URL: "nats://n:4222",
+        ENVOY_INBOUND: "off",
       },
       { cwd: tempDir() }
     );
@@ -501,10 +505,7 @@ describe("sessionSettings", () => {
     });
     const settings = await sessionSettings({ path: file, error: null }, {}, { cwd });
     expect(settings.dispatch).toMatchObject({ enabled: true, url: "https://dispatch.example" });
-    expect(settings.envoy).toMatchObject({
-      enabled: true,
-      inbound: { natsUrls: envoyOn.natsUrls },
-    });
+    expect(settings.envoy).toMatchObject({ enabled: true, url: envoyOn.url });
     expect(settings.notice).toBe(
       `${checkout}: envoy is not read from a checkout's envoy.json; put it in ${file}`
     );
@@ -609,7 +610,7 @@ describe("sessionSettings", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("an Envoy with no NATS server says inbound messages are off, unless the caller opens no NATS connection", async () => {
+  test("an Envoy with no server for the native path says inbound messages are off, unless the caller opens no NATS connection", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
       envoy: { url: envoyOn.url },
@@ -617,10 +618,10 @@ describe("sessionSettings", () => {
     const settings = await sessionSettings({ path: file, error: null }, {}, { cwd: tempDir() });
     expect(settings.envoy).toMatchObject({
       enabled: true,
-      inbound: { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" },
+      inbound: { off: NO_NATIVE_SERVER },
     });
     expect(settings.notice).toBe(
-      "Envoy's inbound messages are off: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL); the Envoy tools still work"
+      `Envoy's inbound messages are off: ${NO_NATIVE_SERVER}; the Envoy tools still work`
     );
     const noNats = await sessionSettings(
       { path: file, error: null },
@@ -641,32 +642,26 @@ describe("sessionSettings", () => {
     expect(off.envoy).toMatchObject({ enabled: true, inbound: { chosen: true } });
     expect(off.notice).toBeNull();
     expect((await at("of")).notice).toBe(
-      "Envoy's inbound messages are off: ENVOY_INBOUND is none of nats, listener and off; the Envoy tools still work"
+      "Envoy's inbound messages are off: ENVOY_INBOUND is neither nats nor off; the Envoy tools still work"
     );
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("a refused NATS seed turns off inbound messages alone, and the notice says why", async () => {
+  test("a NATS seed with no server for the native path leaves the tools on, and the notice names the field and its file", async () => {
     const listenerToken = fixtureSecret("listener");
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
-      envoy: { ...envoyOn, token: listenerToken, natsSeed: "SUFILESEED" },
+      envoy: { ...envoyOn, inbound: "nats", token: listenerToken, natsSeed: "SUFILESEED" },
     });
-    const settings = await sessionSettings(
-      { path: file, error: null },
-      { ENVOY_NATS_URL: "nats://elsewhere.internal.example:4222" },
-      { cwd: tempDir() }
-    );
+    const settings = await sessionSettings({ path: file, error: null }, {}, { cwd: tempDir() });
+    const off = `${NO_NATIVE_SERVER}; ${file}: envoy.natsSeed signs in to no server of that path, so it is not read`;
     expect(withToken(settings.envoy)).toMatchObject({
       enabled: true,
       url: envoyOn.url,
       token: listenerToken,
-      inbound: {
-        off: `ENVOY_NATS_URL names other servers than ${file}'s envoy.natsUrls; set NATS_NKEY_SEED_FILE for them`,
-      },
+      inbound: { off },
     });
     expect(settings.notice).toBe(
-      `Envoy's inbound messages are off: ENVOY_NATS_URL names other servers than ${file}'s envoy.natsUrls; set NATS_NKEY_SEED_FILE for them; the Envoy tools still work`
+      `Envoy's inbound messages are off: ${off}; the Envoy tools still work`
     );
   });
 

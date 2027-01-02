@@ -27,7 +27,6 @@ import {
 } from "../nats-connection";
 import {
   brokerNatsCredential,
-  followNatsCredential,
   keepNatsCredential,
   type NatsCredential,
   TRADE_DEADLINE_MS,
@@ -731,54 +730,6 @@ describe.skipIf(!envoyStackEnabled)(
     );
 
     const SWITCH_ROW_MS = 120_000;
-
-    test(
-      "a session switch subscribes the new session only once the connection is admitted as it",
-      async () => {
-        const rowDeadline = Date.now() + SWITCH_ROW_MS - ROW_ROOM_MS;
-        const broker = stubBroker(600);
-        const hub = await startCalloutHub("switch", broker.url, rowDeadline);
-        let connection: NatsConnection | undefined;
-        try {
-          let session = "ses_before";
-          const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
-          await credential.ready({ boundMs: rowDeadline - Date.now() });
-          const opened = await byDeadline(
-            connect(
-              natsConnectionOptions({
-                servers: [hub.natsUrl],
-                name: "nats-credential-switch",
-                credential: { kind: "broker", broker: credential },
-              })
-            ),
-            rowDeadline,
-            "natsd's answer to the first connect",
-            (late) => void late.close()
-          );
-          connection = opened;
-          const before = opened.subscribe("notifications.envoy.deliver.ses_before");
-          await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
-          expect(before.isClosed()).toBe(false);
-
-          before.unsubscribe();
-          session = "ses_after";
-          await followNatsCredential(opened, credential, rowDeadline - Date.now());
-          const after = opened.subscribe("notifications.envoy.deliver.ses_after");
-          await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
-          expect(after.isClosed()).toBe(false);
-          expect(broker.state.minted.map((one) => one.session)).toEqual([
-            "ses_before",
-            "ses_after",
-          ]);
-          await followNatsCredential(opened, credential, rowDeadline - Date.now());
-          expect(broker.state.minted.length).toBe(2);
-        } finally {
-          await closeWithin(connection);
-          await hub.stop();
-        }
-      },
-      SWITCH_ROW_MS
-    );
 
     const NO_AUTH_ROW_MS = 120_000;
 

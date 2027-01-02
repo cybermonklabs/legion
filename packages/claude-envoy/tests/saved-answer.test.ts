@@ -52,7 +52,7 @@ async function fixture(body: string, mode: "steer" | "btw" = "steer") {
   await writeFile(transcriptPath, "")
   const records = createClaudeHostRecords({ binding, configDir, transcriptPath })
   const raw = personSendFrame({ session: sessionId, eventId: "send", messageId, body, mode })
-  const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
+  const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject), "mail:1")
   const f = { configDir, records, raw, identity, body, runtime: runtimeOn(records) }
   await f.runtime.append([
     f.runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),

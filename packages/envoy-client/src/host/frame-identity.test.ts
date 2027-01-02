@@ -198,7 +198,7 @@ const dispatchMessage = (event: Fields, topic = ISSUE_TOPIC): Fields =>
 function arrives(fields: Fields) {
   const topic = String(fields["topic"]);
   const rendered = renderInbound(JSON.stringify(fields), SESSION, topic);
-  return { content: rendered.content, identity: frameIdentity(SESSION, rendered) };
+  return { content: rendered.content, identity: frameIdentity(SESSION, rendered, "mail:1") };
 }
 
 const SEEN = {

@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { consumerDelivery } from "../../test/subscribe-answer";
 import { DEFAULT_HEARTBEAT_MS, DEFAULT_TMUX_PLACE_CACHE_MS } from "../envoy-settings";
 import type { TmuxPlace, TmuxPlaceReading } from "../tmux-place";
 import { createTmuxPlaceCache } from "../tmux-place-cache";
-import { createEnvoyClient } from "../transport";
 
 const PLACE: TmuxPlace = {
   socket: "/tmp/tmux-1000/default",
@@ -200,7 +198,7 @@ describe("createTmuxPlaceCache", () => {
     expect(reader.answers).toHaveLength(2);
   });
 
-  test("a slow reading delays no registration and writes nothing once the session has gone", async () => {
+  test("a slow reading holds up no caller and writes nothing once the session has gone", async () => {
     const reader = slowReader();
     let clock = 1_000;
     const cache = createTmuxPlaceCache({
@@ -208,70 +206,20 @@ describe("createTmuxPlaceCache", () => {
       lifetimeMs: () => LIFETIME_MS,
       now: () => clock,
     });
-    const wire: string[] = [];
-    const bodies: Record<string, unknown>[] = [];
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: async (input, init) => {
-        const url = new URL(input.toString());
-        wire.push(`${init?.method ?? "GET"} ${url.pathname}`);
-        if (url.pathname !== "/v1/interests/subscribe") return Response.json({});
-        const body = JSON.parse(init?.body?.toString() ?? "{}") as Record<string, unknown>;
-        bodies.push(body);
-        return Response.json({
-          session_id: body["session_id"],
-          machine_id: "host-a",
-          dir: body["dir"],
-          topics: body["topics"],
-          delivery: consumerDelivery(body["session_id"] as string),
-        });
-      },
-    });
-    const register = async (): Promise<void> => {
-      const place = cache.place();
-      await client.subscribe({
-        sessionID: "ses_slow",
-        directory: "/work",
-        topics: ["notifications.agent.ses_slow"],
-        port: 0,
-        title: "Envoy QA",
-        driving: false,
-        delivery: { consumer: true, epoch: "epoch-1" },
-        plugin: { name: "@sjawhar/pi-envoy", version: "11.0.0" },
-        transcriptSources: { kind: "none" },
-        ...(place === undefined ? {} : { place }),
-      });
-    };
-    const first = register();
+    expect(cache.place()).toBeUndefined();
     expect(reader.answers).toHaveLength(1);
-    expect(wire).toEqual(["POST /v1/interests/subscribe"]);
-    expect(bodies[0]?.["tmux_place"]).toBeUndefined();
-    await first;
-
     reader.answers[0]?.resolve({ kind: "place", place: PLACE });
     await settle();
-    await register();
-    expect(bodies.at(-1)?.["tmux_place"]).toEqual(PLACE);
+    expect(cache.place()).toEqual(PLACE);
 
     clock += LIFETIME_MS;
-    const last = register();
-    expect(reader.answers).toHaveLength(2);
-    expect(bodies.at(-1)?.["tmux_place"]).toEqual(PLACE);
-
-    cache.shutDown();
-    await client.unregisterSession({ sessionID: "ses_slow" });
-    reader.answers[1]?.resolve({ kind: "place", place: MOVED });
-    await settle();
-    await last;
-
     expect(cache.place()).toEqual(PLACE);
     expect(reader.answers).toHaveLength(2);
-    expect(wire).toEqual([
-      "POST /v1/interests/subscribe",
-      "POST /v1/interests/subscribe",
-      "POST /v1/interests/subscribe",
-      "DELETE /v1/sessions/ses_slow",
-    ]);
+    cache.shutDown();
+    reader.answers[1]?.resolve({ kind: "place", place: MOVED });
+    await settle();
+    expect(cache.place()).toEqual(PLACE);
+    expect(reader.answers).toHaveLength(2);
   });
 
   // If this test fails because it is brittle, delete it.

@@ -565,11 +565,6 @@ async function pathHost(tokens?: NatsTokenFunctions) {
       },
       ...tokens,
     },
-    startRelay: async ({ connection }) => {
-      starts.push("relay");
-      connection(true);
-      return { close: async () => {}, sendFrame: () => true, onOrder: () => {} };
-    },
     startNative: async ({ tokens, connection }) => {
       if (tokens === undefined) throw new Error("no token functions");
       starts.push("native");
@@ -652,7 +647,7 @@ test("a refused sign-in with other rights leaves the session's standing connecti
   await host.clock.runUntil(host.clock.now() + 60_000);
   expect(await ended).toBe("refused");
   expect(host.dropped).toEqual(["token-3"]);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   expect(host.controller.sendFrame(Uint8Array.of(1))).toBe(true);
   await host.controller.close();
 });
@@ -677,8 +672,8 @@ test("two sign-ins that stand in the other order leave neither token to be shown
   await nextTurn();
   expect(host.shown).toEqual(["token-2", "token-3", "token-4"]);
   expect(third).toBe("refused");
-  expect(host.starts).toEqual(["native", "relay"]);
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  expect(host.starts).toEqual(["native"]);
+  expect(host.controller.status().kind).toBe("unavailable");
   await host.controller.close();
 });
 
@@ -693,7 +688,7 @@ test("a new token whose answer names no path does not hold up the next request f
   host.movesTo("elsewhere");
   host.renewsWith(["ACME"]);
   expect(await asksAnew()).toBe("none came");
-  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  expect(host.controller.status()).toEqual({ kind: "connected" });
   host.movesTo("native");
   host.renewsWith(["ACME"]);
   expect(await asksAnew()).toBe(true);

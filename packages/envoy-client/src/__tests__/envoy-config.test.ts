@@ -42,7 +42,11 @@ import {
   readEnvoyConfig,
   type SectionOff,
 } from "../envoy-config";
-import { type EnabledEnvoySettings, envoySettings as resolveEnvoy } from "../envoy-settings";
+import {
+  type EnabledEnvoySettings,
+  NO_NATIVE_SERVER,
+  envoySettings as resolveEnvoy,
+} from "../envoy-settings";
 import { hasErrnoCode } from "../errors";
 import { killGroup } from "../process-group";
 import { shellQuote } from "../shell-quote";
@@ -840,7 +844,7 @@ describe("each section of envoy.json", () => {
       enabled: true,
       url: "http://listener.internal.example:9020",
       token: LISTENER_TOKEN,
-      inbound: { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" },
+      inbound: { off: NO_NATIVE_SERVER },
     });
     const launcher = {
       HOME: tempDir(),
@@ -859,7 +863,7 @@ describe("each section of envoy.json", () => {
     ).toMatchObject({
       enabled: true,
       url: "http://127.0.0.1:9020",
-      inbound: { natsUrls: ["nats://nats.internal.example:4222"] },
+      inbound: { off: NO_NATIVE_SERVER },
     });
   });
 
@@ -919,7 +923,6 @@ describe("a ! command in envoy.json", () => {
       envoy: {
         ...envoyOn,
         token: `!echo ${listenerSecret} # ${home}`,
-        natsSeed: `!echo SUSEED # ${home}`,
       },
     });
     const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -930,12 +933,6 @@ describe("a ! command in envoy.json", () => {
     expect(await envoySettings(env, config)).toMatchObject({
       enabled: true,
       token: listenerSecret,
-      inbound: {
-        natsCredential: {
-          kind: "seed",
-          seed: { value: "SUSEED", source: `envoy.natsSeed in ${file}` },
-        },
-      },
     });
   });
 
@@ -965,7 +962,6 @@ describe("a ! command in envoy.json", () => {
         envoy: {
           ...envoyOn,
           token: waiting("listener", listenerSecret),
-          natsSeed: waiting("seed", "SUSEED"),
         },
       });
       const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
@@ -976,9 +972,8 @@ describe("a ! command in envoy.json", () => {
       expect(await envoySettings(env, config)).toMatchObject({
         enabled: true,
         token: listenerSecret,
-        inbound: { natsCredential: { kind: "seed", seed: { value: "SUSEED" } } },
       });
-      for (const name of ["dispatch", "listener", "seed"]) {
+      for (const name of ["dispatch", "listener"]) {
         expect(existsSync(path.join(signals, `go-${name}`))).toBe(true);
       }
     } finally {
@@ -1346,21 +1341,21 @@ describe("a ! command in envoy.json", () => {
       token: USER_TOKEN,
     });
 
+    const seedRuns = path.join(home, "seed-runs");
     const seedFails = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
-      envoy: { ...envoyOn, natsSeed: `!echo ${canary} >&2; echo ${canary}; false` },
+      envoy: { ...envoyOn, natsSeed: `!touch ${shellQuote(seedRuns)}; echo ${canary}; false` },
     });
     const brokenSeed = await readEnvoyConfig(seedFails, env, { cwd: tempDir() });
-    const inboundOff = await envoySettings(env, brokenSeed);
-    if (!inboundOff.enabled || !("off" in inboundOff.inbound)) {
-      throw new Error(`a failing natsSeed turned Envoy off, or was taken`);
-    }
-    expect(inboundOff).toMatchObject({
+    expect(await envoySettings(env, brokenSeed)).toMatchObject({
+      enabled: true,
       url: "http://listener.internal.example:9020",
       token: LISTENER_TOKEN,
+      inbound: {
+        off: `${NO_NATIVE_SERVER}; ${seedFails}: envoy.natsSeed signs in to no server of that path, so it is not read`,
+      },
     });
-    expect(inboundOff.inbound.off).toContain(`${seedFails}: envoy.natsSeed's command exited with`);
-    expect(inboundOff.inbound.off).not.toContain("canary");
+    expect(existsSync(seedRuns)).toBe(false);
     expect(await dispatchSettings(env, brokenSeed)).toMatchObject({ enabled: true });
   });
 
@@ -1700,7 +1695,6 @@ describe("a checkout's .envoy/envoy.json", () => {
       enabled: true,
       url: "http://listener.internal.example:9020",
       token: LISTENER_TOKEN,
-      inbound: { natsUrls: ["nats://nats.internal.example:4222"] },
     });
 
     const off = withCheckout({ dispatch: { enabled: false } });
@@ -1712,13 +1706,7 @@ describe("a checkout's .envoy/envoy.json", () => {
   test("an envoy section is not read, whatever it holds, runs nothing, and leaves Envoy as configured", async () => {
     const home = tempDir();
     const runs = path.join(home, "runs");
-    const seedFile = writeFile(path.join(home, "seed"), "SUENVSEED\n");
-    const pane = {
-      ...commandEnvironment(home),
-      ENVOY_NATS_URL: "nats://pane.internal.example:4222",
-      ENVOY_TOKEN: ENVIRONMENT_ENVOY_TOKEN,
-      NATS_NKEY_SEED_FILE: seedFile,
-    };
+    const pane = { ...commandEnvironment(home), ENVOY_TOKEN: ENVIRONMENT_ENVOY_TOKEN };
     for (const envoy of [
       { natsUrls: ["nats://repo.internal.example:4222"] },
       { url: "http://repo.internal.example:9020", token: REPO_TOKEN },
@@ -1732,15 +1720,12 @@ describe("a checkout's .envoy/envoy.json", () => {
         enabled: true,
         url: "http://listener.internal.example:9020",
         token: LISTENER_TOKEN,
-        inbound: { natsUrls: ["nats://nats.internal.example:4222"] },
+        inbound: { off: NO_NATIVE_SERVER },
       });
       expect(await envoySettings(pane, await readEnvoyConfig(user, pane, { cwd }))).toMatchObject({
         enabled: true,
         token: ENVIRONMENT_ENVOY_TOKEN,
-        inbound: {
-          natsUrls: ["nats://pane.internal.example:4222"],
-          natsCredential: { kind: "seed", seed: { value: "SUENVSEED" } },
-        },
+        inbound: { off: NO_NATIVE_SERVER },
       });
       expect(await dispatchSettings(pane, config)).toEqual({
         enabled: true,
@@ -2201,27 +2186,6 @@ describe("a file the settings read reads", () => {
       ).toMatchObject({ enabled: true, token: ENVIRONMENT_ENVOY_TOKEN });
     } finally {
       stopEnvoy();
-    }
-  }, 20_000);
-
-  test("the file NATS_NKEY_SEED_FILE names is read while the process goes on serving its timers", async () => {
-    const home = tempDir();
-    const config = await readEnvoyConfig(
-      writeFile(path.join(home, "envoy.json"), { envoy: envoyOn }),
-      { HOME: home },
-      { cwd: tempDir() }
-    );
-    const seedFile = path.join(tempDir(), "seed");
-    const stop = raceForFifo(seedFile, "SUTICKED", "SUHELD");
-    try {
-      expect(
-        await envoySettings({ HOME: home, NATS_NKEY_SEED_FILE: seedFile }, config)
-      ).toMatchObject({
-        enabled: true,
-        inbound: { natsCredential: { kind: "seed", seed: { value: "SUTICKED" } } },
-      });
-    } finally {
-      stop();
     }
   }, 20_000);
 });

@@ -24,7 +24,6 @@ import {
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
-  followNatsCredential,
   keepNatsCredential,
   type NatsAdmissions,
 } from "../nats-credential";
@@ -312,38 +311,19 @@ interface Client {
   readonly name: string;
   readonly connection: NatsConnection;
   readonly credential: BrokerNatsCredential;
-  readonly session: { name: string };
   readonly reconnected: number[];
   readonly closed: Promise<{ at: number; error: unknown }>;
   readonly dialsAnswered: number[];
-}
-
-interface Switched {
-  readonly before: number;
-  readonly startedAt: number;
-  readonly endedAt: number;
-  readonly error: unknown;
 }
 
 interface Outage {
   readonly hub: AuthHub;
   readonly dropped: number;
   readonly clients: Readonly<Record<string, Client>>;
-  readonly switches: Readonly<Record<string, Switched>>;
 }
 
 function answersTo(outage: Outage, client: Client) {
   return outage.hub.answered.filter((one) => one.name === client.name && one.at >= outage.dropped);
-}
-
-function switchedDials(outage: Outage, client: Client, switched: Switched) {
-  return outage.hub.answered.filter(
-    (one) =>
-      one.name === client.name &&
-      one.at >= switched.startedAt &&
-      one.token !== 0 &&
-      one.token !== switched.before
-  );
 }
 
 interface OutageFixture {
@@ -377,17 +357,12 @@ interface OutageClock {
   settle<T>(what: string, promise: Promise<T>): Promise<T>;
   watch(name: string, connection: NatsConnection): void;
   dropping(): void;
-  following(
-    connection: NatsConnection
-  ): Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats">;
-  trading(credential: BrokerNatsCredential): BrokerNatsCredential;
   stop(): void;
 }
 
 function outageClock(): OutageClock {
   const watched = new Map<NatsConnection, Watched>();
   let answered: Watched | undefined;
-  let trades = 0;
   const stop = recordTimers(NATS_ROOTS, (step) => {
     const asked = answered;
     answered = undefined;
@@ -405,13 +380,13 @@ function outageClock(): OutageClock {
       if (!protocol.connected) return `${one.name} dialing`;
       return `${one.name} up${atRest(one) ? "" : ", not at rest"}`;
     });
-    return `${each.join("; ")}; ${trades} trades in flight; ${jest.getTimerCount()} timers`;
+    return `${each.join("; ")}; ${jest.getTimerCount()} timers`;
   };
   const until = (what: string, done: () => boolean): Promise<void> =>
     turnsUntil(what, done, {
       state,
       each: () => {
-        if (trades === 0 && [...watched.values()].every(atRest)) jest.advanceTimersToNextTimer();
+        if ([...watched.values()].every(atRest)) jest.advanceTimersToNextTimer();
       },
     });
   return {
@@ -455,30 +430,6 @@ function outageClock(): OutageClock {
     dropping: () => {
       for (const one of watched.values()) if (one.protocol.connected) one.owesDisconnect = true;
     },
-    following: (connection) => {
-      const one = watched.get(connection);
-      if (one === undefined) throw new Error("the outage's clock does not watch that connection");
-      return {
-        reconnect: () => {
-          if (one.protocol.connected) one.owesDisconnect = true;
-          return connection.reconnect();
-        },
-        status: () => connection.status(),
-        isClosed: () => connection.isClosed(),
-        closed: () => connection.closed(),
-        flush: () => connection.flush(),
-        stats: () => connection.stats(),
-      };
-    },
-    trading: (credential) => ({
-      ...credential,
-      renew: (signal, waitForReady) => {
-        trades += 1;
-        return credential.renew(signal, waitForReady).finally(() => {
-          trades -= 1;
-        });
-      },
-    }),
     stop,
   };
 }
@@ -499,8 +450,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
       counted: (handler: () => number) => () => number
     ) => ConnectionOptions
   ): Promise<Client> => {
-    const session = { name: `ses_${name}` };
-    const credential = brokerNatsCredential(env, () => session.name);
+    const credential = brokerNatsCredential(env, `ses_${name}`);
     await credential.ready();
     const dialsAnswered: number[] = [];
     const counted = (handler: () => number) => () => {
@@ -525,22 +475,9 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
       }
     })();
     const closed = connection.closed().then((error) => ({ at: Date.now(), error }));
-    const client = { name, connection, credential, session, reconnected, closed, dialsAnswered };
+    const client = { name, connection, credential, reconnected, closed, dialsAnswered };
     clients[name] = client;
     return client;
-  };
-  const follow = async (client: Client): Promise<Switched> => {
-    const startedAt = Date.now();
-    const before = hub.answered.filter((one) => one.name === client.name).at(-1)?.token ?? 0;
-    client.session.name = `${client.session.name}_next`;
-    const error = await followNatsCredential(
-      time.following(client.connection),
-      time.trading(client.credential)
-    ).then(
-      () => undefined,
-      (failed: unknown) => failed
-    );
-    return { before, startedAt, endedAt: Date.now(), error };
   };
   const backoff = await dial("redial-backoff", (options, credential, counted) => ({
     ...options,
@@ -551,112 +488,36 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     ...without(options, "ignoreAuthErrorAbort"),
     reconnectDelayHandler: brokerRedialDelays(credential, () => 0, clock),
   }));
-  const switching = await dial("redial-switch", (options, credential) => ({
-    ...options,
-    reconnectDelayHandler: brokerRedialDelays(credential, () => 0, clock),
-  }));
-  const blind: RedialCredential = {
-    needsReconnect: () => false,
-    tokenGeneration: () => 0,
-    tokenSession: () => "",
-    admissions: () => ({ count: 0, dialedAt: undefined }),
-    listDiffers: () => undefined,
-  };
-  const switchingBlind = await dial("redial-switch-blind", (options) => ({
-    ...options,
-    reconnectDelayHandler: brokerRedialDelays(
-      blind,
-      (() => {
-        let draws = 0;
-        return () => (++draws <= 4 ? 0 : 1 - 1e-12);
-      })(),
-      clock
-    ),
-  }));
-  const highest = () => 1 - 1e-12;
-  const r = await dial("redial-mid-wait", (options, credential) => ({
-    ...options,
-    reconnectDelayHandler: brokerRedialDelays(credential, highest, clock),
-  }));
-  const q = await dial("redial-mid-wait-once", (options, credential) => ({
-    ...options,
-    reconnectDelayHandler: brokerRedialDelays(credential, highest, clock),
-  }));
-  const rUnseen = await dial("redial-mid-wait-unseen", (options, credential) => ({
-    ...options,
-    reconnectDelayHandler: brokerRedialDelays(
-      {
-        needsReconnect: () => credential.needsReconnect(),
-        tokenGeneration: () => credential.tokenGeneration(),
-        tokenSession: () => "",
-        admissions: () => ({ count: 0, dialedAt: undefined }),
-        listDiffers: () => credential.listDiffers(),
-      },
-      highest,
-      clock
-    ),
-  }));
-  const unpolled = await dial("redial-mid-wait-unpolled", (options, credential) => ({
-    ...options,
-    reconnectDelayHandler: brokerRedialDelays(credential, highest, clock, Number.POSITIVE_INFINITY),
-  }));
 
   await time.after(1, "a millisecond past the clients' first dials");
   shift = BROKER_REDIAL_OUTAGE_GAP_MS + 1;
   const dropped = Date.now();
   time.dropping();
   hub.refuseAndDrop();
-  const refusing = [backoff, switching, switchingBlind, r, q, rUnseen, unpolled];
   const refusedThrice = (one: Client) =>
     hub.answered.filter(
       (answer) => answer.name === one.name && answer.at >= dropped && !answer.admitted
     ).length >= 3;
   const admitBy = dropped + 45_000;
   await time.until(
-    "the hub's third refusal of each client that keeps redialing",
-    () => refusing.every(refusedThrice) || Date.now() > admitBy
+    "the hub's third refusal of the client that keeps redialing",
+    () => refusedThrice(backoff) || Date.now() > admitBy
   );
-  if (!refusing.every(refusedThrice)) {
+  if (!refusedThrice(backoff)) {
     throw new Error(
-      `the hub did not refuse each client three times in 45 s: ${JSON.stringify(hub.answered)}`
+      `the hub did not refuse the client three times in 45 s: ${JSON.stringify(hub.answered)}`
     );
   }
   const admitted = Date.now();
   hub.admit();
   await time.after(200, "200 ms past the admit");
-  const rFirst = follow(r);
-  const rUnseenFirst = follow(rUnseen);
-  const unpolledSwitch = follow(unpolled);
-  const rSecondAndQ = rFirst.then(() => Promise.all([follow(r), follow(q)]));
-  const rUnseenSecond = rUnseenFirst.then(() => follow(rUnseen));
   const deadline = admitted + BROKER_REDIAL_CAP_MS + 2_000;
   const back = (client: Client) => client.reconnected.length > 0;
-  await time.until(
-    "the switching session and its control back",
-    () => (back(switching) && back(switchingBlind)) || Date.now() >= deadline
-  );
-  const [switched, switchedBlind] = await time.settle(
-    "the switches once the session is back",
-    Promise.all([follow(switching), follow(switchingBlind)])
-  );
-  const [rSecond, qFirst] = await time.settle("R's second switch and Q's first", rSecondAndQ);
-  const unseenSecond = await time.settle("R's control's second switch", rUnseenSecond);
-  const unpolledSwitched = await time.settle("the unpolled control's switch", unpolledSwitch);
   await time.until("the backoff back", () => back(backoff) || Date.now() >= deadline);
   return {
     hub,
     dropped,
     clients,
-    switches: {
-      switched,
-      switchedBlind,
-      rFirst: await rFirst,
-      rSecond,
-      qFirst,
-      rUnseenFirst: await rUnseenFirst,
-      rUnseenSecond: unseenSecond,
-      unpolled: unpolledSwitched,
-    },
   };
 }
 
@@ -691,11 +552,6 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
     if (found === undefined) throw new Error(`no client ${name}`);
     return found;
   };
-  const switched = (name: string): Switched => {
-    const found = ran().switches[name];
-    if (found === undefined) throw new Error(`no switch ${name}`);
-    return found;
-  };
   const trace = () =>
     JSON.stringify(ran().hub.answered.map((one) => ({ ...one, at: one.at - ran().dropped })));
 
@@ -725,71 +581,6 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
       answersTo(ran(), client(name)).filter((one) => !one.admitted).length;
     expect(refused("redial-flat"), trace()).toBeGreaterThan(refused("redial-backoff"));
     expect(client("redial-flat").connection.isClosed()).toBe(false);
-  });
-
-  test("a switch once the session is back presents its token before the switch ends; a handler that never sees it does not", () => {
-    const done = switched("switched");
-    expect(done.error, trace()).toBeUndefined();
-    expect(
-      switchedDials(ran(), client("redial-switch"), done).some(
-        (one) => one.admitted && one.at <= done.endedAt
-      ),
-      trace()
-    ).toBe(true);
-    const blind = switched("switchedBlind");
-    expect(String(blind.error), trace()).toContain(
-      "the NATS connection did not come back as the new session within"
-    );
-    expect(
-      switchedDials(ran(), client("redial-switch-blind"), blind).filter(
-        (one) => one.at <= blind.endedAt
-      ),
-      trace()
-    ).toEqual([]);
-  });
-
-  test("a switch while the session waits presents its token before the switch ends; a loop with no poll does not", () => {
-    const done = switched("rFirst");
-    expect(done.error, trace()).toBeUndefined();
-    expect(
-      switchedDials(ran(), client("redial-mid-wait"), done).some(
-        (one) => one.admitted && one.at <= done.endedAt
-      ),
-      trace()
-    ).toBe(true);
-    const unpolled = switched("unpolled");
-    expect(String(unpolled.error), trace()).toContain(
-      "the NATS connection did not come back as the new session within"
-    );
-    expect(
-      switchedDials(ran(), client("redial-mid-wait-unpolled"), unpolled).filter(
-        (one) => one.at <= unpolled.endedAt
-      ),
-      trace()
-    ).toEqual([]);
-  });
-
-  test("a second switch in the wait its first went out in presents its token before it ends; a handler as at 34dc6bbefd does not", () => {
-    const second = switched("rSecond");
-    expect(second.error, trace()).toBeUndefined();
-    expect(
-      switchedDials(ran(), client("redial-mid-wait"), second).some(
-        (one) => one.admitted && one.at <= second.endedAt
-      ),
-      trace()
-    ).toBe(true);
-    expect(switched("qFirst").error, trace()).toBeUndefined();
-    expect(switched("rUnseenFirst").error, trace()).toBeUndefined();
-    const unseen = switched("rUnseenSecond");
-    expect(String(unseen.error), trace()).toContain(
-      "the NATS connection did not come back as the new session within"
-    );
-    expect(
-      switchedDials(ran(), client("redial-mid-wait-unseen"), unseen).filter(
-        (one) => one.at <= unseen.endedAt
-      ),
-      trace()
-    ).toEqual([]);
   });
 });
 

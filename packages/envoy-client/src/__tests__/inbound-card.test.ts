@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderInbound } from "../delivery";
-import { storedText } from "../delivery-ledger";
 import { readInboundCard } from "../inbound-card";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
@@ -355,7 +354,7 @@ describe("readInboundCard", () => {
   });
 
   test("reads a card that ends in lines of its own", () => {
-    const text = `${storedText(card({ source_session: sender, payload_summary: "Hi." }), "2026-11-22T13:00:00Z")}\n[picture: image/png]`;
+    const text = `${card({ source_session: sender, payload_summary: "Hi." })}\nPublished at 2026-11-22T13:00:00Z while this session's connection was down.\n[picture: image/png]`;
 
     expect(readInboundCard(text)?.words?.text).toBe("Hi.");
   });

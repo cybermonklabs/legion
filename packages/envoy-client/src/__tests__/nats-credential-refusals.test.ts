@@ -7,12 +7,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { brokerCredential } from "../broker-credential";
 import { brokerRedialDelays } from "../nats-connection";
-import { brokerNatsCredential, followNatsCredential, keepNatsCredential } from "../nats-credential";
+import { brokerNatsCredential, keepNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 import {
   askedOf,
   EXPIRED,
-  ending,
   fakeConnection,
   readerAtRest,
   standIn,
@@ -398,36 +397,6 @@ describe("keepNatsCredential with a refused live token", () => {
     }
   });
 
-  test("a token that a session switch landed is renewed at its own half-life, not at the one before it", async () => {
-    const broker = stubBroker(900);
-    let session = "ses_a";
-    const { credential, asked } = askedOf(
-      brokerNatsCredential(podEnvironment(broker.url), () => session)
-    );
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    credential.admitted();
-    const start = Date.now();
-    const fake = fakeConnection(() => {
-      credential.authenticator("nonce-again");
-      fake.push("reconnect");
-    });
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
-    try {
-      jest.advanceTimersByTime(100_000);
-      session = "ses_b";
-      broker.state.seconds = 60;
-      await followNatsCredential(fake.connection, credential);
-      await readerAtRest(fake);
-      jest.advanceTimersByTime(29_999);
-      expect(asked.map((at) => at - start)).toEqual([100_000]);
-      jest.advanceTimersByTime(1);
-      expect(asked.map((at) => at - start)).toEqual([100_000, 130_000]);
-    } finally {
-      stop();
-    }
-  });
-
   test("a status that comes while the keeper's own renewal reconnects leaves that renewal's schedule", async () => {
     const broker = stubBroker(600);
     const { credential, asked } = askedOf(
@@ -578,46 +547,6 @@ describe("a broker token to try again", () => {
       expect(
         logged.filter((text) => text.includes("recovered after 4 server refusals"))
       ).toHaveLength(1);
-    } finally {
-      stop();
-    }
-  });
-
-  test("one that a session switch landed is traded again half a minute after it, not at the half-life of the token before it", async () => {
-    const broker = stubBroker(900);
-    let session = "ses_a";
-    const { credential, asked } = askedOf(
-      brokerNatsCredential(podEnvironment(broker.url), () => session)
-    );
-    await credential.ready();
-    credential.authenticator("nonce-1");
-    credential.admitted();
-    const start = Date.now();
-    const fake = fakeConnection(() => {
-      credential.authenticator("nonce-again");
-      fake.push("error", VIOLATION);
-    });
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
-    try {
-      session = "ses_b";
-      broker.state.pathProblem = "try_again";
-      const follow = ending(followNatsCredential(fake.connection, credential));
-      await turnsUntil("dialled as the new session", () => fake.reconnects.length === 1);
-      await readerAtRest(fake);
-      jest.advanceTimersByTime(8_000);
-      await turnsUntil("the follow's end at 8 s", () => follow.outcome() !== undefined);
-      expect(String(follow.outcome())).toContain(
-        "the NATS connection did not come back as the new session within 8 s"
-      );
-      jest.advanceTimersByTime(21_999);
-      expect(asked.map((at) => at - start)).toEqual([0]);
-      broker.state.pathProblem = "";
-      jest.advanceTimersByTime(1);
-      expect(asked.map((at) => at - start)).toEqual([0, 30_000]);
-      await turnsUntil("reconnected with the token without the problem", () => {
-        return fake.reconnects.length === 2;
-      });
-      expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_a", "ses_b", "ses_b"]);
     } finally {
       stop();
     }

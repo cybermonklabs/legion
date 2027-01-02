@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   BUS_UNANSWERED_PREFIX,
@@ -6,34 +6,20 @@ import {
   EnvelopeSchema,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   LISTENER_CALL_RETRY_DELAY_MS,
-  LISTENER_CALL_TIMEOUT_MS,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
 import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
-import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
-import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
-import { DedupeIdentitySchema, renderInbound } from "../delivery";
-import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
+import { renderInbound } from "../delivery";
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { LoggableError } from "../errors";
-import {
-  type InboundOutageKind,
-  inboundUnavailable,
-  inboundUnavailableNoticeText,
-} from "../inbound-outage";
-import { machineID, machineLabel } from "../machine";
-import { RelayHeader } from "../relay-frame";
-import { registerWithRelay } from "../relay-registration";
-import type { TmuxPlace } from "../tmux-place";
 import {
   publishConfirmationText,
   publishResultDetails,
@@ -41,27 +27,18 @@ import {
 } from "../tool-contract";
 import {
   createEnvoyClient,
-  type DeliveryAnswer,
   EnvoyApiError,
   type EnvoyClient,
-  type EnvoyFetch,
   EnvoySendUnconfirmedError,
-  EnvoyStoppingError,
   EnvoyUnansweredError,
   EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
   lastAnswerOf,
   mayActOnRoleRecord,
-  mayHaveReachedListener,
   newClientInstanceID,
-  parseSubscribeAnswer,
   type RoleInfo,
-  roleClaimMayLand,
   roleHeldBy,
-  type SubscribeInput,
-  stopHandBack,
-  taskSubagentAddress,
 } from "../transport";
 
 const REDIRECT_TOKEN = fixtureSecret("listener");
@@ -93,661 +70,13 @@ function recordFetch(responses: readonly Response[]): RecordedFetch {
   };
 }
 
-const PLUGIN = { name: "@sjawhar/pi-envoy", version: "11.0.0" };
+const REVIEWER = { role: "reviewer", holder: "ses_reviewer", last_seen: 1 };
 
 function jsonResponse(body: unknown): Response {
   return Response.json(body);
 }
 
 describe("EnvoyClient", () => {
-  const CONSUMER: DeliveryAnswer = consumerDelivery("ses_sender");
-  const DELIVERY_REQUEST = {
-    consumer: true,
-    epoch: "epoch-1",
-    resume: { stream_id: "stream-1", seq: 41 },
-  } as const;
-
-  test("posts a subscription using the listener request shape", async () => {
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: ["notifications.agent.ses_sender"],
-        delivery: CONSUMER,
-      }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://127.0.0.1:39121/", fetch: recorded.fetch });
-
-    const interest = await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      port: 13381,
-      title: "Envoy QA",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      clientInstanceID: "0f8c2b1a4d6e7f90",
-      plugin: PLUGIN,
-      transcriptSources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
-    });
-
-    expect(interest).toEqual({
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      updated_at: undefined,
-      delivery: CONSUMER,
-    });
-    expect(recorded.requests).toHaveLength(1);
-    expect(recorded.requests[0]?.method).toBe("POST");
-    expect(recorded.requests[0]?.url).toBe("http://127.0.0.1:39121/v1/interests/subscribe");
-    expect(await recorded.requests[0]?.json()).toEqual({
-      session_id: "ses_sender",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      port: 13381,
-      title: "Envoy QA",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      client_instance_id: "0f8c2b1a4d6e7f90",
-      host: machineID(),
-      machine_label: machineLabel(),
-      plugin: "@sjawhar/pi-envoy",
-      plugin_version: "11.0.0",
-      transcript_sources: { kind: "sessions", sessions: ["ses_parent", "ses_root"] },
-    });
-  });
-
-  test("posts both wire subjects for a configured short team wildcard", async () => {
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: ["notifications.team.bridge", "notifications.team.bridge.>"],
-        delivery: CONSUMER,
-      }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: ["team.bridge.>"],
-      port: 0,
-      title: "Envoy QA",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      transcriptSources: { kind: "none" },
-    });
-
-    expect(recorded.requests).toHaveLength(1);
-    expect(await recorded.requests[0]?.json()).toHaveProperty("topics", [
-      "notifications.team.bridge",
-      "notifications.team.bridge.>",
-    ]);
-  });
-
-  test("a subscription without a client instance id carries no client_instance_id", async () => {
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: ["notifications.agent.ses_sender"],
-        delivery: CONSUMER,
-      }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      port: 13381,
-      title: "Envoy QA",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      transcriptSources: { kind: "none" },
-    });
-
-    const body = (await recorded.requests[0]?.json()) as Record<string, unknown>;
-    expect(Object.hasOwn(body, "client_instance_id")).toBe(false);
-    expect(body).toEqual({
-      session_id: "ses_sender",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      port: 13381,
-      title: "Envoy QA",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      host: machineID(),
-      machine_label: machineLabel(),
-      plugin: "@sjawhar/pi-envoy",
-      plugin_version: "11.0.0",
-      transcript_sources: { kind: "none" },
-    });
-  });
-
-  test("a subscription carries the launch's machine label beside its host, and no key without one", async () => {
-    const interest = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      delivery: CONSUMER,
-    };
-    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-    const register = () =>
-      client.subscribe({
-        sessionID: "ses_sender",
-        directory: "/work",
-        topics: ["notifications.agent.ses_sender"],
-        port: 0,
-        title: "Envoy QA",
-        driving: true,
-        delivery: DELIVERY_REQUEST,
-        plugin: PLUGIN,
-        transcriptSources: { kind: "none" },
-      });
-    const saved = process.env["ENVOY_MACHINE_LABEL"];
-    try {
-      process.env["ENVOY_MACHINE_LABEL"] = "example-devpods";
-      await register();
-      delete process.env["ENVOY_MACHINE_LABEL"];
-      await register();
-    } finally {
-      if (saved === undefined) delete process.env["ENVOY_MACHINE_LABEL"];
-      else process.env["ENVOY_MACHINE_LABEL"] = saved;
-    }
-
-    expect(recorded.requests).toHaveLength(2);
-    const [labelled, unlabelled] = (await Promise.all(
-      recorded.requests.map((request) => request.json())
-    )) as Record<string, unknown>[];
-    expect(labelled?.["machine_label"]).toBe("example-devpods");
-    expect(labelled?.["host"]).toBe(machineID());
-    expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
-  });
-
-  test("a subscription carries the session's tmux place, and no key when it has none", async () => {
-    const interest = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      delivery: CONSUMER,
-    };
-    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-    const register = (place?: TmuxPlace) =>
-      client.subscribe({
-        sessionID: "ses_sender",
-        directory: "/work",
-        topics: ["notifications.agent.ses_sender"],
-        port: 0,
-        title: "Envoy QA",
-        driving: true,
-        delivery: DELIVERY_REQUEST,
-        plugin: PLUGIN,
-        transcriptSources: { kind: "none" },
-        ...(place === undefined ? {} : { place }),
-      });
-
-    const place: TmuxPlace = {
-      socket: "/tmp/tmux-1000/default",
-      server_pid: "4242",
-      session_name: "legion",
-      window_id: "@7",
-      window_index: 3,
-      window_name: "worker",
-      pane_id: "%3",
-      pane_index: 1,
-      layout: "b2f1,208x52,0,0,5",
-      zoomed: false,
-    };
-    await register(place);
-    await register();
-
-    expect(await recorded.requests[0]?.json()).toMatchObject({ tmux_place: place });
-    const outside = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    expect(Object.hasOwn(outside, "tmux_place")).toBe(false);
-  });
-
-  test("asks for consumer delivery and reads the consumer answer", async () => {
-    const interest = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-    };
-    const recorded = recordFetch([jsonResponse({ ...interest, delivery: CONSUMER })]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    const result = await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      port: 0,
-      title: "",
-      driving: false,
-      selfSubscribed: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      transcriptSources: { kind: "none" },
-    });
-
-    expect(result.delivery).toEqual(CONSUMER);
-    expect(await recorded.requests[0]?.json()).toMatchObject({
-      self_subscribed: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: "@sjawhar/pi-envoy",
-      plugin_version: "11.0.0",
-    });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("fails a registration whose answer names no consumer, with the listener's reason", async () => {
-    const interest = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-    };
-    const recorded = recordFetch([
-      jsonResponse(interest),
-      jsonResponse({ ...interest, delivery: { mode: "core", reason: "no_grant" } }),
-      jsonResponse({ ...interest, delivery: { mode: "push" } }),
-      jsonResponse({ ...interest, delivery: 7 }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-    const register = () =>
-      client.subscribe({
-        sessionID: "ses_sender",
-        directory: "/work",
-        topics: ["notifications.agent.ses_sender"],
-        port: 0,
-        title: "",
-        driving: false,
-        selfSubscribed: true,
-        delivery: DELIVERY_REQUEST,
-        plugin: PLUGIN,
-        transcriptSources: { kind: "none" },
-      });
-
-    await expect(register()).rejects.toThrow(/answered no delivery for ses_sender/);
-    await expect(register()).rejects.toThrow(/answered delivery mode core \(no_grant\)/);
-    await expect(register()).rejects.toThrow(/answered delivery mode push/);
-    await expect(register()).rejects.toThrow(/cannot read/);
-  });
-
-  test("parseSubscribeAnswer throws on an absent, core or unreadable delivery answer", () => {
-    const interest = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-    };
-
-    expect(parseSubscribeAnswer({ ...interest, delivery: CONSUMER })).toEqual({
-      ...interest,
-      updated_at: undefined,
-      delivery: CONSUMER,
-    });
-    expect(
-      parseSubscribeAnswer({ ...interest, delivery: { ...CONSUMER, consumer_start: 42 } })
-    ).toEqual({
-      ...interest,
-      updated_at: undefined,
-      delivery: { ...CONSUMER, consumer_start: 42 },
-    });
-    expect(() => parseSubscribeAnswer(interest)).toThrow(
-      "the listener answered no delivery for ses_sender: it predates session consumers, and a session receives only what its own consumer holds"
-    );
-    expect(() => parseSubscribeAnswer({ ...interest, delivery: null })).toThrow(
-      /answered no delivery/
-    );
-    expect(() =>
-      parseSubscribeAnswer({ ...interest, delivery: { mode: "core", reason: "not_requested" } })
-    ).toThrow(
-      "the listener gave ses_sender no consumer: it answered delivery mode core (not_requested), and a session receives only what its own consumer holds"
-    );
-    expect(() => parseSubscribeAnswer({ ...interest, delivery: "consumer" })).toThrow(
-      "the listener gave ses_sender no consumer: it answered a delivery field this build cannot read, and a session receives only what its own consumer holds"
-    );
-    expect(() =>
-      parseSubscribeAnswer({
-        ...interest,
-        delivery: { mode: "consumer", stream_id: "s", gap: false },
-      })
-    ).toThrow(/answered delivery mode consumer/);
-  });
-
-  test("a keyed loss in a registration answer cannot be dropped or malformed", () => {
-    const interest = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-    };
-    const key = { stream_id: "lost-stream", sequence: 12 };
-    for (const gap_key of [key, { stream_id: "front:start:s", sequence: 1798696800123456 }]) {
-      expect(
-        parseSubscribeAnswer({
-          ...interest,
-          delivery: { ...CONSUMER, gap: true, gap_key },
-        }).delivery
-      ).toMatchObject({ gap: true, gap_key });
-    }
-    for (const gap_key of [
-      { sequence: 12 },
-      { stream_id: "", sequence: 12 },
-      { stream_id: "s", sequence: 0 },
-      { stream_id: "s", sequence: -1 },
-      { stream_id: "s", sequence: 1.5 },
-      { stream_id: "s", sequence: Number.MAX_SAFE_INTEGER + 1 },
-    ]) {
-      expect(() =>
-        parseSubscribeAnswer({
-          ...interest,
-          delivery: { ...CONSUMER, gap: true, gap_key },
-        })
-      ).toThrow();
-    }
-    expect(() =>
-      parseSubscribeAnswer({
-        ...interest,
-        delivery: { ...CONSUMER, gap: false, gap_key: key },
-      })
-    ).toThrow();
-  });
-
-  test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
-    const answer = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.agent.ses_sender"],
-      delivery: CONSUMER,
-    };
-    const bucket = "2026-01-01T00:00:00.000000001Z";
-    const revision = "9007199254740993";
-    for (const order of [
-      {},
-      { registration_proof_revision: revision },
-      { registration_proof_bucket: bucket },
-      { registration_proof_revision: "x", registration_proof_bucket: bucket },
-      { registration_proof_revision: revision, registration_proof_bucket: "" },
-    ]) {
-      const result = parseSubscribeAnswer({ ...answer, ...order });
-      expect(Object.hasOwn(result, "registrationProofRevision")).toBe(false);
-      expect(Object.hasOwn(result, "registrationProofBucket")).toBe(false);
-      expect(Object.hasOwn(result, "registrationProofOrder")).toBe(false);
-    }
-    const result = parseSubscribeAnswer({
-      ...answer,
-      registration_proof_revision: revision,
-      registration_proof_bucket: bucket,
-    });
-    const order = Object.getOwnPropertyDescriptor(result, "registrationProofOrder");
-    expect(order?.value).toEqual({ revision: 9007199254740993n, bucket });
-    expect(order?.enumerable).toBe(false);
-    expect(result.registrationProof).toBeUndefined();
-  });
-
-  test("a registration sends its current proof without exposing an echoed refusal", async () => {
-    const proof = "P".repeat(43);
-    const recorded = recordFetch([
-      Response.json({ error: `invalid proof ${proof}` }, { status: 403 }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-    const error = await client
-      .subscribe({
-        sessionID: "ses_sender",
-        directory: "/work",
-        topics: [],
-        port: 0,
-        title: "",
-        driving: true,
-        delivery: DELIVERY_REQUEST,
-        plugin: PLUGIN,
-        transcriptSources: { kind: "none" },
-        registrationProof: proof,
-      })
-      .catch((thrown: unknown) => thrown);
-    expect(await recorded.requests[0]?.json()).toMatchObject({ registration_proof: proof });
-    expect(error).toBeInstanceOf(EnvoyApiError);
-    if (error instanceof EnvoyApiError) {
-      expect(error.message).not.toContain(proof);
-      expect(error.details.responseBody).not.toContain(proof);
-    }
-  });
-
-  test("expands a concrete trailing wildcard for subscribe and unsubscribe", async () => {
-    const wildcard = "notifications.github.example-org.example-repo.pr.42.>";
-    const base = "notifications.github.example-org.example-repo.pr.42";
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: [base, wildcard],
-        delivery: CONSUMER,
-      }),
-      new Response("ok"),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: [wildcard],
-      port: 0,
-      title: "",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      transcriptSources: { kind: "none" },
-    });
-    await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
-
-    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
-    expect(await recorded.requests[1]?.json()).toEqual({
-      session_id: "ses_sender",
-      topics: [base, wildcard],
-    });
-  });
-
-  test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
-    const short = "github.acme.widgets.pr.7.>";
-    const wildcard = "notifications.github.acme.widgets.pr.7.>";
-    const base = "notifications.github.acme.widgets.pr.7";
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: [base, wildcard],
-        delivery: CONSUMER,
-      }),
-      new Response("ok"),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    const interest = await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: [short],
-      port: 0,
-      title: "",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      transcriptSources: { kind: "none" },
-    });
-    await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
-
-    expect(interest.topics).toEqual([base, wildcard]);
-    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
-    expect(await recorded.requests[1]?.json()).toEqual({
-      session_id: "ses_sender",
-      topics: [base, wildcard],
-    });
-  });
-
-  test("expands a wildcard to its base whatever the stream subjects this build compiles capture", async () => {
-    const newer = "notifications.x.y.>";
-    const team = "notifications.team.>";
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: ["notifications.x.y", newer, "notifications.team", team],
-        delivery: CONSUMER,
-      }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: [newer, team],
-      port: 0,
-      title: "",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      transcriptSources: { kind: "none" },
-    });
-
-    expect(await recorded.requests[0]?.json()).toMatchObject({
-      topics: ["notifications.x.y", newer, "notifications.team", team],
-    });
-  });
-
-  test("does not expand a trailing wildcard whose base contains a wildcard", async () => {
-    const wildcard = "notifications.github.example-org.example-repo.pr.*.>";
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: [wildcard],
-        delivery: CONSUMER,
-      }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.subscribe({
-      sessionID: "ses_sender",
-      directory: "/work",
-      topics: [wildcard],
-      port: 0,
-      title: "",
-      driving: true,
-      delivery: DELIVERY_REQUEST,
-      plugin: PLUGIN,
-      transcriptSources: { kind: "none" },
-    });
-
-    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [wildcard] });
-  });
-  test("rejects a wildcard whose concrete base has empty segments", async () => {
-    const recorded = recordFetch([]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    for (const topic of ["a..b.>", "a.>"]) {
-      await expect(
-        client.subscribe({
-          sessionID: "ses_sender",
-          directory: "/work",
-          topics: [topic],
-          port: 0,
-          title: "",
-          driving: true,
-          delivery: DELIVERY_REQUEST,
-          plugin: PLUGIN,
-          transcriptSources: { kind: "none" },
-        })
-      ).rejects.toThrow("concrete base");
-    }
-
-    expect(recorded.requests).toEqual([]);
-  });
-
-  test("posts an unsubscribe request with an empty topic list", async () => {
-    const recorded = recordFetch([new Response("ok")]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.unsubscribe({ sessionID: "ses_sender", topics: [] });
-
-    expect(recorded.requests[0]?.url).toBe("http://listener/v1/interests/unsubscribe");
-    expect(await recorded.requests[0]?.json()).toEqual({ session_id: "ses_sender", topics: [] });
-  });
-
-  test("an unsubscribe names the releasing process, and omits the key without one", async () => {
-    const recorded = recordFetch([new Response("ok"), new Response("ok")]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.unsubscribe({
-      sessionID: "ses_sender",
-      topics: ["notifications.agent.ses_sender"],
-      clientInstanceID: "0f8c2b1a4d6e7f90",
-    });
-    await client.unsubscribe({
-      sessionID: "ses_sender",
-      topics: ["notifications.agent.ses_sender"],
-    });
-
-    expect(await recorded.requests[0]?.json()).toEqual({
-      session_id: "ses_sender",
-      topics: ["notifications.agent.ses_sender"],
-      client_instance_id: "0f8c2b1a4d6e7f90",
-    });
-    const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
-    expect(unnamed).toEqual({
-      session_id: "ses_sender",
-      topics: ["notifications.agent.ses_sender"],
-    });
-  });
-
-  test.each([
-    ["an unsubscribe", (client: EnvoyClient) => client.unsubscribe],
-    ["a stop's hand-back", stopHandBack],
-  ] as const)(
-    "%s names the claim it gives up, and omits the key without one",
-    async (_, sender) => {
-      const recorded = recordFetch([new Response("ok"), new Response("ok")]);
-      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-      const release = {
-        sessionID: "ses_sender",
-        topics: ["notifications.role.CORE.reviewer"],
-        clientInstanceID: "0f8c2b1a4d6e7f90",
-      };
-
-      await sender(client)({ ...release, holderEpochs: { "CORE.reviewer": 7 } });
-      await sender(client)(release);
-
-      const body = {
-        session_id: "ses_sender",
-        topics: ["notifications.role.CORE.reviewer"],
-        client_instance_id: "0f8c2b1a4d6e7f90",
-      };
-      expect(await recorded.requests[0]?.json()).toEqual({
-        ...body,
-        holder_epochs: { "CORE.reviewer": 7 },
-      });
-      expect(await recorded.requests[1]?.json()).toEqual(body);
-    }
-  );
-
   test("gets one session interest using the listener response shape", async () => {
     const recorded = recordFetch([
       jsonResponse({
@@ -769,7 +98,7 @@ describe("EnvoyClient", () => {
       topics: ["notifications.agent.ses_sender"],
       updated_at: 42,
     });
-    expect(recorded.requests[0]?.url).toBe("http://listener/v1/interests/ses_sender");
+    expect(recorded.requests[0]?.url).toBe("http://listener/v1/registry/ses_sender");
   });
 
   test("sends a failed request once more by default, and only once with retry false", async () => {
@@ -1360,590 +689,6 @@ describe("EnvoyClient", () => {
     expect(await recorded.requests[1]?.json()).toMatchObject({ keep: false });
   });
 
-  test("deletes a session registration", async () => {
-    const recorded = recordFetch([new Response(null, { status: 200 })]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.unregisterSession({ sessionID: "ses_closed" });
-
-    expect(recorded.requests).toHaveLength(1);
-    expect(recorded.requests[0]?.method).toBe("DELETE");
-    expect(recorded.requests[0]?.url).toBe("http://listener/v1/sessions/ses_closed");
-  });
-
-  test("a deregistration with a client instance id sends it as an encoded query parameter", async () => {
-    const recorded = recordFetch([
-      Response.json({ deleted: true }, { status: 200 }),
-      Response.json(
-        { deleted: false, reason: "the registration belongs to another client instance" },
-        { status: 200 }
-      ),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c/2b 1a" });
-    await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c2b1a" });
-
-    expect(recorded.requests[0]?.method).toBe("DELETE");
-    expect(recorded.requests[0]?.url).toBe(
-      "http://listener/v1/sessions/ses_closed?client_instance_id=0f8c%2F2b%201a"
-    );
-    expect(recorded.requests[1]?.url).toBe(
-      "http://listener/v1/sessions/ses_closed?client_instance_id=0f8c2b1a"
-    );
-  });
-
-  test("sets a role and returns the listener interest response", async () => {
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_sender",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: ["notifications.role.controller"],
-      }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    const result = await client.setRole({ sessionID: "ses_sender", role: "controller" });
-
-    expect(result).toEqual({
-      claimed: true,
-      interest: expect.objectContaining({ topics: ["notifications.role.controller"] }),
-      warnings: [],
-    });
-    expect(await recorded.requests[0]?.json()).toEqual({
-      session_id: "ses_sender",
-      role: "controller",
-    });
-  });
-
-  test("a conditional claim retries a lost answer without displacing a new holder", async () => {
-    for (const takeover of [false, true]) {
-      let holder = "";
-      let calls = 0;
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async (input, init) => {
-          const request = new Request(input, init);
-          const body = (await request.json()) as {
-            session_id: string;
-            if_holder_session_id?: string;
-          };
-          const conditional = new URL(request.url).pathname === "/v1/roles/set-if-holder";
-          calls++;
-          if (conditional && holder && holder !== body.if_holder_session_id) {
-            return Response.json({ error: "held", role: "controller", holder }, { status: 409 });
-          }
-          holder = body.session_id;
-          if (calls <= 2) {
-            if (takeover) holder = "ses_other";
-            throw new Error("connection reset");
-          }
-          return Response.json({
-            session_id: holder,
-            machine_id: "host",
-            dir: "/work",
-            topics: [],
-          });
-        },
-      });
-      const result = await client.setRole({
-        sessionID: "ses_worker",
-        role: "controller",
-        retryUnansweredConditionally: true,
-      });
-      expect(calls).toBe(takeover ? 2 : 3);
-      expect(holder).toBe(takeover ? "ses_other" : "ses_worker");
-      expect(result.claimed).toBe(!takeover);
-      if (!result.claimed) expect(result.holder).toBe("ses_other");
-    }
-  });
-
-  test("an old listener keeps main's retry behavior for hard and soft claims", async () => {
-    for (const soft of [false, true]) {
-      const paths: string[] = [];
-      const retryState = { conditioned: false, legacy: false };
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async (input, init) => {
-          const request = new Request(input, init);
-          const path = new URL(request.url).pathname;
-          paths.push(path);
-          if (paths.length === 1) throw new Error("connection reset");
-          if (path === "/v1/roles/set-if-holder") return new Response(null, { status: 405 });
-          const body = (await request.json()) as { soft?: boolean };
-          expect(body.soft === true).toBe(soft);
-          if (paths.length <= 4)
-            return Response.json({ error: "service starting" }, { status: 503 });
-          return jsonResponse({
-            session_id: "ses_worker",
-            machine_id: "host",
-            dir: "/work",
-            topics: [],
-          });
-        },
-      });
-      const input = {
-        sessionID: "ses_worker",
-        role: "controller",
-        soft,
-        retryUnansweredConditionally: true,
-        retryState,
-      };
-      await expect(client.setRole(input)).rejects.toBeInstanceOf(EnvoyApiError);
-      expect(retryState.legacy).toBe(true);
-      expect((await client.setRole(input)).claimed).toBe(true);
-      expect(paths).toEqual([
-        "/v1/roles/set",
-        "/v1/roles/set-if-holder",
-        "/v1/roles/set",
-        "/v1/roles/set",
-        "/v1/roles/set",
-      ]);
-    }
-  });
-
-  test("a conditional 503 stays retryable and keeps the condition for the next call", async () => {
-    const paths: string[] = [];
-    const retryState = { conditioned: false, legacy: false };
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: async (input, init) => {
-        paths.push(new URL(new Request(input, init).url).pathname);
-        if (paths.length === 1) throw new Error("connection reset");
-        if (paths.length === 2) {
-          return Response.json(
-            { error: "service starting", code: "role_claim_not_written" },
-            { status: 503 }
-          );
-        }
-        return Response.json(
-          { error: "held", role: "controller", holder: "ses_other" },
-          { status: 409 }
-        );
-      },
-    });
-    const input = {
-      sessionID: "ses_worker",
-      role: "controller",
-      retryUnansweredConditionally: true,
-      retryState,
-    };
-    const refusal = await client.setRole(input).catch((error: unknown) => error);
-    expect(refusal).toBeInstanceOf(EnvoyApiError);
-    if (!(refusal instanceof EnvoyApiError)) throw new Error("expected a listener refusal");
-    expect(refusal.notSent).toBe(false);
-    expect(retryState.conditioned).toBe(true);
-    expect(await client.setRole(input)).toMatchObject({
-      claimed: false,
-      holder: "ses_other",
-      conditioned: true,
-    });
-    expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set-if-holder"]);
-  });
-
-  test.each(["ses_predecessor", ""])(
-    "outer 503 retries retain the first predecessor %s",
-    async (first) => {
-      const sent: Array<{ path: string; predecessor: string | undefined }> = [];
-      const retryState = { conditioned: false, legacy: false };
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async (input, init) => {
-          const request = new Request(input, init);
-          const body = (await request.json()) as { previous_session_id?: string };
-          sent.push({ path: new URL(request.url).pathname, predecessor: body.previous_session_id });
-          if (sent.length === 1) throw new Error("connection reset");
-          if (sent.length === 2)
-            return Response.json({ error: "service starting" }, { status: 503 });
-          return Response.json(
-            { error: "held", role: "controller", holder: "ses_third" },
-            { status: 409 }
-          );
-        },
-      });
-      const input = {
-        sessionID: "ses_worker",
-        role: "controller",
-        retryUnansweredConditionally: true,
-        retryState,
-      };
-      await expect(client.setRole({ ...input, previousSessionID: first })).rejects.toBeInstanceOf(
-        EnvoyApiError
-      );
-      expect(await client.setRole({ ...input, previousSessionID: "ses_third" })).toMatchObject({
-        claimed: false,
-        holder: "ses_third",
-        conditioned: true,
-      });
-      const predecessor = first || undefined;
-      expect(sent).toEqual([
-        { path: "/v1/roles/set", predecessor },
-        { path: "/v1/roles/set-if-holder", predecessor },
-        { path: "/v1/roles/set-if-holder", predecessor },
-      ]);
-    }
-  );
-
-  // If this test fails because it is brittle, delete it.
-  test("unanswered claims stop at the thirty-second retry budget", async () => {
-    jest.useFakeTimers();
-    let calls = 0;
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: async () => {
-        calls++;
-        throw new Error("connection reset");
-      },
-    });
-    let outcome: unknown = "still trying";
-    void client
-      .setRole({
-        sessionID: "ses_worker",
-        role: "controller",
-        retryUnansweredConditionally: true,
-      })
-      .then(
-        () => {
-          outcome = "claimed";
-        },
-        (error: unknown) => {
-          outcome = error;
-        }
-      );
-    let atLastMillisecond = false;
-    setTimeout(() => {
-      atLastMillisecond = true;
-    }, 29_999);
-    await turn();
-    await turnsUntil("the last millisecond of the claim budget", () => atLastMillisecond, {
-      each: () => jest.advanceTimersToNextTimer(),
-    });
-    expect(outcome).toBe("still trying");
-    jest.advanceTimersByTime(1);
-    await turn();
-    expect(outcome).toBeInstanceOf(Error);
-    expect(calls).toBeGreaterThan(4);
-  });
-
-  test("a soft claim keeps its predecessor rule first and conditions a lost-answer retry", async () => {
-    for (const takeover of [false, true]) {
-      let holder = "ses_predecessor";
-      const paths: string[] = [];
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async (input, init) => {
-          const request = new Request(input, init);
-          const body = (await request.json()) as {
-            session_id: string;
-            previous_session_id?: string;
-          };
-          paths.push(new URL(request.url).pathname);
-          if (paths.length === 1) {
-            expect(body.previous_session_id).toBe("ses_predecessor");
-            holder = takeover ? "ses_other" : body.session_id;
-            throw new Error("connection reset");
-          }
-          if (holder !== body.session_id) {
-            return Response.json({ error: "held", role: "controller", holder }, { status: 409 });
-          }
-          return Response.json({
-            session_id: holder,
-            machine_id: "host",
-            dir: "/work",
-            topics: [],
-          });
-        },
-      });
-      const result = await client.setRole({
-        sessionID: "ses_worker",
-        role: "controller",
-        soft: true,
-        previousSessionID: "ses_predecessor",
-        retryUnansweredConditionally: true,
-      });
-      expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
-      expect(result.claimed).toBe(!takeover);
-      expect(holder).toBe(takeover ? "ses_other" : "ses_worker");
-    }
-  });
-
-  test("an older listener gets a soft legacy retry after an unanswered soft claim", async () => {
-    const paths: string[] = [];
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: async (input, init) => {
-        const request = new Request(input, init);
-        const path = new URL(request.url).pathname;
-        paths.push(path);
-        if (paths.length === 1) throw new Error("connection reset");
-        if (path === "/v1/roles/set-if-holder") return new Response(null, { status: 405 });
-        expect(await request.json()).toMatchObject({ soft: true });
-        return jsonResponse({
-          session_id: "ses_worker",
-          machine_id: "host",
-          dir: "/work",
-          topics: [],
-        });
-      },
-    });
-    const result = await client.setRole({
-      sessionID: "ses_worker",
-      role: "controller",
-      soft: true,
-      retryUnansweredConditionally: true,
-    });
-    expect(result.claimed).toBe(true);
-    expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set"]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a lost claim survives a listener refusing connections for three seconds", async () => {
-    useRowGuard(10_000);
-    jest.useFakeTimers();
-    const paths: string[] = [];
-    let refused = 0;
-    const started = Date.now();
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: async (input, init) => {
-        paths.push(new URL(new Request(input, init).url).pathname);
-        if (paths.length === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
-        if (Date.now() - started < 3_000) {
-          refused++;
-          throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
-        }
-        return jsonResponse({
-          session_id: "ses_worker",
-          machine_id: "host",
-          dir: "/work",
-          topics: [],
-        });
-      },
-    });
-    let outcome: unknown;
-    void client
-      .setRole({
-        sessionID: "ses_worker",
-        role: "controller",
-        retryUnansweredConditionally: true,
-      })
-      .then(
-        (result) => {
-          outcome = result;
-        },
-        (error: unknown) => {
-          outcome = error;
-        }
-      );
-    await turn();
-    await turnsUntil("the claim to settle", () => outcome !== undefined, {
-      each: () => jest.advanceTimersToNextTimer(),
-    });
-    expect(outcome).toMatchObject({ claimed: true });
-    expect(refused).toBeGreaterThan(1);
-    expect(paths[0]).toBe("/v1/roles/set");
-    expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
-  }, 10_000);
-
-  test("an unrecorded takeover retries the original soft claim of a predecessor", async () => {
-    const paths: string[] = [];
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: async (input, init) => {
-        paths.push(new URL(new Request(input, init).url).pathname);
-        if (paths.length === 1) {
-          return Response.json(
-            { error: "takeover record did not store", code: "role_claim_not_written" },
-            { status: 503 }
-          );
-        }
-        return jsonResponse({
-          session_id: "ses_worker",
-          machine_id: "host",
-          dir: "/work",
-          topics: [],
-        });
-      },
-    });
-    const result = await client.setRole({
-      sessionID: "ses_worker",
-      role: "controller",
-      soft: true,
-      previousSessionID: "ses_predecessor",
-      retryUnansweredConditionally: true,
-    });
-    expect(result.claimed).toBe(true);
-    expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set"]);
-  });
-
-  test("a granted claim answers the listener's warnings beside the interest, never inside it", async () => {
-    const handover =
-      "no message of ses_old is handed over to this session: the claim's credential and ses_old's last registration name different principals";
-    const edge =
-      "this edge listener hands over no messages: the unread messages of ses_old stay on its own subject, and a claim through a shared listener hands them to this session";
-    const recorded = recordFetch([
-      jsonResponse({
-        session_id: "ses_new",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: ["notifications.role.controller"],
-        warnings: [handover, edge],
-      }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    const result = await client.setRole({
-      sessionID: "ses_new",
-      role: "controller",
-      previousSessionID: "ses_old",
-    });
-
-    expect(result).toEqual({
-      claimed: true,
-      interest: {
-        session_id: "ses_new",
-        machine_id: "host-a",
-        dir: "/work",
-        topics: ["notifications.role.controller"],
-      },
-      warnings: [handover, edge],
-    });
-  });
-
-  test("a soft claim sends soft:true and maps the listener's 409 to a not-claimed result", async () => {
-    const recorded = recordFetch([
-      Response.json(
-        { error: "role controller is held by ses_live", role: "controller", holder: "ses_live" },
-        { status: 409 }
-      ),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    const result = await client.setRole({
-      sessionID: "ses_resumer",
-      role: "controller",
-      soft: true,
-    });
-
-    expect(result).toEqual({ claimed: false, holder: "ses_live" });
-    expect(await recorded.requests[0]?.json()).toEqual({
-      session_id: "ses_resumer",
-      role: "controller",
-      soft: true,
-    });
-  });
-
-  test("previous_session_id is sent with a soft claim and a hard one, and only when it names a session", async () => {
-    const interest = { session_id: "ses_child", machine_id: "host-a", dir: "/work", topics: [] };
-    const recorded = recordFetch([
-      jsonResponse(interest),
-      jsonResponse(interest),
-      jsonResponse(interest),
-      jsonResponse(interest),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.setRole({
-      sessionID: "ses_child",
-      role: "controller",
-      soft: true,
-      previousSessionID: "ses_parent",
-    });
-    await client.setRole({
-      sessionID: "ses_child",
-      role: "controller",
-      previousSessionID: "ses_parent",
-    });
-    await client.setRole({ sessionID: "ses_child", role: "controller" });
-    await client.setRole({ sessionID: "ses_child", role: "controller", previousSessionID: "" });
-
-    expect(await recorded.requests[0]?.json()).toEqual({
-      session_id: "ses_child",
-      role: "controller",
-      soft: true,
-      previous_session_id: "ses_parent",
-    });
-    expect(await recorded.requests[1]?.json()).toEqual({
-      session_id: "ses_child",
-      role: "controller",
-      previous_session_id: "ses_parent",
-    });
-    expect(await recorded.requests[2]?.json()).toEqual({
-      session_id: "ses_child",
-      role: "controller",
-    });
-    expect(await recorded.requests[3]?.json()).toEqual({
-      session_id: "ses_child",
-      role: "controller",
-    });
-  });
-
-  test("a claim names the process making it, and omits the key without one", async () => {
-    const interest = { session_id: "ses_sender", machine_id: "host-a", dir: "/work", topics: [] };
-    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.setRole({
-      sessionID: "ses_sender",
-      role: "controller",
-      soft: true,
-      clientInstanceID: "0f8c2b1a4d6e7f90",
-    });
-    await client.setRole({ sessionID: "ses_sender", role: "controller", soft: true });
-
-    expect(await recorded.requests[0]?.json()).toEqual({
-      session_id: "ses_sender",
-      role: "controller",
-      soft: true,
-      client_instance_id: "0f8c2b1a4d6e7f90",
-    });
-    const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
-    expect(unnamed).toEqual({ session_id: "ses_sender", role: "controller", soft: true });
-  });
-
-  test("a refused claim whose holder the listener does not name reads as held by another session", async () => {
-    const recorded = recordFetch([
-      Response.json({ error: "role held by another session", role: "controller" }, { status: 409 }),
-    ]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    const input = { sessionID: "ses_x", role: "controller", soft: true };
-    const refused = await client.setRole(input).catch((error: unknown) => error);
-    expect(refused).toEqual({ claimed: false, holder: "another session" });
-  });
-
-  test("a 409 without the held-role shape stays a typed API error", async () => {
-    const recorded = recordFetch([Response.json({ error: "duplicate" }, { status: 409 })]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await expect(
-      client.setRole({ sessionID: "ses_x", role: "controller", soft: true })
-    ).rejects.toBeInstanceOf(EnvoyApiError);
-  });
-
-  test("a 409 whose body does not arrive stays a typed API error, sent once", async () => {
-    let calls = 0;
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: async () => {
-        calls += 1;
-        const body = new ReadableStream({
-          pull(controller) {
-            controller.error(new TypeError("body lost"));
-          },
-        });
-        return new Response(body, { status: 409 });
-      },
-    });
-
-    await expect(
-      client.setRole({ sessionID: "ses_x", role: "controller", soft: true })
-    ).rejects.toBeInstanceOf(EnvoyApiError);
-    expect(calls).toBe(1);
-  });
-
   test("lists listener sessions and retains their registration metadata, plugin or none", async () => {
     const unversioned = {
       session_id: "ses_sender",
@@ -2295,12 +1040,12 @@ describe("EnvoyClient", () => {
     const recorded = recordFetch([new Response("invalid role", { status: 400 })]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
-    const request = client.setRole({ sessionID: "ses_sender", role: "invalid role" });
+    const request = client.getInterest("ses_sender");
 
     await expect(request).rejects.toEqual(
       new EnvoyApiError({
-        method: "POST",
-        url: "http://listener/v1/roles/set",
+        method: "GET",
+        url: "http://listener/v1/registry/ses_sender",
         status: 400,
         responseBody: "invalid role",
       })
@@ -2322,213 +1067,6 @@ describe("EnvoyClient", () => {
     expect(isBusUnanswered(answer(500, outage))).toBe(false);
     expect(isBusUnanswered(new Error(outage))).toBe(false);
   });
-
-  describe("a registration whose first attempt got the bus-outage 503", () => {
-    const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ses_sender: context deadline exceeded`;
-    const BOUND = 60_000;
-
-    function registrations(retry: () => Promise<Response>) {
-      let calls = 0;
-      let clock = 0;
-      const told: string[] = [];
-      const kinds: InboundOutageKind[] = [];
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async () => {
-          calls += 1;
-          if (calls % 2 === 1) return Response.json({ error: UNRECORDED }, { status: 503 });
-          return retry();
-        },
-      });
-      const outage = inboundUnavailable(
-        ({ kind, why }) => {
-          told.push(why);
-          kinds.push(kind);
-        },
-        { now: () => clock, firstOpenBoundMs: BOUND }
-      );
-      return {
-        told,
-        kinds,
-        calls: () => calls,
-        at: (ms: number) => {
-          clock = ms;
-        },
-        register: () =>
-          registerWithRelay({
-            counts: () => true,
-            relay: {
-              setFollowed: () => undefined,
-              unfollow: () => undefined,
-              registration: () => DELIVERY_REQUEST,
-            },
-            ownAgentSubject: "notifications.agent.ses_sender",
-            followed: () => [],
-            outage,
-            send: (topics, delivery) =>
-              client.subscribe({
-                sessionID: "ses_sender",
-                directory: "/work",
-                topics,
-                port: 0,
-                title: "",
-                driving: false,
-                delivery,
-                plugin: PLUGIN,
-                transcriptSources: { kind: "none" },
-              }),
-            answered: () => undefined,
-            drop: () => undefined,
-            log: () => undefined,
-          }),
-      };
-    }
-
-    test("a malformed registration success cannot disclose a proof in the error or outage notice", async () => {
-      const canary = "unprinted_registration_proof_canary_123456";
-      const session = registrations(
-        async () => new Response(`{"registration_proof":"${canary}",`, { status: 200 })
-      );
-      session.at(BOUND);
-      const error = await session.register().catch((thrown: unknown) => thrown);
-      expect(error).toBeInstanceOf(SyntaxError);
-      expect(String(error).includes(canary)).toBe(false);
-      expect(session.told).toHaveLength(1);
-      const [kind] = session.kinds;
-      const [why] = session.told;
-      if (kind === undefined || why === undefined)
-        throw new Error("expected a registration outage notice");
-      const notice = inboundUnavailableNoticeText({ kind, why });
-      expect(notice.includes(canary)).toBe(false);
-    });
-
-    // If this test fails because it is brittle, delete it.
-    test("a retry that gets no answer fails with that 503, which is held and told as not recorded for certain", async () => {
-      const session = registrations(() => {
-        throw new DOMException("The operation timed out.", "TimeoutError");
-      });
-
-      const failure = await session.register().catch((thrown: unknown) => thrown);
-      expect(session.calls()).toBe(2);
-      expect(isBusUnanswered(failure)).toBe(true);
-      expect((failure as Error).message).toBe(UNRECORDED);
-      session.at(BOUND - 1);
-      await expect(session.register()).rejects.toThrow(UNRECORDED);
-      expect(session.told).toEqual([]);
-
-      session.at(BOUND);
-      await expect(session.register()).rejects.toThrow(UNRECORDED);
-      expect(session.calls()).toBe(6);
-      expect(session.told).toEqual([UNRECORDED]);
-      expect(session.kinds).toEqual(["unrecorded"]);
-      const notice = inboundUnavailableNoticeText({ kind: "unrecorded", why: UNRECORDED });
-      expect(notice).toContain("This session's registration is not recorded for certain");
-      expect(notice).not.toContain("no durable consumer");
-      expect(notice).not.toContain("receives none");
-    });
-
-    test.each([
-      [
-        "consumer_limit",
-        "the ENVOY_NOTIFICATIONS stream holds as many consumers as its max_consumers allows, so it can give ses_sender none and that session receives nothing: raise the stream's max_consumers",
-      ],
-      [
-        "no_grant",
-        "this listener may not manage session consumers, so it can give ses_sender none",
-      ],
-      ["consumer_error", "the session consumer of ses_sender could not be read or created"],
-    ] as const)(
-      "a retry the listener refuses with its %s 503 fails with that refusal, told at once",
-      async (reason, error) => {
-        const session = registrations(async () =>
-          Response.json({ error, reason }, { status: 503 })
-        );
-
-        const failure = await session.register().catch((thrown: unknown) => thrown);
-
-        expect(session.calls()).toBe(2);
-        expect(isBusUnanswered(failure)).toBe(false);
-        expect(failure).toMatchObject({ reason, details: { status: 503 } });
-        expect(session.told).toEqual([`${error} (reason: ${reason})`]);
-        expect(session.kinds).toEqual(["refused"]);
-        const refusedNotice = inboundUnavailableNoticeText({
-          kind: "refused",
-          why: session.told[0] ?? "",
-        });
-        expect(refusedNotice).toContain("no durable consumer");
-        expect(refusedNotice).toContain("receives none");
-      }
-    );
-
-    test("a retry the listener refuses with a 4xx fails with that refusal, told at once", async () => {
-      const refusal =
-        "ses_sender asked for no session consumer: a session receives only what its own consumer holds, so register with delivery.consumer true";
-      const session = registrations(async () =>
-        Response.json({ error: refusal, reason: "not_requested" }, { status: 409 })
-      );
-
-      const failure = await session.register().catch((thrown: unknown) => thrown);
-
-      expect(session.calls()).toBe(2);
-      expect(isBusUnanswered(failure)).toBe(false);
-      expect((failure as EnvoyApiError).details.status).toBe(409);
-      expect(session.told).toEqual([`${refusal} (reason: not_requested)`]);
-    });
-
-    // If this test fails because it is brittle, delete it.
-    test("a send whose retry gets no answer still names the retry's failure", async () => {
-      let calls = 0;
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async () => {
-          calls += 1;
-          if (calls === 1) return Response.json({ error: UNRECORDED }, { status: 503 });
-          throw new DOMException("The operation timed out.", "TimeoutError");
-        },
-      });
-
-      const error = await client
-        .send({ sourceSessionID: "ses_sender", targetSessionID: "ses_target", message: "hello" })
-        .catch((thrown: unknown) => thrown);
-
-      expect(error).toBeInstanceOf(EnvoySendUnconfirmedError);
-      expect((error as Error).message).toContain(
-        "the listener did not answer (POST http://listener/v1/messages/send got no answer: TimeoutError"
-      );
-    });
-  });
-
-  test.each([
-    [
-      "times out",
-      () => {
-        throw new DOMException("The operation timed out.", "TimeoutError");
-      },
-    ],
-    ["gets a 5xx that names no reason", async () => new Response("bad gateway", { status: 502 })],
-  ] as const)(
-    "an unsubscribe whose first attempt got the bus-outage 503 and whose retry %s fails with that 503",
-    async (_name, retry) => {
-      const outage = `${BUS_UNANSWERED_PREFIX}: set the filter of ses_sender's session consumer: bus: NATS is reconnecting`;
-      let calls = 0;
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async () => {
-          calls += 1;
-          if (calls === 1) return Response.json({ error: outage }, { status: 503 });
-          return retry();
-        },
-      });
-
-      const failure = await client
-        .unsubscribe({ sessionID: "ses_sender", topics: ["notifications.role.reviewer"] })
-        .catch((thrown: unknown) => thrown);
-
-      expect(calls).toBe(2);
-      expect(isBusUnanswered(failure)).toBe(true);
-      expect((failure as Error).message).toBe(outage);
-    }
-  );
 
   test("retries one 503 response and keeps the direct-send recipient", async () => {
     const recorded = recordFetch([
@@ -2774,7 +1312,7 @@ describe("EnvoyClient", () => {
       const listenerToken = fixtureSecret("listener");
       const page =
         `<html><head><title>${status} ${phrase}</title><style>body{margin:0}</style></head>\n` +
-        `<body><h1>${status} ${phrase}</h1>\n<pre>GET /v1/interests/ses_sender\n` +
+        `<body><h1>${status} ${phrase}</h1>\n<pre>GET /v1/registry/ses_sender\n` +
         `Authorization: Bearer ${listenerToken}</pre>\n${"<p>filler</p>\n".repeat(400)}</body></html>`;
       const client = createEnvoyClient({
         baseUrl: "http://listener",
@@ -2790,8 +1328,8 @@ describe("EnvoyClient", () => {
       expect(error).toBeInstanceOf(EnvoyApiError);
       const message = (error as EnvoyApiError).message;
       expect(message).toStartWith(
-        `GET http://listener/v1/interests/ses_sender failed with ${status}: a body that is not the ` +
-          `listener's error JSON ("${status} ${phrase} ${status} ${phrase} GET /v1/interests/ses_sender ` +
+        `GET http://listener/v1/registry/ses_sender failed with ${status}: a body that is not the ` +
+          `listener's error JSON ("${status} ${phrase} ${status} ${phrase} GET /v1/registry/ses_sender ` +
           "Authorization: Bearer [redacted]"
       );
       expect(message).not.toContain(listenerToken);
@@ -2986,32 +1524,6 @@ describe("EnvoyClient", () => {
   const answered = (status: number, code?: string) => () =>
     Response.json({ error: "refused", code }, { status });
   const notWritten = answered(503, "role_claim_not_written");
-
-  test.each([
-    ["no answer to either attempt", lostAnswer, lostAnswer, true],
-    ["two answers of 500", answered(500), answered(500), true],
-    ["no answer, then a 404", lostAnswer, answered(404), true],
-    ["no answer, then a claim not written", lostAnswer, notWritten, true],
-    ["no answer, then no connection", lostAnswer, noConnection, true],
-    ["a 404", answered(404), answered(404), false],
-    ["a claim not written twice", notWritten, notWritten, false],
-    ["no connection for either attempt", noConnection, noConnection, false],
-  ] as const)(
-    "whether a failed role claim may still land, after %s",
-    async (_, first, second, mayLand) => {
-      const attempts = [first, second];
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async () => (attempts.shift() ?? noConnection)(),
-      });
-      const error = await client.setRole({ sessionID: "ses_worker", role: "reviewer" }).then(
-        () => undefined,
-        (thrown: unknown) => thrown
-      );
-      expect(error).toBeInstanceOf(Error);
-      expect(roleClaimMayLand(error)).toBe(mayLand);
-    }
-  );
 
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);
@@ -3239,7 +1751,6 @@ describe("EnvoyClient", () => {
       expect(calls).toBe(2);
       expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
       expect(error?.message).toStartWith(`${maybe}; ${ends}`);
-      expect(mayHaveReachedListener(error)).toBe(true);
       expect(lastAnswerOf(error)).toMatchObject(answered ?? { code: "maybe_stored" });
     });
   });
@@ -3279,7 +1790,6 @@ describe("EnvoyClient", () => {
         throw new DOMException("The operation timed out.", "TimeoutError");
       });
       expect(error).toBeInstanceOf(EnvoyUnansweredError);
-      expect(mayHaveReachedListener(error)).toBe(true);
     });
 
     test("control: a full stream again, where the first answer stands", async () => {
@@ -3689,7 +2199,7 @@ describe("EnvoyClient", () => {
     expect(recorded.requests).toHaveLength(1);
   });
   test("sends the token it is given as a bearer token to the listener", async () => {
-    const recorded = recordFetch([new Response(null, { status: 200 })]);
+    const recorded = recordFetch([jsonResponse(REVIEWER)]);
     const listenerToken = fixtureSecret("listener");
     const client = createEnvoyClient({
       baseUrl: "http://listener",
@@ -3697,7 +2207,7 @@ describe("EnvoyClient", () => {
       credential: bearerCredential(listenerToken),
     });
 
-    await client.unregisterSession({ sessionID: "ses_closed" });
+    await client.getRole("reviewer");
 
     expect(recorded.requests[0]?.headers.get("Authorization")).toBe(`Bearer ${listenerToken}`);
   });
@@ -3707,10 +2217,10 @@ describe("EnvoyClient", () => {
     const environmentToken = fixtureSecret("envoy");
     process.env["ENVOY_TOKEN"] = environmentToken;
     try {
-      const recorded = recordFetch([new Response(null, { status: 200 })]);
+      const recorded = recordFetch([jsonResponse(REVIEWER)]);
       const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
-      await client.unregisterSession({ sessionID: "ses_closed" });
+      await client.getRole("reviewer");
 
       expect(recorded.requests[0]?.headers.has("Authorization")).toBe(false);
     } finally {
@@ -3725,14 +2235,14 @@ describe("EnvoyClient", () => {
       headers: () => Promise.reject(new LoggableError("the secrets broker did not answer")),
       secret: () => "",
     };
-    const open = recordFetch([new Response(null, { status: 200 })]);
+    const open = recordFetch([jsonResponse(REVIEWER)]);
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       fetch: open.fetch,
       credential: unmintable,
     });
 
-    await client.unregisterSession({ sessionID: "ses_closed" });
+    await client.getRole("reviewer");
 
     expect(open.requests[0]?.headers.has("Authorization")).toBe(false);
 
@@ -3745,7 +2255,7 @@ describe("EnvoyClient", () => {
         baseUrl: "http://listener",
         fetch: closed.fetch,
         credential: unmintable,
-      }).unregisterSession({ sessionID: "ses_closed" })
+      }).getRole("reviewer")
     ).rejects.toThrow("the secrets broker did not answer");
   });
 
@@ -3802,7 +2312,7 @@ describe("EnvoyClient", () => {
 
       const shown = `the configured Envoy URL ${URL_NOT_PRINTED}`;
       expect(refused.requests[0]?.url.toLowerCase()).toBe(
-        `${baseUrl}/v1/interests/ses_sender`.toLowerCase()
+        `${baseUrl}/v1/registry/ses_sender`.toLowerCase()
       );
       expect(messages[0]).toContain(
         `GET ${shown} failed with 404: a body that is not the listener's error JSON ("no such route")`
@@ -3847,50 +2357,19 @@ describe("EnvoyClient", () => {
     const unreached = await failureOf(failing(unresolved, refused));
     expect(unreached).toBeInstanceOf(EnvoyUnreachedError);
     expect((unreached as Error).message).toBe(
-      "GET http://listener/v1/interests/ses_sender got no answer: ECONNREFUSED"
+      "GET http://listener/v1/registry/ses_sender got no answer: ECONNREFUSED"
     );
     expect(await failureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
-    expect(mayHaveReachedListener(unreached)).toBe(false);
 
     const mayHaveReached = await failureOf(failing(timedOut, unresolved));
     expect(mayHaveReached).toBeInstanceOf(EnvoyUnansweredError);
-    expect(mayHaveReachedListener(mayHaveReached)).toBe(true);
     expect((mayHaveReached as Error).message).toBe(
-      "GET http://listener/v1/interests/ses_sender got no answer: getaddrinfo ENOTFOUND"
+      "GET http://listener/v1/registry/ses_sender got no answer: getaddrinfo ENOTFOUND"
     );
     expect(await failureOf(failing(timedOut, timedOut))).toBeInstanceOf(EnvoyUnansweredError);
   });
 
-  test("a subscription whose fence closes after its first attempt sends no second attempt", async () => {
-    let attempts = 0;
-    let fenced = false;
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: (async () => {
-        attempts += 1;
-        fenced = true;
-        throw new DOMException("The operation timed out.", "TimeoutError");
-      }) as unknown as typeof fetch,
-    });
-    const failure = await client
-      .subscribe({
-        sessionID: "ses_sender",
-        directory: "/work",
-        topics: [],
-        port: 0,
-        title: "",
-        driving: false,
-        delivery: DELIVERY_REQUEST,
-        plugin: PLUGIN,
-        transcriptSources: { kind: "none" },
-        fenced: () => fenced,
-      })
-      .catch((error: unknown) => error);
-    expect(attempts).toBe(1);
-    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
-  });
-
-  test("a call whose first attempt got no answer and whose last had no credential throws an error of its own name, which may have reached the listener", async () => {
+  test("a call whose first attempt got no answer and whose last had no credential throws an error of its own name", async () => {
     let minted = 0;
     const credential: RequestCredential = {
       ...bearerCredential("listener-token"),
@@ -3915,85 +2394,28 @@ describe("EnvoyClient", () => {
       );
     expect(minted).toBe(2);
     expect(failure).toHaveProperty("name", "EnvoyCredentialError");
-    expect(mayHaveReachedListener(failure)).toBe(true);
   });
 
-  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener, EnvoyUnansweredError once one got no answer whatever route the later ones take, and the error its last request built", async () => {
-    useRowGuard(10_000);
-    jest.useFakeTimers();
-    const unresolved = () =>
-      Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
-        code: "ENOTFOUND",
-        syscall: "getaddrinfo",
-      });
-    const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
-    const claimFailure = async (...answers: (() => Error | Response)[]): Promise<unknown> => {
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: (async () => {
-          const answer = (answers.length > 1 ? answers.shift() : answers[0])?.();
-          if (answer instanceof Response) return answer;
-          throw answer;
-        }) as unknown as typeof fetch,
-      });
-      let outcome: unknown;
-      void client
-        .setRole({
-          sessionID: "ses_worker",
-          role: "controller",
-          retryUnansweredConditionally: true,
-        })
-        .then(
-          () => {
-            outcome = "claimed";
-          },
-          (error: unknown) => {
-            outcome = error;
-          }
-        );
-      await turnsUntil("the claim to end", () => outcome !== undefined, {
-        each: () => jest.advanceTimersByTime(50),
-      });
-      return outcome;
-    };
-
-    const unreachedClaim = await claimFailure(unresolved);
-    expect(unreachedClaim).toBeInstanceOf(EnvoyUnreachedError);
-    let unreachedRead: unknown;
-    void createEnvoyClient({
+  test("a send whose retry gets no answer still names the retry's failure", async () => {
+    let calls = 0;
+    const client = createEnvoyClient({
       baseUrl: "http://listener",
       fetch: (async () => {
-        throw unresolved();
+        calls += 1;
+        if (calls === 1) {
+          const error = `${BUS_UNANSWERED_PREFIX}: bus: NATS is reconnecting`;
+          return Response.json({ error }, { status: 503 });
+        }
+        throw new DOMException("The operation timed out.", "TimeoutError");
       }) as unknown as typeof fetch,
-    })
-      .getInterest("ses_worker")
-      .catch((error: unknown) => {
-        unreachedRead = error;
-      });
-    await turnsUntil("the read to end", () => unreachedRead !== undefined, {
-      each: () => jest.advanceTimersByTime(50),
     });
-    const builtAt = (error: unknown) => (error as Error).stack?.split("\n")[1]?.trim();
-    expect(builtAt(unreachedClaim)).toBe(builtAt(unreachedRead));
-
-    const afterTimeout = await claimFailure(timedOut, unresolved);
-    expect(afterTimeout).toBeInstanceOf(Error);
-    expect(afterTimeout).not.toBeInstanceOf(EnvoyUnreachedError);
-    expect((afterTimeout as Error).message).toBe(
-      "POST http://listener/v1/roles/set-if-holder got no answer: getaddrinfo ENOTFOUND"
+    const error = await client
+      .send({ sourceSessionID: "ses_sender", targetSessionID: "ses_target", message: "hello" })
+      .catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(EnvoySendUnconfirmedError);
+    expect((error as Error).message).toContain(
+      "the listener did not answer (POST http://listener/v1/messages/send got no answer: TimeoutError"
     );
-
-    const afterAnswer = await claimFailure(
-      timedOut,
-      () => new Response(null, { status: 405 }),
-      unresolved
-    );
-    expect(afterAnswer).toBeInstanceOf(EnvoyUnansweredError);
-    expect(mayHaveReachedListener(afterAnswer)).toBe(true);
-    expect((afterAnswer as Error).message).toBe(
-      "POST http://listener/v1/roles/set got no answer: getaddrinfo ENOTFOUND"
-    );
-    expect(builtAt(afterAnswer)).toBe(builtAt(unreachedRead));
   });
 
   test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
@@ -4003,21 +2425,21 @@ describe("EnvoyClient", () => {
       seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
       return seed / 0x1_0000_0000;
     };
-    const sessions = Array.from({ length: 1_000 }, (_, index) => {
+    const sessions = Array.from({ length: 1_000 }, () => {
       const attempts: number[] = [];
       const client = createEnvoyClient({
         baseUrl: "http://listener",
         retryDraw,
         fetch: async () => {
           attempts.push(Date.now());
-          return new Response(attempts.length === 1 ? "down" : "ok", {
-            status: attempts.length === 1 ? 503 : 200,
-          });
+          return attempts.length === 1
+            ? new Response("down", { status: 503 })
+            : jsonResponse(REVIEWER);
         },
       });
       return {
         attempts,
-        call: client.unsubscribe({ sessionID: `ses_${index}`, topics: [] }),
+        call: client.getRole("reviewer"),
       };
     });
     await turn();
@@ -4054,16 +2476,16 @@ describe("EnvoyClient", () => {
       retryDraw,
       fetch: async () => {
         attempts.push(Date.now());
-        return new Response(attempts.length === 1 ? "down" : "ok", {
-          status: attempts.length === 1 ? 503 : 200,
-        });
+        return attempts.length === 1
+          ? new Response("down", { status: 503 })
+          : jsonResponse(REVIEWER);
       },
     });
 
     for (const [index, value] of draws.entries()) {
       draw = value;
       attempts.length = 0;
-      const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+      const call = client.getRole("reviewer");
       await turn();
       expect(attempts).toHaveLength(1);
       for (
@@ -4095,12 +2517,12 @@ describe("EnvoyClient", () => {
       retryDraw: () => 1,
       fetch: async () => {
         attempts.push(Date.now());
-        return new Response(attempts.length === 1 ? "down" : "ok", {
-          status: attempts.length === 1 ? 503 : 200,
-        });
+        return attempts.length === 1
+          ? new Response("down", { status: 503 })
+          : jsonResponse(REVIEWER);
       },
     });
-    const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+    const call = client.getRole("reviewer");
     await turn();
     jest.advanceTimersByTime(39);
     await turn();
@@ -4149,491 +2571,6 @@ describe("EnvoyClient", () => {
     await turn();
     expect(aborted()).toEqual([true, true]);
     expect(failure).toBeInstanceOf(Error);
-  });
-});
-
-describe("the subscribes and unsubscribes of one session", () => {
-  const SESSION = "ses_queued";
-  const TOPIC = "notifications.github.acme.widgets.pr.7";
-  const OTHER_TOPIC = "notifications.github.acme.widgets.pr.8";
-
-  type Arrival = {
-    readonly call: string;
-    readonly session: string;
-    readonly topics: readonly string[];
-    readonly isOver: () => boolean;
-    readonly answer: (refusal?: Response) => void;
-  };
-
-  const heldListener = (registered: readonly string[] = []) => {
-    const arrivals: Arrival[] = [];
-    const row = new Set(registered);
-    const fetch: EnvoyFetch = (input, init) => {
-      const { promise, resolve, reject } = Promise.withResolvers<Response>();
-      const call = new URL(String(input)).pathname.slice("/v1/interests/".length);
-      const body = JSON.parse(String(init?.body)) as {
-        readonly session_id: string;
-        readonly topics: readonly string[];
-      };
-      let isOver = false;
-      init?.signal?.addEventListener(
-        "abort",
-        () => {
-          isOver = true;
-          reject(init.signal?.reason);
-        },
-        { once: true }
-      );
-      arrivals.push({
-        call,
-        session: body.session_id,
-        topics: body.topics,
-        isOver: () => isOver,
-        answer: (refusal) => {
-          isOver = true;
-          if (refusal !== undefined) {
-            resolve(refusal);
-            return;
-          }
-          for (const topic of body.topics) {
-            if (call === "subscribe") row.add(topic);
-            else row.delete(topic);
-          }
-          resolve(
-            Response.json({
-              session_id: body.session_id,
-              machine_id: "host-a",
-              dir: "/work",
-              topics: [...row],
-              delivery: consumerDelivery(body.session_id),
-            })
-          );
-        },
-      });
-      return promise;
-    };
-    return {
-      arrivals,
-      row,
-      fetch,
-      calls: () => arrivals.map(({ call, session }) => `${call} ${session}`),
-    };
-  };
-
-  const clientOn = (fetch: EnvoyFetch) =>
-    createEnvoyClient({ baseUrl: "http://listener", fetch, retryDraw: () => 1 });
-
-  const registration = (topics: readonly string[], sessionID = SESSION): SubscribeInput => ({
-    sessionID,
-    directory: "/work",
-    topics,
-    port: 0,
-    title: "",
-    driving: false,
-    delivery: { consumer: true, epoch: "epoch-1" },
-    plugin: PLUGIN,
-    transcriptSources: { kind: "none" },
-  });
-
-  const failureOf = (call: Promise<unknown>): Promise<unknown> =>
-    call.then(
-      () => undefined,
-      (error: unknown) => error
-    );
-
-  const pass = async (ms: number): Promise<void> => {
-    jest.advanceTimersByTime(ms);
-    await turn();
-  };
-
-  const passSilentCall = async (): Promise<void> => {
-    await pass(LISTENER_CALL_TIMEOUT_MS);
-    await pass(LISTENER_CALL_RETRY_DELAY_MS);
-    await pass(LISTENER_CALL_TIMEOUT_MS);
-  };
-
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-
-  test.each([
-    { first: "subscribe", newer: "unsubscribe", registered: [], left: [] },
-    { first: "unsubscribe", newer: "subscribe", registered: [TOPIC], left: [TOPIC] },
-  ] as const)(
-    "a slow $first and a newer $newer of its topic take effect in the order the host asked for",
-    async ({ first, newer, registered, left }) => {
-      const listener = heldListener(registered);
-      const client = clientOn(listener.fetch);
-      const send = {
-        subscribe: () => client.subscribe(registration([TOPIC])),
-        unsubscribe: () => client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
-      };
-      let isOpen = true;
-      void Promise.all([send[first](), send[newer]()]).then(() => {
-        isOpen = false;
-      });
-
-      await turnsUntil("both calls to be answered, the newest on the wire first", () => !isOpen, {
-        each: () =>
-          listener.arrivals
-            .filter(({ isOver }) => !isOver())
-            .at(-1)
-            ?.answer(),
-      });
-
-      expect({ calls: listener.calls(), row: [...listener.row] }).toEqual({
-        calls: [`${first} ${SESSION}`, `${newer} ${SESSION}`],
-        row: [...left],
-      });
-    }
-  );
-
-  test.each([
-    ["no try is lost", [200], 0],
-    ["the first try gets no answer and the second one does", ["reset", 200], 1],
-    ["the first try gets a 503 and the second one a 200", [503, 200], 1],
-    ["the listener refuses the first try", [400], 0],
-  ] as const)(
-    "a subscribe tells its caller of each try that may still arrive: %s",
-    async (_case, answers, lost) => {
-      const left = [...answers];
-      let told = 0;
-      const client = clientOn((async () => {
-        const answer = left.shift();
-        if (answer === "reset") throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
-        return Response.json(
-          { session_id: SESSION, machine_id: "host-a", dir: "/work", topics: [TOPIC] },
-          { status: answer ?? 500 }
-        );
-      }) as EnvoyFetch);
-      const ended = failureOf(
-        client.subscribe({
-          ...registration([TOPIC]),
-          onUnanswered: () => {
-            told += 1;
-          },
-        })
-      );
-      await pass(0);
-      await pass(LISTENER_CALL_RETRY_DELAY_MS);
-      await ended;
-
-      expect({ told, left }).toEqual({ told: lost, left: [] });
-    }
-  );
-
-  test("a heartbeat, a person's removal and a subagent's call behind a silent call go out one by one once it is given up", async () => {
-    const listener = heldListener([TOPIC]);
-    const client = clientOn(listener.fetch);
-    const subagent = taskSubagentAddress(SESSION, "child");
-    if (subagent === undefined) throw new Error("the subagent has no address");
-
-    const silent = failureOf(client.subscribe(registration([TOPIC])));
-    const behind = Promise.all([
-      client.subscribe(registration([TOPIC])),
-      client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
-      client.subscribe(registration([OTHER_TOPIC], subagent)),
-    ]);
-    await pass(LISTENER_CALL_TIMEOUT_MS);
-    await pass(LISTENER_CALL_RETRY_DELAY_MS);
-    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
-    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, `subscribe ${SESSION}`]);
-
-    await pass(1);
-    for (const sent of [3, 4, 5]) {
-      expect(listener.arrivals).toHaveLength(sent);
-      listener.arrivals[sent - 1]?.answer();
-      await turn();
-    }
-    await behind;
-
-    expect(await silent).toBeInstanceOf(EnvoyUnansweredError);
-    expect(listener.calls().slice(2)).toEqual([
-      `subscribe ${SESSION}`,
-      `unsubscribe ${SESSION}`,
-      `subscribe ${subagent}`,
-    ]);
-    expect([...listener.row]).toEqual([OTHER_TOPIC]);
-  });
-
-  test("a call behind one silent call has its full time: two tries, each to its last millisecond", async () => {
-    const listener = heldListener();
-    const client = clientOn(listener.fetch);
-
-    const silent = failureOf(client.unsubscribe({ sessionID: SESSION, topics: [OTHER_TOPIC] }));
-    const follow = Promise.allSettled([client.subscribe(registration([TOPIC]))]);
-    await passSilentCall();
-    expect(listener.calls()).toEqual([
-      `unsubscribe ${SESSION}`,
-      `unsubscribe ${SESSION}`,
-      `subscribe ${SESSION}`,
-    ]);
-    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
-    expect(listener.arrivals[2]?.isOver()).toBe(false);
-    await pass(1);
-    expect(listener.arrivals[2]?.isOver()).toBe(true);
-    await pass(LISTENER_CALL_RETRY_DELAY_MS);
-    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
-    expect(listener.arrivals[3]?.isOver()).toBe(false);
-    listener.arrivals[3]?.answer();
-
-    expect(await follow).toMatchObject([{ status: "fulfilled", value: { topics: [TOPIC] } }]);
-    expect(await silent).toBeInstanceOf(EnvoyUnansweredError);
-  });
-
-  test("a call whose wait ends first is not sent and says that nothing reached the listener, and the call after it still waits for the one on the wire", async () => {
-    const listener = heldListener();
-    const client = clientOn(listener.fetch);
-
-    const silent = [
-      failureOf(client.subscribe(registration([TOPIC]))),
-      failureOf(client.subscribe(registration([TOPIC]))),
-    ];
-    let failure: unknown;
-    void client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }).catch((error: unknown) => {
-      failure = error;
-    });
-    await passSilentCall();
-    const last = client.subscribe(registration([OTHER_TOPIC]));
-    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
-    expect(failure).toBeUndefined();
-
-    await pass(1);
-    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
-    expect(mayHaveReachedListener(failure)).toBe(false);
-    expect((failure as Error).message).toBe(
-      "POST http://listener/v1/interests/unsubscribe was not sent: this session's earlier calls to the listener were not over after 15250 ms"
-    );
-
-    await pass(LISTENER_CALL_RETRY_DELAY_MS);
-    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
-    expect(listener.arrivals).toHaveLength(4);
-    await pass(1);
-    expect(listener.arrivals).toHaveLength(5);
-    listener.arrivals[4]?.answer();
-
-    expect((await last).topics).toEqual([OTHER_TOPIC]);
-    expect(listener.calls()).toEqual(Array.from({ length: 5 }, () => `subscribe ${SESSION}`));
-    for (const call of silent) expect(await call).toBeInstanceOf(EnvoyUnansweredError);
-  });
-
-  test("unsubscribes that stand side by side go out together, and a subscribe behind them once the last one is answered", async () => {
-    const listener = heldListener([TOPIC, OTHER_TOPIC]);
-    const client = clientOn(listener.fetch);
-
-    const removals = [TOPIC, OTHER_TOPIC].map((topic) =>
-      client.unsubscribe({ sessionID: SESSION, topics: [topic] })
-    );
-    const follow = client.subscribe(registration([TOPIC]));
-    await turn();
-    expect(listener.calls()).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
-
-    listener.arrivals[1]?.answer();
-    await removals[1];
-    await turn();
-    expect(listener.arrivals).toHaveLength(2);
-    listener.arrivals[0]?.answer();
-    await removals[0];
-    await turn();
-    expect(listener.calls().slice(2)).toEqual([`subscribe ${SESSION}`]);
-    listener.arrivals[2]?.answer();
-
-    await follow;
-    expect([...listener.row]).toEqual([TOPIC]);
-  });
-
-  test("an unsubscribe asked for while a subscribe waits goes out after it, though only an unsubscribe is on the wire", async () => {
-    const listener = heldListener([TOPIC, OTHER_TOPIC]);
-    const client = clientOn(listener.fetch);
-
-    const calls = Promise.all([
-      client.unsubscribe({ sessionID: SESSION, topics: [OTHER_TOPIC] }),
-      client.subscribe(registration([TOPIC])),
-      client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] }),
-    ]);
-    for (const sent of [1, 2, 3]) {
-      await turn();
-      expect(listener.arrivals).toHaveLength(sent);
-      listener.arrivals[sent - 1]?.answer();
-    }
-    await calls;
-
-    expect(listener.calls()).toEqual([
-      `unsubscribe ${SESSION}`,
-      `subscribe ${SESSION}`,
-      `unsubscribe ${SESSION}`,
-    ]);
-    expect([...listener.row]).toEqual([]);
-  });
-
-  test("a subscribe behind several calls has one bound for its whole wait, and once it gives up the unsubscribe behind it goes out beside the open one", async () => {
-    const listener = heldListener();
-    const client = clientOn(listener.fetch);
-    const remove = (topic: string) => client.unsubscribe({ sessionID: SESSION, topics: [topic] });
-    let failure: unknown;
-
-    void failureOf(client.subscribe(registration([])));
-    const answered = remove(TOPIC);
-    void failureOf(remove(TOPIC));
-    void client.subscribe(registration([TOPIC])).catch((error: unknown) => {
-      failure = error;
-    });
-    await passSilentCall();
-    expect(listener.calls().slice(2)).toEqual([`unsubscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
-    listener.arrivals[2]?.answer();
-    await answered;
-
-    const last = remove(OTHER_TOPIC);
-    await pass(LISTENER_CALL_TIMEOUT_MS - 1);
-    expect({ failure, sent: listener.arrivals.length }).toEqual({ failure: undefined, sent: 4 });
-    await pass(1);
-    expect(failure).toBeInstanceOf(EnvoyUnreachedError);
-    expect(listener.arrivals[4]?.topics).toEqual([OTHER_TOPIC]);
-    listener.arrivals[4]?.answer();
-
-    await last;
-    expect(listener.calls().slice(2)).toEqual(
-      Array.from({ length: 3 }, () => `unsubscribe ${SESSION}`)
-    );
-  });
-
-  test("an unsubscribe whose wait ends leaves the one behind it waiting for the subscribe on the wire", async () => {
-    const listener = heldListener([TOPIC]);
-    const client = clientOn(listener.fetch);
-    const remove = () => client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
-
-    void failureOf(client.subscribe(registration([TOPIC])));
-    void failureOf(client.subscribe(registration([TOPIC])));
-    const first = failureOf(remove());
-    await passSilentCall();
-    const second = remove();
-    await pass(LISTENER_CALL_TIMEOUT_MS);
-    expect(await first).toBeInstanceOf(EnvoyUnreachedError);
-    await pass(LISTENER_CALL_RETRY_DELAY_MS);
-    expect(listener.calls()).toEqual(Array.from({ length: 4 }, () => `subscribe ${SESSION}`));
-
-    listener.arrivals[3]?.answer();
-    await turn();
-    expect(listener.calls().slice(4)).toEqual([`unsubscribe ${SESSION}`]);
-    listener.arrivals[4]?.answer();
-    await second;
-    expect([...listener.row]).toEqual([]);
-  });
-
-  test("the call behind a refused one goes out at once", async () => {
-    const listener = heldListener([TOPIC]);
-    const client = clientOn(listener.fetch);
-
-    const refused = failureOf(client.subscribe(registration([OTHER_TOPIC])));
-    const removal = client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
-    await turn();
-    expect(listener.calls()).toEqual([`subscribe ${SESSION}`]);
-    listener.arrivals[0]?.answer(Response.json({ error: "no" }, { status: 403 }));
-    await turn();
-    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, `unsubscribe ${SESSION}`]);
-    listener.arrivals[1]?.answer();
-
-    await removal;
-    expect(await refused).toBeInstanceOf(EnvoyApiError);
-    expect([...listener.row]).toEqual([]);
-  });
-
-  test("two sessions do not wait for each other", async () => {
-    const listener = heldListener();
-    const client = clientOn(listener.fetch);
-
-    void failureOf(client.subscribe(registration([TOPIC])));
-    const other = client.subscribe(registration([OTHER_TOPIC], "ses_other"));
-    await turn();
-    expect(listener.calls()).toEqual([`subscribe ${SESSION}`, "subscribe ses_other"]);
-    listener.arrivals[1]?.answer();
-
-    expect((await other).session_id).toBe("ses_other");
-  });
-
-  test("two clients that send through one fetch keep one order for a session", async () => {
-    const listener = heldListener();
-    const earlier = clientOn(listener.fetch);
-    const later = clientOn(listener.fetch);
-
-    const follow = earlier.subscribe(registration([TOPIC]));
-    const removal = later.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
-    await turn();
-    expect(listener.calls()).toEqual([`subscribe ${SESSION}`]);
-    listener.arrivals[0]?.answer();
-    await follow;
-    await turn();
-    listener.arrivals[1]?.answer();
-
-    await removal;
-    expect([...listener.row]).toEqual([]);
-  });
-
-  test("a client with a fetch of its own, as a client of another process has, does not wait", async () => {
-    const first = heldListener();
-    const second = heldListener();
-
-    void failureOf(clientOn(first.fetch).subscribe(registration([TOPIC])));
-    const follow = clientOn(second.fetch).subscribe(registration([TOPIC]));
-    await turn();
-    expect(second.calls()).toEqual([`subscribe ${SESSION}`]);
-    second.arrivals[0]?.answer();
-
-    expect((await follow).topics).toEqual([TOPIC]);
-  });
-
-  test("a registration whose fence closes while it waits is not sent", async () => {
-    const listener = heldListener([TOPIC]);
-    const client = clientOn(listener.fetch);
-    let isFenced = false;
-
-    const removal = client.unsubscribe({ sessionID: SESSION, topics: [TOPIC] });
-    let failure: unknown;
-    void client
-      .subscribe({ ...registration([TOPIC]), fenced: () => isFenced })
-      .catch((error: unknown) => {
-        failure = error;
-      });
-    isFenced = true;
-    listener.arrivals[0]?.answer();
-    await removal;
-    await turn();
-
-    expect(listener.calls()).toEqual([`unsubscribe ${SESSION}`]);
-    expect(failure).toBeInstanceOf(EnvoyStoppingError);
-  });
-
-  test("a call that waited sends the topics the host named when it asked", async () => {
-    const listener = heldListener();
-    const client = clientOn(listener.fetch);
-    const followed = [TOPIC];
-    const removed = [OTHER_TOPIC];
-    const shortRegistryKeys = new Map([[OTHER_TOPIC, "github.acme.widgets.pr.8"]]);
-
-    const unsubscribe = { sessionID: SESSION, topics: removed };
-    const calls = Promise.all([
-      client.subscribe(registration([])),
-      client.subscribe(registration(followed)),
-      client.subscribe({ ...registration(followed), exactTopics: true }),
-      client.unsubscribe({ ...unsubscribe, shortRegistryKeys }),
-      client.unsubscribe({ ...unsubscribe, exactTopics: true }),
-    ]);
-    followed.push(OTHER_TOPIC);
-    removed.push(TOPIC);
-    shortRegistryKeys.clear();
-    for (const sent of [1, 2, 3, 4, 5]) {
-      await turnsUntil(`call ${sent} to go out`, () => listener.arrivals.length >= sent);
-      listener.arrivals[sent - 1]?.answer();
-    }
-    await calls;
-
-    expect(listener.arrivals.map(({ topics }) => topics)).toEqual([
-      [],
-      [TOPIC],
-      [TOPIC],
-      [OTHER_TOPIC, "github.acme.widgets.pr.8"],
-      [OTHER_TOPIC],
-    ]);
   });
 });
 
@@ -4708,23 +2645,23 @@ describe("a listener answer that redirects to another origin", () => {
   });
 });
 
-test("a session that the listener removed just before its kept connection broke is not reported as refused", async () => {
-  const listener = await spendsEachProof(2, {});
+test("a call whose kept connection broke is sent again with a proof of its own, and is not reported as refused", async () => {
+  const listener = await spendsEachProof(2, REVIEWER);
   const client = createEnvoyClient({
     baseUrl: listener.url,
     fetch,
     credential: newProofEachTime(),
     retryDelayMs: 1,
   });
-  await client.unregisterSession({ sessionID: "ses_first" });
-  const failure = await client.unregisterSession({ sessionID: "ses_closed" }).then(
+  await client.getRole("first");
+  const failure = await client.getRole("reviewer").then(
     () => undefined,
     (error: unknown) => error
   );
   expect(failure).toBeUndefined();
-  const request = "DELETE /v1/sessions/ses_closed";
+  const request = "GET /v1/roles/reviewer";
   expect(listener.taken).toMatchObject([
-    { request: "DELETE /v1/sessions/ses_first", proof: "proof-1", outcome: "answered" },
+    { request: "GET /v1/roles/first", proof: "proof-1", outcome: "answered" },
     { request, proof: "proof-2", outcome: "cut" },
     { request, proof: "proof-3", outcome: "answered" },
   ]);
@@ -4975,100 +2912,6 @@ describe("an envelope that carries the role field", () => {
     expect(before.content).toContain("id: evt-role-field");
   });
 
-  test("the relay's repeat check (consumer-delivery.ts parseIdentity, DedupeIdentitySchema): a frame with the field is looked up under the identity it has without it", () => {
-    const lookedUp = (envelope: object) => {
-      const asked: unknown[] = [];
-      const replies: Array<Parameters<ConsumerDeliveryOptions["publish"]>[1]> = [];
-      const delivery = createConsumerDelivery({
-        sessionID: SESSION,
-        host: {
-          deliver: () => undefined,
-          gap: () => undefined,
-          log: () => undefined,
-        },
-        publish: (_reply, body) => {
-          replies.push(body);
-        },
-        ledger: {
-          delivered: (identity) => {
-            asked.push(identity);
-            return true;
-          },
-          liveFailed: async () => true,
-        },
-        persist: () => true,
-        every: () => () => undefined,
-      });
-      const headers: Record<string, string> = {
-        [RelayHeader.subject]: AGENT,
-        [RelayHeader.streamSeq]: "7",
-        [RelayHeader.streamID]: "stream-1",
-        [RelayHeader.delivered]: "1",
-        [RelayHeader.storedAt]: "2026-11-18T09:00:01Z",
-      };
-      delivery.receive({
-        data: new TextEncoder().encode(JSON.stringify(envelope)),
-        headers: { get: (name) => headers[name] ?? "" },
-        reply: "_INBOX.7",
-      });
-      delivery.close();
-      return { asked, replies };
-    };
-    const before = lookedUp(withoutRole);
-
-    expect(lookedUp(withRole)).toEqual(before);
-    expect(before).toEqual({
-      asked: [
-        {
-          event_id: withoutRole.event_id,
-          dedupe_key: withoutRole.dedupe_key,
-          source: "agent",
-          source_event_id: withoutRole.source_event_id,
-        },
-      ],
-      replies: ["received", "done"],
-    });
-    expect(DedupeIdentitySchema.parse(withRole)).toEqual(DedupeIdentitySchema.parse(withoutRole));
-  });
-
-  test("the failure notice (delivery-ledger.ts liveFailed): a frame with the field that the relay gives up on is named as without it", async () => {
-    const shown = async (envelope: object) => {
-      const notices: FailureNotice[] = [];
-      const ledger = createDeliveryLedger({
-        host: {
-          sessionID: () => SESSION,
-          followedSubjects: () => [AGENT],
-          showFailureNotice: async (_session, notice) => {
-            notices.push(notice);
-          },
-          failureNoticeFailed: () => undefined,
-          log: () => undefined,
-          write: () => undefined,
-        },
-        now: () => Date.parse("2026-11-18T09:10:00Z"),
-      });
-      const rendered = renderInbound(JSON.stringify(envelope), SESSION, AGENT).envelope;
-      if (rendered === undefined) throw new Error("the frame rendered no envelope");
-      expect(
-        await ledger.liveFailed(SESSION, rendered, new Error("the host refused the card"))
-      ).toBe(true);
-      return notices;
-    };
-    const before = await shown(withoutRole);
-    const after = await shown(withRole);
-
-    expect(after).toHaveLength(1);
-    expect(before).toHaveLength(1);
-    expectReadAsWithout(after[0] ?? {}, before[0]);
-    expect(before[0]).toMatchObject({
-      eventId: withoutRole.event_id,
-      sender: "ses_sender (Planner)",
-      summary: "Review the plan",
-      publishedAt: "2026-11-18T09:00:00Z",
-      readWith: "envoy_inbox",
-    });
-  });
-
   test("subscriptionRemoval (dispatch-subscribe.ts): a removal frame with the field names the topics it names without it", () => {
     const removal = {
       ...withoutRole,
@@ -5167,35 +3010,5 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
     expect(
       await read({ ...answer, holder_epoch: EPOCH, claimed_at: Date.parse("2026-11-18T08:30:00Z") })
     ).toEqual(await read(answer));
-  });
-
-  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 that carries the epoch adds only that, and a held role's 409 that carries it reads as without it", async () => {
-    const granted = {
-      session_id: "ses_sender",
-      machine_id: "host-a",
-      dir: "/work",
-      topics: ["notifications.role.controller"],
-    };
-    const held = {
-      error: "role controller is held by ses_live",
-      role: "controller",
-      holder: "ses_live",
-    };
-    const claim = async (response: Response) => {
-      const recorded = recordFetch([response]);
-      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-      return client.setRole({ sessionID: "ses_sender", role: "controller", soft: true });
-    };
-
-    const plain: object = await claim(jsonResponse(granted));
-    expect(plain).not.toHaveProperty("holderEpoch");
-    const numbered: object = await claim(jsonResponse({ ...granted, holder_epoch: EPOCH }));
-    expect(numbered).toEqual({
-      ...plain,
-      holderEpoch: EPOCH,
-    });
-    expect(await claim(Response.json({ ...held, holder_epoch: EPOCH }, { status: 409 }))).toEqual(
-      await claim(Response.json(held, { status: 409 }))
-    );
   });
 });
