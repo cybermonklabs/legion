@@ -3,7 +3,7 @@ import os, re, shutil, subprocess, sys
 KEPT = "internal/dispatch/pmdoc/kept_places.go"
 BATCH = "internal/dispatch/docs/batch_tree.go"
 MARKS = "internal/dispatch/docs/marks.go"
-RUN = "^(TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords|TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace|TestAMarkOverTwoBlocks.*|TestAGeneratedEdit.*|TestASuggestionGoes.*|TestACommentInEachChanged.*|TestALaterChangeOfACommented.*|TestABatchCounts.*|TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks)$"
+RUN = "^(TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords|TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace|TestAMarkOverTwoBlocks.*|TestAGeneratedEdit.*|TestASuggestionGoes.*|TestACommentInEachChanged.*|TestALaterChangeOfACommented.*|TestABatchCounts.*|TestABatchReadsNoNewBlock.*|TestABatchAnswersAs.*|TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks)$"
 FAULTS = {
     "none": [],
     "no rule after an operation": [(BATCH, "places.KeepPlaces(tree.node, next)", "next")],
@@ -26,6 +26,10 @@ FAULTS = {
     "no row beside that holds a part of the mark": [(KEPT, "beside[unit] = true", "_ = unit")],
     "a row beside without an id does not count": [(KEPT, "narrow = !unnamed", "narrow = true || unnamed")],
     "a mark that goes back loses what was read": [("internal/dispatch/docs/accept.go", "if backs == nil {\n\t\treturn next", "if backs == nil || next != tree {\n\t\treturn next")],
+    "a new block is read before it has its id": [
+        ("internal/dispatch/docs/edits.go", "\tcarryReplacedBlockIDs(valid, blocks, at, r, fragment)\n\tvalid.NodeReads().Forget(blocks)\n", "\tvalid.NodeReads().Forget(blocks)\n\tcarryReplacedBlockIDs(valid, blocks, at, r, fragment)\n"),
+        ("internal/dispatch/pmdoc/node_reads.go", "\t\tif kept, held := r.nodes[node]; held {\n\t\t\tr.weight -= kept.weight\n\t\t\tdelete(r.nodes, node)\n\t\t}\n", "\t\tr.idsIn(node)\n"),
+    ],
     "an ask goes into a code block": [(KEPT, "!MarkAllowedInTextblock(markType, places[0].block.Node.Type)", "markType == \"\"")],
 }
 
