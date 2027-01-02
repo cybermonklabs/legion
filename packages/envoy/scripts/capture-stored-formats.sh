@@ -265,6 +265,10 @@ else
   note "signing in with the trusted identity header as $login: $tag has no dev sign-in"
 fi
 
+projects_route=/api/v1/projects
+if grep -rqsF -e '"postApiV2Projects"' -- "$src/packages/contracts/schemas"; then
+  projects_route=/api/v2/projects
+fi
 readonly server_starts=5
 note "booting $tag on 127.0.0.1:$port"
 for ((attempt = 1; attempt <= server_starts; attempt++)); do
@@ -297,12 +301,12 @@ for ((attempt = 1; attempt <= server_starts; attempt++)); do
     ((remaining > 0)) || break
     if [[ "$(printf 'Authorization: Bearer %s' "$agent_token-invalid" |
       curl -s --max-time "$((remaining < 2 ? remaining : 2))" -H @- \
-      -o /dev/null -w '%{http_code}' "$base/api/v1/projects" || true)" == 401 ]]; then
+      -o /dev/null -w '%{http_code}' "$base$projects_route" || true)" == 401 ]]; then
       remaining=$((deadline - SECONDS))
       ((remaining > 0)) || break
       if [[ "$(printf 'Authorization: Bearer %s' "$agent_token" |
         curl -s --max-time "$((remaining < 2 ? remaining : 2))" -H @- \
-        -o /dev/null -w '%{http_code}' "$base/api/v1/projects" || true)" == 200 ]] &&
+        -o /dev/null -w '%{http_code}' "$base$projects_route" || true)" == 200 ]] &&
         ((SECONDS < deadline)) && kill -0 "$server_pid" 2>/dev/null; then
         healthy=1
         break
@@ -344,7 +348,7 @@ if [[ -n "$dev_signin" ]]; then
 fi
 
 jq -n '{key: "CAP", name: "Stored formats"}' >"$work/project.json"
-call POST /api/v1/projects "$work/project.json" 201
+call POST "$projects_route" "$work/project.json" 201
 jq -n --arg spec "$document" '{project: "CAP", title: "Stored formats capture", spec: $spec}' >"$work/issue.json"
 issues_route=/api/v1/issues
 if grep -rqsF --include='*.go' --exclude='*_test.go' -e 'Method: http.MethodPost, Pattern: "/issues",' -- "$envoy/internal/dispatch/api"; then

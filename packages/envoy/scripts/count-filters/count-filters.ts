@@ -188,7 +188,7 @@ for (const letter of projectLetters) {
   await seed(`create ${letter} (${key})`, () =>
     call(
       "post",
-      "/api/v1/projects",
+      "/api/v2/projects",
       { params: {}, body: { default_assignee: P.login, key, name: `Count filters ${letter}` } },
       bearer
     )
