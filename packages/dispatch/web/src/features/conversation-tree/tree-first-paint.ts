@@ -84,7 +84,7 @@ export function useReaderFirst(
     };
     const focusSoon = (rowId: string, focus: (scroll: boolean) => void): void => {
       requestAnimationFrame(() => {
-        if (!chose()) focus(!scrolled(document.getElementById(rowId)));
+        focus(!scrolled(document.getElementById(rowId)));
       });
     };
     return { chose, focusSoon, scrolled, seen };
