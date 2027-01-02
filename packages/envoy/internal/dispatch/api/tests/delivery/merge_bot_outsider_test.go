@@ -360,6 +360,35 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 	requireSameAnswers(t, "bob once VAULT is public again", read(bob), before)
 }
 
+// TestAFaultyReadOfTheMergeBotsRecordsAnswersTheSameForEachRepository sends the requests that fail on
+// their form alone, for a repository with records and for one that Dispatch does not know, as two
+// people. Each request gets one answer.
+func TestAFaultyReadOfTheMergeBotsRecordsAnswersTheSameForEachRepository(t *testing.T) {
+	t.Parallel()
+	handler, makeVault := mergeBotOutsiderHandler(t, ciphertokentest.NewStubBroker(t))
+	makeVault("private")
+	day := "day=" + shadowDay.Format(time.DateOnly)
+	for _, address := range []string{"/api/internal/merge-bot/shadow", "/api/internal/merge-bot/staging"} {
+		for _, query := range []string{
+			"repo=REPO", "repo=REPO&day=", "repo=REPO&" + day + "&" + day, "repo=REPO&repo=REPO&" + day,
+			"repo=REPO&" + day + "&x=%zz", "repo=REPO;" + day,
+		} {
+			answers := map[string]string{}
+			for _, login := range []string{"alice", "bob"} {
+				for _, repo := range []string{shadowRepo, "another/repo"} {
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, outsiderPerson(t, login)(address+"?"+strings.ReplaceAll(query, "REPO", repo)))
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_INPUT")
+					answers[strings.ReplaceAll(response.Body.String(), repo, "REPO")] = login + " for " + repo
+				}
+			}
+			if len(answers) != 1 {
+				t.Errorf("%s?%s has %d answers, want one: %v", address, query, len(answers), answers)
+			}
+		}
+	}
+}
+
 func outsiderAnswer(t *testing.T, handler http.Handler, request *http.Request) string {
 	t.Helper()
 	response := httptest.NewRecorder()
