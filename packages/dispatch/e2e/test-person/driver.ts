@@ -51,14 +51,17 @@ function options(args: string[]): Map<string, string> {
   for (let index = 0; index < args.length; index += 2) {
     const name = args[index];
     const value = args[index + 1];
-    if (!name?.startsWith("--") || value === undefined) fail(`unexpected argument ${name}\n${usage}`);
+    if (!name?.startsWith("--") || value === undefined)
+      fail(`unexpected argument ${name}\n${usage}`);
     found.set(name.slice(2), value);
   }
   return found;
 }
 
 async function sessionCookie(context: BrowserContext): Promise<boolean> {
-  return (await context.cookies(dispatch)).some((cookie) => cookie.name === "dsession" && cookie.value !== "");
+  return (await context.cookies(dispatch)).some(
+    (cookie) => cookie.name === "dsession" && cookie.value !== ""
+  );
 }
 
 async function whoami(context: BrowserContext): Promise<string | null> {
@@ -107,10 +110,18 @@ async function signIn(page: Page, choice: Map<string, string>, next = "/"): Prom
     .getByText(/invalid username or password/i)
     .first()
     .waitFor({ timeout })
-    .then(async (): Promise<{ kind: "issuer"; text: string }> => ({
-      kind: "issuer",
-      text: (await page.getByText(/invalid username or password/i).first().textContent())?.trim() ?? "",
-    }));
+    .then(
+      async (): Promise<{ kind: "issuer"; text: string }> => ({
+        kind: "issuer",
+        text:
+          (
+            await page
+              .getByText(/invalid username or password/i)
+              .first()
+              .textContent()
+          )?.trim() ?? "",
+      })
+    );
   callback.catch(() => undefined);
   refused.catch(() => undefined);
   await page.locator("#kc-login").click();
@@ -133,7 +144,9 @@ async function signIn(page: Page, choice: Map<string, string>, next = "/"): Prom
   if (status !== 302) {
     answer = (await first.response.text()).replace(/\s+/g, " ").slice(0, 400);
   } else {
-    await page.waitForURL((url) => url.origin === dispatch && url.pathname !== "/auth/callback", { timeout });
+    await page.waitForURL((url) => url.origin === dispatch && url.pathname !== "/auth/callback", {
+      timeout,
+    });
   }
   const signedIn = await sessionCookie(context);
   return {
@@ -149,9 +162,16 @@ async function signIn(page: Page, choice: Map<string, string>, next = "/"): Prom
   };
 }
 
-async function issueEvents(context: BrowserContext, key: string, query: string): Promise<DispatchEvent[]> {
-  const answer = await context.request.get(`${dispatch}/api/v2/issues/${encodeURIComponent(key)}/events?${query}`);
-  if (!answer.ok()) throw new Error(`GET events of ${key} answered ${answer.status()}: ${await answer.text()}`);
+async function issueEvents(
+  context: BrowserContext,
+  key: string,
+  query: string
+): Promise<DispatchEvent[]> {
+  const answer = await context.request.get(
+    `${dispatch}/api/v2/issues/${encodeURIComponent(key)}/events?${query}`
+  );
+  if (!answer.ok())
+    throw new Error(`GET events of ${key} answered ${answer.status()}: ${await answer.text()}`);
   return (await answer.json()).items as DispatchEvent[];
 }
 
@@ -162,7 +182,8 @@ async function lastSeq(context: BrowserContext, key: string): Promise<number> {
 
 async function issueStatus(context: BrowserContext, key: string): Promise<string> {
   const answer = await context.request.get(`${dispatch}/api/v1/issues/${encodeURIComponent(key)}`);
-  if (!answer.ok()) throw new Error(`GET ${key} answered ${answer.status()}: ${await answer.text()}`);
+  if (!answer.ok())
+    throw new Error(`GET ${key} answered ${answer.status()}: ${await answer.text()}`);
   return (await answer.json()).status;
 }
 
@@ -173,7 +194,9 @@ async function moveStatus(page: Page, key: string, status: string): Promise<Resp
   await page.goto(`${dispatch}/issues/${encodeURIComponent(key)}`);
   const header = page.getByRole("main");
   const label = /^Status( |$)/;
-  const control = header.getByRole("button", { name: label }).or(header.getByRole("combobox", { name: label }));
+  const control = header
+    .getByRole("button", { name: label })
+    .or(header.getByRole("combobox", { name: label }));
   await control.click({ timeout });
   const written = page.waitForResponse(
     (response) =>
@@ -188,13 +211,16 @@ async function moveStatus(page: Page, key: string, status: string): Promise<Resp
 
 function posted(page: Page, path: RegExp): Promise<Response> {
   return page.waitForResponse(
-    (response) => response.request().method() === "POST" && path.test(new URL(response.url()).pathname),
+    (response) =>
+      response.request().method() === "POST" && path.test(new URL(response.url()).pathname),
     { timeout }
   );
 }
 
 async function answerAsk(page: Page, key: string, askId: string, reply: string): Promise<Response> {
-  await page.goto(`${dispatch}/issues/${encodeURIComponent(key)}/asks/${encodeURIComponent(askId)}`);
+  await page.goto(
+    `${dispatch}/issues/${encodeURIComponent(key)}/asks/${encodeURIComponent(askId)}`
+  );
   const card = page.getByTestId("main-content").getByTestId(`ask-${askId}`);
   await card.waitFor({ timeout });
   const option = card.getByRole("radio", { exact: true, name: reply });
@@ -211,7 +237,10 @@ async function answerAsk(page: Page, key: string, askId: string, reply: string):
 async function approve(page: Page, key: string): Promise<Response> {
   await page.goto(`${dispatch}/issues/${encodeURIComponent(key)}`);
   const written = posted(page, /^\/api\/v1\/artifacts\/[^/]+\/versions\/[0-9]+\/reviews$/);
-  await page.getByTestId("issue-state").getByRole("button", { exact: true, name: "Approve" }).click({ timeout });
+  await page
+    .getByTestId("issue-state")
+    .getByRole("button", { exact: true, name: "Approve" })
+    .click({ timeout });
   return written;
 }
 
@@ -246,7 +275,8 @@ async function move(page: Page, args: string[]): Promise<void> {
     response = await approve(page, key);
     const [, , , , artifactId, , version] = new URL(response.url()).pathname.split("/");
     transition = `approve document ${artifactId} version ${version}`;
-    wanted = (event) => event.type === "artifact.approved" && event.payload?.artifact_id === artifactId;
+    wanted = (event) =>
+      event.type === "artifact.approved" && event.payload?.artifact_id === artifactId;
   } else {
     fail(`${verb} is not a move this driver makes\n${usage}`);
   }
@@ -278,7 +308,9 @@ async function move(page: Page, args: string[]): Promise<void> {
 }
 
 const [command, ...rest] = process.argv.slice(2);
-const browser = await chromium.launch({ executablePath: process.env.TEST_PERSON_CHROMIUM || undefined });
+const browser = await chromium.launch({
+  executablePath: process.env.TEST_PERSON_CHROMIUM || undefined,
+});
 const page = await (await browser.newContext()).newPage();
 try {
   switch (command) {
@@ -299,8 +331,13 @@ try {
   const evidence = process.env.TEST_PERSON_EVIDENCE;
   if (evidence) {
     const stamp = `${command}-${Date.now()}`;
-    await page.screenshot({ fullPage: true, path: `${evidence}/${stamp}.png` }).catch(() => undefined);
-    const snapshot = await page.locator("body").ariaSnapshot().catch(() => "");
+    await page
+      .screenshot({ fullPage: true, path: `${evidence}/${stamp}.png` })
+      .catch(() => undefined);
+    const snapshot = await page
+      .locator("body")
+      .ariaSnapshot()
+      .catch(() => "");
     await Bun.write(`${evidence}/${stamp}.txt`, `${page.url()}\n${snapshot}\n`);
     console.error(`driver.ts: the page at the failure: ${evidence}/${stamp}.png and .txt`);
   }
