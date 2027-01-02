@@ -2744,6 +2744,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestARollbackSendsNoRetryOfReleaseOneAgain",
     "TestABaseRetryTakesAWaitingRetryOfReleaseOneOver",
     "TestABaseRetryOfARetryReleaseOneNeverTried",
+    "TestABaseRetryInTheSameModeLeavesAWaitingRetryToReleaseOne",
     "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
     "TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce",
     "TestAPersonsReplyAfterARollbackReachesItsThreadsAgentOnce",

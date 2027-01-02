@@ -770,18 +770,36 @@ func requireReleaseOneOtherModeGoesOut(t *testing.T, roll *releaseOneRoll, base 
 	}
 }
 
-// TestABaseRetryOfARetryReleaseOneNeverTried: alice retries old messages on release 1 while the base
-// holds the publisher, so nobody tries those attempts, since the base leaves them to release 1. Her
-// Retry in another mode on the base, a minute later, goes out at once as attempt 3, with release 1
-// serving beside it and stopped. Her Retry in the same mode is the attempt that waits: it opens none,
-// sends nothing and names no session on the comment, so release 1, serving again, finds the target as
-// it is then. The listener takes the one to a session that is gone and hands it to the agent's daemon;
-// the one to a role reaches the session that holds the role by then, and not the holder before it.
-//
-// Production change that fails it: a copy back that names a session on an attempt that waits.
-//
-// If this test fails because it is brittle, delete it.
+func requireReleaseOneRetriesAside(t *testing.T, head *dispatchProcess, targets map[string]string) {
+	t.Helper()
+	for post, target := range targets {
+		if number := releaseOneRetry(t, head, post, target, "aside"); number != 2 {
+			t.Errorf("release 1 numbered its Retry of %s %d, want 2", post, number)
+		}
+	}
+}
+
 func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	dispatchSlots.reserve(t, 2)
+	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
+	head := roll.startHead(t)
+
+	s := releaseOneSessionID()
+	beside := releaseOneStoredMessage(t, roll.database, "", s, "Look at the fifth log.")
+	stopped := releaseOneStoredMessage(t, roll.database, "", s, "Look at the sixth log.")
+	requireReleaseOneRetriesAside(t, head, map[string]string{beside: "session:" + s, stopped: "session:" + s})
+
+	requireReleaseOneOtherModeGoesOut(t, roll, base, beside, s, "with release 1 beside the base")
+	stop(t, head)
+	requireReleaseOneOtherModeGoesOut(t, roll, base, stopped, s, "with release 1 stopped")
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+func TestABaseRetryInTheSameModeLeavesAWaitingRetryToReleaseOne(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
 	defer roll.logActions(t)
@@ -794,8 +812,6 @@ func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
 	s, before, after := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
 	role := "r-rnt-" + strings.ToLower(uniqueProjectKey(t, "R"))
 	roll.listener.setRole(role, before)
-	beside := releaseOneStoredMessage(t, roll.database, "", s, "Look at the fifth log.")
-	stopped := releaseOneStoredMessage(t, roll.database, "", s, "Look at the sixth log.")
 	toSession := releaseOneStoredMessage(t, roll.database, "", s, "Look at the seventh log.")
 	var toRole string
 	releaseOneScan(t, roll.database, "write a stored message to the role", `
@@ -804,21 +820,9 @@ func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
 	releaseOneExec(t, roll.database, "write the stored role message's attempt", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 		values ($1::uuid, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice","proven":true}')`, toRole, before)
-	posts := []string{beside, stopped, toSession, toRole}
-	for _, post := range posts {
-		target := "session:" + s
-		if post == toRole {
-			target = "role:" + role
-		}
-		if number := releaseOneRetry(t, head, post, target, "aside"); number != 2 {
-			t.Errorf("release 1 numbered its Retry of %s %d, want 2", post, number)
-		}
-	}
+	requireReleaseOneRetriesAside(t, head, map[string]string{toSession: "session:" + s, toRole: "role:" + role})
 	roll.markPhase(t, "release 1's Retries")
-
-	requireReleaseOneOtherModeGoesOut(t, roll, base, beside, s, "with release 1 beside the base")
 	stop(t, head)
-	requireReleaseOneOtherModeGoesOut(t, roll, base, stopped, s, "with release 1 stopped")
 
 	waiting := []string{toSession, toRole}
 	ageReleaseOneAttempts(t, roll.database, waiting...)
