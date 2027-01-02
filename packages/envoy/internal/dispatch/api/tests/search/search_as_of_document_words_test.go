@@ -3,8 +3,10 @@
 package search_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +37,8 @@ const documentsOfTwoAuthors = `
 // alone. Another project holds as many documents of the same words, and none of them belongs to an issue.
 //
 // Six of the words stand together in every fifth document. PostgreSQL takes them for independent and expects one
-// document with all of them. Each step above the rows must still run once, and not once for each document found.
+// document with all of them, so it may join by any way. Each step above the rows must run once whichever it takes, also
+// where only the way that reads one side again for each row of the other is left.
 func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -89,14 +92,21 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 				return ""
 			})
 		plan := searchPlanAtTheCut(t, w.database, sent, search.scan, "analyze")
-		nodes := explaintest.Nodes(t, plan)
-		for at, node := range nodes {
-			if node.Relation != "document_words" && node.CTE != "hits" {
-				continue
-			}
-			for ; at >= 0; at = nodes[at].Parent {
-				if nodes[at].Loops > 1 {
-					t.Errorf("a search %s runs %s %.0f times for the rows that it takes from %s, want once", search.name, nodes[at], nodes[at].Loops, node)
+		plans := map[string]json.RawMessage{"by the plan that PostgreSQL takes": plan}
+		if search.found == together {
+			plans["by nested loops alone"] = searchPlanAtTheCut(t, w.database, sent,
+				append(slices.Clone(search.scan), "set local enable_hashjoin = off", "set local enable_mergejoin = off"), "analyze")
+		}
+		for way, plan := range plans {
+			nodes := explaintest.Nodes(t, plan)
+			for at, node := range nodes {
+				if node.Relation != "document_words" && node.CTE != "hits" {
+					continue
+				}
+				for ; at >= 0; at = nodes[at].Parent {
+					if nodes[at].Loops > 1 {
+						t.Errorf("a search %s, %s, runs %s %.0f times for the rows that it takes from %s, want once", search.name, way, nodes[at], nodes[at].Loops, node)
+					}
 				}
 			}
 		}
