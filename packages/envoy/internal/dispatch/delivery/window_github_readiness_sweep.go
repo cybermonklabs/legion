@@ -600,8 +600,7 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
-	if p.State != "OPEN" || p.Draft || p.Mergeable == "CONFLICTING" ||
-		(review != "APPROVED" && review != "NONE") || ref == "" {
+	if p.State != "OPEN" || p.Draft || (review != "APPROVED" && review != "NONE") || ref == "" {
 		return false
 	}
 	if ref == repo.trunk {
@@ -615,7 +614,7 @@ func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 func (repo windowReadinessRepo) readsReviewCheckPolicy(p windowGitHubPull) bool {
 	task, ok := repo.taskSubjects[p.Number]
 	repositoryID, pullID := p.readinessPullIDs()
-	return ok && p.State == "OPEN" && p.Mergeable != "CONFLICTING" &&
+	return ok && p.State == "OPEN" && !p.conflictAtReadBase() &&
 		windowReviewDecision(p.ReviewDecision) == "REVIEW_REQUIRED" && windowReadinessRulesRef(p) != "" &&
 		task.head == p.Head && task.base == p.BaseRef &&
 		repositoryID > 0 && pullID > 0 && task.repositoryID == repositoryID && task.pullID == pullID
@@ -838,9 +837,9 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if o == nil || o.Review == "" {
 		return false
 	}
-	if task, native := repo.taskSubjects[p.Number]; native && (p.Mergeable == "CONFLICTING" || o.Conflict == "CONFLICTING") {
+	if task, native := repo.taskSubjects[p.Number]; native && (p.conflictAtReadBase() || o.Conflict == "CONFLICTING") {
 		repositoryID, pullID := p.readinessPullIDs()
-		return p.Mergeable == "CONFLICTING" && o.Conflict == "CONFLICTING" &&
+		return p.conflictAtReadBase() && o.Conflict == "CONFLICTING" && (o.NonCandidate || o.Rules != nil) &&
 			o.Head == task.head && o.BaseRef == task.base && o.Base == p.ReadinessBaseOID &&
 			repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID &&
 			o.RepositoryID == repositoryID && o.PullID == pullID
@@ -848,7 +847,7 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if repo.readsReviewCheckPolicy(p) {
 		return o.Rules != nil && o.HeadChecks != nil
 	}
-	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
+	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" && (o.NonCandidate || o.Rules != nil) {
 		return true
 	}
 	ref := windowReadinessRulesRef(p)
@@ -932,7 +931,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	}
 	if invalidated != nil && !read.After(*invalidated) || settled != nil && !read.After(*settled) {
 		_, native := repo.taskSubjects[p.Number]
-		return !native || p.Mergeable != "CONFLICTING", tx.Commit(ctx)
+		return !native || !p.conflictAtReadBase(), tx.Commit(ctx)
 	}
 	if held != nil && held.Head != p.Head {
 		var holdsCurrentHead bool
