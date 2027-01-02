@@ -47,9 +47,10 @@ A row can name a list that `Entries` does not give: then `Take` looks for it at 
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
 If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
 A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
-It does the same for a session whose record is gone, as after a loss of the session records.
+It does the same for a session whose record is gone, as after a loss of the session records, and for one whose record names only lists under a log that nothing names any more, as after two recoveries in a row.
 Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
 Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice, or to the lowest mark of a session that is behind where that is lower.
+While a slice has yet to start after a recovery, it goes back to the log's start, since that slice can go back further than its place.
 After that it reads only the sessions that the duty names in `open`, but it still reads all while that lowest place lies below the log's end at the comparison (`log_last`).
 A session that came back leads nowhere by its newest entry, so the comparison leaves no name for it, and mail from before its return still goes by its handover.
 A duty whose record cannot be read counts as one that has not compared them.

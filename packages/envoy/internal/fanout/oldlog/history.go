@@ -61,8 +61,9 @@ type Listed struct {
 type Stores interface {
 	// Row is a session's stored row, the zero one where none stands.
 	Row(ctx context.Context, session string) (native.FanoutRow, error)
-	// Recorded are the finished entries in a session's record that count in log, or the log's newest one where the record
-	// names entries and none counts. They are none where it has no record.
+	// Recorded are the finished entries in a session's record that count in log. Where the record names entries and none
+	// counts, or is not compared with the log yet, they are the log's newest one. They are none where a compared session
+	// has no record.
 	Recorded(ctx context.Context, session string, log look.Ancestry) ([]Listed, error)
 	// Leads are the other sessions whose replacement chain can lead to a session, or could once, and beside
 	// ErrListUnreadable those of them that it could read.
