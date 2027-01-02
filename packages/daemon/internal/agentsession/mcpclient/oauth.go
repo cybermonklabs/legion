@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -150,15 +151,19 @@ func clientSecret(o *OAuthSpec) (string, error) {
 // storedTokens is the OAuth handler of an http server whose tokens a login stored: each request
 // reads the token from the store, so every driver uses the one current token, and an expired one
 // is refreshed through the store's Refresh, under the row's lock. A token the server refuses
-// before it expires is refreshed once through RefreshRejected, and the SDK sends the request once
-// more; a refusal of that token too needs a person to run `legion harness mcp login`, as does a
-// failed refresh.
+// before it expires is refreshed once through RefreshRejected. The SDK then sends the request once
+// more, except a tools/call, which goes out once: the call fails unsent, and the next request
+// carries the new token. A refusal of a token a refresh gave needs a person to run
+// `legion harness mcp login`, as does a failed refresh.
 type storedTokens struct {
 	server string
 	o      *oauthServer
 	secret string
 	tokens TokenStore
 	client *http.Client
+
+	mu          sync.Mutex
+	refreshedTo string // The access token the last refresh of a refused token gave.
 }
 
 func (h *storedTokens) TokenSource(context.Context) (oauth2.TokenSource, error) { return h, nil }
@@ -203,13 +208,33 @@ func (h *storedTokens) Authorize(ctx context.Context, req *http.Request, resp *h
 	if resp.StatusCode != http.StatusUnauthorized || !ok || sent == "" {
 		return loginNeeded(h.server)
 	}
+	h.mu.Lock()
+	again := sent == h.refreshedTo
+	h.mu.Unlock()
+	if again {
+		return fmt.Errorf("%w (it refused the token a refresh gave)", loginNeeded(h.server))
+	}
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
-	if _, err := h.tokens.RefreshRejected(ctx, h.o.key, sent, h.refresh(ctx)); err != nil {
+	tok, err := h.tokens.RefreshRejected(ctx, h.o.key, sent, h.refresh(ctx))
+	if err != nil {
 		return fmt.Errorf("%w (its token was refused, and a refresh failed: %v)", loginNeeded(h.server), err)
+	}
+	h.mu.Lock()
+	h.refreshedTo = tok.AccessToken
+	h.mu.Unlock()
+	if cp := captureOf(req.Context()); cp != nil {
+		if _, call := toolsCall(req); call {
+			cp.setRefreshed()
+			return errRefreshedNotSent
+		}
 	}
 	return nil
 }
+
+// errRefreshedNotSent stops the SDK's second attempt at a tools/call its server refused for its
+// token: the refresh is stored, and the call is not sent again.
+var errRefreshedNotSent = errors.New("the server refused the call's token; a refreshed token is stored for the next request, and the call is not sent again")
 
 // watch is base, which records in the request's capture, when it has one, whether the answer was
 // 401: per request, so a refusal of one call never names another call's error.
@@ -219,14 +244,23 @@ func (h *storedTokens) watch(base http.RoundTripper) http.RoundTripper {
 		if cp := captureOf(r.Context()); cp != nil && err == nil {
 			cp.setRefused(resp.StatusCode == http.StatusUnauthorized)
 		}
+		if err == nil && resp.StatusCode < 400 {
+			// The server took the token a refresh gave, so a later refusal of it is refreshed again.
+			token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			h.mu.Lock()
+			if token != "" && token == h.refreshedTo {
+				h.refreshedTo = ""
+			}
+			h.mu.Unlock()
+		}
 		return resp, err
 	})
 }
 
-// named is err, named a login needed when the server refused the token of the request cp records:
-// a request the SDK gives up on after its one retry following a refresh.
+// named is err, named a login needed when the server refused the token of the request cp records
+// and no refresh followed the refusal.
 func (h *storedTokens) named(cp *capture, err error) error {
-	if h != nil && err != nil && cp.wasRefused() && !strings.Contains(err.Error(), "login needed") {
+	if h != nil && err != nil && cp.wasRefused() && !cp.wasRefreshed() && !strings.Contains(err.Error(), "login needed") {
 		return fmt.Errorf("%w: %w", loginNeeded(h.server), err)
 	}
 	return err
@@ -258,7 +292,7 @@ func Login(ctx context.Context, s ServerSpec, tokens TokenStore, o LoginOptions)
 	if t, ok := base.(*http.Transport); ok {
 		base = t.Clone()
 	}
-	client := &http.Client{Transport: base}
+	client := oauthClient(base)
 	server, err := discover(ctx, client, s)
 	if err != nil {
 		return TokenKey{}, err

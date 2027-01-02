@@ -358,7 +358,7 @@ func (m *Manager) oauthServer(ctx context.Context, s ServerSpec) (*oauthServer, 
 	if o != nil {
 		return o, nil
 	}
-	o, err := discover(ctx, &http.Client{Transport: m.base}, s)
+	o, err := discover(ctx, oauthClient(m.base), s)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +476,8 @@ func toolOf(server string, t *mcp.Tool) (Tool, error) {
 }
 
 // Call calls tool with args on s, over the connection of k, carrying meta in _meta. It never sends
-// the call twice. The error is nil exactly when the Outcome is StatusOK.
+// the call twice: the transport refuses the SDK's second attempt (errSentOnce). The error is nil
+// exactly when the Outcome is StatusOK.
 func (m *Manager) Call(ctx context.Context, k ConnKey, s ServerSpec, tool string, args json.RawMessage, meta Meta) (Outcome, error) {
 	c, err := m.acquire(ctx, k, s)
 	if err != nil {
@@ -508,6 +509,12 @@ func (m *Manager) Call(ctx context.Context, k ConnKey, s ServerSpec, tool string
 		return Outcome{Status: StatusOK, Result: res, Raw: result}, nil
 	case errorBody != nil:
 		return Outcome{Status: StatusError, Raw: errorBody}, err
+	case !sent && cp.wasRefreshed():
+		return Outcome{Status: StatusError}, fmt.Errorf("not sent: %s refused the call's token, and a call is sent once: %w", s.Name, err)
+	case !sent && cp.wasRetried():
+		// The server refused the first attempt unrun (a 401 a client credentials handler answered),
+		// and the SDK's second attempt was not sent.
+		return Outcome{Status: StatusError}, fmt.Errorf("not sent: %s refused the call unrun, and a call is sent once: %w", s.Name, err)
 	case !sent:
 		return Outcome{Status: StatusError}, c.oauth.named(cp, fmt.Errorf("not sent: %w", err))
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
@@ -535,6 +542,7 @@ func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (m
 		// The harness lists tools only when a window opens, so it needs no message the server sends
 		// unasked.
 		DisableStandaloneSSE: true,
+		MaxEventSize:         maxFrame,
 	}
 	var st *storedTokens
 	switch s.Auth {
@@ -547,7 +555,7 @@ func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (m
 		if err != nil {
 			return nil, nil, err
 		}
-		st = &storedTokens{server: s.Name, o: o, secret: secret, tokens: m.o.Tokens, client: &http.Client{Transport: m.base}}
+		st = &storedTokens{server: s.Name, o: o, secret: secret, tokens: m.o.Tokens, client: oauthClient(m.base)}
 		t.OAuthHandler = st
 		rt = st.watch(rt)
 	case AuthClientCredentials:
@@ -557,15 +565,40 @@ func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (m
 		}
 		h, err := extauth.NewClientCredentialsHandler(&extauth.ClientCredentialsHandlerConfig{
 			Credentials: &oauthex.ClientCredentials{ClientID: s.OAuth.ClientID, ClientSecretAuth: &oauthex.ClientSecretAuth{ClientSecret: secret}},
-			HTTPClient:  &http.Client{Transport: m.base},
+			HTTPClient:  oauthClient(m.base),
 		})
 		if err != nil {
 			return nil, nil, err
 		}
 		t.OAuthHandler = h
 	}
-	t.HTTPClient = &http.Client{Transport: captureTransport{base: rt}}
+	t.HTTPClient = &http.Client{Transport: captureTransport{base: rt}, CheckRedirect: refuseRedirect}
 	return t, st, nil
+}
+
+// refuseRedirect is an MCP server's CheckRedirect: each request stays at the server's URL. A
+// redirect could take a request and its credentials elsewhere, and a 307 or 308 sends a call's body
+// again.
+func refuseRedirect(r *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("the server redirected the request to %s://%s; an MCP request follows no redirect", r.URL.Scheme, r.URL.Host)
+}
+
+// oauthClient is a client for authorization metadata and token requests. It follows a redirect only
+// within the origin of the request it redirects and with its method kept, as the SDK does on its own
+// transports, since a token request's body holds the client's secret.
+func oauthClient(base http.RoundTripper) *http.Client {
+	return &http.Client{Transport: base, CheckRedirect: sameOriginRedirect}
+}
+
+func sameOriginRedirect(r *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	from := via[len(via)-1].URL
+	if r.URL.Scheme != from.Scheme || !strings.EqualFold(r.URL.Host, from.Host) || r.Method != via[0].Method {
+		return fmt.Errorf("refused a redirect from %s://%s to another origin or method", from.Scheme, from.Host)
+	}
+	return nil
 }
 
 var _ auth.OAuthHandler = (*storedTokens)(nil)
@@ -666,7 +699,7 @@ func (m *Manager) start(k ConnKey, s ServerSpec) (*process, error) {
 // Connect is the SDK's connection over the process's pipes, which marks a captured call sent and
 // reads its answer's bytes.
 func (p *process) Connect(ctx context.Context) (mcp.Connection, error) {
-	conn, err := (&mcp.IOTransport{Reader: io.NopCloser(&frameReader{r: p.stdout, frame: p.pending.frame}), Writer: p.stdin}).Connect(ctx)
+	conn, err := (&mcp.IOTransport{Reader: io.NopCloser(&frameReader{r: p.stdout, frame: p.pending.frame}), Writer: p.stdin, MaxLineLength: maxFrame}).Connect(ctx)
 	if err != nil {
 		return nil, err
 	}

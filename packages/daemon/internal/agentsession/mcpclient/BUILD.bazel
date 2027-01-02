@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
@@ -48,7 +48,10 @@ STDIO_CREDENTIAL_TEST = anchored(["TestStdioCredential"])
 go_test(
     name = "mcpclient_test",
     size = "small",  # keep
-    srcs = ["mcpclient_test.go"],
+    srcs = [
+        "mcpclient_linux_test.go",
+        "mcpclient_test.go",
+    ],
     # TestStdioAmbientHost skips itself unless TestStdioCredential starts it.
     args = [
         "-test.skip",
@@ -80,8 +83,15 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@org_golang_x_oauth2//:oauth2",
-        "@org_golang_x_sys//unix",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # keep
@@ -130,4 +140,322 @@ go_control_test(
     driver = "controls.sh",
     library = ":mcpclient",
     patch = "controls/stdio-inherits-ambient.patch",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_bearer_file_read_once",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestHTTPAuth/bearer_file",
+    library = ":mcpclient",
+    message = "want the token first, then second",
+    patch = "controls/bearer-file-read-once.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_call_retries_once",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestCallOutcomes",
+    library = ":mcpclient",
+    message = "block calls, want the one call sent once",
+    patch = "controls/call-retries-once.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_call_sent_twice",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestACallIsSentOnce",
+    library = ":mcpclient",
+    message = "the second attempt at the call",
+    patch = "controls/call-sent-twice.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_client_credentials_grant_per_call",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestHTTPAuth/client_credentials",
+    library = ":mcpclient",
+    message = "want one client credentials grant for two calls",
+    patch = "controls/client-credentials-grant-per-call.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_env_inherited",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestStdioProcess",
+    library = ":mcpclient",
+    message = "the server's environment is",
+    patch = "controls/env-inherited.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_failed_connect_kept",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestFailedConnectIsTriedAgain",
+    library = ":mcpclient",
+    message = "want ok from a new connect",
+    patch = "controls/failed-connect-kept.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_frame_capped",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestLargeAnswerKeepsItsBytes",
+    library = ":mcpclient",
+    message = "Call of big over http",
+    patch = "controls/frame-capped.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_headers_dropped",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestHTTPAuth/headers",
+    library = ":mcpclient",
+    message = "want the spec's header",
+    patch = "controls/headers-dropped.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_json_answer_capped",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestJSONAnswerKeepsItsBytes",
+    library = ":mcpclient",
+    message = "they differ",
+    patch = "controls/json-answer-capped.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_login_does_not_put",
+    size = "small",
+    deadline = 55,
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    filter = "TestHarnessMCPLoginStoresTheTokenListUses",
+    library = ":mcpclient",
+    message = "mcp_tokens holds 0 rows for the server",
+    patch = "controls/login-does-not-put.patch",
+    services = ["postgres"],
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    test = "//packages/daemon/cmd/legion-harness:harness_cli_extensions_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_login_uses_metadata_document",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestLoginNoRegistration",
+    library = ":mcpclient",
+    message = "client id metadata document",
+    patch = "controls/login-uses-metadata-document.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_meta_subagent_string",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestMeta",
+    library = ":mcpclient",
+    message = "subagent is string, want bool",
+    patch = "controls/meta-subagent-string.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_named_ignores_capture",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestNamedRefusal",
+    library = ":mcpclient",
+    message = "want an error naming the login command",
+    patch = "controls/named-ignores-capture.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_no_forced_refresh",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestOAuthRefusedTokenRefreshesOnce",
+    library = ":mcpclient",
+    message = "want an error: refreshed, and not sent again",
+    patch = "controls/no-forced-refresh.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_protocol_floor_off",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestProtocols",
+    library = ":mcpclient",
+    message = "want unavailable \"protocol 2025-06-18 below 2025-11-25\"",
+    patch = "controls/protocol-floor-off.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_raw_remarshaled",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestCallOutcomes",
+    library = ":mcpclient",
+    message = "they differ",
+    patch = "controls/raw-remarshaled.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_reader_reads_tokens",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestOAuth",
+    library = "//packages/daemon/internal/agentsession/sessionlog",
+    message = "want the read allowed only to the driver",
+    patch = "controls/reader-reads-tokens.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_redirect_followed",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestRedirectedCallIsNotSent",
+    library = ":mcpclient",
+    message = "want an error: not sent, no redirect followed",
+    patch = "controls/redirect-followed.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_refresh_without_lock",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestOAuthConcurrentRefresh",
+    library = ":mcpclient",
+    message = "at the same time",
+    patch = "controls/refresh-without-lock.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_request_body_capped",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestToolsCall",
+    library = ":mcpclient",
+    message = "toolsCall of a call longer than the SDK's default frame",
+    patch = "controls/request-body-capped.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_run_timeout_may_have_run",
+    size = "small",
+    deadline = 50,
+    env = MCP_TEST_SERVER_ENV,
+    filter = "TestCallOutcomes",
+    library = ":mcpclient",
+    message = "want timeout",
+    patch = "controls/timeout-may-have-run.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = ":mcpclient_test",
 )

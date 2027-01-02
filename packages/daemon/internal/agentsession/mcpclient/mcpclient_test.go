@@ -15,11 +15,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,7 +31,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
-	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/legionacp"
 
@@ -484,180 +480,6 @@ func TestStdioProcess(t *testing.T) {
 	}
 }
 
-// The credential container runs the Manager as root. The control starts it without ToolCred as
-// that same user; the protected case starts it under a different Unix user.
-func TestStdioCredential(t *testing.T) {
-	t.Parallel()
-	name := os.Getenv("LEGION_TEST_TOOL_USER")
-	if name == "" {
-		t.Skip("run with the Bazel credential container target")
-	}
-	if os.Geteuid() != 0 {
-		t.Fatal("the MCP credential scenario must run as container root")
-	}
-	account, err := user.Lookup(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	uid, err := strconv.ParseUint(account.Uid, 10, 32)
-	if err != nil || uid == 0 {
-		t.Fatalf("invalid tool UID %q: %v", account.Uid, err)
-	}
-	gid, err := strconv.ParseUint(account.Gid, 10, 32)
-	if err != nil {
-		t.Fatalf("invalid tool GID %q: %v", account.Gid, err)
-	}
-	// Straight under the temporary root, which every user may cross: the directories t.TempDir makes
-	// are 0700 under a 0700 parent that root owns, and Bazel's runfiles sit under its output base.
-	// The tool user writes its record here, runs the server's copy from here, and starts here.
-	open, err := os.MkdirTemp("", "mcp-credential-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(open) })
-	if err := os.Chmod(open, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	server, err := os.ReadFile(serverBinary(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := filepath.Join(open, "mcptestserver")
-	if err := os.WriteFile(command, server, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const fixtureText = "executor-owned credential fixture"
-	credentialPath := filepath.Join(open, "credential")
-	if err := os.WriteFile(credentialPath, []byte(fixtureText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	args, err := json.Marshal(map[string]string{"path": credentialPath})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, record string
-		cred         *syscall.Credential
-		uid          int
-	}{
-		{"control: no tool user", "control.jsonl", nil, 0},
-		{"the tool user", "tool.jsonl", &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}, int(uid)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			record := filepath.Join(open, tc.record)
-			s := stdioSpec(t, "srv", nil, record)
-			s.Command = command
-			s.Args = append(s.Args, "--tools", "cat")
-			k := ConnKey{Server: s.Name, Workspace: open}
-			m := newManager(t, Options{ToolCred: tc.cred})
-			if got := m.List(testwait.Context(t), k, s); got.Status != StatusOK {
-				t.Fatalf("List = %+v; want ok", got.ServerStatus)
-			}
-			out, err := m.Call(testwait.Context(t), k, s, "cat", args, Meta{Session: rootID, Root: rootID})
-			if out.Result == nil || len(out.Result.Content) != 1 {
-				t.Fatalf("cat did not return the credential read outcome: %+v, %v", out, err)
-			}
-			content, ok := out.Result.Content[0].(*mcp.TextContent)
-			if !ok {
-				t.Fatalf("cat returned %T, want text", out.Result.Content[0])
-			}
-			if tc.cred == nil {
-				if err != nil || out.Status != StatusOK || content.Text != fixtureText {
-					t.Fatalf("without ToolCred, cat must read the credential fixture: %+v, %v", out, err)
-				}
-			} else if out.Status != StatusError || !out.Result.IsError ||
-				!strings.Contains(content.Text, "permission denied") || strings.Contains(content.Text, fixtureText) {
-				t.Fatalf("with ToolCred, cat must not read the credential fixture: %q (%s, %v)", content.Text, out.Status, err)
-			}
-			if started := linesOf(readRecord(t, record), testserver.KindStarted, ""); len(started) != 1 || started[0].UID != tc.uid {
-				t.Fatalf("started lines %+v; want one with uid %d", started, tc.uid)
-			}
-		})
-	}
-	t.Run("ambient capabilities stay with the host", func(t *testing.T) {
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(self)
-		if err != nil {
-			t.Fatal(err)
-		}
-		helper := filepath.Join(open, "mcp-ambient-host")
-		if err := os.WriteFile(helper, data, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.CommandContext(testwait.Context(t), helper, "-test.run=^TestStdioAmbientHost$")
-		cmd.Env = append(os.Environ(), "LEGION_TEST_STDIO_AMBIENT_HOST="+strconv.FormatUint(uid, 10))
-		cmd.SysProcAttr = &syscall.SysProcAttr{
-			Credential:  &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)},
-			AmbientCaps: []uintptr{unix.CAP_DAC_OVERRIDE, unix.CAP_SETUID, unix.CAP_SETGID},
-		}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("ambient host: %v\n%s", err, out)
-		}
-	})
-}
-
-func TestStdioAmbientHost(t *testing.T) {
-	hostUID := os.Getenv("LEGION_TEST_STDIO_AMBIENT_HOST")
-	if hostUID == "" {
-		t.Skip("run by TestStdioCredential")
-	}
-	if os.Getuid() == 0 || strconv.Itoa(os.Geteuid()) != hostUID {
-		t.Fatalf("ambient host uid=%d euid=%d; want non-root uid %s", os.Getuid(), os.Geteuid(), hostUID)
-	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	// A plain launch must inherit CAP_DAC_OVERRIDE from the non-root host; otherwise
-	// the clean launch would not distinguish stripping ambient caps from doing nothing.
-	wantDAC := uint64(1 << unix.CAP_DAC_OVERRIDE)
-	readStatus := func(data []byte, field string) uint64 {
-		t.Helper()
-		for line := range strings.Lines(string(data)) {
-			if value, ok := strings.CutPrefix(line, field+":"); ok {
-				n, err := strconv.ParseUint(strings.TrimSpace(value), 16, 64)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return n
-			}
-		}
-		t.Fatalf("process did not report %s", field)
-		return 0
-	}
-	plain := func() {
-		t.Helper()
-		out, err := exec.CommandContext(testwait.Context(t), "/bin/cat", "/proc/self/status").Output()
-		if err != nil || readStatus(out, "CapAmb")&wantDAC == 0 {
-			t.Fatalf("plain launch from uid %s did not inherit CAP_DAC_OVERRIDE: %v\n%s", hostUID, err, out)
-		}
-	}
-	plain()
-	// Different non-root UID and GID, with no supplementary groups.
-	target := &syscall.Credential{Uid: uint32(os.Getuid()) + 1, Gid: uint32(os.Getgid()) + 1}
-	m := newManager(t, Options{ToolCred: target})
-	p, err := m.start(ConnKey{Workspace: "/"}, ServerSpec{Command: "/bin/cat", Args: []string{"/proc/self/status"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer p.stop()
-	out, err := io.ReadAll(p.stdout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, ids, found := strings.Cut(string(out), "\nUid:")
-	line, _, _ := strings.Cut(ids, "\n")
-	uids := strings.Fields(line)
-	if !found || len(uids) != 4 || uids[1] != strconv.FormatUint(uint64(target.Uid), 10) {
-		t.Fatalf("MCP server did not start as uid %d: %q", target.Uid, line)
-	}
-	if got := readStatus(out, "CapEff") | readStatus(out, "CapPrm") | readStatus(out, "CapAmb"); got != 0 {
-		t.Fatalf("MCP server inherited host capabilities: %#x", got)
-	}
-	plain()
-}
-
 // parentHelperEnv marks this test binary's run by TestStdioServerDiesWithItsParent, for
 // TestStdioServerDiesWithItsParentHelper alone; its value is the record file.
 const parentHelperEnv = "LEGION_MCPCLIENT_TEST_PARENT"
@@ -795,6 +617,7 @@ type oauthRig struct {
 	server   ServerSpec
 	record   string
 	loginKey TokenKey
+	calls    atomic.Int64 // tools/call requests that reach the MCP server, before its token check
 }
 
 func newOAuthRig(t *testing.T) *oauthRig {
@@ -842,7 +665,7 @@ func newOAuthRig(t *testing.T) *oauthRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mcpServer := httptest.NewServer(srv.Protected(r.as))
+	mcpServer := httptest.NewServer(countCalls(srv.Protected(r.as), &r.calls))
 	t.Cleanup(mcpServer.Close)
 	t.Cleanup(srv.Release)
 	r.server = httpSpec("oauthsrv", mcpServer.URL+"/mcp")
@@ -1072,9 +895,9 @@ func (s *memTokens) refreshIf(k TokenKey, needs func(*oauth2.Token) bool, refres
 	return next, err
 }
 
-// A token the server refuses before it expires is refreshed once under the row's lock and the call
-// sent once more, which then succeeds; when the refreshed token is refused too and its refresh
-// fails, the call is an error that names the login command, and it never reached the tool.
+// A call whose valid token the server refuses is refreshed once and not sent again: the call fails
+// unsent after one request, and the next call goes out with the new token. A refused refresh names
+// the login command. The counter sits ahead of the server's token check, so it sees every request.
 func TestOAuthRefusedTokenRefreshesOnce(t *testing.T) {
 	t.Parallel()
 	r := newOAuthRig(t)
@@ -1087,18 +910,28 @@ func TestOAuthRefusedTokenRefreshesOnce(t *testing.T) {
 	}
 	first, _, _ := r.row(t, key)
 	r.as.Revoke(first.AccessToken)
-	if out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"after a refusal"}`), meta); err != nil || out.Status != StatusOK {
-		t.Fatalf("Call whose valid token the server refuses = %+v, %v; want ok after one refresh", out, err)
+	out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"after a refusal"}`), meta)
+	if out.Status != StatusError || err == nil || !strings.Contains(err.Error(), "refused the call's token, and a call is sent once") {
+		t.Fatalf("Call whose valid token the server refuses = %+v, %v; want an error: refreshed, and not sent again", out, err)
+	}
+	if n := r.calls.Load(); n != 2 {
+		t.Fatalf("%d tools/call requests reached the server, want 2: the refused call went out once", n)
 	}
 	refreshed, _, _ := r.row(t, key)
 	if n := r.as.Count(testserver.EventRefresh); n != 1 || refreshed.AccessToken == first.AccessToken || !refreshed.Valid() {
 		t.Fatalf("after the refused call: %d refreshes and row %+v; want one refresh and a new valid token", n, refreshed)
 	}
+	if out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"after the refresh"}`), meta); err != nil || out.Status != StatusOK {
+		t.Fatalf("Call after the refresh = %+v, %v; want ok", out, err)
+	}
 	r.as.Revoke(refreshed.AccessToken)
 	r.as.Revoke(refreshed.RefreshToken)
-	out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"refused again"}`), meta)
+	out, err = m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"refused again"}`), meta)
 	if out.Status != StatusError || err == nil || !strings.Contains(err.Error(), "login needed: legion harness mcp login oauthsrv") {
 		t.Fatalf("Call whose token is refused and cannot be refreshed = %+v, %v; want an error naming the login command", out, err)
+	}
+	if n := r.calls.Load(); n != 4 {
+		t.Fatalf("%d tools/call requests reached the server, want 4: one for each call", n)
 	}
 	if calls := linesOf(readRecord(t, r.record), testserver.KindCall, "echo"); len(calls) != 2 {
 		t.Fatalf("the tool ran %d times, want 2: the refused attempts never reach it", len(calls))
@@ -1156,6 +989,12 @@ func TestFromACP(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "local-files") {
 		t.Fatalf("FromACP with a stdio server = %v; want an error naming local-files", err)
+	}
+	_, err = FromACP([]acp.McpServer{{Http: &acp.McpServerHttpInline{Name: "dispatch", Type: "http", Url: "https://dispatch.example/mcp",
+		Headers: []acp.HttpHeader{{Name: "Authorization", Value: "Bearer a"}, {Name: "authorization", Value: "Bearer b"}, {Name: "mcp-session-id", Value: "s1"}}}}})
+	if err == nil || !strings.Contains(err.Error(), "headers Authorization and authorization name one header") ||
+		!strings.Contains(err.Error(), "header mcp-session-id is one the MCP transport sets") {
+		t.Fatalf("FromACP with one header in two spellings and a transport header = %v; want both refused", err)
 	}
 }
 
@@ -1243,7 +1082,8 @@ func TestFailedConnectIsTriedAgain(t *testing.T) {
 }
 
 // toolsCall counts every POST under a call as the call unless it reads the body as another message:
-// a call longer than maxFrame, and a body it cannot read, still count, so their sends are marked.
+// a call longer than a frame the SDK reads by default, and a body it cannot read, still count, so
+// their sends are marked.
 func TestToolsCall(t *testing.T) {
 	t.Parallel()
 	post := func(body string) *http.Request {
@@ -1255,7 +1095,7 @@ func TestToolsCall(t *testing.T) {
 	}
 	unreadable := post(`{}`)
 	unreadable.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("the body is gone") }
-	long := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"text":%q}}}`, strings.Repeat("x", maxFrame))
+	long := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"text":%q}}}`, strings.Repeat("x", mcp.DefaultMaxLineLength))
 	for _, c := range []struct {
 		name string
 		r    *http.Request
@@ -1263,7 +1103,7 @@ func TestToolsCall(t *testing.T) {
 		call bool
 	}{
 		{"a call", post(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo"}}`), "3", true},
-		{"a call longer than maxFrame", post(long), "7", true},
+		{"a call longer than the SDK's default frame", post(long), "7", true},
 		{"a body it cannot read", unreadable, "", true},
 		{"a notification", post(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}`), "", false},
 		{"another request", post(`{"jsonrpc":"2.0","id":4,"method":"tools/list"}`), "", false},
@@ -1274,8 +1114,8 @@ func TestToolsCall(t *testing.T) {
 	}
 }
 
-// Over a JSON response body, Raw is the bytes the server sent however long the answer, as the SDK
-// reads such a body whole.
+// Over a JSON response body, Raw is the bytes the server sent, past the SDK's 16 MiB bound on a
+// frame, as the SDK reads such a body whole.
 func TestJSONAnswerKeepsItsBytes(t *testing.T) {
 	t.Parallel()
 	record := recordPath(t)
@@ -1287,7 +1127,7 @@ func TestJSONAnswerKeepsItsBytes(t *testing.T) {
 	t.Cleanup(ts.Close)
 	s := httpSpec("srv", ts.URL+"/mcp")
 	out, err := newManager(t, Options{}).Call(testwait.Context(t), ConnKey{Server: s.Name}, s, "big",
-		json.RawMessage(fmt.Sprintf(`{"n":%d}`, maxFrame+1000)), Meta{Session: rootID, Root: rootID})
+		json.RawMessage(fmt.Sprintf(`{"n":%d}`, mcp.DefaultMaxLineLength+1000)), Meta{Session: rootID, Root: rootID})
 	if err != nil || out.Status != StatusOK {
 		t.Fatalf("Call of big over a JSON body = {Status:%s}, %v; want ok", out.Status, err)
 	}
@@ -1383,8 +1223,34 @@ func TestHTTPAuth(t *testing.T) {
 	})
 }
 
-// A server that refuses the refreshed token too makes the call an error that names the login
-// command, after one refresh, and the call never reaches the tool.
+// named names the login command for a request whose token the server refused with no refresh
+// after the refusal, such as the SDK's one retry of a request other than a call, which reaches no
+// Authorize. A refused call that was refreshed, and an error with no refusal, keep their text.
+func TestNamedRefusal(t *testing.T) {
+	t.Parallel()
+	h := &storedTokens{server: "oauthsrv"}
+	base := errors.New("initialize: 401 Unauthorized")
+	refused, refreshed := &capture{}, &capture{}
+	refused.setRefused(true)
+	refreshed.setRefused(true)
+	refreshed.setRefreshed()
+	for _, c := range []struct {
+		name, want, why string
+		cp              *capture
+	}{
+		{"a refused request", "login needed: legion harness mcp login oauthsrv: " + base.Error(), "want an error naming the login command", refused},
+		{"a refused call that was refreshed", base.Error(), "want its own text", refreshed},
+		{"a request the server did not refuse", base.Error(), "want its own text", &capture{}},
+	} {
+		if got := h.named(c.cp, base); got == nil || got.Error() != c.want {
+			t.Errorf("named of %s = %v; %s", c.name, got, c.why)
+		}
+	}
+}
+
+// A server that refuses the refreshed token too needs a login: the first refused call refreshes once
+// and is not sent again, the next one names the login command without another refresh, and neither
+// reaches the tool.
 func TestOAuthRefusedAfterRefreshNamesLogin(t *testing.T) {
 	t.Parallel()
 	r := newOAuthRig(t)
@@ -1397,11 +1263,18 @@ func TestOAuthRefusedAfterRefreshNamesLogin(t *testing.T) {
 	}
 	r.as.RefuseTokens.Store(true)
 	out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"refused"}`), meta)
+	if out.Status != StatusError || err == nil || !strings.Contains(err.Error(), "refused the call's token") {
+		t.Fatalf("Call whose token the server refuses = %+v, %v; want an error: not sent again", out, err)
+	}
+	out, err = m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"refused again"}`), meta)
 	if out.Status != StatusError || err == nil || !strings.Contains(err.Error(), "login needed: legion harness mcp login oauthsrv") {
-		t.Fatalf("Call whose every token the server refuses = %+v, %v; want an error naming the login command", out, err)
+		t.Fatalf("Call whose refreshed token the server refuses = %+v, %v; want an error naming the login command", out, err)
 	}
 	if n := r.as.Count(testserver.EventRefresh); n != 1 {
 		t.Fatalf("the authorization server saw %d refreshes, want 1", n)
+	}
+	if n := r.calls.Load(); n != 3 {
+		t.Fatalf("%d tools/call requests reached the server, want 3: one for each call", n)
 	}
 	if calls := linesOf(readRecord(t, r.record), testserver.KindCall, "echo"); len(calls) != 1 {
 		t.Fatalf("the tool ran %d times, want 1: the refused attempts never reach it", len(calls))
@@ -1440,5 +1313,129 @@ func TestManagerShutdownCancelsOpeningConnection(t *testing.T) {
 	}
 	if got := testwait.Receive(t, "the cancelled MCP connection", listed); got.Status != StatusUnavailable {
 		t.Fatalf("List on the cancelled connection returned %s", got.Status)
+	}
+}
+
+// isCall reports whether r holds a tools/call, leaving its body to be read again.
+func isCall(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var m wireMessage
+	return err == nil && json.Unmarshal(body, &m) == nil && m.Method != nil && *m.Method == "tools/call"
+}
+
+// countCalls counts the tools/call requests that reach h, before h reads any of them.
+func countCalls(h http.Handler, calls *atomic.Int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isCall(r) {
+			calls.Add(1)
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// The transport sends a call at most once. The SDK's second attempt at it, which follows a redirect,
+// an OAuth handler's answer to a 401 or 403, or a header mismatch, reaches no server; another request
+// made under the call still goes out.
+func TestACallIsSentOnce(t *testing.T) {
+	t.Parallel()
+	var reached []string
+	base := roundTripper(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		reached = append(reached, string(body))
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	})
+	cp := &capture{}
+	ctx := withCapture(testwait.Context(t), cp)
+	post := func(body string) error {
+		r, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := captureTransport{base: base}.RoundTrip(r)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	call := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo"}}`
+	list := `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`
+	if err := post(call); err != nil {
+		t.Fatal(err)
+	}
+	if err := post(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := post(call); !errors.Is(err, errSentOnce) {
+		t.Fatalf("the second attempt at the call = %v; want %v", err, errSentOnce)
+	}
+	if !slices.Equal(reached, []string{call, list}) || !cp.wasRetried() {
+		t.Fatalf("the server got %q, retried=%v; want the call once, then the list", reached, cp.wasRetried())
+	}
+}
+
+// A server that redirects a call gets it once and never runs it: the client follows no redirect,
+// a 307 says the call did not run, and nothing reaches the redirect's target.
+func TestRedirectedCallIsNotSent(t *testing.T) {
+	t.Parallel()
+	record := recordPath(t)
+	srv, err := testserver.New(nil).Record(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	var redirected, moved atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/mcp" && isCall(r):
+			redirected.Add(1)
+			http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+			return
+		case r.URL.Path == "/moved" && isCall(r):
+			moved.Add(1)
+		}
+		h.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(srv.Release)
+	s := httpSpec("srv", ts.URL+"/mcp")
+	out, err := newManager(t, Options{}).Call(testwait.Context(t), ConnKey{Server: s.Name}, s, "echo", json.RawMessage(`{"text":"hi"}`), Meta{Session: rootID, Root: rootID})
+	if out.Status != StatusError || err == nil || !strings.Contains(err.Error(), "not sent") || !strings.Contains(err.Error(), "follows no redirect") {
+		t.Fatalf("Call the server redirects = %+v, %v; want an error: not sent, no redirect followed", out, err)
+	}
+	if redirected.Load() != 1 || moved.Load() != 0 {
+		t.Fatalf("the call reached the server %d times and the redirect's target %d times; want once and never", redirected.Load(), moved.Load())
+	}
+	if calls := linesOf(readRecord(t, record), testserver.KindCall, ""); len(calls) != 0 {
+		t.Fatalf("the redirected call ran %d times, want never", len(calls))
+	}
+}
+
+// A 64 MiB result reaches Raw byte for byte in one server-sent event and in one stdio frame, past
+// the SDK's own 16 MiB bound on both.
+func TestLargeAnswerKeepsItsBytes(t *testing.T) {
+	t.Parallel()
+	const n = 64 << 20
+	for _, transport := range []string{TypeHTTP, TypeStdio} {
+		s, record := spec(t, transport, "srv", nil)
+		out, err := newManager(t, Options{}).Call(testwait.Context(t), ConnKey{Server: s.Name}, s, "big",
+			json.RawMessage(fmt.Sprintf(`{"n":%d}`, n)), Meta{Session: rootID, Root: rootID})
+		if err != nil || out.Status != StatusOK {
+			t.Fatalf("Call of big over %s = {Status:%s}, %v; want ok", transport, out.Status, err)
+		}
+		call := linesOf(readRecord(t, record), testserver.KindCall, "big")
+		if len(call) != 1 {
+			t.Fatalf("the %s server recorded %d big calls, want 1", transport, len(call))
+		}
+		sent := lineFor(t, record, testserver.KindResponse, call[0].ID)
+		if len(out.Raw) <= n || !bytes.Equal(out.Raw, sent.Result) {
+			t.Fatalf("over %s, Raw holds %d bytes and the server sent %d: they differ", transport, len(out.Raw), len(sent.Result))
+		}
 	}
 }

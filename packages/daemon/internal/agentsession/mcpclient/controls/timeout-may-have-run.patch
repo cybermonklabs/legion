@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/mcpclient/manager.go
 +++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
-@@ -469,7 +469,7 @@
- 		return Outcome{Status: StatusError, Raw: errorBody}, err
+@@ -517,7 +517,7 @@
+ 		return Outcome{Status: StatusError}, fmt.Errorf("not sent: %s refused the call unrun, and a call is sent once: %w", s.Name, err)
  	case !sent:
  		return Outcome{Status: StatusError}, c.oauth.named(cp, fmt.Errorf("not sent: %w", err))
 -	case errors.Is(callCtx.Err(), context.DeadlineExceeded):

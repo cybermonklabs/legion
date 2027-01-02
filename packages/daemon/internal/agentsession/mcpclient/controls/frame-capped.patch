@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/result.go
++++ b/packages/daemon/internal/agentsession/mcpclient/result.go
+@@ -43,7 +43,7 @@
+ // holds a 64 MiB result with room for its JSON escapes and the message around it; the SDK's own
+ // bound, 16 MiB, refuses such a result. A JSON response body has no bound, as the SDK reads it
+ // whole.
+-const maxFrame = 96 << 20
++const maxFrame = 16 << 20
+ 
+ // capture is what the transport saw of one tools/call: its JSON-RPC id, whether it may have reached
+ // the server, the bytes of the answer's result or error member as they arrived, and whether the

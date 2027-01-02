@@ -12,6 +12,8 @@ package mcpclient
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -231,8 +233,17 @@ func serverProblems(s ServerSpec) []string {
 
 func authProblems(s ServerSpec) []string {
 	var p []string
-	for name := range s.Headers {
-		if strings.EqualFold(name, "Authorization") && s.Auth != AuthNone {
+	spelled := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(s.Headers)) {
+		canonical := http.CanonicalHeaderKey(name)
+		if other, twice := spelled[canonical]; twice {
+			p = append(p, fmt.Sprintf("headers %s and %s name one header", other, name))
+		}
+		spelled[canonical] = name
+		if transportHeader(canonical) {
+			p = append(p, fmt.Sprintf("header %s is one the MCP transport sets", name))
+		}
+		if canonical == "Authorization" && s.Auth != AuthNone {
 			p = append(p, fmt.Sprintf("auth %s sets the Authorization header, which headers also set", s.Auth))
 		}
 	}
@@ -263,6 +274,16 @@ func authProblems(s ServerSpec) []string {
 		p = append(p, fmt.Sprintf("oauth.callbackPort %d is no port", s.OAuth.CallbackPort))
 	}
 	return p
+}
+
+// transportHeader reports whether the Streamable HTTP transport sets the header named canonical
+// itself, so a spec's value would replace it or be replaced.
+func transportHeader(canonical string) bool {
+	switch canonical {
+	case "Accept", "Content-Length", "Content-Type", "Host", "Last-Event-Id", "Transfer-Encoding":
+		return true
+	}
+	return strings.HasPrefix(canonical, "Mcp-")
 }
 
 // placement is where s runs: an http server always with the driver, a stdio server beside the

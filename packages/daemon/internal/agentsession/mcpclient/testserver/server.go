@@ -374,7 +374,7 @@ func (r *responseRecorder) messages() [][]byte {
 	var msgs [][]byte
 	var data []string
 	sc := bufio.NewScanner(bytes.NewReader(body))
-	sc.Buffer(nil, 64<<20)
+	sc.Buffer(nil, 256<<20) // Past the largest event a client reads.
 	for sc.Scan() {
 		line := sc.Text()
 		switch {

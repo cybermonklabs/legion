@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptrace"
@@ -37,11 +38,12 @@ type Outcome struct {
 	Raw    []byte
 }
 
-// maxFrame bounds the bytes kept of one stdio frame or one server-sent event while it is read: the
-// SDK itself refuses a larger stdio line (mcp.DefaultMaxLineLength) or event
-// (mcp.DefaultMaxEventSize), both 16 MiB. A JSON response body has no bound, as the SDK reads it
+// maxFrame bounds one JSON-RPC message a server sends on stdio or in a server-sent event, both as
+// the SDK reads it (the transports' MaxLineLength and MaxEventSize) and as the capture keeps it. It
+// holds a 64 MiB result with room for its JSON escapes and the message around it; the SDK's own
+// bound, 16 MiB, refuses such a result. A JSON response body has no bound, as the SDK reads it
 // whole.
-const maxFrame = mcp.DefaultMaxLineLength
+const maxFrame = 96 << 20
 
 // capture is what the transport saw of one tools/call: its JSON-RPC id, whether it may have reached
 // the server, the bytes of the answer's result or error member as they arrived, and whether the
@@ -50,12 +52,20 @@ const maxFrame = mcp.DefaultMaxLineLength
 // (captureTransport) and the OAuth handler's transport (storedTokens.watch) find it.
 type capture struct {
 	mu        sync.Mutex
+	attempted bool
+	retried   bool
 	id        string
 	sent      bool
 	result    []byte
 	errorBody []byte
 	refused   bool
+	refreshed bool
 }
+
+// errSentOnce is the transport's refusal of a second attempt at one tools/call. The SDK sends a call
+// again after a redirect, after its OAuth handler answered a 401 or 403, and after a header mismatch;
+// the first attempt can have reached the server, so a call goes out at most once.
+var errSentOnce = errors.New("refused to send the tools/call again: a call goes to its server at most once")
 
 type captureKey struct{}
 
@@ -68,12 +78,24 @@ func captureOf(ctx context.Context) *capture {
 	return c
 }
 
-// begin starts an attempt at the call under id. The SDK sends a call again under a new id only
-// after the server refused it unrun (a header mismatch), so an attempt drops the earlier answer.
-func (c *capture) begin(id string) {
+// claim starts the one attempt at the call, under id. It is false when an attempt began already, and
+// the transport then sends nothing.
+func (c *capture) claim(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.id, c.result, c.errorBody = id, nil, nil
+	if c.attempted {
+		c.retried = true
+		return false
+	}
+	c.attempted, c.id = true, id
+	return true
+}
+
+// wasRetried reports whether the SDK tried to send the call a second time.
+func (c *capture) wasRetried() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.retried
 }
 
 func (c *capture) markSent() {
@@ -108,6 +130,20 @@ func (c *capture) wasRefused() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.refused
+}
+
+// setRefreshed records that a refusal of the call's token was answered with a refresh, and the call
+// was not sent again.
+func (c *capture) setRefreshed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refreshed = true
+}
+
+func (c *capture) wasRefreshed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refreshed
 }
 
 // idKey is a JSON-RPC id as its compact JSON text, the one form both a decoded jsonrpc.ID and the
@@ -206,7 +242,9 @@ func (c *stdioConn) Write(ctx context.Context, msg jsonrpc.Message) error {
 	if cp := captureOf(ctx); cp != nil && ctx.Err() == nil {
 		if req, ok := msg.(*jsonrpc.Request); ok && req.IsCall() && req.Method == "tools/call" {
 			id := idOf(req.ID)
-			cp.begin(id)
+			if !cp.claim(id) {
+				return errSentOnce
+			}
 			c.pending.add(id, cp)
 			// A write that fails part way can still deliver the whole call, so the call counts as
 			// sent from the moment its write starts.
@@ -278,8 +316,9 @@ func (f *frameReader) scan(b byte) {
 }
 
 // captureTransport is an MCP server's HTTP transport, which marks a captured call sent once its
-// request was written, unless the server refused it with a 4xx, and reads the server's answer to it
-// out of the response body (one JSON message, or server-sent events) as the SDK reads that body.
+// request was written, unless the server refused it with a 4xx or sent it elsewhere with a 307 or
+// 308, and reads the server's answer to it out of the response body (one JSON message, or
+// server-sent events) as the SDK reads that body. It sends a captured call at most once.
 type captureTransport struct {
 	base http.RoundTripper
 }
@@ -293,7 +332,9 @@ func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !call {
 		return t.base.RoundTrip(r)
 	}
-	cp.begin(id)
+	if !cp.claim(id) {
+		return nil, errSentOnce
+	}
 	var wrote bool
 	var wroteMu sync.Mutex
 	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
@@ -313,12 +354,18 @@ func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	if sent && (resp.StatusCode < 400 || resp.StatusCode >= 500) {
+	if sent && !refusedUnrun(resp.StatusCode) {
 		cp.markSent()
 	}
 	sse := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	resp.Body = &answerReader{ReadCloser: resp.Body, sse: sse, id: id, capture: cp}
 	return resp, nil
+}
+
+// refusedUnrun reports whether a status says the server did not act on the request: a 4xx refusal,
+// or a 307 or 308 that names another place to send it (RFC 9110, 15.4.8 and 15.4.9).
+func refusedUnrun(status int) bool {
+	return status >= 400 && status < 500 || status == http.StatusTemporaryRedirect || status == http.StatusPermanentRedirect
 }
 
 // toolsCall reads r's body: the id of the tools/call it holds, and false only for a body read as
