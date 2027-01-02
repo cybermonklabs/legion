@@ -295,7 +295,7 @@ func (s *Server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.R
 			return
 		}
 		if !input.TaskWait.EndReason.Known() {
-			core.WriteError(w, r, apicode.InvalidAsk, fmt.Sprintf("end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", input.TaskWait.EndReason))
+			core.WriteError(w, r, apicode.InvalidAsk, fmt.Sprintf("end_reason %q is not deadline, matched, interrupted, agent_ended or operator_retry; leave it out when you do not know how the wait ended", input.TaskWait.EndReason))
 			return
 		}
 		s.writeTaskWorkflowWait(w, r, *input.TaskWait, nil)

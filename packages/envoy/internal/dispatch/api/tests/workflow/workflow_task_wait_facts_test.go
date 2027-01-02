@@ -5,6 +5,7 @@ package workflow_test
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type taskWaitFactsRig struct {
@@ -73,6 +75,32 @@ func (r taskWaitFactsRig) stored(t *testing.T, id string) map[string]any {
 	}
 	t.Fatalf("the workflow has no wait %s: %+v", id, read.People.Waits)
 	return nil
+}
+
+func TestNativeTaskWaitDeclarationAuditFollowsCommit(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWaitFactsRig(t)
+	logged := &apitest.LogBuffer{}
+	api.ServerDepsForTest(rig.Served).Logger = slog.New(slog.NewJSONHandler(logged, nil))
+	id := uuid.NewString()
+	apitest.RequireRefused(t, rig.declare(t, id, `,"own_job":"yes"`), http.StatusBadRequest, "INVALID_JSON")
+	declared := answeredTaskWait(t, "declare the native wait", rig.declare(t, id, ""))
+	answeredTaskWait(t, "replay its declaration with another fact", rig.declare(t, id, `,"own_job":true`))
+	var found int
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		var event map[string]any
+		if json.Unmarshal([]byte(line), &event) != nil || event["msg"] != "a native task wait was recorded" {
+			continue
+		}
+		found++
+		if event["issue"] != rig.Issue.Key || event["wait"] != id || event["attempt"] != declared["attempt"] ||
+			event["launch"] != declared["launch"] || event["declared_at"] != declared["declared_at"] || event["wake_at"] != declared["wake_at"] {
+			t.Errorf("native audit event = %v, want the exact committed wait %v of %s", event, declared, rig.Issue.Key)
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d native declaration events; want one after the accepted declaration, none for the refusal or replay", found)
+	}
 }
 
 func TestATaskWaitKeepsWhetherItIsForAJobOfTheAgentsOwn(t *testing.T) {
@@ -134,6 +162,7 @@ func TestTheEndOfATaskWaitKeepsItsFirstReason(t *testing.T) {
 		{sent: `,"end_reason":"matched"`, want: "matched"},
 		{sent: `,"end_reason":"interrupted"`, want: "interrupted"},
 		{sent: `,"end_reason":"agent_ended"`, want: "agent_ended"},
+		{sent: `,"end_reason":"operator_retry"`, want: "operator_retry"},
 		{want: nil},
 	} {
 		id := uuid.NewString()
@@ -152,6 +181,65 @@ func TestTheEndOfATaskWaitKeepsItsFirstReason(t *testing.T) {
 		if got := rig.stored(t, id); !maps.Equal(got, first) {
 			t.Fatalf("the workflow shows the ended wait as %v, want %v", got, first)
 		}
+	}
+}
+
+func TestARepeatOfARetryEndedTaskWaitDoesNotEndTheLaterWait(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWaitFactsRig(t)
+	old, next := uuid.NewString(), uuid.NewString()
+	answeredTaskWait(t, "declare the old wait", rig.declare(t, old, ""))
+	ended := answeredTaskWait(t, "operator retry", rig.end(t, old, `,"end_reason":"operator_retry"`))
+	later := answeredTaskWait(t, "declare a later wait", rig.declare(t, next, ""))
+	declaredAgain := answeredTaskWait(t, "repeat the old declaration", rig.declare(t, old, ""))
+	endedAgain := answeredTaskWait(t, "repeat the old end", rig.end(t, old, `,"end_reason":"matched"`))
+	if ended["end_reason"] != "operator_retry" || ended["ended_at"] == nil || ended["current"] != false ||
+		!maps.Equal(ended, declaredAgain) || !maps.Equal(ended, endedAgain) || !maps.Equal(rig.stored(t, old), ended) ||
+		later["current"] != true || later["ended_at"] != nil || !maps.Equal(rig.stored(t, next), later) {
+		t.Fatalf("repeat changed the old wait's receipt or the later wait: operator retry %v, declare again %v, end again %v, later %v",
+			ended, declaredAgain, endedAgain, later)
+	}
+}
+
+func TestProjectTaskWaitCandidatesExcludeHistoryAndOtherProjects(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWaitFactsRig(t)
+	id := uuid.NewString()
+	answeredTaskWait(t, "declare a standing wait", rig.declare(t, id, ""))
+	project := rig.ProjectOf(t, rig.Issue)
+	empty := rig.Project(t)
+	emptyDaemon := testserver.OutageByItsDaemon(t, rig.RouteTour, empty, nil).As
+	read := func(project string, caller testserver.TourCaller) *httptest.ResponseRecorder {
+		t.Helper()
+		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+			Method: http.MethodGet, Pattern: "/api/v2/projects/" + project + "/workflow-wait-candidates",
+		}})
+		return rig.Send(t, route, testserver.TourRequest{As: caller}, "")
+	}
+	expect := func(response *httptest.ResponseRecorder, want []string) {
+		t.Helper()
+		got := apitest.DecodeBody[struct {
+			Issues []string `json:"issues"`
+		}](t, apitest.WantStatus(t, "read the project's wait candidates", response, http.StatusOK)).Issues
+		if got == nil || !slices.Equal(got, want) {
+			t.Fatalf("candidate issues = %v, want %v", got, want)
+		}
+	}
+	expect(read(project, rig.Daemon), []string{rig.Issue.Key})
+	apitest.SeedExec(t, rig.Database, "add settled waits to the history without changing the standing set",
+		`insert into workflow_task_waits
+			(issue_key, id, attempt, launch, session, waiting_on, wake_at, declared_at, ended_at)
+		select w.issue_key, gen_random_uuid(), w.attempt, w.launch, w.session, w.waiting_on, w.wake_at, w.declared_at, w.declared_at
+		from workflow_task_waits w cross join generate_series(1, 1024) where w.issue_key = $1 and w.id = $2::uuid`, rig.Issue.Key, id)
+	expect(read(project, rig.Daemon), []string{rig.Issue.Key})
+	apitest.RequireRefused(t, read(project, emptyDaemon), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	testserver.MakeProjectPrivateFor(t, rig.Database, *api.ServerDepsForTest(rig.Served), project, "alice")
+	expect(read(project, rig.Daemon), []string{rig.Issue.Key})
+	expect(read(empty, emptyDaemon), []string{})
+	hidden, missing := read(project, emptyDaemon), read("NOPE", emptyDaemon)
+	apitest.RequireRefused(t, hidden, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	if hidden.Body.String() != missing.Body.String() || strings.Contains(hidden.Body.String(), rig.Issue.Key) {
+		t.Fatal("the refused reader learned a candidate or distinguished the hidden project from a nonexistent one")
 	}
 }
 

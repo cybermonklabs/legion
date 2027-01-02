@@ -134,17 +134,50 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 	}); err != nil {
 		return LegionIssueResponse{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return LegionIssueResponse{}, err
-	}
 	if answer.Configured && detail != nil {
 		reading, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if waits, err := s.Deps.LegionStateReaders.RetainedWaits(reading, setting, key); err == nil {
+		waits, err := s.Deps.LegionStateReaders.RetainedWaits(reading, setting, key)
+		cancel()
+		if err == nil {
+			if err := holdRetainedWaitReasonsToSight(ctx, tx, waits); err != nil {
+				return LegionIssueResponse{}, err
+			}
 			answer.RetainedWaits = &waits
 		}
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return LegionIssueResponse{}, err
+	}
 	return answer, nil
+}
+
+func holdRetainedWaitReasonsToSight(ctx context.Context, q store.Queryer, waits []legion.RetainedWait) error {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	var keys []string
+	for _, wait := range waits {
+		keys = append(keys, IssueKeyInText.FindAllString(wait.WaitingOn, -1)...)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var hidden map[string]bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
+		hidden, err = HiddenIssueKeys(ctx, owner, keys)
+		return err
+	}); err != nil {
+		return err
+	}
+	if len(hidden) == 0 {
+		return nil
+	}
+	for i := range waits {
+		if slices.ContainsFunc(IssueKeyInText.FindAllString(waits[i].WaitingOn, -1), func(key string) bool { return hidden[key] }) {
+			waits[i].WaitingOn = "Wait reason withheld"
+		}
+	}
+	return nil
 }
 
 func childStartWait(answer *LegionIssueResponse, admission *legion.Admission) (wait, holdReason string) {

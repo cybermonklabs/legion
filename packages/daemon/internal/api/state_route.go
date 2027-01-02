@@ -27,7 +27,7 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, bo
 	if !s.readSnapshot(w, r, reading, "api: state source failed", s.flowSnapshotVersion(), read) {
 		return State{}, false
 	}
-	s.includeStandingTaskWaits(r, reading, state.Issues)
+	s.includeStandingTaskWaits(r, reading, state.Issues, "")
 	if s.consumerLag != nil {
 		state.Consumers = ConsumerLagViewsOf(s.consumerLag(reading))
 	}
@@ -64,7 +64,7 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 				return Issue{}, false, false
 			}
 		} else if named == "" {
-			s.includeStandingTaskWaits(r, ctx, issues)
+			s.includeStandingTaskWaits(r, ctx, issues, key)
 		}
 		issue = issues[key]
 	}

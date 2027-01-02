@@ -151,6 +151,7 @@ A time-cut token cannot read this present-only list.
 
 A live `dispatch read --issue <KEY>` shows the current native task waits and the waits from retained step runs that you can see.
 Each line identifies its attempt and names the wait, its reason, when it was declared and when it is due.
+Dispatch withholds a retained wait's reason if the reason names an issue you cannot read.
 If either source cannot be read, the command names that source as unavailable without hiding the other waits.
 For JSON, read `people.waits` in `/api/v2/issues/<KEY>/workflow` for current entries with `task_wait`, and `legion.retained_waits` in `/api/v2/issues/<KEY>?include=legion` for retained waits.
 

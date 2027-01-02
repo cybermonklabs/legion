@@ -61,7 +61,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 	}
 	now := s.Clock().Now().UTC().Truncate(time.Microsecond)
 	var wait report.TaskWait
-	var changed bool
+	var changed, created bool
 	if declaration == nil {
 		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, end, now)
 	} else {
@@ -71,7 +71,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 			core.WriteError(w, r, apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")
 			return
 		}
-		wait, changed, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
+		wait, changed, created, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))
@@ -86,6 +86,10 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 		if err := tx.Commit(ctx); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
+		}
+		if created {
+			s.Log().InfoContext(ctx, "a native task wait was recorded", "issue", issue, "attempt", wait.Attempt, "launch", wait.Launch,
+				"wait", wait.ID, "declared_at", wait.DeclaredAt, "wake_at", wait.WakeAt)
 		}
 		s.Publish(ctx, event)
 	} else if err := tx.Commit(ctx); err != nil {

@@ -1,12 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,7 @@ func (a *retryWaitAuthority) EndTaskWait(ctx context.Context, issue, id string, 
 	a.wait.Current = false
 	now := time.Now()
 	a.wait.EndedAt = &now
+	a.wait.EndReason = end.EndReason
 	return a.wait, nil
 }
 
@@ -69,6 +71,14 @@ func (a *retryWaitAuthority) ends() []retryWaitEnd {
 
 func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLaunch(t *testing.T) {
 	t.Parallel()
+	t.Run("the wake succeeds", func(t *testing.T) { retryEndsTheExactWait(t, nil, http.StatusAccepted) })
+	t.Run("the wake fails", func(t *testing.T) {
+		retryEndsTheExactWait(t, errors.New("the test wake failed"), http.StatusInternalServerError)
+	})
+}
+
+func retryEndsTheExactWait(t *testing.T, wakeErr error, status int) {
+	t.Helper()
 	ctx := t.Context()
 	h := newHarness(t)
 	const issue, task, attempt, waitID = "LEGION-212", "check", "4f1d3c0e-6a2b-4c8e-9f7d-1b2a3c4d5e6f", "a-declared-wait"
@@ -115,14 +125,15 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 		wait: report.TaskWait{ID: waitID, Task: task, Attempt: attempt, Launch: 1, Session: worker.session, WaitingOn: "the external check",
 			WakeAt: time.Now().Add(time.Hour), Current: true}}
 	var woken []string
+	var logs bytes.Buffer
 	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
+		Log: slog.New(slog.NewTextHandler(&logs, nil)), Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
 		Trees: h.store, Decisions: NewRouteDecisions(), Dispatch: authority,
 		WakeTaskIssue: func(_ context.Context, woke string) error {
 			woken = append(woken, woke)
-			return nil
+			return wakeErr
 		},
 		TaskRetryIssues:      h.store.TaskRetryIssues,
 		EndStoppedTaskLaunch: h.store.EndStoppedTaskLaunch,
@@ -148,10 +159,16 @@ func TestARetryOfAStoppedTaskWorkerEndsTheWaitItsLaunchDeclaredBeforeItEndsTheLa
 	recorder := h.operator(http.MethodPost, claims+"/retry", nil)
 	proof := saved.TaskWaitProof()
 	proof.Session = worker.session
-	want := []retryWaitEnd{{id: waitID, end: report.TaskWaitEnd{TaskWaitProof: proof}}}
-	if got := authority.ends(); recorder.Code != http.StatusAccepted || !slices.Equal(got, want) || !slices.Equal(woken, []string{issue}) {
+	want := []retryWaitEnd{{id: waitID, end: report.TaskWaitEnd{TaskWaitProof: proof, EndReason: "operator_retry"}}}
+	if got := authority.ends(); recorder.Code != status || !slices.Equal(got, want) || !slices.Equal(woken, []string{issue}) {
 		t.Fatalf("the retry of %s, whose launch 1 declared the wait %s, = %d %s; it ended the waits %+v and read the tasks of %v again; "+
-			"want 202, the wait ended under launch 1's proof and with no reason while that launch still stood, and %s read again",
-			worker.token, waitID, recorder.Code, recorder.Body, got, woken, issue)
+			"want %d, the wait ended under launch 1's proof for an operator retry while that launch still stood, and %s read again",
+			worker.token, waitID, recorder.Code, recorder.Body, got, woken, status, issue)
 	}
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "wait="+waitID) && strings.Contains(line, "reason=operator_retry") {
+			return
+		}
+	}
+	t.Fatalf("the committed end of %s has no operator retry cause in the log: %s", waitID, &logs)
 }

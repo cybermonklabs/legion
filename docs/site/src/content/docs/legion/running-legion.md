@@ -2463,7 +2463,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `waits` list of an issue, also shown by the Legion tool's `read_record`, names its standing native task and retained run waits together.
   The plain `legion state` prints each wait with its original claim, attempt, declaration time, wake time and reason.
-  If Dispatch cannot supply the current native waits, the record sets `taskWaitsUnavailable` and the plain command prints `task waits unavailable`, without dropping any retained waits.
+  If the daemon cannot read the current native waits from Dispatch or resolve a wait's original claim, the record sets `taskWaitsUnavailable` and the plain command prints `task waits unavailable`, without dropping any waits it could read.
+  An operator retry that ends a native task wait records `operator_retry` on that wait before the daemon tries to wake the task.
 
   A claim view of an agent that is coming up carries three keys while the daemon watches its
   process for registration (contract entry `20261225163406_claim-registration-view`):

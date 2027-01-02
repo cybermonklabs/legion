@@ -582,6 +582,13 @@ var documentedCalls = map[string]documentedCall{
 		answer: map[string]any{"task_wait.id": "wait"},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
 	},
+	"TaskWaitCandidates": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.TaskWaitCandidates(ctx, callProject))
+		},
+		answer: map[string]any{"issues": []string{callIssue}},
+		routes: []string{"GET /api/v2/projects/{key}/workflow-wait-candidates"},
+	},
 	"PutTaskPlan": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", sampled[dispatch.TaskPlanWrite](d, "PlanRecordInput")))

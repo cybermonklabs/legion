@@ -217,8 +217,8 @@ func printState(name, address string, body []byte, asJSON bool, stdout, stderr i
 				attempt = fmt.Sprintf("attempt %s launch %d", wait.TaskAttempt, wait.TaskLaunch)
 			}
 			fmt.Fprintf(stdout, "wait %s: %s task %s %s, claim %s; declared %s; wake %s; %s\n",
-				wait.ID, wait.Issue, wait.Task, attempt, wait.Claim, wait.DeclaredAt.Format(time.RFC3339),
-				wait.WakeAt.Format(time.RFC3339), terminalText(wait.WaitingOn))
+				wait.ID, wait.Issue, wait.Task, attempt, wait.Claim, wait.DeclaredAt.Format(time.RFC3339Nano),
+				wait.WakeAt.Format(time.RFC3339Nano), terminalText(wait.WaitingOn))
 		}
 	}
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))

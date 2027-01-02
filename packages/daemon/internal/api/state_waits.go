@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
+	"sync"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -16,40 +17,50 @@ func (s *server) readsNativeTaskWaits(r *http.Request) bool {
 	return s.pool != nil && s.contractsFor(r).strip >= entryNumber(nativeTaskWaitReadContract)
 }
 
-func (s *server) includeStandingTaskWaits(r *http.Request, ctx context.Context, issues map[string]Issue) {
+func (s *server) includeStandingTaskWaits(r *http.Request, ctx context.Context, issues map[string]Issue, key string) {
 	if len(issues) == 0 || !s.readsNativeTaskWaits(r) {
 		return
 	}
+	var keys []string
+	if key != "" {
+		keys = []string{key}
+	} else {
+		var err error
+		keys, err = s.projectTaskWaitCandidates(ctx)
+		if err != nil {
+			for key, issue := range issues {
+				issue.TaskWaitsUnavailable = true
+				issues[key] = issue
+			}
+			s.logRequestFailure(r, err, "api: read standing task wait candidates failed")
+			return
+		}
+	}
 	reader, _ := s.dispatch.(dispatch.WorkflowSnapshotReader)
-	if err := s.readStandingTaskWaits(ctx, reader, issues); err != nil {
+	if err := s.readStandingTaskWaits(ctx, reader, issues, keys); err != nil {
 		s.logRequestFailure(r, err, "api: read standing task waits failed")
 	}
 }
 
-func (s *server) readStandingTaskWaits(ctx context.Context, reader dispatch.WorkflowSnapshotReader, issues map[string]Issue) error {
-	keys := make([]string, 0, len(issues))
-	for key := range issues {
-		keys = append(keys, key)
-	}
-	keys, err := store.ReadOnly(ctx, s.pool, "read issues with recorded task launch sessions", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select distinct issue from task_agent_launches where issue = any($1) and session <> ''`, keys)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[string])
+func (s *server) projectTaskWaitCandidates(ctx context.Context) ([]string, error) {
+	reader, ok := s.dispatch.(interface {
+		TaskWaitCandidates(context.Context, string) ([]string, error)
 	})
-	if err != nil {
-		for key, issue := range issues {
-			issue.TaskWaitsUnavailable = true
-			issues[key] = issue
-		}
-		return err
+	if !ok {
+		return nil, fmt.Errorf("no Dispatch task wait candidate reader is configured")
 	}
-	if len(keys) == 0 {
-		return nil
-	}
+	return reader.TaskWaitCandidates(ctx, s.dispatchProject)
+}
+
+func (s *server) readStandingTaskWaits(ctx context.Context, reader dispatch.WorkflowSnapshotReader, issues map[string]Issue, keys []string) error {
+	keys = slices.DeleteFunc(keys, func(key string) bool {
+		_, visible := issues[key]
+		return !visible
+	})
 	results := make([]Issue, len(keys))
 	var reads errgroup.Group
+	// Parallel Dispatch reads share a request context that can hold only one local database connection.
+	var project sync.Mutex
 	reads.SetLimit(8)
 	for i, key := range keys {
 		reads.Go(func() error {
@@ -61,7 +72,9 @@ func (s *server) readStandingTaskWaits(ctx context.Context, reader dispatch.Work
 				var snapshot dispatch.WorkflowSnapshot
 				snapshot, err = reader.WorkflowSnapshot(ctx, key)
 				if err == nil {
+					project.Lock()
 					err = s.addNativeTaskWaits(ctx, &issue, snapshot)
+					project.Unlock()
 				}
 			}
 			if err != nil {
@@ -72,7 +85,7 @@ func (s *server) readStandingTaskWaits(ctx context.Context, reader dispatch.Work
 			return err
 		})
 	}
-	err = reads.Wait()
+	err := reads.Wait()
 	for i, key := range keys {
 		issues[key] = results[i]
 	}
@@ -101,6 +114,7 @@ func (s *server) addNativeTaskWaits(ctx context.Context, issue *Issue, snapshot 
 			return err
 		}
 		if !found || launch.Session != wait.Session || launch.Claim == "" {
+			issue.TaskWaitsUnavailable = true
 			continue
 		}
 		ids[wait.ID] = true

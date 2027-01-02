@@ -15,6 +15,18 @@ type TaskWaitClient interface {
 	EndTaskWait(context.Context, string, string, report.TaskWaitEnd) (report.TaskWait, error)
 }
 
+func (c *HTTPClient) TaskWaitCandidates(ctx context.Context, project string) ([]string, error) {
+	var answer report.TaskWaitCandidates
+	path := "/api/v2/projects/" + url.PathEscape(project) + "/workflow-wait-candidates"
+	if err := c.request(ctx, http.MethodGet, path, nil, &answer); err != nil {
+		return nil, err
+	}
+	if answer.Issues == nil {
+		return nil, fmt.Errorf("Dispatch returned no task wait candidates for %s", project)
+	}
+	return answer.Issues, nil
+}
+
 func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {
 	return c.writeTaskWait(ctx, issue, id, "", struct {
 		Wait report.TaskWaitDeclaration `json:"task_wait"`

@@ -3,3 +3,4 @@ custom:
   Issue: INFRA-3570
 body: |
   The Legion tool's `read_record` and both forms of `legion state` show native task waits and retained run waits together. Each wait keeps its own claim, attempt, reason, declaration and wake time. Ending one wait no longer hides another wait on the same issue.
+  A retry records why it ended the task wait even if it cannot wake the task afterward.

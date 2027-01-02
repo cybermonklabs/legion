@@ -18,6 +18,11 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement:    apitest.StatementOf(`\bfrom\s+workflow_task_attempts\s+a\s+join\s+workflow_task_slots\s+t\b.*\bwhere\s+a\.team_project\s*=\s*\$1\b`),
 		ProvenDaemon: true,
 	},
+	"GET /api/v2/projects/{key}/workflow-wait-candidates": {
+		Target:       "/api/v2/projects/$project/workflow-wait-candidates",
+		Statement:    apitest.StatementOf(`\bfrom\s+workflow_task_waits\s+where\s+ended_at\s+is\s+null\b`),
+		ProvenDaemon: true,
+	},
 	"GET /api/v1/projects/{key}/legion/daemon": {Target: "/api/v1/projects/$project/legion/daemon", Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
 	"GET /api/v1/projects/{key}/legion/board": {Target: "/api/v1/projects/$project/legion/board", Statement: apitest.StatementOf(`\bfrom\s+legion_reads\b`),
 		Volatile: []apitest.VolatileMember{

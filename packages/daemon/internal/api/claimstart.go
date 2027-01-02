@@ -159,8 +159,15 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 	}
 	for _, wait := range snapshot.TaskWaits() {
 		if wait.Current && wait.Task == launch.Task && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch {
-			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, report.TaskWaitEnd{TaskWaitProof: saved.TaskWaitProof()}); err != nil {
+			ended, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, report.TaskWaitEnd{
+				TaskWaitProof: saved.TaskWaitProof(), EndReason: report.WaitEndOperatorRetry,
+			})
+			if err != nil {
 				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
+			}
+			if ended.EndedAt != nil && ended.EndReason == report.WaitEndOperatorRetry {
+				s.log.Info("a declared wait is over", "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch,
+					"wait", wait.ID, "reason", ended.EndReason)
 			}
 		}
 	}

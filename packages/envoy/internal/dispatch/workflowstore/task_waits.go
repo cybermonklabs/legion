@@ -44,42 +44,43 @@ func (w *TaskWorkflow) TaskWaits(ctx context.Context, q store.Queryer) ([]report
 	})
 }
 
-func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string, in report.TaskWaitDeclaration, now time.Time) (report.TaskWait, bool, error) {
+// DeclareTaskWait reports whether the row changed and whether that change first declared the wait.
+func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string, in report.TaskWaitDeclaration, now time.Time) (report.TaskWait, bool, bool, error) {
 	wait, err := scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	if err == nil {
 		if wait.Attempt != in.Attempt || wait.Launch != in.Launch || wait.Session != in.Session ||
 			wait.WaitingOn != in.WaitingOn || !wait.WakeAt.Equal(in.WakeAt) ||
 			wait.OwnJob != nil && in.OwnJob != nil && *wait.OwnJob != *in.OwnJob {
-			return report.TaskWait{}, false, ErrTaskStale
+			return report.TaskWait{}, false, false, ErrTaskStale
 		}
 		learned := wait.OwnJob == nil && in.OwnJob != nil
 		if learned {
 			if _, err := tx.Exec(ctx, `update workflow_task_waits set own_job = $3 where issue_key = $1 and id = $2::uuid`,
 				w.Issue, id, in.OwnJob); err != nil {
-				return report.TaskWait{}, false, err
+				return report.TaskWait{}, false, false, err
 			}
 			wait.OwnJob = in.OwnJob
 		}
 		wait.Current = w.taskWaitCurrent(wait)
-		return wait, learned, nil
+		return wait, learned, false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return report.TaskWait{}, false, err
+		return report.TaskWait{}, false, false, err
 	}
 	if _, err := tx.Exec(ctx, `update workflow_task_waits set ended_at = $4
 		where issue_key = $1 and attempt = $2::uuid and launch = $3 and ended_at is null`,
 		w.Issue, in.Attempt, in.Launch, now); err != nil {
-		return report.TaskWait{}, false, err
+		return report.TaskWait{}, false, false, err
 	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_waits
 		(issue_key, id, attempt, launch, session, waiting_on, wake_at, own_job, declared_at)
 		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)`,
 		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, in.OwnJob, now); err != nil {
-		return report.TaskWait{}, false, err
+		return report.TaskWait{}, false, false, err
 	}
 	wait, err = scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	wait.Current = err == nil && w.taskWaitCurrent(wait)
-	return wait, err == nil, err
+	return wait, err == nil, err == nil, err
 }
 
 func (w *TaskWorkflow) EndTaskWait(ctx context.Context, tx pgx.Tx, id string, end report.TaskWaitEnd, now time.Time) (report.TaskWait, bool, error) {
