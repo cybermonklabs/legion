@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -227,5 +229,76 @@ func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
 	}
 	if _, said, _ := strings.Cut(posted[0], " Prompted: "); !strings.HasPrefix(said, "implementer.") {
 		t.Fatalf("the firing posted %q on the issue, want it to say it prompted the implementer alone", posted[0])
+	}
+}
+
+// hooksOfTheFile loads a legion.yaml that ends with hooks, as the daemon does at its boot, and
+// returns the hooks the daemon hands the engine for it.
+func hooksOfTheFile(t *testing.T, hooks string) []Hook {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	if err := os.WriteFile(path, []byte(modelsFile("[m-a]")+hooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("Load of a file that ends with %q: %v", hooks, err)
+	}
+	running := []Hook{}
+	for _, hook := range cfg.Hooks {
+		running = append(running, Hook{Name: hook.Name, On: hook.On, Moves: hook.Moves, Every: hook.Every, Roles: hook.Roles, Prompt: hook.Prompt})
+	}
+	return running
+}
+
+func TestADeploymentThatNamesNoHookPromptsNoRoleAtItsMovesBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, hooks string
+		prompted    []string
+		posted      string
+	}{
+		{name: "a file with no hooks key"},
+		{
+			name: "a file that names the hook, the control that the same moves fire a hook the file names",
+			hooks: "hooks:\n  - name: work-back\n    on: work_back\n    every: 5\n" +
+				"    roles: [implementer, tester, reviewer]\n    prompt: " + saySoFar + "\n",
+			prompted: []string{"implementer", "tester", "reviewer"},
+			posted:   "Legion hook work-back fired at 5 moves back: testing to implementing.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			engine.cfg.Hooks = hooksOfTheFile(t, tc.hooks)
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			for range 3 {
+				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+				reviewRequestsChanges(t, pool, engine, root.Key)
+			}
+			testsFail(t, pool, engine, root.Key, 2)
+
+			moves := 0
+			for _, count := range taskCounts(t, pool, engine, root.Key, root.Generation).BackwardMoves {
+				moves += count
+			}
+			if moves != 5 {
+				t.Fatalf("task a counts %d moves back, want 5: three rejected reviews and two failed tests", moves)
+			}
+			if roles := promptRoles(hookPrompts(t, pool)); !sameStrings(roles, tc.prompted) {
+				t.Fatalf("the five moves back prompted %v, want %v", roles, tc.prompted)
+			}
+			posted := firingMessages(t, pool)
+			switch {
+			case tc.posted == "" && len(posted) != 0:
+				t.Fatalf("the five moves back posted %q on the issue, want no hook's line: the file names no hook", posted)
+			case tc.posted != "" && (len(posted) != 1 || !strings.HasPrefix(posted[0], tc.posted)):
+				t.Fatalf("the five moves back posted %q on the issue, want one line that starts %q", posted, tc.posted)
+			}
+		})
 	}
 }
