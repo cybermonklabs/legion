@@ -421,7 +421,7 @@ func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList 
 		ownerless = slices.Concat(ownerless, directPostEventTypes)
 	}
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(without(judgedEventTypes), without(ownerless))
+	events.EveryProjectWhen = eventsOfEveryProject(without(judgedBeforeCommentActs()), without(ownerless))
 	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
 	classes["events"] = events
 	return classes
@@ -477,20 +477,26 @@ const milestoneEventsMigration = "20270102002730_events_milestone_judged"
 func RowSecurityMilestoneEventsSQL() (string, error) {
 	const head = "-- " + milestoneEventsMigration + ".up.sql: a milestone record takes the project of the issue in its payload.\n" +
 		"-- This replaces the stamp function and takes no locks on tables.\n"
-	return eventsStampSQL(head, contentBeforeGitHubReview())
+	return eventsStampSQL(head, contentBeforeCommentActs())
 }
 
 // RowSecurityMilestoneEventsDownSQL restores the stamp installed by the reply preview migration.
 func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
-	return eventsStampSQL(head, beforeMilestoneEvents(contentNewestRegistry()))
+	return eventsStampSQL(head, beforeMilestoneEvents(contentBeforeCommentActs()))
 }
 
 const githubReviewEventKeysMigration = "20270102023444_github_review_event_keys"
 
+const commentActTablesMigration = "20270102002800_comment_act_tables"
+
 func contentBeforeGitHubReview() RowSecurityList {
-	return beforeEventTypes(contentNewestRegistry(), githubReviewEventType)
+	classes := contentNewestRegistry()
+	events := classes["events"]
+	events.EveryProjectWhen = everyProjectAfterCommentActs(judgedBeforeGitHubReview())
+	classes["events"] = events
+	return classes
 }
 
 func rowSecurityGitHubReviewSQL() (string, error) {
@@ -500,7 +506,7 @@ func rowSecurityGitHubReviewSQL() (string, error) {
 }
 
 func rowSecurityGitHubReviewDownSQL() (string, error) {
-	const head = "-- Restores events_row_security_stamp as " + milestoneEventsMigration + ".up.sql made it.\n" +
+	const head = "-- Restores events_row_security_stamp as " + commentActTablesMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes " + githubReviewEventType + ".\n"
 	return eventsStampSQL(head, contentBeforeGitHubReview())
 }

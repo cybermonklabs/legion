@@ -398,6 +398,7 @@ type roleClaimWrite struct {
 	attempts int
 	stated   roleEpochStatement
 	writes   func(claim RoleClaim) bool
+	before   func(ctx context.Context, claim RoleClaim) error
 	prepare  func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error)
 	landed   func(claim RoleClaim, revision, epoch uint64)
 	next     func(claim RoleClaim) string
@@ -437,6 +438,11 @@ func (r *Registry) writeRoleClaim(ctx context.Context, claim RoleClaim, w roleCl
 		}
 		if !w.writes(claim) {
 			return roleClaimWriteStood, claim, nil
+		}
+		if w.before != nil {
+			if err := w.before(ctx, claim); err != nil {
+				return roleClaimWriteFailed, claim, err
+			}
 		}
 		writes := ctx
 		var move *holderMove

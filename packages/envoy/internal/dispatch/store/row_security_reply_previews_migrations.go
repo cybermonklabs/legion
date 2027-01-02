@@ -16,7 +16,7 @@ insert into key_fills (table_name) values ('` + replyPreviewsStep + `') on confl
 `
 
 func beforeReplyPreviews(source RowSecurityList) RowSecurityList {
-	classes := beforeMilestoneEvents(cloneRowSecurityClasses(source))
+	classes := beforeMilestoneEvents(beforeCommentActs(source))
 	events := classes["events"]
 	events.Targets = slices.DeleteFunc(events.Targets, isAnsweredMessage)
 	classes["events"] = events
