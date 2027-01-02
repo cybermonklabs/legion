@@ -2,7 +2,7 @@ package wirekit
 
 type NodeOperationWritten struct {
 	Address  string `json:"address"`
-	State    string `json:"state" enum:"proposed,settled,gone,live"`
+	State    string `json:"state" enum:"proposed,settled,gone,live,overtaken"`
 	Revision string `json:"revision"`
 }
 

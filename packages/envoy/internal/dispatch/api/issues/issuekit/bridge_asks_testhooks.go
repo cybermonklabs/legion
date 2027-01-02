@@ -3,6 +3,10 @@
 package issuekit
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
@@ -22,4 +26,6 @@ func ReasoningNodeKindForTest(v *ReasoningNode) string { return v.Type.Kind() }
 
 func ReasoningNodeTuplesForTest(v *ReasoningNode) *[]graphstore.Tuple { return &v.Tuples }
 
-var WriteReasoningPointerForTest = WriteReasoningPointer
+func WriteReasoningPointerForTest(ctx context.Context, tx pgx.Tx, write ReasoningPointer) error {
+	return WriteReasoningPointer(ctx, tx, graphstore.Writing(ctx, tx), write)
+}

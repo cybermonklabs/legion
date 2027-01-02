@@ -34,7 +34,17 @@ func opRefusal(index int, op NodeOperation, err error) error {
 		named.Detail = fmt.Sprintf("op %d (%s): %s", index+1, op.Op, refusal.Detail)
 		return &named
 	}
-	return fmt.Errorf("op %d (%s): %w", index+1, op.Op, err)
+	if refused, ok := err.(*apicode.Refused); ok {
+		named := *refused
+		named.Message = fmt.Sprintf("op %d (%s): %s", index+1, op.Op, refused.Message)
+		return &named
+	}
+	lead := fmt.Sprintf("op %d (%s): ", index+1, op.Op)
+	var led interface{ Led(lead string) error }
+	if errors.As(err, &led) {
+		return led.Led(lead)
+	}
+	return fmt.Errorf("%s%w", lead, err)
 }
 
 // StoreRefusal is err as a refusal of its caller's where the store's writer refused a write of a
@@ -42,15 +52,29 @@ func opRefusal(index int, op NodeOperation, err error) error {
 // (SETTLE_NOT_PERMITTED, DELETE_NOT_PERMITTED), a move no write makes (NODE_NOT_PROPOSED,
 // NODE_GONE), a part_of to no source or a check under a requirement it does not serve
 // (NODE_NEEDS_SOURCE), a serves to no requirement (NODE_OPERATION_INPUT), and checks left serving
-// no requirement that is not gone (409 REQUIREMENT_HAS_CHECKS, naming them). Any other error is
-// err itself.
+// no requirement that is not gone (409 REQUIREMENT_HAS_CHECKS, naming them). So is a refusal of the
+// state or of a pointer of any other node: a state outside its values (INVALID_ATTRIBUTE_VALUE), a
+// pointer its kind does not allow (INVALID_POINTER), one its type rule keeps
+// (POINTER_ALREADY_ASSERTED) and a retarget of one the node does not hold (NOT_FOUND). Any other
+// error is err itself.
 func StoreRefusal(err error) error {
 	var permission *graphstore.ConversationPermissionError
 	var move *graphstore.ConversationMoveError
 	var link *graphstore.ConversationLinkError
 	var unserved *graphstore.CheckUnservedError
 	var stranded *graphstore.ChecksServingNothingError
+	var value *graphstore.InvalidAttributeValueError
+	var pointer *graphstore.InvalidPointerError
+	var asserted *graphstore.PointerAlreadyAssertedError
 	switch {
+	case errors.As(err, &value):
+		return &Refusal{Code: apicode.InvalidAttributeValue, Detail: value.Error()}
+	case errors.As(err, &pointer):
+		return &Refusal{Code: apicode.InvalidPointer, Detail: pointer.Error()}
+	case errors.As(err, &asserted):
+		return &Refusal{Code: apicode.PointerAlreadyAsserted, Detail: asserted.Error()}
+	case errors.Is(err, graphstore.ErrPointerNotHeld):
+		return &Refusal{Code: apicode.NotFound, Detail: graphstore.ErrPointerNotHeld.Error()}
 	case errors.As(err, &permission):
 		code := apicode.SettleNotPermitted
 		if permission.To == graphstore.StateGone || permission.From == graphstore.StateGone {

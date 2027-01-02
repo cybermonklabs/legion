@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -136,6 +137,33 @@ func TestANodeEditWhoseAnswerWasLostReplaysTheNewRevision(t *testing.T) {
 	}
 	if afterNodes, afterChanges := storedNodeRows(t, database); afterNodes != nodes || afterChanges != changes {
 		t.Fatalf("the store holds %d nodes and %d node.changed events, want the %d and %d of the one edit", afterNodes, afterChanges, nodes, changes)
+	}
+}
+
+func TestANodeStateWhoseAnswerWasLostIsReplayedOnlyWhileItsNodeIsRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TREE", "A conversation tree", "The quick brown fox jumps.\n").Key
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{"on": "dispatch://" + issue, "kind": "trade-off"}, "alice")
+	apitest.RequireTaken(t, "write a lens", invoked, http.StatusCreated)
+	lens := apitest.DecodeBody[keptNode](t, invoked).Address
+	body := map[string]any{"ops": []map[string]any{{"op": "state", "node": lens, "state": graphstore.StateProposed}}}
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/node-operations", body, "alice", "state-written")
+	}
+	first := send()
+	apitest.RequireTaken(t, "propose the lens", first, http.StatusOK)
+	again := repeatAfterLostAnswer(t, database, "state-written", send)
+	if got, want := apitest.DecodeBody[keptNodes](t, again), apitest.DecodeBody[keptNodes](t, first); again.Code != http.StatusOK || !apitest.Replayed(again) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("a repeat after the lost answer: status=%d replayed=%v body=%s, want 200 replayed with %+v", again.Code, apitest.Replayed(again), again.Body.String(), want)
+	}
+	apitest.RequireTaken(t, "take the lens to gone", apitest.WriteStateAs(t, handler, issue, lens, graphstore.StateGone, "alice"), http.StatusOK)
+	withheld := send()
+	refusal := apitest.DecodeBody[map[string]any](t, withheld)
+	_, names := refusal["write_recipients"]
+	if withheld.Code != http.StatusOK || !apitest.Replayed(withheld) || refusal["code"] != contracts.IdempotencyAnswerNotKept || names || strings.Contains(withheld.Body.String(), lens) {
+		t.Fatalf("a repeat after the lens is gone: status=%d replayed=%v body=%s, want 200 %s, replayed, naming no lens and no recipients",
+			withheld.Code, apitest.Replayed(withheld), withheld.Body.String(), contracts.IdempotencyAnswerNotKept)
 	}
 }
 

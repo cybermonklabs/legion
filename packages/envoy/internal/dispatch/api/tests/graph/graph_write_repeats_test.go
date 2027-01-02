@@ -201,6 +201,13 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			Address *string `json:"address"`
 		} `json:"risks"`
 	}
+	operated := func(t *testing.T, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		return apitest.DecodeBody[nodeOperationsAnswer](t, response).Nodes[0].Address
+	}
+	operation := func(routes apitest.NodeRoutes, op map[string]any) (method, path string, body map[string]any) {
+		return http.MethodPost, routes.Under(own.Issue, "/node-operations"), map[string]any{"ops": []map[string]any{op}}
+	}
 	converted := func(t *testing.T, response *httptest.ResponseRecorder) string {
 		t.Helper()
 		report := apitest.DecodeBody[conversion](t, response)
@@ -273,6 +280,16 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 				writer(t, http.MethodPost, under+apitest.NodePath(proposed, "state"), "", map[string]any{"state": graphstore.StateProposed}), http.StatusOK)
 			return routes.Settle(own.Issue, proposed)
 		}, stateAddress},
+		{"state operation", "repeat-state-op", http.StatusOK, v2Only, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			return operation(routes, stateOp(lens(t, "botec", graphstore.VisibilityAuthor).Address, graphstore.StateProposed))
+		}, operated},
+		{"pointers operation", "repeat-pointers-op", http.StatusOK, v2Only, func(t *testing.T, routes apitest.NodeRoutes) (string, string, map[string]any) {
+			trigger := lens(t, "trade-off", graphstore.VisibilityProject)
+			return operation(routes, map[string]any{
+				"op": "pointers", "node": lens(t, "conway", graphstore.VisibilityAuthor).Address,
+				"kind": graphstore.TupleTriggeredBy, "action": "append", "to": trigger.Address,
+			})
+		}, operated},
 	} {
 		for _, version := range row.versions {
 			t.Run("the other session's repeat of the writer's own "+row.name+" on /api/"+version, func(t *testing.T) {
@@ -360,6 +377,48 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			kept := writer(t, method, path, key, body)
 			requireKept(t, "the writing session's next repeat of the settle", again, kept, stateAddress)
 		})
+	})
+
+	t.Run("the repeats of operations on a requirement and on a comment", func(t *testing.T) {
+		routes := apitest.NodeRoutes{Version: "v2"}
+		message := person(t, http.MethodPost, under+"/messages", "", map[string]any{"body": "Every write keeps its order."})
+		apitest.RequireTaken(t, "the person's message", message, http.StatusCreated)
+		comment := person(t, http.MethodPost, under+"/comments", "", map[string]any{"body": "The order of the writes."})
+		apitest.RequireTaken(t, "the person's comment", comment, http.StatusCreated)
+		idOf := func(response *httptest.ResponseRecorder) string {
+			return apitest.DecodeBody[struct {
+				ID string `json:"id"`
+			}](t, response).ID
+		}
+		source, post := "dispatch://"+own.Issue+"/message/"+idOf(message), "dispatch://"+own.Issue+"/comment/"+idOf(comment)
+
+		method, path, body := operation(routes, map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source})
+		created := writer(t, method, path, "repeat-create-op", body)
+		apitest.RequireTaken(t, "the writing session's requirement", created, http.StatusOK)
+		requireKept(t, "the other session's repeat of the create", created, other(t, method, path, "repeat-create-op", body), operated)
+
+		_, _, body = operation(routes, map[string]any{"op": "unsettle", "node": operated(t, created)})
+		refused := person(t, method, path, "repeat-refused-unsettle-op", body)
+		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != apicode.NodeNotSettled.Name() {
+			t.Fatalf("the person's unsettle of a proposed requirement: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.NodeNotSettled.Name())
+		}
+		_, _, settle := operation(routes, map[string]any{"op": "settle", "node": operated(t, created)})
+		apitest.RequireTaken(t, "the person settles the requirement", person(t, method, path, "", settle), http.StatusOK)
+		again := person(t, method, path, "repeat-refused-unsettle-op", body)
+		if again.Code != http.StatusOK || apitest.Replayed(again) {
+			t.Fatalf("the person's repeat of the unsettle once the requirement is settled: status=%d replayed=%t body=%s, want 200, not replayed",
+				again.Code, apitest.Replayed(again), again.Body.String())
+		}
+		requireKept(t, "the person's next repeat of the unsettle", again, person(t, method, path, "repeat-refused-unsettle-op", body), operated)
+
+		_, _, body = operation(routes, map[string]any{"op": "move", "node": post, "under": operated(t, created)})
+		moved := writer(t, method, path, "repeat-move-op", body)
+		apitest.RequireTaken(t, "the writing session's move of the comment", moved, http.StatusOK)
+		requireKept(t, "the other session's repeat of the move", moved, other(t, method, path, "repeat-move-op", body), operated)
+		apitest.SeedExec(t, rig.Database, "reserve the comment for its author", `
+			update graph_nodes set visibility = $2 where kind = 'comment' and id = $1
+		`, idOf(comment), graphstore.VisibilityAuthor)
+		requireWithheld(t, "the other session's repeat of the move of a comment it no longer reads", moved, other(t, method, path, "repeat-move-op", body), post)
 	})
 
 	jobKeyLogin := func(t *testing.T, probe string) string {

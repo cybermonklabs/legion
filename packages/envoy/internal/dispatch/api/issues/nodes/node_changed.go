@@ -119,7 +119,7 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 	return read, nil
 }
 
-func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []conversationnodes.NodeOperation) ([]conversationnodes.Written, []model.Event, error) {
+func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops []conversationnodes.NodeOperation, find conversationnodes.FindNode) ([]conversationnodes.Written, []model.Event, error) {
 	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
 		return nil, nil, fmt.Errorf("lock the issue %s: %w", issue, err)
 	}
@@ -136,13 +136,13 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 	if err := readSiblingsOfMoves(ctx, tx, issue, ops, before); err != nil {
 		return nil, nil, err
 	}
-	written, err := conversationnodes.Apply(ctx, tx, writer, issue, ops)
+	written, err := conversationnodes.Apply(ctx, tx, writer, issue, ops, find)
 	if err != nil {
 		return nil, nil, err
 	}
 	var keys []conversationKey
-	for _, node := range written {
-		if key := (conversationKey{kind: node.Kind, id: node.ID}); !slices.Contains(keys, key) {
+	for index, node := range written {
+		if key := (conversationKey{kind: node.Kind, id: node.ID}); !ops[index].NamesAnyKind() && !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}
@@ -220,6 +220,10 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 			continue
 		}
 		was, existed := snapshots[key]
+		stateBefore := was.state
+		if !graphstore.IsConversationKind(key.kind) {
+			was.state = now.state
+		}
 		if was.siblings != nil && was.place != now.place && was.parent(issue) == now.parent(issue) {
 			parent := now.parent(issue)
 			siblings, err := graphstore.Siblings(ctx, tx, parent.kind, parent.id)
@@ -248,7 +252,7 @@ func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.A
 		}
 		var before nodeSnapshot
 		if existed {
-			node.StateBefore = new(was.state)
+			node.StateBefore = new(stateBefore)
 			before = was
 		}
 		node.Fields, node.Serves = changedFields(before, now)

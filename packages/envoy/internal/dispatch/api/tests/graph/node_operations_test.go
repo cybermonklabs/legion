@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
@@ -157,11 +159,32 @@ func (r nodeOperationsRig) storedNodes() (nodes, tuples int64) {
 }
 
 func nodeOp(op string, node nodeOperationAnswer, extra ...any) map[string]any {
-	body := map[string]any{"op": op, "node": node.Address, "revision": node.Revision}
+	return withMembers(map[string]any{"op": op, "node": node.Address, "revision": node.Revision}, extra)
+}
+
+func stateOp(node, state string, extra ...any) map[string]any {
+	return withMembers(map[string]any{"op": conversationnodes.OpState, "node": node, "state": state}, extra)
+}
+
+func withMembers(body map[string]any, extra []any) map[string]any {
 	for index := 0; index+1 < len(extra); index += 2 {
 		body[extra[index].(string)] = extra[index+1]
 	}
 	return body
+}
+
+func (r nodeOperationsRig) lens(login, kind string, more map[string]any) string {
+	r.t.Helper()
+	return r.lensOn(r.issue, login, kind, more)
+}
+
+func (r nodeOperationsRig) lensOn(issue, login, kind string, more map[string]any) string {
+	r.t.Helper()
+	body := map[string]any{"on": "dispatch://" + issue, "kind": kind}
+	maps.Copy(body, more)
+	response := apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", body, login)
+	apitest.RequireTaken(r.t, "write a lens", response, http.StatusCreated)
+	return apitest.DecodeBody[issues.LensInvokedForTest](r.t, response).Address
 }
 
 // If this test fails because it is brittle, delete it.
@@ -570,7 +593,7 @@ func TestANodeOperationWaitsForItsNodePastTheRolesDefault(t *testing.T) {
 		Wait: func(ctx context.Context, tx pgx.Tx) error {
 			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
 				{Op: conversationnodes.OpText, Node: requirement.Address, Text: "Writes keep the order they came in."},
-			})
+			}, nil)
 			return err
 		},
 	}, {
@@ -582,7 +605,7 @@ func TestANodeOperationWaitsForItsNodePastTheRolesDefault(t *testing.T) {
 		Wait: func(ctx context.Context, tx pgx.Tx) error {
 			_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), rig.issue, []conversationnodes.NodeOperation{
 				{Op: conversationnodes.OpMove, Node: comment, Under: requirement.Address},
-			})
+			}, nil)
 			return err
 		},
 	}})
@@ -687,6 +710,35 @@ func TestAStaleRevisionIsRefusedNamingTheCurrentOne(t *testing.T) {
 	}](t, stale)
 	if body.Code != "NODE_CHANGED" || body.Node != written.Address || body.CurrentRevision != moved.Revision {
 		t.Fatalf("a stale revision answers %+v, want NODE_CHANGED naming %s at %s", body, written.Address, moved.Revision)
+	}
+
+	lens := rig.lens("alice", "trade-off", nil)
+	proposed := rig.write("propose a lens", "alice", stateOp(lens, graphstore.StateProposed))[0]
+	settled := rig.write("settle it at its revision", "alice", stateOp(lens, graphstore.StateSettled, "revision", proposed.Revision))[0]
+	if proposed.Address != lens || settled.Address != lens || settled.State != graphstore.StateSettled || settled.Revision == proposed.Revision {
+		t.Fatalf("the lens %s is answered %+v and then %+v, want it proposed and then settled at a new revision", lens, proposed, settled)
+	}
+	hidden := rig.lens("alice", "trade-off", map[string]any{"visibility": graphstore.VisibilityAuthor})
+	nobodys, elsewhere := "dispatch://lens/"+uuid.NewString(), rig.lensOn(apitest.CreateInteractionIssue(t, rig.handler, "ELSE", "Another tree", "Words.\n").Key, "alice", "trade-off", nil)
+	for name, op := range map[string]func(node string) map[string]any{
+		"state": func(node string) map[string]any {
+			return stateOp(node, graphstore.StateOvertaken, "revision", proposed.Revision)
+		},
+		"pointers": func(node string) map[string]any {
+			return map[string]any{
+				"op": conversationnodes.OpPointers, "node": node, "kind": graphstore.TupleHasKind, "action": issuekit.PointerRetarget,
+				"from": "trade-off", "to": "botec", "revision": proposed.Revision,
+			}
+		},
+	} {
+		stale := rig.send("alice", op(lens))
+		got := apitest.DecodeBody[core.NodeChangedBody](t, stale)
+		if stale.Code != http.StatusConflict || got.Code != apicode.NodeChanged.Name() || got.Node != lens || got.CurrentRevision != settled.Revision {
+			t.Errorf("a %s op at a stale revision answers %d %s, want 409 NODE_CHANGED naming %s at %s", name, stale.Code, stale.Body.String(), lens, settled.Revision)
+		}
+		for what, address := range map[string]string{"alice's hidden lens": hidden, "another issue's lens": elsewhere} {
+			apitest.RequireNobodysAnswer(t, "bob's "+name+" op on "+what, rig.send("bob", op(address)), rig.send("bob", op(nobodys)), address, nobodys)
+		}
 	}
 
 	start := make(chan struct{})
@@ -849,6 +901,43 @@ func TestARefusedOpWritesNothingAndAClosedIssueTakesNoWrite(t *testing.T) {
 		t.Fatalf("a refused batch left %d nodes and %d tuples, want %d and %d", afterNodes, afterTuples, nodes, tuples)
 	}
 
+	earlier := rig.lens("alice", "trade-off", nil)
+	lens := rig.lens("alice", "conway", nil)
+	graph := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, rig.database, `select (select count(*) from graph_nodes) + (select count(*) from graph_tuples) + (select count(*) from events)`)
+	}
+	pointed := map[string]any{"op": conversationnodes.OpPointers, "node": lens, "kind": graphstore.TupleTriggeredBy, "action": issuekit.PointerAppend, "to": earlier}
+	created := map[string]any{"op": "create", "kind": "requirement", "text": "Third.", "under": source}
+	before := graph()
+	rig.refused("a state, pointers and a create whose last op fails", rig.send("alice", stateOp(lens, graphstore.StateProposed), pointed,
+		map[string]any{"op": "create", "kind": "requirement", "text": "Third.", "under": "dispatch://lens/" + uuid.NewString()}),
+		http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+	rig.refused("a create and pointers whose last op, a state, fails", rig.send("alice", created, pointed, stateOp(earlier, graphstore.StateSettled)),
+		http.StatusConflict, "NODE_NOT_PROPOSED")
+	rig.refused("a create and a state whose last op, pointers, fails", rig.send("alice", created, stateOp(lens, graphstore.StateProposed),
+		map[string]any{"op": conversationnodes.OpPointers, "node": earlier, "kind": graphstore.TupleTriggeredBy, "action": issuekit.PointerAppend, "to": lens}),
+		http.StatusBadRequest, "INVALID_POINTER")
+	if after := graph(); after != before {
+		t.Fatalf("the refused batches left %d nodes, tuples and events, want the %d before them", after, before)
+	}
+	taken := rig.write("a state, pointers and a create", "alice", stateOp(lens, graphstore.StateProposed), pointed, created)
+	if len(taken) != 3 || taken[0] != taken[1] || taken[0].Address != lens || taken[0].State != graphstore.StateProposed || taken[2].State != graphstore.StateSettled || graph() == before {
+		t.Fatalf("a state, pointers and a create answer %+v, want the lens %s proposed twice at one revision and the settled requirement", taken, lens)
+	}
+	for name, op := range map[string]map[string]any{
+		"a state with a text":      stateOp(lens, graphstore.StateLive, "text", "Words."),
+		"a state with a kind":      stateOp(lens, graphstore.StateLive, "kind", graphstore.TupleHasKind),
+		"a state with a far end":   stateOp(lens, graphstore.StateLive, "to", earlier),
+		"pointers with a state":    {"op": conversationnodes.OpPointers, "node": lens, "kind": graphstore.TupleTriggeredBy, "action": issuekit.PointerRetract, "to": earlier, "state": graphstore.StateLive},
+		"pointers with a place":    {"op": conversationnodes.OpPointers, "node": lens, "kind": graphstore.TupleTriggeredBy, "action": issuekit.PointerRetract, "to": earlier, "under": source},
+		"a settle with a state":    {"op": "settle", "node": taken[2].Address, "state": graphstore.StateSettled},
+		"a create with an action":  {"op": "create", "kind": "requirement", "text": "Fourth.", "under": source, "action": issuekit.PointerAppend},
+		"a create with a from end": {"op": "create", "kind": "requirement", "text": "Fourth.", "under": source, "from": earlier},
+	} {
+		rig.refused(name, rig.send("alice", op), http.StatusBadRequest, "NODE_OPERATION_INPUT")
+	}
+
 	requirement := rig.requirement("alice", source)
 	rig.refused("a before_merge check without a negative control", rig.send("alice", map[string]any{
 		"op": "create", "kind": "check", "text": "Runs before merge.", "serves": []string{requirement.Address},
@@ -871,6 +960,10 @@ func TestARefusedOpWritesNothingAndAClosedIssueTakesNoWrite(t *testing.T) {
 	apitest.CloseIssue(t, rig.handler, rig.issue)
 	rig.refused("a write to a closed issue", rig.send("alice", nodeOp("text", requirement, "text", "After the close.")),
 		http.StatusConflict, "ISSUE_CLOSED")
+	rig.refused("a state and a text on a closed issue", rig.send("alice", stateOp(lens, graphstore.StateLive), nodeOp("text", requirement, "text", "After the close.")),
+		http.StatusConflict, "ISSUE_CLOSED")
+	rig.write("a state and pointers on a closed issue, which their routes take", "alice", stateOp(lens, graphstore.StateLive),
+		map[string]any{"op": conversationnodes.OpPointers, "node": lens, "kind": graphstore.TupleTriggeredBy, "action": issuekit.PointerRetract, "to": earlier})
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
@@ -1042,7 +1135,7 @@ func TestTwoWritesNamingEachOthersNodesAreRefusedWithoutWaiting(t *testing.T) {
 	}
 	edit := func(tx pgx.Tx, issue string, node nodeOperationAnswer, words string) error {
 		_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), issue,
-			[]conversationnodes.NodeOperation{{Op: conversationnodes.OpText, Node: node.Address, Text: words}})
+			[]conversationnodes.NodeOperation{{Op: conversationnodes.OpText, Node: node.Address, Text: words}}, nil)
 		return err
 	}
 	writers := make([]pgx.Tx, 2)

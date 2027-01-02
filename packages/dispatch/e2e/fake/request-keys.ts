@@ -37,6 +37,7 @@ const RELEASED_REFUSALS: Readonly<Record<string, true>> = {
   "POST /api/v1/issues/{key}/risks": true,
   "POST /api/v2/issues/{key}/constraints": true,
   "POST /api/v2/issues/{key}/lenses": true,
+  "POST /api/v2/issues/{key}/node-operations": true,
   "POST /api/v2/issues/{key}/nodes/{id}/findings": true,
   "POST /api/v2/issues/{key}/nodes/{id}/pointers": true,
   "POST /api/v2/issues/{key}/risks": true,

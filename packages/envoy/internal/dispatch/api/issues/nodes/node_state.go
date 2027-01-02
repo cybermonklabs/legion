@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -137,6 +138,52 @@ type nodeStateRule struct {
 	unheld  func(target stateTarget) error
 }
 
+type nodeStateChange struct {
+	issue, node, asked      string
+	proving, reader, writer model.Actor
+	rule                    nodeStateRule
+}
+
+func findStateTarget(ctx context.Context, q store.Queryer, change nodeStateChange) (target stateTarget, held string, err error) {
+	found, end, err := findWrittenNode(ctx, q, change.reader, change.issue, change.node)
+	if err != nil {
+		return stateTarget{}, "", err
+	}
+	return stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, change.node), end: end.Stored()}, found.State, nil
+}
+
+func (s *Server) changeNodeState(ctx context.Context, tx pgx.Tx, through graphstore.WriteFunc, at time.Time, change nodeStateChange, target stateTarget, held string) (graphstore.Node, string, error) {
+	if err := resultRefusal(target, held, change.asked); err != nil {
+		return graphstore.Node{}, "", err
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return graphstore.Node{}, "", err
+	}
+	if err := askHoldsState(ctx, tx, viewer, change.reader, target, s.QuestionBlocksCache); err != nil {
+		return graphstore.Node{}, "", err
+	}
+	conversation := graphstore.IsConversationKind(target.end.Kind)
+	node, previous, err := writeNodeState(ctx, tx, through, nodeStateWrite{
+		issue: change.issue, target: target, state: change.asked, who: change.writer, at: at,
+		allowed: func(stored graphstore.Node) error {
+			if conversation {
+				if err := conversationStateAllowed(ctx, tx, stored, change.asked, change.proving); err != nil {
+					return err
+				}
+			}
+			return change.rule.refused(target, stored, change.proving)
+		},
+	})
+	if errors.Is(err, errNodeNotHeld) {
+		err = change.rule.unheld(target)
+	}
+	if conversation {
+		err = conversationnodes.StoreRefusal(err)
+	}
+	return node, previous, err
+}
+
 func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		s.writeNodeStateAs(w, r, supplied, asked, rule)
@@ -178,49 +225,20 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
+	change := nodeStateChange{issue: key, node: id, asked: asked, proving: proving, reader: reader, writer: writer, rule: rule}
+	target, held, err := findStateTarget(ctx, tx, change)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	target := stateTarget{kind: found.Kind, address: cmp.Or(found.Ref, id), end: end.Stored()}
 	conversation := graphstore.IsConversationKind(target.end.Kind)
 	if conversation {
-		writer.Credential = proving.Credential
+		change.writer.Credential = proving.Credential
 	}
-	if err := resultRefusal(target, found.State, asked); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := askHoldsState(ctx, tx, viewer, reader, target, s.QuestionBlocksCache); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	node, previous, err := writeNodeState(ctx, tx, nodeStateWrite{
-		issue: key, target: target, state: asked, who: writer, at: at,
-		allowed: func(stored graphstore.Node) error {
-			if conversation {
-				if err := conversationStateAllowed(ctx, tx, stored, asked, proving); err != nil {
-					return err
-				}
-			}
-			return rule.refused(target, stored, proving)
-		},
-	})
-	if errors.Is(err, errNodeNotHeld) {
-		err = rule.unheld(target)
-	}
-	if conversation {
-		err = conversationnodes.StoreRefusal(err)
-	}
+	node, previous, err := s.changeNodeState(ctx, tx, graphstore.Writing(ctx, tx), at, change, target, held)
 	var changed []model.Event
 	if err == nil && conversation {
-		changed, err = s.queueNodeStateChanged(ctx, tx, writer, key, target.end.Kind, target.end.Id, previous)
+		changed, err = s.queueNodeStateChanged(ctx, tx, change.writer, key, target.end.Kind, target.end.Id, previous)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -264,7 +282,11 @@ func (s *Server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor, asked string) {
-	s.writeNodeStateAs(w, r, actor, asked, nodeStateRule{
+	s.writeNodeStateAs(w, r, actor, asked, moveRule(asked))
+}
+
+func moveRule(asked string) nodeStateRule {
+	return nodeStateRule{
 		refused: func(target stateTarget, stored graphstore.Node, proving model.Actor) error {
 			if err := stateRefusal(target, stored.State, asked); err != nil {
 				return err
@@ -293,7 +315,7 @@ func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, acto
 				"the %s %s is %s and takes no %s yet: the store holds no row of it, which envoy-dispatch backfill-graph-store writes",
 				target.kind, target.address, graphstore.StateLive, asked)
 		},
-	})
+	}
 }
 
 func takesTheSettleRule(held, asked string) bool {
@@ -332,11 +354,15 @@ func (s *Server) settleNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor) {
+	s.writeNodeStateAs(w, r, actor, graphstore.StateSettled, settleRule())
+}
+
+func settleRule() nodeStateRule {
 	notProposed := func(target stateTarget, held string) error {
 		return core.Errorf(apicode.NodeNotProposed, "the %s %s is %s, and only a proposed node is settled",
 			target.kind, target.address, held)
 	}
-	s.writeNodeStateAs(w, r, actor, graphstore.StateSettled, nodeStateRule{
+	return nodeStateRule{
 		refused: func(target stateTarget, stored graphstore.Node, proving model.Actor) error {
 			if stored.State != graphstore.StateProposed {
 				return notProposed(target, stored.State)
@@ -349,7 +375,7 @@ func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *m
 			return nil
 		},
 		unheld: func(target stateTarget) error { return notProposed(target, graphstore.StateLive) },
-	})
+	}
 }
 
 // written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of

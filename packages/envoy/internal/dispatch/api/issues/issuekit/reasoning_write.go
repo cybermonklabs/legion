@@ -329,7 +329,9 @@ type ReasoningPointer struct {
 	FarEnds      []NamedEnd       `json:"-" dispatch:"private"`
 }
 
-func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointer) error {
+// WriteReasoningPointer appends, retracts or retargets one pointer of a node in tx. Its rows go through
+// the WriteFunc it takes.
+func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, through graphstore.WriteFunc, write ReasoningPointer) error {
 	if _, err := LockIssueOwner(ctx, tx, write.Issue); err != nil {
 		return err
 	}
@@ -346,7 +348,7 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 	write.Pointer.Changes = true
 	switch write.Action {
 	case PointerRetarget:
-		return graphstore.Retarget(ctx, tx, write.Pointer, write.ToKind, write.ToID)
+		return graphstore.Retarget(ctx, tx, through, write.Pointer, write.ToKind, write.ToID)
 	case PointerRetract:
 		held, err := holdsPointer(ctx, tx, write.Pointer)
 		if err != nil {
@@ -357,7 +359,7 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 		}
 		retraction := write.Pointer
 		retraction.Asserted = false
-		return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{retraction})
+		return through(nil, []graphstore.Tuple{retraction})
 	case PointerAppend:
 		if write.Pointer.Name() != graphstore.TupleHasKind {
 			held, err := holdsPointer(ctx, tx, write.Pointer)
@@ -365,7 +367,7 @@ func WriteReasoningPointer(ctx context.Context, tx pgx.Tx, write ReasoningPointe
 				return err
 			}
 		}
-		return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{write.Pointer})
+		return through(nil, []graphstore.Tuple{write.Pointer})
 	}
 	return fmt.Errorf("no pointer write %q", write.Action)
 }

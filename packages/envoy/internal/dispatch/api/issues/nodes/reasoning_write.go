@@ -25,8 +25,7 @@ type nodeStateWrite struct {
 
 var errNodeNotHeld = errors.New("the store holds no row of the node")
 
-// ARTIFACT_DELETED (refuseDeletedStandingDocument), read under the issue's owner lock once the
-func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graphstore.Node, string, error) {
+func writeNodeState(ctx context.Context, tx pgx.Tx, through graphstore.WriteFunc, write nodeStateWrite) (graphstore.Node, string, error) {
 	if _, err := issuekit.LockIssueOwner(ctx, tx, write.issue); err != nil {
 		return graphstore.Node{}, "", err
 	}
@@ -52,7 +51,7 @@ func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graph
 	if previous == write.state {
 		return node, previous, nil
 	}
-	moved, err := graphstore.WriteState(ctx, tx, []graphstore.Node{node}, write.state, write.at, write.who)
+	moved, err := graphstore.WriteStateThrough(ctx, tx, through, []graphstore.Node{node}, write.state, write.at, write.who)
 	if err != nil {
 		return graphstore.Node{}, "", err
 	}

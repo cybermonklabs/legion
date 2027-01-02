@@ -174,6 +174,7 @@ var sightRefusedSteps = map[string]string{
 	"POST /api/v2/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/lenses a lens on a hidden issue's spec":                               "refused to every caller, since a lens stands under the issue of its node; it has to be refused as one on an address that nobody holds is",
 	"POST /api/v2/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
+	"POST /api/v2/issues/{key}/node-operations that lens laid to a hidden lens by an operation":      "refused to every caller, since a lens points to things of its own issue alone; it has to be refused as one to a lens that nobody wrote is",
 }
 
 var sightWriteParts = map[string]int{
