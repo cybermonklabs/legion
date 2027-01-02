@@ -155,7 +155,7 @@ func TestAnUnchangedRunLogsNothingAgain(t *testing.T) {
 	}
 }
 
-func TestARefusedLogReceiptLeavesNoDuplicatePostedLines(t *testing.T) {
+func TestAnInterruptedReceiptReplaysThePostedLines(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
