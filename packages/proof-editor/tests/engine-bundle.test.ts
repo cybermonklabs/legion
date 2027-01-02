@@ -26,6 +26,10 @@ describe("the bundle's entry", () => {
     expect(call({ op: "read", markdown: "Hello" })).toMatchObject({
       doc: { type: "doc", content: [{ type: "paragraph", content: [{ text: "Hello" }] }] },
     });
+    const pieces = [{ markdown: "é `a`", place: "whole" }];
+    expect(call({ op: "find places", pieces })).toMatchObject([
+      { code: [{ start: 3, end: 6, block: false }] },
+    ]);
   });
 
   test.each(["nothing", "toString", undefined])("names an op that no module has: %p", (op) => {
