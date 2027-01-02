@@ -4137,14 +4137,17 @@ func TestAStaticRunLeavesEachRecordProofToTheReplay(t *testing.T) {
 
 // TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate reads candidate-migrated runs in
 // which each package's template printed testdb's migrated-template line, and the applier printed the
-// record's proof line for some of them. The replay passes only when each template proved the record
-// against the previous release of the check, and says so; it refuses a run with a template that
-// printed no proof, with a proof against another previous release, or with no template at all. The
-// proof line is the applier's, not a line of the test that printed it.
+// record's proof line for some of them. The replay passes only when each package that migrated
+// templates printed one proof against the previous release of the check for each of its templates,
+// and says so. It refuses a run with a template that printed no proof, with a proof against another
+// previous release, with two proofs from one package and none from the other, with a proof from a
+// package that migrated no template, or with no template at all. The proof line is the applier's, not
+// a line of the test that printed it.
 func TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const stray = "github.com/sjawhar/legion/daemon/internal/api"
 	const other = "89abcdef0123456789abcdef0123456789abcdef"
 	proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(probeSQL), Previous: unnamedRelease}
 	proved := func(commit string) string {
@@ -4159,11 +4162,14 @@ func TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate(t *testi
 	}
 	run := func(proofs map[string]string, templates bool) string {
 		var stream strings.Builder
-		for _, pkg := range []string{store, record} {
+		for _, pkg := range []string{store, record, stray} {
+			if pkg == stray && proofs[pkg] == "" {
+				continue
+			}
 			if line := proofs[pkg]; line != "" {
 				stream.WriteString(event(pkg, "TestOldRead", "output", line+"\n"))
 			}
-			if templates {
+			if templates && pkg != stray {
 				stream.WriteString(event(pkg, "TestOldRead", "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
 			}
 			stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
@@ -4186,6 +4192,9 @@ func TestTheReplayRequiresTheRecordProofOfEachCandidateMigratedTemplate(t *testi
 		{"one template printed no proof", map[string]string{store: proved(unnamedRelease)}, true, refusal(1, 2)},
 		{"one proof names another previous release", map[string]string{store: proved(unnamedRelease), record: proved(other)}, true, refusal(1, 2)},
 		{"no template", nil, false, refusal(0, 0)},
+		{"two proofs from one package and none from the other", map[string]string{store: proved(unnamedRelease) + "\n" + proved(unnamedRelease)}, true, refusal(0, 2)},
+		{"a proof from a package that migrated no template", map[string]string{store: proved(unnamedRelease), record: proved(unnamedRelease), stray: proved(unnamedRelease)}, true,
+			"record 20990101000000: package " + stray + " printed its proof line but migrated no template"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
