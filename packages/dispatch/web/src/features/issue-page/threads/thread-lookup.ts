@@ -2,15 +2,18 @@ import {
   hashKey,
   type QueryKey,
   type QueryStatus,
-  queryOptions,
   type UseQueryResult,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { api, isRefusal } from "../../../api/client";
 import { type RowAnswer, useRowAnswer } from "../../../api/page-error";
+=======
+import { isRefusal } from "../../../api/client";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { queryRetry } from "../../../api/query-client";
 import { useRowReads } from "../../../hooks/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
@@ -54,12 +57,6 @@ function settledRead(query: LookupQuery): boolean {
   return status === "error" && (isRefusal(error) || data === undefined);
 }
 
-const messageThreadQuery = (key: string, id: string | undefined) =>
-  queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
-    queryKey: ["issue-message", key, "thread", id],
-  });
-
 export function useThreadLookup(
   issueKey: string,
   id: string | undefined,
@@ -74,10 +71,15 @@ export function useThreadLookup(
   };
   const askRead = askQuery(named);
   const commentRead = commentQuery(named);
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const messageRead = messageThreadQuery(issueKey, named);
   const ask = useRowAnswer(askRead.queryKey, useQuery({ ...askRead, ...lookup }));
   const comment = useRowAnswer(commentRead.queryKey, useQuery({ ...commentRead, ...lookup }));
   const message = useRowAnswer(messageRead.queryKey, useQuery({ ...messageRead, ...lookup }));
+=======
+  const ask = useQuery({ ...askRead, ...lookup });
+  const comment = useQuery({ ...commentRead, ...lookup });
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const reply = comment.data?.comment;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
@@ -110,7 +112,6 @@ export function useThreadLookup(
       commentRead.queryKey,
       reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
     ),
-    answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
     ...(head === undefined
       ? []
       : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),

@@ -1356,7 +1356,6 @@
       "ask-card-quote.e2e.ts": {
         "a comment drawn under its block in a document quotes into its thread's reply box": 1.86,
         "a comment on the Conversation tab and one in a document's margin quote into their thread's reply box, and offer no Define": 3.05,
-        "a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box": 3.39,
         "a mouse drag over a reply under an answered ask and q quote it into the thread's reply box, which takes the focus": 2.17,
         "a reply under an answered ask quotes into its thread's reply box, and a reply in an open ask's thread into the ask's answer box with no Define": 2.24,
         "an agent thread read in the Inbox quotes into its composer": 1.71,
@@ -1371,7 +1370,8 @@
         "on the new issue page's opened thread record a comment and a message quote into the box at its foot, and an open question into its answer box": 3.59,
         "over a decided suggestion's thread, a document's own text and a decision block, a selection offers no Quote reply and q quotes nothing": 10.32,
         "the shortcut help lists q on the ask card and on the page": 2.68,
-        "two options quote as two blocks, a described option's label and description apart, and a quoted __tests__ is sent and drawn as it reads": 3.55
+        "two options quote as two blocks, a described option's label and description apart, and a quoted __tests__ is sent and drawn as it reads": 3.55,
+        "a message quotes into its thread's reply box on the Conversation tab and in the Inbox, and on the Agents page into the composer that replies to it": 4.48
       },
       "ask-card-rewrite-instructions.e2e.ts": {
         "Rewrite with instructions on the conversation opens its box above the question, sends what it holds, and offers back what the rules stopped @phone": 6.07,
@@ -1677,7 +1677,6 @@
         "a drag of the margin's handle restyles the floats, not the page": 6.32,
         "a half-typed chord moves nothing at the Conversation's end and leaves no end room, at every width": 5.46,
         "a long session title never widens the Activity list past its column @phone": 1.56,
-        "a message reply nests under its parent with the quoted link, and deep links scroll to the parent turn": 2.24,
         "a reply in a session-authored comment thread pre-fills a deletable agent mention": 2.4,
         "a reply quotes the passage it names": 2.7,
         "a retracted ask takes a reply in its thread, drawn under the ask": 2.07,
@@ -1689,7 +1688,8 @@
         "the editor keeps a cited passage's id through move, reword, split, delete and restore": 3.79,
         "the editor keeps a cited passage's id when its whole text is typed over": 2.08,
         "the filter opens on All in a fresh context and ignores the settings an older build stored": 3.05,
-        "the open thread's reply box is fitted again when its width changes, with no error on the window": 2.46
+        "the open thread's reply box is fitted again when its width changes, with no error on the window": 2.46,
+        "a message reply is listed in its parent's thread, and deep links scroll to the parent turn": 2.43
       },
       "copy-selected-cells.e2e.ts": {
         "a copy of b to d across the short row of a table in a priority's description, pasted into 1 of the table after it, writes b, an empty cell and d there and no other cell, and the drag and the copy write no version": 4.06
@@ -2356,10 +2356,10 @@
       },
       "inbox-thread-pane.e2e.ts": {
         "a comment thread, a message conversation and an Agent thread are drawn alike, New on each unread message": 2.33,
-        "a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode": 2.79,
         "a reply the session takes as its own turn says so and links the live view": 1.43,
         "a thread of six read replies folds the oldest four and ends in its reply box": 1.6,
-        "the pane opens an anchored thread's document at its section, quote lit, thread under its block": 1.88
+        "the pane opens an anchored thread's document at its section, quote lit, thread under its block": 1.88,
+        "a reply sent from the pane reaches the thread, and an Agent reply with no command goes as Send": 4.62
       },
       "inbox-threads.e2e.ts": {
         "a long reply shows whole in the reading pane and on a card @phone": 2.83,
@@ -2782,26 +2782,26 @@
         "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 3.71
       },
       "issue-page-threads.e2e.ts": {
-        "/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list": 24.16,
-        "@ in a box that writes a comment names an agent, and a box that writes a message offers no @": 9.25,
-        "All merges the three pages by last activity, 20 at a time, and says how many are left": 4.39,
         "Mine, Waiting on me and Agents each list their own threads from their own reads": 7.9,
-        "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 11.27,
         "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 25.68,
         "a cold load of /threads/<id> stays within 40 requests, for a record past All's first pages and for an id that names no record": 12.97,
         "a message address whose record opens after Tab keeps the focus on the reader's control": 5.4,
         "a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark": 10.23,
         "a thread is one record: a reply sent in Threads is drawn in Conversation, and one sent in Conversation is drawn in Threads": 9.13,
         "a write that lands while Threads is open is drawn with no reload, and the rows paged to stay": 6.75,
-        "an agent's note and a thread between agents are drawn in Threads and nowhere else on the page": 7.68,
-        "an agent's note and a thread between agents are drawn in Threads and nowhere else on the page: the history in Details": 5.23,
         "an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit": 2.64,
         "an open ask opened in Threads draws the ask body, its replies and one box": 7.18,
         "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 11.91,
         "each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone": 11.75,
         "every word that Threads draws outside the text of an entry is in the page's declared list @phone": 5.85,
-        "opening Threads sends six reads and none for each row": 13.28,
-        "with the setting off, today's page draws for /threads what main draws": 11.66
+        "with the setting off, today's page draws for /threads what main draws": 11.66,
+        "/threads and /threads/<id> open Threads, a message's address opens where the outline or the history draws it, and Back and Escape return to the list": 34.05,
+        "@ in a box that writes a comment names an agent, and New thread's box offers no @": 16.47,
+        "All merges the two pages by last activity, 20 at a time, and says how many are left": 6.06,
+        "New thread sends a post that mentions an agent, and the agent's reply comes back in that thread @phone": 13.19,
+        "an agent's note and a thread between agents are drawn in the history in Details, beside the daemon's thread and the agents' post": 5.77,
+        "an agent's note and a thread between agents are drawn under Agents in Threads, in no other choice and not in the outline": 10.86,
+        "opening Threads sends five reads and none for each row": 14.83
       },
       "issue-page-v.e2e.ts": {
         "the Verification filter is readable @phone": 14.11,
@@ -3574,7 +3574,8 @@
         "agents-row-message: a row's targeted message card draws every form of a stored reference through the renderer": 2.09,
         "agents-row-reply/direct-message: a row's reply to a message sent on no issue draws every form but a question id through the renderer": 2.29,
         "agents-row-reply: a row's reply turn draws every form of a stored reference through the renderer": 2.28,
-        "session-switch-answer: the header's line after a model switch draws every form but a question id of the session's answer through the renderer": 3.51
+        "session-switch-answer: the header's line after a model switch draws every form but a question id of the session's answer through the renderer": 3.51,
+        "reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link": 3.02
       },
       "reading-answers.e2e.ts": {
         "answers-answer: an answer's text in Done draws every form of a stored reference through the renderer": 2.51,
@@ -3592,15 +3593,11 @@
       "reading-conversation.e2e.ts": {
         "activity-event-body: a pinned Activity event draws every form of a stored reference through the renderer": 2.45,
         "conversation-handoff-body: a handoff card's field of words draws every form but a question id through the renderer": 2.47,
-        "conversation-message: a message turn draws every form of a stored reference through the renderer": 2.5,
-        "conversation-reply: a reply turn draws every form of a stored reference through the renderer": 2.32,
-        "conversation-targeted-message: a message sent to a session draws every form of a stored reference through the renderer": 2.49,
         "event-line: an Activity event's line draws every form of the record's text it quotes through the renderer": 2.54,
         "issue-decision: a decision's paragraph draws every form of a stored reference through the renderer": 3.02,
         "issue-page-history-handoff-body: a handoff's field of words in the new page's history draws every form but a question id through the renderer": 2.95,
         "issue-page-history-turn: an agents' thread turn in the new page's history draws a stored key, an address and a party through the renderer": 3.07,
-        "node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer": 2.59,
-        "reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link": 2.68
+        "node-row-words: a comment's row on the new issue page draws every form but a question id through the renderer": 2.59
       },
       "reading-documents.e2e.ts": {
         "approval-review-reason: a reviewer's reason in the Reviews dialog draws every form of a stored reference through the renderer": 3.19,
@@ -5473,11 +5470,11 @@
         "withIssuePage turns the new issue page on at the first load of the default context and of a context the row makes @phone": 3.21
       },
       "issue-page-threads.e2e.ts": {
-        "New thread sends a message to an agent, and the agent's reply comes back in that thread @phone": 10.51,
         "Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone": 7.79,
         "an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone": 8.97,
         "each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone": 11.28,
-        "every word that Threads draws outside the text of an entry is in the page's declared list @phone": 5.27
+        "every word that Threads draws outside the text of an entry is in the page's declared list @phone": 5.27,
+        "New thread sends a post that mentions an agent, and the agent's reply comes back in that thread @phone": 13.31
       },
       "issue-page-v.e2e.ts": {
         "the Verification filter is readable @phone": 14.08,

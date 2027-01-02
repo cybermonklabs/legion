@@ -41,7 +41,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle as settleTurns, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -173,8 +173,7 @@ function stubHistoryReads(
   );
   const reads = [
     getIssueEvents,
-    spyOn(api, "listComments").mockResolvedValue([...comments]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([...messages]),
+    spyOn(api, "listComments").mockResolvedValue([...comments, ...movedThreads(messages)]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   return {
@@ -367,7 +366,11 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
     await userEvent.click(reply);
 
     await waitFor(() =>
-      expect(writer?.reply).toMatchObject({ id: "m-turn", parentKind: "message" })
+      expect(writer?.reply).toMatchObject({
+        id: "m-turn",
+        parentKind: "comment",
+        to: `/issues/${KEY}/comments/m-turn`,
+      })
     );
     expect(writer?.editing).toBeUndefined();
   } finally {
@@ -428,7 +431,6 @@ test("a repaired block's words are a link to its question's address, and its id 
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([repaired]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([question] as never),
   ];
   let unmount: (() => void) | undefined;
@@ -666,8 +668,7 @@ test("the address of an agents' turn older than the log's first page marks that 
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
       options?.before === undefined ? [...firstPage] : [...olderPage]
     ),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([agentMessage("m-old", 1800)]),
+    spyOn(api, "listComments").mockResolvedValue(movedThreads([agentMessage("m-old", 1800)])),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1247,7 +1248,6 @@ test("a press of Show more made before the threads' reads answer keeps the entri
   const reads = [
     getIssueEvents,
     spyOn(api, "listComments").mockImplementation(() => threads.promise),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1321,7 +1321,6 @@ test("the Retry of a failed next page hands the focus to the first entry it draw
       return [...olderPage];
     }),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1404,7 +1403,6 @@ test("a history Retry pressed by keyboard keeps the focus while it reads and whe
       options?.before === undefined ? readLog() : readOlder()
     ),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1475,7 +1473,6 @@ test("a first read of the log that failed keeps its line and its Retry, with the
   const reads = [
     spyOn(api, "getIssueEvents").mockImplementation(() => readLog()),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1553,7 +1550,6 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
       options?.before === undefined ? [...firstPage] : older.promise
     ),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1697,7 +1693,6 @@ test("Show more whose page lands after a live update took away the control the r
       options?.before === undefined ? [...firstPage] : older.promise
     ),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   const elsewhere = document.body.appendChild(document.createElement("button"));
@@ -1742,7 +1737,6 @@ test("two presses of the log's Retry before a render send one read, and the focu
   const reads = [
     getIssueEvents,
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1928,7 +1922,6 @@ test("the next page's Retry whose last page adds no entry hands the focus to the
       return [...lastPage];
     }),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -2358,6 +2351,10 @@ async function drawLandingHistory({
   }
 }
 
+function readMine(queryClient: QueryClient): void {
+  queryClient.setQueryData(["comments", KEY], movedThreads([daemonThread([MINE])]));
+}
+
 // If this test fails because it is brittle, delete it.
 test("a reply sent to a turn of the history takes the focus to the reader's new turn there once it is drawn, wholly in Details' view", async () => {
   const { box, field, queryClient, restore, writer } = await drawLandingHistory();
@@ -2376,7 +2373,7 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
     ).toBe(field);
 
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     const turn = await waitFor(() => {
       const drawn = box.querySelector<HTMLElement>('[data-history-item="m-mine"]');
@@ -2437,7 +2434,7 @@ test("a reader who moves to another field before their new turn is drawn in the 
     await user.click(elsewhere);
     await user.keyboard("ab");
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     await waitFor(() =>
       expect(
@@ -2541,7 +2538,7 @@ async function landPhoneReply({
     ).toBe(field);
 
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     const turn = await waitFor(() => {
       const drawn = box.querySelector<HTMLElement>('[data-history-item="m-mine"]');
@@ -2682,7 +2679,7 @@ test("on a phone, a reply's landing ends as the reader shuts the Details it open
     );
     const focused = document.activeElement;
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     await waitFor(() =>
       expect(
@@ -4906,12 +4903,16 @@ describe("an address lands as its table says", () => {
 interface HistoryPart {
   readonly entry: string;
   readonly key: readonly unknown[];
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   readonly list:
     | "listComments"
     | "listHandoffs"
     | "listIssueAsks"
     | "listIssueMessages"
     | "listSteps";
+=======
+  readonly list: "listComments" | "listIssueAsks";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   readonly notRefreshed: string;
   readonly own: () => unknown;
   readonly unread: string;
@@ -4945,15 +4946,6 @@ const HISTORY_PARTS: HistoryPart[] = [
     ],
     unread: STATE_LINES.comments_unreadable,
     what: "comments",
-  },
-  {
-    entry: "thread:m-own",
-    key: ["issue-messages", KEY],
-    list: "listIssueMessages",
-    notRefreshed: STATE_LINES.messages_not_refreshed,
-    own: () => [agentMessage("m-own", 5)],
-    unread: STATE_LINES.messages_unreadable,
-    what: "messages",
   },
   {
     entry: "event:2",

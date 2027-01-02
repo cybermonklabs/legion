@@ -1,9 +1,19 @@
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { describe, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
+=======
+import { describe, expect, test } from "bun:test";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
+=======
+
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { noAnswer, refusal } from "../../../__tests__/kept-page";
@@ -26,12 +36,25 @@ import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+=======
+import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+import { commentThreadsQuery } from "./thread-reads";
+import {
+  answerThreads,
+  drawThreads,
+  KEY,
+  releaseOneFirstPage,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
 
@@ -227,8 +250,7 @@ describe("load, failure, an older build and empty", () => {
       const { client } = drawn;
       await waitFor(() => {
         for (const queryKey of [
-          commentThreadsQuery(KEY).queryKey,
-          messageThreadsQuery(KEY, "in").queryKey,
+          commentThreadsQuery(KEY, "in").queryKey,
           threadEventsQuery(KEY).queryKey,
           dashboardRepliesQuery(KEY).queryKey,
           ["user-state"],
@@ -249,15 +271,17 @@ describe("load, failure, an older build and empty", () => {
   test("a route that fails draws the page's failed-read line with Retry, which reads that route again", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
     let lost = true;
-    let messageReads = 0;
+    let commentReads = 0;
     answerThreads();
     answerRequests(
-      http.get("/api/v1/issues/:key/messages", ({ request }) => {
+      http.get("/api/v1/issues/:key/comments", ({ request }) => {
         if (new URL(request.url).searchParams.get("person") === "none") {
-          return Response.json(messagesNoneAuthorBody);
+          return Response.json(
+            movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
+          );
         }
-        messageReads += 1;
-        return lost ? Response.error() : Response.json(messagesInBody);
+        commentReads += 1;
+        return lost ? Response.error() : Response.json(releaseOneFirstPage());
       })
     );
     const client = signedInAsReader(
@@ -267,16 +291,16 @@ describe("load, failure, an older build and empty", () => {
     try {
       await screen.findByText(ANSWER_LINES.threads_unreadable);
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(rows().length, "All drew rows with the messages' page failed").toBe(0);
+      expect(rows().length, "All drew rows with the comments' page failed").toBe(0);
       expect(
         screen.queryByText(EMPTY_STATE_LINES.threads),
         "All drew its empty line with a read failed"
       ).toBeNull();
-      const before = messageReads;
+      const before = commentReads;
       lost = false;
       await userEvent.setup().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(rows().length, "Retry drew no row").toBe(20));
-      expect(messageReads, "Retry did not read the messages' page once more").toBe(before + 1);
+      expect(commentReads, "Retry did not read the comments' page once more").toBe(before + 1);
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
     } finally {
       drawn.done();

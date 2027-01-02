@@ -21,7 +21,7 @@ import {
 import { inboxWaitingOn } from "../../api/inbox-one-read";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
-import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
+import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import {
   barActionOrMoreIn,
@@ -1591,7 +1591,7 @@ function InboxBody({
   );
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: rowId,
-    itemQuery: inboxItemQuery,
+    itemQuery: listRowItemQuery,
     lists: INBOX_LISTS,
   });
   const listPane = {
@@ -2603,8 +2603,4 @@ function InboxBody({
       place={placeBands}
     />
   );
-}
-
-function inboxItemQuery(row: InboxListRow): ItemQuery | undefined {
-  return listRowItemQuery(row, undefined);
 }

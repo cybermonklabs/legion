@@ -53,7 +53,6 @@ export interface IssueTreeView {
     readonly asks: IssueTreeReads["asks"];
     readonly comments: IssueTreeReads["comments"];
     readonly held: boolean;
-    readonly messages: IssueTreeReads["messages"];
   };
   readonly readsSettled: boolean;
   readonly blocksHeld: boolean;
@@ -126,6 +125,7 @@ export const issueCommentsQuery = (key: string) =>
     queryFn: () => api.listComments(key),
   });
 
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 export const issueMessagesQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key],
@@ -156,6 +156,9 @@ export function useIssueTree(
   issue: IssueDetails,
   rowReads: readonly ReadKey[] = NO_ROW_READS
 ): IssueTreeView {
+=======
+export function useIssueTree(issue: IssueDetails): IssueTreeView {
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const key = issue.key;
   const rowAnswer = useRowAnswers(treeReadKeys(issue));
   const drawn = <T>(
@@ -173,28 +176,39 @@ export function useIssueTree(
       held: boolean;
       pending: boolean;
     } => {
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
       const coverage = drawn("coverage", issueCoverageQuery(key), answers[0]);
       const decisions = drawn("issue-decisions", issueDecisionsQuery(key, true), answers[1]);
       const results = drawn("results", issueResultsQuery(key), answers[2]);
       const asks = drawn("asks", issueAsksQuery(key), answers[3]);
       const comments = drawn("comments", issueCommentsQuery(key), answers[4]);
       const messages = drawn("messages", issueMessagesQuery(key), answers[5]);
+=======
+      const [coverage, decisions, results, asks, comments] = answers;
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
       return {
         data: {
           asks: asks.data,
           comments: comments.data,
           coverage: coverage.data,
           decisions: decisions.data,
-          messages: messages.data,
           results: results.data,
         },
         failed: failedLines([
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
           [coverage, SOURCE_LINES.coverage, issueCoverageQuery(key)],
           [decisions, SOURCE_LINES.decisions, issueDecisionsQuery(key, true)],
           [results, SOURCE_LINES.results, issueResultsQuery(key)],
           [asks, SOURCE_LINES.asks, issueAsksQuery(key)],
           [comments, SOURCE_LINES.comments, issueCommentsQuery(key)],
           [messages, SOURCE_LINES.messages, issueMessagesQuery(key)],
+=======
+          [coverage, SOURCE_LINES.coverage],
+          [decisions, SOURCE_LINES.decisions],
+          [results, SOURCE_LINES.results],
+          [asks, SOURCE_LINES.asks],
+          [comments, SOURCE_LINES.comments],
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
         ]),
         held: [coverage, decisions, results, asks, comments, messages].every(
           (answer) => answer.data !== undefined
@@ -208,7 +222,6 @@ export function useIssueTree(
       { ...issueResultsQuery(key), ...EVENT_FRESH },
       { ...issueAsksQuery(key), ...EVENT_FRESH },
       { ...issueCommentsQuery(key), ...EVENT_FRESH },
-      { ...issueMessagesQuery(key), ...EVENT_FRESH },
     ],
   });
   const who = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -377,9 +390,8 @@ export function useIssueTree(
       asks: own.data.asks,
       comments: own.data.comments,
       held: own.held,
-      messages: own.data.messages,
     }),
-    [own.data.asks, own.data.comments, own.data.messages, own.held]
+    [own.data.asks, own.data.comments, own.held]
   );
   const failed = useMemo(
     () =>

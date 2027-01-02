@@ -46,12 +46,7 @@ import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices"
 import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
-import {
-  askThreadsQuery,
-  commentThreadsQuery,
-  messageThreadsQuery,
-  THREADS_PAGE,
-} from "./thread-reads";
+import { askThreadsQuery, commentThreadsQuery, THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
 
@@ -60,10 +55,7 @@ export function useRowNames(
   records: readonly ThreadRecord[] | undefined
 ): RowNames {
   const source = JSON.stringify(
-    records?.map((record) => [
-      record.kind === "message" ? record.root.target : null,
-      record.writes.map(({ author }) => [author.kind, author.id]),
-    ]) ?? []
+    records?.map((record) => record.writes.map(({ author }) => [author.kind, author.id])) ?? []
   );
   const text = useAgentText(project, source);
   return useMemo(
@@ -233,14 +225,12 @@ interface DrawnPages {
 function useWaitingChoice({
   held,
   heldSettled,
-  issueKey,
   on,
   rows,
   shown,
 }: {
   readonly held: ReadonlyMap<string, readonly ThreadRecord[]>;
   readonly heldSettled: boolean;
-  readonly issueKey: string;
   readonly on: boolean;
   readonly rows: readonly MyReplyRow[] | undefined;
   readonly shown: number;
@@ -254,7 +244,7 @@ function useWaitingChoice({
   const reads = useQueries({
     queries: on
       ? unheld.map((row) => {
-          const { select: _texts, ...read } = threadQuery(issueKey, row);
+          const { select: _texts, ...read } = threadQuery(row);
           return { ...read, enabled: heldSettled };
         })
       : [],
@@ -381,6 +371,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
       retryPages(query, queryClient, queryKey)
     );
   const all = [
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     route("comments", useInfiniteQuery(comments), comments),
     route("messages", useInfiniteQuery(messages), messages),
     route("asks", useInfiniteQuery(asks), asks),
@@ -394,6 +385,25 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const agentsOn = opened.has("agents");
   const agents = [
     route("agents", useInfiniteQuery({ ...agentMessages, enabled: agentsOn }), agentMessages),
+=======
+    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key, "in"))),
+    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
+  ];
+  const mineOn = opened.has("mine") && login !== undefined;
+  const mine = [
+    routeRead(
+      "mine-comments",
+      useInfiniteQuery({ ...commentThreadsQuery(key, "in", login), enabled: mineOn })
+    ),
+    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
+  ];
+  const agentsOn = opened.has("agents");
+  const agents = [
+    routeRead(
+      "agents",
+      useInfiniteQuery({ ...commentThreadsQuery(key, "none"), enabled: agentsOn })
+    ),
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   ];
 
   const allView = useMergedChoice({ on: true, routes: all, shown: shown.all });
@@ -410,7 +420,6 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const waitingView = useWaitingChoice({
     held,
     heldSettled: settled,
-    issueKey: key,
     on: opened.has("waiting"),
     rows: waitingRows(waitingReplies.data, project),
     shown: shown.waiting,

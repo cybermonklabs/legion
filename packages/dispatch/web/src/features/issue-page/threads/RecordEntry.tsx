@@ -1,7 +1,9 @@
-import type { CommentWithTrees, MessageWithTrees } from "@legion/contracts";
+import type { CommentWithTrees } from "@legion/contracts";
 import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
-import type { CSSProperties, ReactNode, Ref } from "react";
+import type { CSSProperties, ReactNode } from "react";
+
 import { Timestamp } from "../../../components/list/age";
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { focusGoesTo } from "../../../components/press-focus";
 import {
   focusVisibleRing,
@@ -9,6 +11,9 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+=======
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { postDeletion } from "../../refs/post-marks";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
@@ -72,8 +77,6 @@ export function RecordEntry({
   children,
   depth,
   edit,
-  focusRef,
-  kind,
   markRef,
   onEdit,
   onQuote,
@@ -84,23 +87,19 @@ export function RecordEntry({
   readonly children?: ReactNode;
   readonly depth: number;
   readonly edit?: ReactNode;
-  readonly focusRef?: Ref<HTMLLIElement>;
-  readonly kind: "comment" | "message";
   readonly markRef?: DwellRef;
   readonly onEdit?: () => void;
   readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
-  readonly post: CommentWithTrees | MessageWithTrees;
+  readonly post: CommentWithTrees;
 }): ReactNode {
   const deleted = postDeletion(post);
   return (
     <li
-      className={`min-w-0 space-y-1 ${ENTRY_INDENT} ${focusRef === undefined ? "" : `rounded-md ${focusVisibleRing}`}`}
+      className={`min-w-0 space-y-1 ${ENTRY_INDENT}`}
       data-depth={depth}
       data-thread-entry={post.id}
-      ref={focusRef}
       style={depthStyle(depth)}
-      tabIndex={focusRef === undefined ? undefined : -1}
     >
       <p className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs ${pageQuietText}`}>
         <span className={`font-medium ${pageMutedText} [overflow-wrap:anywhere]`} {...authorText}>
@@ -117,7 +116,7 @@ export function RecordEntry({
               <RowText
                 markdown={post.body}
                 source={textSourceOf(
-                  kind,
+                  "comment",
                   post.id,
                   post.issue_key,
                   post.question_document,

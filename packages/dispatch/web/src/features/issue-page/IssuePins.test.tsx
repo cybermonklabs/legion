@@ -16,7 +16,7 @@ import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { SHOW_MORE } from "./show-more-fixture";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
 
@@ -48,7 +48,6 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [comment]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -74,7 +73,6 @@ test("a pin of an event its reader may no longer see draws no words of it and sa
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   client.setQueryData(historyLogKey(KEY), {
     pageParams: [null],
     pages: [
@@ -116,7 +114,6 @@ test("after the connection is lost, an event pin keeps its words and the focus o
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const updated = (title: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -181,6 +178,7 @@ test("after the connection is lost, an event pin keeps its words and the focus o
   }
 });
 
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 test.each([
   ["is refused", new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })],
   ["gets no answer", new Error("the batch of event 51 gets no answer")],
@@ -189,6 +187,53 @@ test.each([
   async (_ending, failure) => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+=======
+test("after the connection is lost, one refused batch of event pins leaves the other pins' words, and its own pin keeps its Unpin", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+  client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
+  const updated = (id: number) =>
+    ({
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-11-05T01:00:00Z",
+      id,
+      issue_key: KEY,
+      notify: false,
+      payload: { changed: ["title"], title: `Title ${id}` },
+      seq: id,
+      type: "issue.updated",
+    }) as unknown as DispatchEvent;
+  const log = { pageParams: [null], pages: [[updated(100)]] };
+  client.setQueryData(historyLogKey(KEY), log);
+  const gap = { lost: false };
+  const reads = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    const asked = (options?.ids ?? "").split(",").map(Number);
+    if (gap.lost && asked.includes(51)) throw new Error("the batch of event 51 is refused");
+    return asked.map(updated);
+  });
+  const ids = Array.from({ length: 51 }, (_, index) => index + 1);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <IssuePins
+          dismissed={ids.map((id) => pinnedItemMarker(eventItemId({ id })))}
+          issueKey={KEY}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pins = view.getByRole("region", { name: CONTROL_LABELS.pinned });
+    const worded = () => pins.querySelectorAll("[data-node-words]").length;
+    await waitFor(() => expect(worded()).toBe(20));
+
+    act(() => {
+      gap.lost = true;
+      refreshQueries(client, lostConnectionReads);
+      client.setQueryData(historyLogKey(KEY), log);
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     });
     client.setQueryData(issueAsksQuery(KEY).queryKey, []);
     client.setQueryData(issueCommentsQuery(KEY).queryKey, []);

@@ -6,6 +6,7 @@ import {
   alwaysUnderKey,
   api,
   goesUnderKey,
+  isMessageRouteRequest,
   removedEvenIfGone,
   type SentRequest,
   type WriteBounds,
@@ -239,6 +240,8 @@ export class Writes {
 
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
+
+  readonly carried = (key: string): WriteMethod | null => this.#carried.get(key)?.method ?? null;
 
   requestUnderKey(id: number, key: string): WriteRequest | undefined {
     const entry = this.#entries.get(id);
@@ -728,7 +731,7 @@ export class Writes {
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+    if (kind.resume !== undefined) attempt = kind.resume(detail, request, kept.carried);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const refused =
       kept.state.status === "refused" &&
@@ -753,7 +756,14 @@ export class Writes {
     const entry = newStoreEntry({
       attempt,
       file,
-      request: checks ? null : request,
+      request:
+        checks ||
+        (kind.resume !== undefined &&
+          kept.carried === null &&
+          request !== null &&
+          isMessageRouteRequest(request))
+          ? null
+          : request,
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,
       write: {
         ...this.#newRow(
@@ -1199,11 +1209,18 @@ export class Writes {
       if (write.stored !== standsFor) entry.write = { ...write, stored: standsFor };
       return;
     }
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     const carried = this.#carried.get(write.key)?.method ?? null;
     const kind = kindNamed(write.kind);
     const row = keptOf(entry, { carried, login: write.login, state });
     const kept = this.#kept.keep(kind?.storedAs?.(row) ?? row);
     const stored = kept && (entry.request !== null || kind?.resume !== undefined);
+=======
+    const carried = this.carried(write.key);
+    const kept = this.#kept.keep(keptOf(entry, { carried, login: write.login, state }));
+    const resumable = kindNamed(write.kind)?.resume !== undefined;
+    const stored = kept && (entry.request !== null || resumable);
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     if (write.stored !== stored) entry.write = { ...write, stored };
     if (!kept) return;
     const replaced =

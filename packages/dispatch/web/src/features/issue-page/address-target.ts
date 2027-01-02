@@ -1,6 +1,7 @@
-import type { Ask, Comment, IssueDetails, MessageRead } from "@legion/contracts";
+import type { Ask, Comment, IssueDetails } from "@legion/contracts";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import {
   type FetchStatus,
   notifyManager,
@@ -16,6 +17,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useNavigate } from "react-router-dom";
+=======
+import { notifyManager, type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { ambiguousItems } from "../../api/client";
 import {
   type ItemLanding,
@@ -23,14 +28,13 @@ import {
   isItemRoute,
   useItemLanding,
 } from "../issue/useItemLanding";
-import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { referenceNodeQuery } from "../refs/reference-queries";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { askQuery, commentQuery } from "../refs/reference-target";
 import { prefixReference } from "../refs/text-references";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { useFollowing } from "./slots/following";
-import { type EntryFocus, messageRecord } from "./threads/thread-address";
 
 export interface AddressedNode {
   readonly named: ReadonlySet<string>;
@@ -66,7 +70,7 @@ export function outlineItemRoute(
   address: Pick<IssueAddress, "documentItem" | "target">
 ): ItemRoute | undefined {
   if (address.target?.kind !== "item" || address.documentItem !== undefined) return undefined;
-  if (isItemRoute(route)) return route;
+  if (isItemRoute(route)) return route.kind === "message" ? { ...route, kind: "comment" } : route;
   const item = itemFromSearch(search);
   return item === null || item === undefined
     ? undefined
@@ -85,17 +89,11 @@ export function landingPath(to: string): string {
 function agentsOnlyAncestor(
   root: TreeNode,
   id: string,
-  comments: readonly Pick<Comment, "answers" | "ask_id" | "id" | "reply_to">[] | undefined,
-  messages: readonly MessageRead[] | undefined
+  comments: readonly Pick<Comment, "answers" | "ask_id" | "id" | "reply_to">[] | undefined
 ): readonly TreeNode[] {
   const under = new Map<string, string | null>();
   for (const comment of comments ?? []) {
     under.set(comment.id, comment.answers ?? comment.reply_to ?? comment.ask_id);
-  }
-  for (const thread of messages ?? []) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      under.set(message.id, message.in_reply_to);
-    }
   }
   const walked = new Set([id]);
   for (let above = under.get(id); typeof above === "string"; above = under.get(above)) {
@@ -130,14 +128,11 @@ export interface ConversationReads {
   readonly comments:
     | readonly Pick<Comment, "anchor" | "answers" | "ask_id" | "author" | "id" | "reply_to">[]
     | undefined;
-  readonly messages: readonly MessageRead[] | undefined;
 }
 
 function landingReadKey(route: ItemRoute): QueryKey {
   if (isIdPrefix(route.id)) return referenceNodeQuery(prefixReference(route)).queryKey;
-  if (route.kind === "ask") return askQuery(route.id).queryKey;
-  if (route.kind === "comment") return commentQuery(route.id).queryKey;
-  return messageQuery(route.key, route.id).queryKey;
+  return route.kind === "ask" ? askQuery(route.id).queryKey : commentQuery(route.id).queryKey;
 }
 
 interface Following {
@@ -178,47 +173,23 @@ export function useAddressFallback({
       ? item
       : undefined;
   const unheldId = unheld?.id;
-  const { asks, comments, messages } = reads;
+  const { asks, comments } = reads;
   const openAsks = issue.open_asks;
-  const threadsMessage = item?.kind === "message" && reveal === undefined ? item.id : undefined;
-  const threadsRecord = useMemo(
-    () =>
-      threadsMessage === undefined
-        ? undefined
-        : messageRecord(threadsMessage, messages, issue.project),
-    [issue.project, messages, threadsMessage]
-  );
-  const navigate = useNavigate();
-  useEffect(() => {
-    if (threadsMessage === undefined || threadsRecord === undefined) return;
-    const to = buildIssuePath({ key: issue.key, kind: "threads", record: threadsRecord });
-    const state: EntryFocus = {
-      continuedFrom: { address: to, following },
-      threadEntry: threadsMessage,
-    };
-    navigate(to, {
-      replace: true,
-      state,
-    });
-  }, [following, issue.key, navigate, threadsMessage, threadsRecord]);
   const historyTurn = useMemo(
     () =>
       unheldId === undefined
         ? undefined
-        : historyItem({ id: unheldId, kind: "item" }, comments, messages, [
+        : historyItem({ id: unheldId, kind: "item" }, comments, [
             ...(openAsks ?? []),
             ...(asks ?? []),
           ]),
-    [asks, comments, messages, openAsks, unheldId]
+    [asks, comments, openAsks, unheldId]
   );
   const ancestor = useMemo(
-    () =>
-      historyTurn === undefined
-        ? undefined
-        : agentsOnlyAncestor(root, historyTurn, comments, messages),
-    [historyTurn, comments, messages, root]
+    () => (historyTurn === undefined ? undefined : agentsOnlyAncestor(root, historyTurn, comments)),
+    [historyTurn, comments, root]
   );
-  const found = before?.found === true || (reveal ?? historyTurn ?? threadsRecord) !== undefined;
+  const found = before?.found === true || (reveal ?? historyTurn) !== undefined;
   const read = found ? undefined : unheld;
   const readsTarget = read !== undefined;
   useLayoutEffect(() => {
@@ -264,7 +235,6 @@ export function useAddressFallback({
   ) {
     setFollowed({ absent, failedBefore, found, key: following, settled });
   }
-  if (threadsRecord !== undefined) return undefined;
   if (historyTurn !== undefined && ancestor !== undefined) {
     return { ancestor, id: historyTurn, kind: "agents-only" };
   }

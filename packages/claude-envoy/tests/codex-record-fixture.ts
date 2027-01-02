@@ -347,6 +347,7 @@ export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
+  readonly stored?: string
   readonly editedAt?: string
   readonly issuedAt?: number
 }
@@ -1443,15 +1444,22 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer", editedAt, issuedAt } = options
-        const payload = (body: string): string => {
+        const {
+          attempt = 1,
+          post = false,
+          mode = "steer",
+          stored = words,
+          editedAt,
+          issuedAt,
+        } = options
+        const payload = (body: string, isCut: boolean): string => {
           const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
           const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
           const frame = {
             session: session(),
             eventId,
             body,
-            isCut: body !== words,
+            isCut,
             attempt,
             mode,
             ...(issuedAt === undefined ? {} : { issuedAt }),
@@ -1464,8 +1472,11 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
               })
             : personSendFrame({ ...frame, messageId })
         }
-        dispatch.stores(payload(words))
-        return { subject: legacyAgentSubject(session()), payload: payload(words.slice(0, 4_000)) }
+        dispatch.stores(payload(stored, false))
+        return {
+          subject: legacyAgentSubject(session()),
+          payload: payload(words.slice(0, 4_000), words.length > 4_000),
+        }
       },
       card: ({ payload, subject }: RelayedFrame): string =>
         renderInbound(payload, session(), subject).content,

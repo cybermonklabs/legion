@@ -13,6 +13,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { movedThreadPage } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
@@ -44,11 +45,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery } from "../refs/reference-target";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
-import {
-  issueAskThreadsQuery,
-  issueCommentThreadsQuery,
-  issueMessageThreadsQuery,
-} from "./useIssueThreads";
+import { issueAskThreadsQuery, issueCommentThreadsQuery } from "./useIssueThreads";
 
 const ISSUE = {
   key: "CORE-1",
@@ -62,7 +59,8 @@ const WIDE = 1_440;
 
 const COMMENTS = (commentsBody as unknown as CommentThreadPage).threads ?? [];
 
-const AGENT_MESSAGES = (agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
+const AGENT_THREADS =
+  movedThreadPage(agentMessagesBody as unknown as MessageThreadPage).threads ?? [];
 
 const WITHDRAWN = "You can no longer see this item.";
 
@@ -169,11 +167,13 @@ function seededClient(asks: readonly ListedAsk[]): QueryClient {
   });
   undo.push(() => client.clear());
   const replies = { as_of: "2026-11-26T12:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
-  client.setQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey, page(THREADS));
-  client.setQueryData(issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey, page([]));
   client.setQueryData(
-    issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
-    page(AGENT_MESSAGES)
+    issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    page(THREADS)
+  );
+  client.setQueryData(
+    issueCommentThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
+    page(AGENT_THREADS)
   );
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page(asks));
   client.setQueryData(handoffsQuery(ISSUE.key).queryKey, []);
@@ -261,25 +261,27 @@ function drawThreadsTab({
   });
   const withdrawn = new Map<string, Promise<CommentRead>>();
   const client = seededClient(asks);
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   if (waiting !== undefined) {
     client.setQueryData(inboxQuery().queryKey, waiting.map(inboxRow));
   }
   const section = waiting === undefined ? "" : "&section=waiting";
   const cached = (): CommentThreadPage => {
     const listed = client.getQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey)?.pages[0];
+=======
+  const cached = (person: "in" | "none"): CommentThreadPage => {
+    const listed = client.getQueryData(issueCommentThreadsQuery(ISSUE.key, { person }).queryKey)
+      ?.pages[0];
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     if (listed === undefined) throw absent();
     return listed;
   };
-  let commentList = async () => cached();
+  let commentList = async () => cached("in");
+  const commentLists = spyOn(api, "listCommentThreads").mockImplementation(
+    async (_key, narrowing) => (narrowing?.person === "none" ? cached("none") : commentList())
+  );
   const reads = [
-    spyOn(api, "listCommentThreads").mockImplementation(() => commentList()),
-    spyOn(api, "listMessageThreads").mockImplementation(async (_key, narrowing) => {
-      const listed = client.getQueryData(
-        issueMessageThreadsQuery(ISSUE.key, { person: narrowing?.person ?? "in" }).queryKey
-      )?.pages[0];
-      if (listed === undefined) throw absent();
-      return listed;
-    }),
+    commentLists,
     spyOn(api, "listAskThreads").mockImplementation(async () => {
       const listed = client.getQueryData(issueAskThreadsQuery(ISSUE.key).queryKey)?.pages[0];
       if (listed === undefined) throw absent();
@@ -297,8 +299,11 @@ function drawThreadsTab({
       if (ask === undefined) throw absent();
       return askRead(ask);
     }),
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "getMessage").mockRejectedValue(absent()),
+=======
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
     spyOn(api, "getHandoff").mockRejectedValue(absent()),
   ];
   undo.push(() => {
@@ -318,19 +323,20 @@ function drawThreadsTab({
     </MemoryRouter>
   );
   const drawn = render(routeFor(0));
-  const [commentLists, , , , , commentReads] = reads;
+  const [, , , , commentReads] = reads;
   return {
     answerComments: (answer: () => Promise<CommentThreadPage>) => {
       commentList = answer;
     },
     client,
-    commentLists: () => commentLists?.mock.calls.length ?? 0,
+    commentLists: () =>
+      commentLists.mock.calls.filter(([, narrowing]) => narrowing?.person !== "none").length,
     commentReadsOf: (id: string) =>
       commentReads?.mock.calls.filter(([read]) => read === id).length ?? 0,
     listAgain: (threads: readonly string[], listedAsks: readonly string[] = []) =>
       act(() => {
         client.setQueryData(
-          issueCommentThreadsQuery(ISSUE.key).queryKey,
+          issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
           page(THREADS.filter((thread) => threads.includes(thread.comment.id)))
         );
         client.setQueryData(
@@ -646,7 +652,10 @@ test("a held row whose read is refused goes, and a list answer from before the r
   const olderRead: Promise<unknown>[] = [];
   await act(async () => {
     olderRead.push(
-      tab.client.fetchInfiniteQuery({ ...issueCommentThreadsQuery(ISSUE.key), staleTime: 0 })
+      tab.client.fetchInfiniteQuery({
+        ...issueCommentThreadsQuery(ISSUE.key, { person: "in" }),
+        staleTime: 0,
+      })
     );
   });
   await waitFor(() => expect(tab.commentLists()).toBe(listsBefore + 1));
@@ -689,7 +698,10 @@ test("a held row whose read is refused after the reader left the Threads tab sta
   const olderRead: Promise<unknown>[] = [];
   await act(async () => {
     olderRead.push(
-      tab.client.fetchInfiniteQuery({ ...issueCommentThreadsQuery(ISSUE.key), staleTime: 0 })
+      tab.client.fetchInfiniteQuery({
+        ...issueCommentThreadsQuery(ISSUE.key, { person: "in" }),
+        staleTime: 0,
+      })
     );
   });
   await waitFor(() => expect(tab.commentLists()).toBe(listsBefore + 1));
@@ -731,7 +743,10 @@ for (const [status, situation] of [
     tab.giveBack("c-4");
     tab.answerComments(async () => withC4());
     await act(async () => {
-      await tab.client.fetchInfiniteQuery({ ...issueCommentThreadsQuery(ISSUE.key), staleTime: 0 });
+      await tab.client.fetchInfiniteQuery({
+        ...issueCommentThreadsQuery(ISSUE.key, { person: "in" }),
+        staleTime: 0,
+      });
     });
     const readsBefore = tab.commentReadsOf("c-4");
     tab.comeBack();
@@ -748,7 +763,9 @@ test("a comment withdrawn in a mounted tab is drawn again when a fresh list read
   tab.giveBack("c-4");
   tab.answerComments(async () => withC4());
   await act(async () => {
-    await tab.client.refetchQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    await tab.client.refetchQueries({
+      queryKey: issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+    });
   });
   await rowDrawn("reply:c-4");
 });
@@ -768,7 +785,7 @@ test("after another person signs in on the same tab, the register and the lists 
   act(() => removeReaderReads(tab.client));
   expect(keepItemRefusals(tab.client).refused("comment:c-4"), "the register").toBe(false);
   expect(
-    tab.client.getQueryData(issueCommentThreadsQuery(ISSUE.key).queryKey),
+    tab.client.getQueryData(issueCommentThreadsQuery(ISSUE.key, { person: "in" }).queryKey),
     "the list"
   ).toBeUndefined();
   for (const [key, data] of before) tab.client.setQueryData(key, data);

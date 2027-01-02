@@ -72,7 +72,7 @@ import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const PAGE = 200;
 
@@ -154,6 +154,7 @@ export function IssueHistory({
   });
   const unreadFrom = unreadBoundary.data?.[0]?.created_at;
   const commentsQuery = issueCommentsQuery(issueKey);
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const comments = useRowAnswer(
     commentsQuery.queryKey,
     useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY })
@@ -165,6 +166,10 @@ export function IssueHistory({
     useQuery({ ...messagesQuery, staleTime: Number.POSITIVE_INFINITY })
   );
   const messagesFailed = useReadState(messagesQuery.queryKey).error !== undefined;
+=======
+  const comments = useQuery({ ...commentsQuery, staleTime: Number.POSITIVE_INFINITY });
+  const commentsFailed = useFailedRead(commentsQuery.queryKey) !== undefined;
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const asksQuery = issueAsksQuery(issueKey);
   const asks = useRowAnswer(
     asksQuery.queryKey,
@@ -221,7 +226,6 @@ export function IssueHistory({
       lastReadSeq: visitMark,
       ...(kept === undefined ? {} : { addressed: kept }),
       ...(loadedFrom === undefined ? {} : { loadedFrom }),
-      messages: messages.data,
       runs: runs.data,
       today,
       ...(unreadFrom === undefined ? {} : { unreadFrom }),
@@ -237,7 +241,6 @@ export function IssueHistory({
     issueKey,
     kept,
     loadedFrom,
-    messages.data,
     refusesCheck,
     results.data,
     runs.data,
@@ -256,7 +259,6 @@ export function IssueHistory({
   const settled =
     log.data !== undefined &&
     comments.status !== "pending" &&
-    messages.status !== "pending" &&
     asks.status !== "pending" &&
     timelineAnswered;
   const [asked, setAsked] = useState(false);
@@ -330,7 +332,6 @@ export function IssueHistory({
   const seeksThread =
     ((item !== undefined && itemPlace === undefined) || landingUnread) &&
     comments.data !== undefined &&
-    messages.data !== undefined &&
     log.hasNextPage &&
     !log.isFetching &&
     !readFailed;
@@ -530,12 +531,6 @@ export function IssueHistory({
       notRefreshed: STATE_LINES.comments_not_refreshed,
       read: comments,
       unread: STATE_LINES.comments_unreadable,
-    },
-    {
-      failed: messagesFailed,
-      notRefreshed: STATE_LINES.messages_not_refreshed,
-      read: messages,
-      unread: STATE_LINES.messages_unreadable,
     },
     {
       failed: asksFailed,

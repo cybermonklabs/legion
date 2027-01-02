@@ -1,4 +1,4 @@
-import type { Message, MessageDeliveryMode } from "@legion/contracts";
+import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
 import { Listbox, ListboxOption, PaletteScope, useListbox } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
@@ -25,7 +25,7 @@ export function NewMessageThread({
   onSent,
 }: {
   readonly issueKey: string;
-  readonly onSent: (message: Message) => void;
+  readonly onSent: (comment: CommentWithTrees) => void;
 }): ReactNode {
   const text = useCachedAgentText();
   const live = useAgentRows();
@@ -33,6 +33,7 @@ export function NewMessageThread({
   const [chosen, setChosen] = useState<string>();
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   const stoppedNow = useMemo(
     () =>
       settled && live.current
@@ -43,17 +44,21 @@ export function NewMessageThread({
   const lastStopped = useRef<readonly MentionOption[]>([]);
   if (stoppedNow !== undefined) lastStopped.current = stoppedNow;
   const stopped = lastStopped.current;
+=======
+  const options = useMemo(() => mentionOptions(live.agents, text), [live.agents, text]);
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const parties = useMemo((): ReadonlyMap<string, Party> => {
     if (!settled) return new Map();
     const listed: readonly Party[] = [
-      ...mentionOptions(live.agents, text).map((option) => ({
-        delivery: plainDelivery([option.capabilities]),
-        option,
-      })),
+      ...options.map((option) => ({ delivery: plainDelivery([option.capabilities]), option })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
     return new Map(listed.map((one) => [one.option.target, one]));
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
   }, [live.agents, settled, stopped, text]);
+=======
+  }, [collaborators.data, live.agents, live.current, options, settled, text]);
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
   const party = chosen === undefined ? undefined : parties.get(chosen);
   const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({
@@ -129,10 +134,11 @@ export function NewMessageThread({
       </div>
       <div data-thread-box="new">
         <MessageBox
-          address={
+          options={live.current ? options : []}
+          party={
             party === undefined
               ? undefined
-              : { thread: { delivery: party.delivery, target: party.option.target } }
+              : { delivery: party.delivery, target: party.option.target }
           }
           autoFocus
           issueKey={issueKey}

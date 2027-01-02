@@ -98,18 +98,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key
    where b.kind = 'ask'`
-	message := `
-  select 'message' as kind, b.list, m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, b.r, i.created_by
-    from keyword_top b
-    join messages m on m.id = ` + store.CastableUUID("b.id") + `
-    join issues i on i.key = m.issue_key
-   where b.kind = 'message'
-     -- A second check of the one in the read (searchBM25OwnerFilter), at no cost on the message row this arm joined.
-     and m.deleted_at is null`
-	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message}, "issue_author")
+	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask}, "issue_author")
 }
 
 func searchNamedKeyMeets(matches string) string {

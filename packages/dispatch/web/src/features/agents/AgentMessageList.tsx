@@ -1,12 +1,17 @@
-import type { Agent, MessageRead } from "@legion/contracts";
+import type { Agent } from "@legion/contracts";
 import { Button, DisclosureButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { api } from "../../api/client";
+<<<<<<< 0a8ae54a4482e5d8e377eecf16a1e59e3ff3fe1f
 import { readFailed, usePageReads } from "../../api/page-error";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
+=======
+import { agentCommentsQuery, userAgentStateQuery } from "../../api/queries";
+>>>>>>> 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import type { WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -16,13 +21,13 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { type AgentQuoteReply, AgentTargetedMessage } from "./AgentExchange";
+import { AgentConversation, type AgentQuoteReply } from "./AgentExchange";
 import type { AgentReply } from "./AgentMessageComposer";
 import { storeAgentState, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
 
 /** When an exchange last moved: its newest reply, else the root message. */
-function exchangeActivityAt(read: MessageRead): string {
-  return ((read.replies ?? []).at(-1) ?? read.message).created_at;
+function exchangeActivityAt(read: AgentCommentRow): string {
+  return ((read.replies ?? []).at(-1) ?? read).created_at;
 }
 
 /**
@@ -31,9 +36,9 @@ function exchangeActivityAt(read: MessageRead): string {
  * answer is news.
  */
 function exchangesAfter(
-  exchanges: readonly MessageRead[],
+  exchanges: readonly AgentCommentRow[],
   clearedBefore: string | undefined
-): readonly MessageRead[] {
+): readonly AgentCommentRow[] {
   if (clearedBefore === undefined) return exchanges;
   return exchanges.filter((read) => compareTimestamps(exchangeActivityAt(read), clearedBefore) > 0);
 }
@@ -60,7 +65,7 @@ export function AgentMessageList({
   replyDisabled: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const messages = useQuery(agentMessagesQuery(agent.session_id));
+  const messages = useQuery(agentCommentsQuery(agent.session_id));
   const agentState = useQuery(userAgentStateQuery());
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
@@ -70,7 +75,7 @@ export function AgentMessageList({
   );
   // A retry's hold through this conversation's read, and why that read has not settled once the
   // hold ran out, which every caller of the read shares (`useReadBound`).
-  const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
+  const messagesKey = agentCommentsQuery(agent.session_id).queryKey;
   const [unsettled, holdThrough] = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
     holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
@@ -84,7 +89,7 @@ export function AgentMessageList({
   // row is open, so marking those replies read does not fold them away from the viewer reading
   // them.
   const unreadAtOpen = useUnreadAtOpen(messages.data, open);
-  const olderShown = older.filter((read) => unreadAtOpen?.has(read.message.id) === true);
+  const olderShown = older.filter((read) => unreadAtOpen?.has(read.id) === true);
   const olderFolded = older.filter((read) => !olderShown.includes(read));
   const rendered =
     newest === undefined ? [] : [newest, ...olderShown, ...(showOlder ? olderFolded : [])];
@@ -117,11 +122,11 @@ export function AgentMessageList({
   }
   if (messages.isPending || agentState.isPending) return null;
   if (all.length === 0) return null;
-  const row = (read: MessageRead) => (
-    <AgentTargetedMessage
+  const row = (read: AgentCommentRow) => (
+    <AgentConversation
       agent={agent}
       holdThroughRead={holdThroughRead}
-      key={read.message.id}
+      key={read.id}
       liveAgents={liveAgents}
       onQuoteReply={onQuoteReply}
       onReply={onReply}
