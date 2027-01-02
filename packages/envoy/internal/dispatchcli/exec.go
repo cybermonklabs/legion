@@ -88,16 +88,20 @@ func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answe
 		if err := x.prepareWrite(ctx, step, &request); err != nil {
 			return dispatchclient.Answer{}, err
 		}
+		ownKey := flagValue(x.cmd, "idempotency-key") != "" || flagValue(x.cmd, "invocation-id") != ""
+		guarded := false
 		for _, guard := range x.declaration.Guards {
 			if guard.Step != name {
 				continue
 			}
-			if flagValue(x.cmd, "idempotency-key") == "" && flagValue(x.cmd, "invocation-id") == "" {
-				if err := x.guards[name](ctx, x, in); err != nil {
-					return dispatchclient.Answer{}, err
-				}
-			} else if guard.ServerTwin == "" && guard.Notice != "" && !slices.Contains(x.notices, guard.Notice) {
+			guarded = true
+			if ownKey && guard.ServerTwin == "" && guard.Notice != "" && !slices.Contains(x.notices, guard.Notice) {
 				x.notices = append(x.notices, guard.Notice)
+			}
+		}
+		if guarded && !ownKey && x.guards[name] != nil {
+			if err := x.guards[name](ctx, x, in); err != nil {
+				return dispatchclient.Answer{}, err
 			}
 		}
 	}
