@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,28 +21,35 @@ import (
 func TestTheArchitectHearsOncePerAttemptThatTheBrokerRefusesTheAgentsKey(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		status int
-		body   string
-		told   int
+		outages int32
+		told    int
 	}{
-		"the broker refuses for good": {status: http.StatusForbidden, body: `{"error":"access_denied"}`, told: 1},
-		"the broker has an outage":    {status: http.StatusServiceUnavailable, body: `{"error":"unavailable"}`},
+		"the broker refuses for good":                 {told: 1},
+		"the broker refuses for good after an outage": {outages: 1, told: 1},
+		"the broker has an outage":                    {outages: math.MaxInt32},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var asked atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				asked.Add(1)
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
+				if asked.Add(1) <= tc.outages {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"unavailable"}`))
+					return
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":"access_denied"}`))
 			}))
 			defer server.Close()
-			r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), nil)
+			clock := newWaveClock()
+			r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), clock)
 			r.w.records = record.NewStore()
 			wantTold := func(when string) {
 				t.Helper()
 				testwait.Eventually(t, "the agent to be ready "+when, func() bool { return r.machine.Published().State == supervise.StateReady })
-				testwait.Returns(t, "the refused registration to settle "+when, r.machine.Wait)
+				testwait.Returns(t, "the first registration to settle "+when, r.machine.Wait)
+				clock.advance(time.Minute)
+				testwait.Returns(t, "the later registration to settle "+when, r.machine.Wait)
 				r.pass()
 				r.pass()
 				notices := noticesOfKind(t, r.st.Pool(), custodyTestIssue, record.MessageRefusedNotice)

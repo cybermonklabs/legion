@@ -434,6 +434,7 @@ func (MessageMarked) isEvent()         {}
 func (OverMoved) isEvent()             {}
 func (SignOffMarked) isEvent()         {}
 func (PodSessionTaken) isEvent()       {}
+func (PodSessionRefused) isEvent()     {}
 func (SessionConflict) isEvent()       {}
 
 type eventKind string
@@ -495,12 +496,13 @@ const (
 
 	onResumePause eventKind = "resume_pause"
 
-	onMessageMarked   eventKind = "message_marked"
-	onOverMoved       eventKind = "over_moved"
-	onSignOffMarked   eventKind = "sign_off_marked"
-	onPodSessionTaken eventKind = "pod_session_taken"
-	onSessionConflict eventKind = "session_conflict"
-	onNewTriesSpent   eventKind = "new_tries_spent"
+	onMessageMarked     eventKind = "message_marked"
+	onOverMoved         eventKind = "over_moved"
+	onSignOffMarked     eventKind = "sign_off_marked"
+	onPodSessionTaken   eventKind = "pod_session_taken"
+	onPodSessionRefused eventKind = "pod_session_refused"
+	onSessionConflict   eventKind = "session_conflict"
+	onNewTriesSpent     eventKind = "new_tries_spent"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -591,6 +593,8 @@ func kindOf(ev Event) eventKind {
 		return onSignOffMarked
 	case PodSessionTaken:
 		return onPodSessionTaken
+	case PodSessionRefused:
+		return onPodSessionRefused
 	case SessionConflict:
 		return onSessionConflict
 	case NewTriesSpent:
@@ -956,6 +960,9 @@ func fillTable(t *builder) {
 		nil, slices.Concat(live, processless)...)
 
 	t.row(onPodSessionTaken, "record the current process's taken pod-session registration", podSessionTaken,
+		nil, slices.Concat(live, processless)...)
+
+	t.row(onPodSessionRefused, "note that the broker refused the current process's key for good", podSessionRefused,
 		nil, slices.Concat(live, processless)...)
 
 	t.row(onSignOffMarked, "the merger's start after the owner's sign-off marks the claim: its paced wake goes to the first queue", signOffMarked,
