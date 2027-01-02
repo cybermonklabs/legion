@@ -554,6 +554,15 @@ proof_selection_live_test(
     data = _PROOF_SELECTION_TEST_DATA,
 )
 
+exports_files(
+    ["proof_selection_report.py"],
+    visibility = [
+        "//:__pkg__",
+        "//bazel/go:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
 harness_test(
     name = "evidence_test",
     size = "small",

@@ -74,8 +74,10 @@ def run_target(root, scratch, label, command):
 
 
 def run_targets(root, scratch, commands):
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        return dict(pool.map(lambda item: run_target(root, scratch, *item), sorted(commands.items())))
+    longest = ("//scripts:child_adoption_test", "//scripts:task_copies_test")
+    order = sorted(commands, key=lambda label: longest.index(label) if label in longest else len(longest))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(pool.map(lambda label: run_target(root, scratch, label, commands[label]), order))
 
 
 def case_outcome(selection, log, sibling_cases=()):
