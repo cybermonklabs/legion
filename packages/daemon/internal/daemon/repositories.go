@@ -940,8 +940,8 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	defer cancel()
 	w.deferUnreadIssues(ctx, attempt, deferred)
 	answered, told, dropped := w.settleRecovery(names, waits, marks)
+	w.reclaimRecoveryOrOweIt(ctx)
 	held := w.admission != nil && w.admission.Held()
-	defer w.reclaimRecoveryOrOweIt(ctx)
 	heldBack := false
 	if waiting := waitingLetGo(dropped); len(waiting) != 0 {
 		if held && !w.heldPastBound() {
