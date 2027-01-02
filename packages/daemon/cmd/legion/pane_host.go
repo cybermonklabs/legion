@@ -320,7 +320,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 				fetch = workspace.OriginWithToken(wanted.OriginURL, daemons.token, wanted.CredentialDir).Trusting(origin)
 			}
 			var made workspace.Workspace
-			if made, err = workspace.ProvisionTaskAt(ctx, run, located, wanted.TaskWorkspace, wanted.Head, daemons.log, store, fetch); err == nil {
+			if made, err = workspace.ProvisionTaskAt(ctx, run, located, wanted.TaskWorkspace, wanted.Head, daemons.log, store, fetch, workspace.BaseRequirement(wanted.RequireBase)); err == nil {
 				done.Workspace, err = daemon.WorkspaceAt(made), shareWithTheDaemon(made)
 			}
 		}

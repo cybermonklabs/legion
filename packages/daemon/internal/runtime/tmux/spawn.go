@@ -614,8 +614,12 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 				"claim", spec.Claim, "why", err)
 		}
 	}
+	paneWorkspace := issueDir
+	if spec.TaskWorktree != nil && spec.TaskWorktree.RequireBase {
+		paneWorkspace = workDir
+	}
 	pairs := panePairs(spec, PaneInputs{
-		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: issueDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNatsURLs,
+		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: paneWorkspace, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNatsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),

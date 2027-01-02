@@ -71,6 +71,7 @@ type WorkspaceRequest struct {
 	CredentialDir    string            `json:"credential_dir,omitempty"`
 	Workspace        WorkspaceAt       `json:"workspace,omitempty"`
 	TaskWorkspace    string            `json:"task_workspace,omitempty"`
+	RequireBase      bool              `json:"require_base,omitempty"`
 	Base             string            `json:"base,omitempty"`
 	Head             string            `json:"head,omitempty"`
 	OriginURL        string            `json:"origin_url,omitempty"`

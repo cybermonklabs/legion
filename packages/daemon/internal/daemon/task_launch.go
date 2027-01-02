@@ -1053,6 +1053,30 @@ func (w *workflowRuntime) verifyTaskDeliveryPlacement(ctx context.Context, clien
 		current.BindingID != "" && current.BindingID != proof.BindingID {
 		return store.ErrTaskCustodyChanged
 	}
+	if copy := retroWorktree(snapshot, attempt, worker.Issue, *current.Placement); copy.Name != "" {
+		repo, err := ghrepo.Parse("retrospective placement repository", current.Placement.Repository)
+		if err != nil {
+			return err
+		}
+		if worker.Locator == nil {
+			return store.ErrTaskCustodyChanged
+		}
+		placementErr := rt.VerifyTaskWorktree(ctx, *worker.Locator, repo, worker.Issue, copy.Name)
+		if placementErr == nil || current.Placement.Workspace != "issue" {
+			return placementErr
+		}
+		// A daemon upgrade does not move an already-bound pane out of the shared issue copy.
+		saved, found, err := w.bootStore.LatestTaskLaunch(ctx, key.Issue, key.Task, key.Attempt)
+		if err != nil {
+			return errors.Join(placementErr, err)
+		}
+		if !found || saved.TaskLaunch != key || saved.TaskLaunchProof != proof || saved.EndedAt != nil ||
+			saved.SandboxWorktree != "" || saved.Session == "" || saved.Session != worker.Session ||
+			!taskSessionOwnsLaunch(worker, saved, attempt.TeamRun) {
+			return placementErr
+		}
+		return rt.VerifyIssueWorkspace(ctx, *worker.Locator, repo, worker.Issue)
+	}
 	switch current.Placement.Workspace {
 	case "issue":
 		return nil
@@ -1083,6 +1107,7 @@ func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, 
 
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
+	launch.RetroWorktree = retroWorktree(snapshot, attempt, issue, placement)
 	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, placement, nil)
 	if err != nil {
 		return taskLaunchSpec{}, err

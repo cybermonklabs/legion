@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A replacement retrospective starts in a separate working copy of its recorded reviewed commit,
+  even after the pull request is squash-merged and its branch is deleted. Reopening the assigned
+  copy keeps local work and does not change the shared issue working copy.
+time: 2027-01-01T22:09:07Z
+custom:
+  Issue: INFRA-3570

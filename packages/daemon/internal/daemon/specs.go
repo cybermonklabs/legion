@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -315,7 +316,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, issue)
 	if exact {
-		spec.ReviewHead = task.Placement.Revision
+		spec.ReviewHead = cmp.Or(task.RetroWorktree.Revision, task.Placement.Revision)
 		reviewTask := taskUsesReviewRange(task.Definition)
 		spec.ReviewTask = &reviewTask
 		baseCommit := ""

@@ -482,6 +482,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	if task := l.spec.TaskWorktree; task != nil {
 		values = append(values, workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
+		if task.RequireBase {
+			values = append(values, workspace.TaskWorktreeBaseVariable+"=1")
+		}
 	}
 	if r.captureSessionEvidence && l.runsOMPBridge() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)

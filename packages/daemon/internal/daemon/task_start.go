@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -165,6 +166,7 @@ func (s *taskStart) read(ctx context.Context) error {
 	s.binding, s.bindingErr = taskLaunchBinding(s.snapshot, s.attempt, s.slot, s.launch, s.agent)
 	s.expected = taskSessionPlacement(s.snapshot, s.launch, s.attempt)
 	s.expected.Repository = cmp.Or(s.expected.Repository, s.binding.Repository)
+	s.expected.Revision = cmp.Or(s.expected.Revision, s.binding.Revision)
 
 	s.c = s.m.View().Claim
 	serving := s.serving()
@@ -294,6 +296,19 @@ func (s *taskStart) needsNewProcess() bool {
 
 func (s *taskStart) readPlace(ctx context.Context) error {
 	matches := taskSessionPlacementMatches(s.snapshot, s.tree, s.c, s.held, s.launch, s.attempt, s.binding.Repository)
+	if copy := retroWorktree(s.snapshot, s.attempt, s.issue, s.expected); copy.Name != "" {
+		s.facts.Place = s.retroSessionPlace(matches, copy.Name)
+		return nil
+	}
+	if matches && s.c.Role == claim.RoleRetro {
+		matches = !slices.ContainsFunc(s.held, func(previous store.SavedTaskLaunch) bool {
+			if previous.ProcessGeneration != s.c.Generation {
+				return false
+			}
+			prior, ok := taskAttemptOf(s.snapshot, previous.Attempt)
+			return ok && (taskLaunchSpec{Definition: prior.Definition}).generatedRetro(s.c.Role)
+		})
+	}
 	if matches && s.podWorktrees && s.c.Locator.Sandbox != nil {
 		live := ""
 		for _, previous := range s.held {
@@ -329,6 +344,41 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		s.facts.Place = taskgraph.PlaceMatches
 	}
 	return nil
+}
+
+func (s *taskStart) retroSessionPlace(matches bool, worktree string) taskgraph.Place {
+	if matches && s.facts.Worker.OwnsLaunch {
+		return taskgraph.PlaceMatches
+	}
+	if s.c.WorkingRepository != nil && !strings.EqualFold(s.c.WorkingRepository.String(), s.binding.Repository) &&
+		s.session == "" && s.facts.Launch.Generation == 0 {
+		return taskgraph.PlaceDiffers
+	}
+	for _, previous := range s.held {
+		if !taskSessionOwnsLaunch(s.c, previous, previous.TeamRun) {
+			continue
+		}
+		if previous.Task != s.launch.Task {
+			if s.session == "" && s.facts.Launch.Generation == 0 {
+				return taskgraph.PlaceDiffers
+			}
+			return taskgraph.PlaceUnproved
+		}
+		if matches && s.tmux != nil && previous.SandboxWorktree == worktree {
+			return taskgraph.PlaceMatches
+		}
+		// On Sandbox the rollback marker cannot prove the physical copy. Reopen it in the same session
+		// when the next launch has no binding yet, without resetting an existing copy.
+		if matches && s.facts.Launch.Generation == 0 && s.session == "" {
+			return taskgraph.PlaceRestarts
+		}
+		return taskgraph.PlaceUnproved
+	}
+	if matches && s.facts.Launch.Generation == 0 && s.session == "" &&
+		issueSessionNeverPlaced(s.snapshot, s.tree, s.c, s.launch) {
+		return taskgraph.PlaceRestarts
+	}
+	return taskgraph.PlaceUnproved
 }
 
 func (s *taskStart) readSandboxWorktree(ctx context.Context) (err error) {
@@ -469,7 +519,11 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		w.log.Warn("the start of a task ordered a program that the launcher of its pod is too old to run; the task starts again the old way", "error", s.failed)
 		soon()
 	case taskgraph.MissingCheckout:
-		w.deferTaskLaunch(launch, s.snapshot.Revision, "its working copy lacks the commit that it starts at", s.failed)
+		why := "its working copy lacks the commit that it starts at"
+		if s.facts.Failure == taskgraph.FailureRetrospectiveCheckout {
+			why = "its retrospective checkout could not be opened at the reviewed input"
+		}
+		w.deferTaskLaunch(launch, s.snapshot.Revision, why, s.failed)
 	case taskgraph.MissingMessageEnd:
 		if step.Reason != "" {
 			s.m.TaskMessageBlocked(step.Reason)
@@ -819,11 +873,16 @@ func (s *taskStart) launchSpec(ctx context.Context, step taskgraph.StartStep) (t
 	}
 	spec.ConfirmedReviewBase, spec.ReviewComparison = &s.confirmed.ReviewBase, s.confirmed.ReviewComparison
 	spec.SandboxWorktree = s.sandboxWorktree
-	if (s.tmux != nil || s.podWorktrees) && spec.usesTaskWorktree() && spec.Placement.Revision == "" && spec.ImportedWorktree == "" {
-		return spec, fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", s.slot.Key)
-	}
-	if s.podWorktrees && spec.usesTaskWorktree() {
-		s.launch.SandboxWorktree = spec.taskWorktree(s.issue).Name
+	if (s.tmux != nil || s.podWorktrees) && spec.usesTaskWorktree() {
+		copy := spec.taskWorktree(s.issue)
+		if copy.Revision == "" && spec.ImportedWorktree == "" {
+			return spec, fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", s.slot.Key)
+		}
+		// A rollback expects Sandbox retrospectives to retain issue placement. The tmux marker distinguishes
+		// a new pane in its own copy from a pane that was already bound before the upgrade.
+		if spec.RetroWorktree.Name != "" && s.tmux != nil || spec.RetroWorktree.Name == "" && s.podWorktrees {
+			s.launch.SandboxWorktree = copy.Name
+		}
 	}
 	if !step.ByCommand {
 		s.way.program = ""
@@ -895,9 +954,15 @@ func (s *taskStart) failureOf(spec taskLaunchSpec, err error) taskgraph.StartFai
 		}
 		return taskgraph.FailureOther
 	}
-	revision := s.confirmed.Placement.Revision
 	var mismatch runtime.MissingCheckout
-	if errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof) || !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != revision ||
+	if errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof) || !errors.As(err, &mismatch) {
+		return taskgraph.FailureOther
+	}
+	missing := mismatch.CheckoutMismatchRevision()
+	if spec.RetroWorktree.Name != "" && missing == spec.RetroWorktree.Revision {
+		return taskgraph.FailureRetrospectiveCheckout
+	}
+	if revision := s.confirmed.Placement.Revision; missing != revision ||
 		revision == "" && (spec.ImportedWorktree == "" || s.tmux == nil && !s.podWorktrees) {
 		return taskgraph.FailureOther
 	}

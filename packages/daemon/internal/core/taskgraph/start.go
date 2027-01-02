@@ -44,6 +44,10 @@ const (
 	PlaceUnread Place = iota
 	PlaceMatches
 	PlaceDiffers
+	// PlaceUnproved says that the live process cannot yet be identified with the task's workspace.
+	PlaceUnproved
+	// PlaceRestarts requires a new process in the task's copy, but does not require a new session.
+	PlaceRestarts
 )
 
 // Predecessor says if the process that a relaunch sentence speaks of is the one whose end is recorded.
@@ -127,6 +131,8 @@ const (
 	FailurePaced
 	// FailureCheckout says that the working copy lacks the commit of the task.
 	FailureCheckout
+	// FailureRetrospectiveCheckout cannot be repaired by opening another launch for the same reviewed input.
+	FailureRetrospectiveCheckout
 )
 
 // StartFacts is everything that one decision about the start of an eligible task reads: what the snapshot of
@@ -332,6 +338,8 @@ func NextStart(f StartFacts) StartStep {
 		return StartStep{Do: RefusePodPlace}
 	case free && f.Place == PlaceUnread:
 		return StartStep{Do: ReadPlace}
+	case free && f.Place == PlaceUnproved:
+		return StartStep{Do: StartWaits, Missing: MissingSession, Unbound: true}
 	}
 	step, decided := heldMessage(f, free, byCommand)
 	if decided {
@@ -404,6 +412,8 @@ func afterFailure(f StartFacts) StartStep {
 			return startWaits(MissingCheckout)
 		}
 		return StartStep{Do: EndMismatch}
+	case FailureRetrospectiveCheckout:
+		return startWaits(MissingCheckout)
 	}
 	return StartStep{Do: ReturnFailure}
 }
@@ -490,7 +500,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		}
 		replace = f.Fit.Mismatch
 	}
-	restart := free && !f.Outside && replace == "" && unbound && f.NeedsNewProcess
+	restart := free && !f.Outside && replace == "" && unbound && (f.NeedsNewProcess || f.Place == PlaceRestarts)
 	attach := free && replace == "" && !restart && w.Session != ""
 	if f.Outside && !attach && (l.Generation != 0 || runs) {
 		return waits
