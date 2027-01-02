@@ -1,0 +1,75 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Scratch of the tester of INFRA-7364: the loop leaves a document whose pass is not finished, spends 30 s on other
+// documents while an agent edits on without a pause, and comes back to it.
+func init() {
+	for _, left := range []struct {
+		row, what string
+		markdown  func() string
+	}{
+		{"G1", "every block new of the most blocks", editableBreaks},
+		{"G2", "every block new of 7,810 blocks, most of them paragraphs", func() string {
+			return editableBlocks(7810, func(index int) string {
+				return fmt.Sprintf("Paragraph %05d holds a text of about as many words as a paragraph of a real specification has in a line or two.\n\n", index)
+			})
+		}},
+	} {
+		lockRows = append(lockRows, lockRow{name: left.row, probe: true, run: func(h *lockHolds, t *testing.T, run int) {
+			document := h.written(t, h.service, fmt.Sprintf("left-%s-%d", strings.ToLower(left.row), run), left.markdown())
+			h.keepIndex(t, document, "before")
+			made := lockMeasurement{row: left.row, run: run, what: left.what + ", beside a writer that never pauses, left for 30 s after the first turn", limit: lockHoldLimit}
+			measured := h.measure(t, made, 8*time.Minute, h.writer(h.service, document, 0, pairedEdits(), storedByAgent), func(ctx context.Context) (time.Time, error) {
+				return h.turnsApart(ctx, document, left.row, run)
+			})
+			for _, edit := range measured.writer {
+				if edit.err != nil {
+					t.Errorf("%s: the writer stopped at an edit that failed: %v", measured.name(), edit.err)
+				}
+			}
+			if measured.ended {
+				h.catchUp(t, h.service, document)
+				h.keepIndex(t, document, "after")
+				h.restoreIndex(t, document, "before")
+				h.catchUp(t, h.service, document)
+				h.keepIndex(t, document, "alone")
+				measured.index = compareIndexes(t, h.database, "after", "alone", false)
+				say("INDEX %s: %s", measured.name(), measured.index)
+			}
+			h.forget(t, document)
+		}})
+	}
+}
+
+func (h *lockHolds) turnsApart(ctx context.Context, document, row string, run int) (time.Time, error) {
+	limit := 6 * time.Second
+	for turn := 1; ; turn++ {
+		began := time.Now()
+		indexed, _, err := h.service.runBlockPass(ctx, owedDocument{id: document, version: 1}, nil, limit)
+		say("TICK %s run %d, turn %d: indexed %t after %s, %v", row, run, turn, indexed, rounded(time.Since(began)), err)
+		switch {
+		case ctx.Err() != nil:
+			return time.Time{}, nil
+		case indexed:
+			return time.Now(), nil
+		case err != nil && !errors.Is(err, errPassUnfinished):
+			return time.Time{}, err
+		}
+		limit = defaultBlockPassRun
+		select {
+		case <-ctx.Done():
+			return time.Time{}, nil
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
