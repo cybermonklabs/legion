@@ -38,13 +38,9 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	if !s.RequireResultV2(w, r, id) {
 		return
 	}
-	if !human && (!core.CredentialProvesSession(caller) || !caller.Proven) {
-		core.WriteError(w, r, apicode.ResultSupersessionForbidden, "a signed-in person or a credential that proves its session must record the explanation")
-		return
-	}
 	input := core.V2Body[core.CheckResultSupersessionInput](r)
-	if input.AttestLegacyBranches && !human {
-		core.WriteError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+	if err := SupersessionRefusal(caller, human, input.AttestLegacyBranches); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	actor, err := s.RecordedActor(r, caller, human, input.Actor)
@@ -52,33 +48,15 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	earlier, err := uuid.Parse(input.Supersedes)
-	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
-	if err != nil {
-		core.WriteError(w, r, apicode.ResultSupersessionInput, "supersedes must name the earlier result by id")
-		return
-	}
-	if !explainsSupersession(reason) {
-		core.WriteError(w, r, apicode.ResultSupersessionInput, "reason must explain the repeated measurement in at least three words and twelve letters or digits")
-		return
-	}
-	earlierContext, laterContext := measurementContext(input.EarlierContext), measurementContext(input.LaterContext)
-	if !checkkit.ValidResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
-		earlierContext.Environment == "" || laterContext.Environment == "" {
-		core.WriteError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
-		return
-	}
-	annotation := displaymodel.CheckResultSupersession{
-		Supersedes: earlier.String(), Reason: reason, Actor: actor,
-		EarlierContext: earlierContext, LaterContext: laterContext,
-		LegacyBranchesAttested: input.AttestLegacyBranches,
-	}
 	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
+	annotation, err := s.SupersedeResult(r.Context(), id, displaymodel.CheckResultSupersession{
+		Supersedes: input.Supersedes, Reason: input.Reason, Actor: actor,
+		EarlierContext: input.EarlierContext, LaterContext: input.LaterContext, LegacyBranchesAttested: input.AttestLegacyBranches,
+	}, callerProject)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -86,19 +64,61 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	routing.WriteJSON(w, http.StatusOK, annotation)
 }
 
+// SupersessionRefusal is why this caller may not explain that one result replaces another, and nil where it may. attests
+// says that the caller vouches for run branches that no result holds.
+func SupersessionRefusal(caller model.Actor, human, attests bool) error {
+	switch {
+	case human:
+		return nil
+	case !core.CredentialProvesSession(caller) || !caller.Proven:
+		return core.Errorf(apicode.ResultSupersessionForbidden, "a signed-in person or a credential that proves its session must record the explanation")
+	case attests:
+		return core.Errorf(apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
+	}
+	return nil
+}
+
+// SupersedeResult records on the result id the explanation stated, as its writer sent it, for a caller who reads the
+// result.
+func (s *Server) SupersedeResult(ctx context.Context, id string, stated displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
+	refuse := func(words string) (displaymodel.CheckResultSupersession, error) {
+		return displaymodel.CheckResultSupersession{}, core.Errorf(apicode.ResultSupersessionInput, "%s", words)
+	}
+	earlier, err := uuid.Parse(stated.Supersedes)
+	if err != nil {
+		return refuse("supersedes must name the earlier result by id")
+	}
+	stated.Supersedes, stated.Reason = earlier.String(), strings.TrimSpace(pmdoc.LineFeeds(stated.Reason))
+	if !explainsSupersession(stated.Reason) {
+		return refuse("reason must explain the repeated measurement in at least three words and twelve letters or digits")
+	}
+	stated.EarlierContext, stated.LaterContext = measurementContext(stated.EarlierContext), measurementContext(stated.LaterContext)
+	if !checkkit.ValidResultRunBranch(stated.EarlierContext.Branch) || stated.LaterContext.Branch != stated.EarlierContext.Branch ||
+		stated.EarlierContext.Environment == "" || stated.LaterContext.Environment == "" {
+		return refuse("both measurements must name the same branch and describe their respective environments")
+	}
+	return s.recordResultSupersession(ctx, id, stated, callerProject)
+}
+
 func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	var kept displaymodel.CheckResultSupersession
 	err := json.Unmarshal(stored, &kept)
 	if err == nil {
-		var seen bool
-		if seen, err = core.SeesResult(r.Context(), s.Deps.Store.Pool, kept.Supersedes); err == nil && !seen {
-			err = invalidSupersessionPair()
-		}
+		err = s.RefuseKeptSupersession(r.Context(), kept)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
 	return stored, err == nil
+}
+
+// RefuseKeptSupersession refuses a repeat of the request that recorded kept as a new request for it would be refused.
+func (s *Server) RefuseKeptSupersession(ctx context.Context, kept displaymodel.CheckResultSupersession) error {
+	seen, err := core.SeesResult(ctx, s.Deps.Store.Pool, kept.Supersedes)
+	if err == nil && !seen {
+		err = invalidSupersessionPair()
+	}
+	return err
 }
 
 func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
