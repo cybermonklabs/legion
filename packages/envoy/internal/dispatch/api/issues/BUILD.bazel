@@ -80,6 +80,8 @@ go_library(
         "issue_tree_text.go",
         "issue_visibility.go",
         "list_answers.go",
+        "milestone_issue_members.go",
+        "milestone_issue_replay.go",
         "milestones.go",
         "new_issue_settings.go",
         "new_issue_settings_nohooks.go",

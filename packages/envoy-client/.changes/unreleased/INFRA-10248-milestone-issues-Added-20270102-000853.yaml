@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch milestone set` can replace or clear the issues in a milestone, the milestones and issues it
+  waits for, and the range of hours of work left. `dispatch milestone list` shows the stored values.
+time: 2027-01-02T00:08:53Z
+custom:
+  Issue: INFRA-10248

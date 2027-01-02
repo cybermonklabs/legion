@@ -149,6 +149,13 @@ describe.skipIf(!dispatchStackEnabled)(
         readonly milestones: readonly {
           readonly id: string;
           readonly tasks: readonly string[];
+          readonly issues: readonly string[];
+          readonly waits_for: {
+            readonly milestones: readonly string[];
+            readonly issues: readonly string[];
+          };
+          readonly hours_left: { readonly from: number; readonly to: number } | null;
+          readonly hours_left_at: string | null;
           readonly done_at: string | null;
         }[];
       }
@@ -286,6 +293,53 @@ describe.skipIf(!dispatchStackEnabled)(
         const cleared = await run(key, "due", ...id, "--due-date", "");
         expect(cleared.code).toBe(0);
         expect(cleared.stdout).not.toContain("deadline set by");
+      }, 5_000);
+
+      test("set and list print stored issue members, waits and an hours range", async () => {
+        await asPerson("POST", "/api/v2/projects", { key: "CROSS", name: "Cross-project work" });
+        const { key } = await createIssue("MILE", "Publish a guide");
+        const { key: member } = await createIssue("CROSS", "Review the guide");
+        await seed(key, { prototype: { name: "Prototype" } });
+        const saved = await prints(
+          key,
+          "set",
+          `issues ${member}`,
+          ...id,
+          "--name",
+          "First evaluation",
+          "--issue-member",
+          member,
+          "--wait-for-milestone",
+          "prototype",
+          "--wait-for-issue",
+          member,
+          "--hours-left-from",
+          "2.5",
+          "--hours-left-to",
+          "4"
+        );
+        expect(saved).toContain("prototype");
+        expect(saved).toContain("2.5–4 hours left");
+        expect(await prints(key, "list", `issues ${member}`)).toContain("2.5–4 hours left");
+        const stored = (await read(key)).milestones.find((row) => row.id === "first-eval");
+        expect(stored?.issues).toEqual([member]);
+        expect(stored?.waits_for).toMatchObject({ milestones: ["prototype"], issues: [member] });
+        expect(stored?.hours_left).toEqual({ from: 2.5, to: 4 });
+        expect(stored?.hours_left_at).toEqual(expect.any(String));
+        await prints(
+          key,
+          "set",
+          "Updated first-eval",
+          ...id,
+          "--clear-issues",
+          "--clear-waits",
+          "--clear-hours-left"
+        );
+        const cleared = (await read(key)).milestones.find((row) => row.id === "first-eval");
+        expect(cleared?.issues).toEqual([]);
+        expect(cleared?.waits_for).toMatchObject({ milestones: [], issues: [] });
+        expect(cleared?.hours_left).toBeNull();
+        expect(cleared?.hours_left_at).toBeNull();
       }, 5_000);
     });
   }

@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "milestones": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "omitted_issues": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "milestones",
+    "issues",
+    "omitted_issues"
+  ],
+  "type": "object"
+}
