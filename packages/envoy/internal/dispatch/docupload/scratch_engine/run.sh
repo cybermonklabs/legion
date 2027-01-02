@@ -11,5 +11,7 @@ cd internal/dispatch/docupload || exit 1
 echo "== table and inside"; /tmp/docupload.test -test.run 'TestAnUpload|TestAChange|TestChanged' 2>&1 | cut -c1-1200 | head -c 30000
 echo "== generated, go"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -pairs "${PAIRS:-3000}" 2>&1 | cut -c1-1500 | head -c 20000
 echo "== generated, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -engine -pairs "${ENGINE_PAIRS:-1500}" 2>&1 | cut -c1-1500 | head -c 30000
+(cd ../../.. && go vet -tags testhooks ./internal/dispatch/docs || echo "docs: vet failed")
+(cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadIsReadAlikeByItsParts" 2>&1 | cut -c1-900 | head -c 20000)
 echo "== large, go"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -pairs "${PAIRS:-1000}" 2>&1 | head -c 20000
 echo "== large, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -engine -pairs "${ENGINE_PAIRS:-600}" 2>&1 | head -c 40000

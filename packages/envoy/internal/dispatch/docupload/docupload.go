@@ -79,13 +79,17 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 			return Reading{}, err
 		}
 		for index, s := range unread {
-			if s.take(readings[2*index], readings[2*index+1]) {
+			answer := s.take(readings[2*index], readings[2*index+1])
+			if answer == taken {
 				continue
 			}
-			if s.outer == nil {
+			if s.outer != nil {
+				s.outer.inner = nil
+				continue
+			}
+			if at := slices.Index(stretches, s); answer == refused || !s.grow(stretches[:at], stretches[at+1:]) {
 				return r.whole(ctx, text, wholePart)
 			}
-			s.outer.inner = nil
 		}
 	}
 	out := Reading{kept: kept}
@@ -202,6 +206,7 @@ type stretch struct {
 	inner    []*stretch
 
 	lead, tail int
+	grown      int
 	read       bool
 	blocks     []*pmdoc.Node
 	written    doctext.Writing
@@ -260,12 +265,43 @@ func definedOutside(text string, notes []string) []string {
 	return outside
 }
 
-func (s *stretch) take(reading, old doctext.Reading) bool {
-	if reading.Refused != nil || reading.Open || len(reading.Broken) > 0 || old.Refused != nil {
+type answer int
+
+const (
+	taken answer = iota
+	misfit
+	refused
+)
+
+const mostGrown = 3
+
+func (s *stretch) grow(before, after []*stretch) bool {
+	if s.grown++; s.grown > mostGrown {
 		return false
 	}
-	if reading.Written != nil && !reading.Written.Same {
+	first, last := 0, len(s.in.blocks)
+	if len(before) > 0 {
+		first = before[len(before)-1].to
+	}
+	if len(after) > 0 {
+		last = after[0].from
+	}
+	from, to := max(first, s.from-1<<s.grown), min(last, s.to+1<<s.grown)
+	if from == s.from && to == s.to {
 		return false
+	}
+	l := s.in
+	s.text = l.text[l.start(from):l.start(s.from)] + s.text + l.text[l.start(s.to):l.start(to)]
+	s.from, s.to = from, to
+	return true
+}
+
+func (s *stretch) take(reading, old doctext.Reading) answer {
+	if reading.Refused != nil || len(reading.Broken) > 0 || old.Refused != nil || reading.Written != nil && !reading.Written.Same {
+		return refused
+	}
+	if reading.Open {
+		return misfit
 	}
 	blocks := reading.Blocks
 	var text string
@@ -276,7 +312,7 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 	if s.in.table != nil {
 		var ok bool
 		if blocks, text, starts, ok = s.in.table.rowsOf(reading); !ok {
-			return false
+			return misfit
 		}
 	}
 	line := func(block int) string {
@@ -292,19 +328,19 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 	first, last := 0, len(blocks)
 	if s.lead >= 0 {
 		if last == 0 || !s.in.stands(blocks[0], line(0), s.lead) {
-			return false
+			return misfit
 		}
 		first++
 	}
 	if s.tail >= 0 {
 		if last--; last < first || !s.in.stands(blocks[last], line(last), s.tail) {
-			return false
+			return misfit
 		}
 	}
 	s.grew = grewBy(old.Counts, reading.Counts)
 	s.blocks, s.read, s.written = blocks[first:last], true, doctext.Writing{Same: reading.Written != nil}
 	if first == last || reading.Written == nil {
-		return true
+		return taken
 	}
 	end := len(text)
 	if last < len(blocks) {
@@ -314,7 +350,7 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 	for _, at := range starts[first:last] {
 		s.written.Starts = append(s.written.Starts, at-starts[first])
 	}
-	return true
+	return taken
 }
 
 func grewBy(before, after doctext.Counts) doctext.Counts {
