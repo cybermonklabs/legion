@@ -350,6 +350,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		waitObserver.Tracer = nil
 		database = storetest.SentStore(t, database, waitTrace, func(config *pgxpool.Config) {
 			config.ConnConfig.Tracer = statements
+			verdictUnixSocket(config.ConnConfig)
 			config.ConnConfig.RuntimeParams["log_min_duration_statement"] = "0"
 			config.ConnConfig.RuntimeParams["log_parameter_max_length"] = "0"
 			config.ConnConfig.RuntimeParams["log_parameter_max_length_on_error"] = "0"
@@ -778,6 +779,11 @@ func measureVerdictReconcileWaits(t *testing.T, h *mergewindowtest.Harness, sent
 	if dir == "" {
 		t.Fatal("reconcile wait diagnostic needs TEST_UNDECLARED_OUTPUTS_DIR")
 	}
+	measureVerdictSockets(t, dir, config)
+	var unix bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select inet_client_addr() is null`).Scan(&unix); err != nil || !unix {
+		t.Fatalf("the cold reconciliation connection must use the PostgreSQL Unix socket: unix=%t, %v", unix, err)
+	}
 	var logDuration string
 	if err := h.Store.Pool.QueryRow(t.Context(), `show log_min_duration_statement`).Scan(&logDuration); err != nil || (logDuration != "0" && logDuration != "0ms") {
 		t.Fatalf("the measured connection log_min_duration_statement is %q, want 0: %v", logDuration, err)
@@ -845,4 +851,92 @@ func measureVerdictReconcileWaits(t *testing.T, h *mergewindowtest.Harness, sent
 	}
 	t.Logf("wrote the reconciliation wait diagnostic: exchanges=%d samples=%d wall_ns=%d",
 		len(data.Exchanges), len(waits.Samples), data.WallNS)
+}
+
+func verdictUnixSocket(config *pgx.ConnConfig) {
+	config.Host = "/tmp"
+	config.Fallbacks = nil
+}
+
+type verdictSocketPeer struct {
+	PID      int32     `json:"pid"`
+	Unix     bool      `json:"unix"`
+	Database string    `json:"database"`
+	Started  time.Time `json:"server_started"`
+}
+
+type verdictSocketPair struct {
+	UnixFirst bool  `json:"unix_first"`
+	TCPNS     int64 `json:"tcp_ns"`
+	UnixNS    int64 `json:"unix_ns"`
+}
+
+func measureVerdictSockets(t *testing.T, dir string, config *pgx.ConnConfig) {
+	t.Helper()
+	connect := func(config *pgx.ConnConfig, unix bool) (*pgx.Conn, verdictSocketPeer) {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(t.Context(), config)
+		if err != nil {
+			t.Fatalf("open PostgreSQL transport control (unix=%t): %v", unix, err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		var peer verdictSocketPeer
+		if err := conn.QueryRow(t.Context(), `select pg_backend_pid(), inet_client_addr() is null,
+			current_database(), pg_postmaster_start_time()`).Scan(&peer.PID, &peer.Unix, &peer.Database, &peer.Started); err != nil || peer.PID <= 0 || peer.Unix != unix {
+			t.Fatalf("PostgreSQL transport control (unix=%t) found %+v: %v", unix, peer, err)
+		}
+		return conn, peer
+	}
+	tcp, tcpPeer := connect(config.Copy(), false)
+	unixConfig := config.Copy()
+	verdictUnixSocket(unixConfig)
+	unix, unixPeer := connect(unixConfig, true)
+	if tcpPeer.PID == unixPeer.PID || tcpPeer.Database != unixPeer.Database || !tcpPeer.Started.Equal(unixPeer.Started) {
+		t.Fatalf("transport controls did not use distinct sessions on the same PostgreSQL database: TCP=%+v Unix=%+v", tcpPeer, unixPeer)
+	}
+	run := func(conn *pgx.Conn) int64 {
+		t.Helper()
+		began := time.Now()
+		for _, sql := range [...]string{"begin", "select 1", "commit"} {
+			if _, err := conn.Exec(t.Context(), sql); err != nil {
+				t.Fatalf("PostgreSQL transport control %s: %v", sql, err)
+			}
+		}
+		return time.Since(began).Nanoseconds()
+	}
+	run(tcp)
+	run(unix)
+	const count = 128
+	pairs := make([]verdictSocketPair, 0, count)
+	for i := range count {
+		var s verdictSocketPair
+		s.UnixFirst = i%2 == 1
+		if s.UnixFirst {
+			s.UnixNS, s.TCPNS = run(unix), run(tcp)
+		} else {
+			s.TCPNS, s.UnixNS = run(tcp), run(unix)
+		}
+		pairs = append(pairs, s)
+	}
+	if err := tcp.Close(t.Context()); err != nil {
+		t.Fatalf("close the TCP control: %v", err)
+	}
+	if err := unix.Close(t.Context()); err != nil {
+		t.Fatalf("close the Unix control: %v", err)
+	}
+	out, err := os.Create(filepath.Join(dir, "verdict-reconcile-sockets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := struct {
+		TCP   verdictSocketPeer   `json:"tcp"`
+		Unix  verdictSocketPeer   `json:"unix"`
+		Pairs []verdictSocketPair `json:"pairs"`
+	}{tcpPeer, unixPeer, pairs}
+	encodeErr := json.NewEncoder(out).Encode(data)
+	closeErr := out.Close()
+	if encodeErr != nil || closeErr != nil {
+		t.Fatalf("save PostgreSQL transport comparison: encode %v, close %v", encodeErr, closeErr)
+	}
+	t.Logf("wrote the PostgreSQL socket comparison: pairs=%d", len(pairs))
 }
