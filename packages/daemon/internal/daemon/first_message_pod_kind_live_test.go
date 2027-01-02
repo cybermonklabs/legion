@@ -92,12 +92,12 @@ func runFirstMessageInIssuePod(t *testing.T, fault string, issueOffset int) {
 	}
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", func(opts *rigOptions) {
 		opts.dispatchGitHub = serveFirstMessageDispatchGitHub(t, firstMessagePodRepository)
+		opts.dispatchEnv = []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"}
 		if len(identity) != 0 {
 			opts.project = "KIND"
-			opts.dispatchEnv = []string{
-				"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
-				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerDispatch,
-			}
+			opts.dispatchEnv = append(opts.dispatchEnv,
+				"DISPATCH_AGENT_SECRETS_URL="+broker.URL,
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+brokerDispatch)
 		}
 	})
 	if len(identity) != 0 {
