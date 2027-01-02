@@ -93,7 +93,8 @@ const WRITE_RECIPIENTS_RULE =
 
 const ASK_QUESTION_CONTRACT =
   "State the decision, who or what it affects, and only the facts that change it. Put choices and consequences in options. " +
-  "Recommend a choice only when you have a clear reason. For an action only the person can do, state what to do, what changes and how. Omit a recommendation for that action.";
+  "If only one real choice exists, make that choice and say so. Do not ask. " +
+  "Recommend a choice only when two or more real choices exist and you have a clear reason. For an action only the person can do, state what to do, what changes and how. Omit a recommendation for that action.";
 
 const ASK_OPTIONS_CONTRACT =
   "Offer only real choices within the constraints. Give each a label and consequence. Use no choices for a free-text question. " +

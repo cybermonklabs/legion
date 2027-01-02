@@ -75,7 +75,7 @@ Dispatch does not use a rewrite that changes one of these things.
 {{define "ask-parts"}}1. The decision that the reader must make.
 2. Why the decision is necessary now.
 3. The facts that the reader must know to make the decision.
-4. {{if .}}Your recommendation{{else}}The recommendation of the writer{{end}}, with its reason.
+4. {{if .}}Your recommendation{{else}}The recommendation of the writer{{end}}, with its reason. An ask for an action that only the reader can do, such as an approval, has no recommendation.
 5. What each option causes.{{end}}
 
 {{define "rules"}}## The rules

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch ask` now tells an agent that has only one real choice to make that choice, say so and
+  ask nothing, and to recommend a choice only when two or more real choices exist. The agent that
+  rewrites an ask gives no recommendation when only the reader can do the act, such as an approval.
+time: 2027-01-02T06:15:00Z
+custom:
+    Issue: INFRA-10587
