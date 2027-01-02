@@ -18,7 +18,7 @@ import (
 var (
 	natsPinnedImage = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
 	natsDNSLabel    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	natsServiceName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,248}$`)
+	ecsFamily       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,248}$`)
 )
 
 func checkNatsImage(input, image string) error {
@@ -52,7 +52,7 @@ func resolveNatsCapacity(args *NatsServiceArgs, name string) (int, int, string, 
 			return 0, 0, "", "", core.InputErrorf("tailnetHostname", "cluster members need a Tailscale DNS label of at most 61 characters so peer labels can append an ordinal")
 		}
 	}
-	if !natsServiceName.MatchString(name) || !natsServiceName.MatchString(cmp.Or(args.Family, name)) {
+	if !ecsFamily.MatchString(name) || !ecsFamily.MatchString(cmp.Or(args.Family, name)) {
 		return 0, 0, "", "", core.InputErrorf("family", "the component name and family must produce valid ECS service names and task families")
 	}
 	storeGb := natsFileStoreGb(args)
