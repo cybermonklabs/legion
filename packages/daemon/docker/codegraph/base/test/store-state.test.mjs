@@ -354,3 +354,26 @@ test("a repository path directory that is a symbolic link, under a second engine
   assertUntouched(target, "repository path link");
   assert.ok(fs.existsSync(path.join(basesPath(store), gen(2))), "CONTROL: the valid base stays");
 });
+
+// FreshReview6812 pass 4: removeTree set each regular file of a directory it deleted to mode 0600, and a hard link there
+// to a file outside the store changed that file's mode. Deleting a file needs write access to its directory only.
+test("gc deletes a broken base that holds a hard link to a file outside the store, and leaves that file's mode", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  fakeBase(store, gen(2), 2, MiB);
+  fakeBase(store, gen(1), 1, MiB);
+  const broken = path.join(basesPath(store), gen(1));
+  fs.writeFileSync(path.join(broken, "entry.json"), "{");
+  const outside = path.join(tmpdir("cgb-hardlink."), "shared.txt");
+  fs.writeFileSync(outside, "outside the store\n");
+  fs.chmodSync(outside, 0o644);
+  fs.linkSync(outside, path.join(broken, "shared.txt"));
+  run(["gc"], e);
+  assert.ok(!fs.existsSync(broken), "CONTROL: gc deletes the broken base");
+  assert.ok(fs.existsSync(outside), "gc leaves the file outside the store");
+  assert.equal(
+    fs.statSync(outside).mode & 0o777,
+    0o644,
+    "gc leaves the mode of the file outside the store"
+  );
+});

@@ -179,8 +179,9 @@ export function newerFirst(a, b) {
   );
 }
 
-// Deletes a base or staging directory, whose database is read-only. An entry that is no directory (a link, a file) is
-// unlinked and never followed, so nothing outside the store changes.
+// Deletes a base or staging directory. Its database is read-only, but deleting a file needs write access to its
+// directory only, so no file's mode changes (a hard link there can name a file outside the store). An entry that is no
+// directory (a link, a file) is unlinked and never followed, so nothing outside the store changes.
 export function removeTree(dir) {
   let stat;
   try {
@@ -192,12 +193,6 @@ export function removeTree(dir) {
     fs.rmSync(dir, { force: true });
     return;
   }
-  try {
-    for (const name of fs.readdirSync(dir)) {
-      const entry = path.join(dir, name);
-      if (fs.lstatSync(entry).isFile()) fs.chmodSync(entry, 0o600);
-    }
-  } catch {}
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
