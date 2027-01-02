@@ -1045,6 +1045,8 @@ export const restoreNotices: readonly RestoreNotice[] = [
       "pull_request_former_heads",
       "pull_request_heads",
       "pull_request_window_facts",
+      "repository_default_branches",
+      "workflow_task_readiness_base_tips",
     ],
   },
   {
@@ -1069,6 +1071,8 @@ export const restoreNotices: readonly RestoreNotice[] = [
       "pull_request_reviews",
       "pull_request_window_checks",
       "pull_request_window_facts",
+      "repository_default_branches",
+      "workflow_task_readiness_base_tips",
     ],
   },
   { channel: "dispatch_rank_orders", payload: "''", tables: ["delivery_rank_order_wakes"] },

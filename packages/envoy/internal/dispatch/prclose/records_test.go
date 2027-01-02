@@ -311,7 +311,7 @@ func (*failedRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDa
 
 func TestAReadThatFailsLeavesTheCloseCommentUnsent(t *testing.T) {
 	t.Parallel()
-	const project, repository = "p.visibility = 'private'", "from merge_window_repositories where repo = $1"
+	const project, repository = "p.visibility = 'private'", "from merge_window_repositories w join repository_default_branches b using (repo)"
 	for _, tc := range []struct {
 		name, visibility, sql string
 		at                    int32

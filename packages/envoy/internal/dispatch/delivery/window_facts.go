@@ -515,13 +515,13 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 	if e.p["code_owners_owed"] != "false" {
 		if _, err := tx.Exec(ctx, `
 			update merge_window_repositories set code_owners_owed = true
-			where repo = $1 and 'refs/heads/' || default_branch = $2 and not code_owners_owed`, e.repo, ref); err != nil {
+			where repo = $1 and 'refs/heads/' || followed_branch = $2 and not code_owners_owed`, e.repo, ref); err != nil {
 			return invalidated, errors.Join(invalidationErr, err)
 		}
 	}
 	tag, err := tx.Exec(ctx, `
-		update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
-		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
+		update merge_window_repositories set followed_commit = $3, base_moved_at = clock_timestamp()
+		where repo = $1 and 'refs/heads/' || followed_branch = $2 and followed_commit = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
@@ -619,13 +619,16 @@ func windowReviewer(login string) string {
 // one.
 func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*WindowRepository, error) {
 	var repository WindowRepository
+	var followed bool
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
-		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
+		select w.repo, b.default_branch, coalesce(tip.sha, ''), w.followed_branch = b.default_branch, required_checks, w.read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
 			required_reviewers, reviews_read, coalesce(private, false), complete_read_at, github_readiness_complete_at
-		from merge_window_repositories where repo = $1`, strings.ToLower(repo)).
-		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
+		from merge_window_repositories w join repository_default_branches b using (repo)
+		left join workflow_task_readiness_base_tips tip on tip.repo = b.repo and tip.base_ref = b.default_branch
+		where w.repo = $1`, strings.ToLower(repo)).
+		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &followed, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
 			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private,
@@ -635,6 +638,12 @@ func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*W
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !followed {
+		return &WindowRepository{
+			Repo: repository.Repo, DefaultBranch: repository.DefaultBranch, BaseSHA: repository.BaseSHA,
+			RequiredChecks: []string{}, ReadAt: repository.ReadAt, Private: repository.Private,
+		}, nil
 	}
 	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
 	return &repository, nil
@@ -828,9 +837,9 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null
 				and $2 = any(f.unread)
-				and (h.base_ref = w.default_branch or
+				and (h.base_ref = b.default_branch or
 					(f.stack_head = h.head_sha and f.stack_base = h.base_ref
-						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
+						and f.stack_number is not null and f.stack_base_ref = b.default_branch)), false),
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and (d.read_owed or d.reason <> 'mergeable')),
@@ -839,7 +848,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
 				then f.github_readiness end,
-			coalesce(w.default_branch = h.base_ref and (f.github_readiness->>'base' is distinct from w.base_sha
+			coalesce(b.default_branch = h.base_ref and (f.github_readiness->>'base' is distinct from tip.sha
 					or f.github_readiness->>'base_behind_read' = 'true')
 				and not exists (select from (` + windowReadinessLandingMembers + `) l
 					where l.number = h.number and l.head = h.head_sha), false)
@@ -850,6 +859,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			limit 1
 		) f on true
 		left join merge_window_repositories w on w.repo = f.repo
+		left join repository_default_branches b on b.repo = w.repo
+		left join workflow_task_readiness_base_tips tip on tip.repo = b.repo and tip.base_ref = b.default_branch
 		cross join ci_lane_serving mode
 		left join lateral (
 			with candidate as materialized (

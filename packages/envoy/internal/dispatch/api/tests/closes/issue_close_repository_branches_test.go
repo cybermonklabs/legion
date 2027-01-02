@@ -173,8 +173,8 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				var recorded bool
 				err := database.Pool.QueryRow(t.Context(), `select exists (
 					select from repository_default_branches where repo = $1)`, tc.mergeRepo).Scan(&recorded)
-				if err != nil || recorded {
-					t.Fatalf("GitHub HTTP %d left default branch record=%t, error=%v", tc.status, recorded, err)
+				if err != nil || recorded != tc.window {
+					t.Fatalf("GitHub HTTP %d left default branch record=%t, error=%v; want the record that the window made, and no other", tc.status, recorded, err)
 				}
 			}
 			if tc.changes {

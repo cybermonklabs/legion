@@ -826,10 +826,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						return nil
 					}
 					retargeted = true
-					if changed := h.Exec(`update merge_window_repositories set default_branch = $2
-						where repo = $1 and default_branch = 'main' and base_sha = $3`, repo, newBaseRef, base); changed.RowsAffected() != 1 {
-						t.Fatalf("rename the protected ref at %s: changed %d repository rows, want one", base, changed.RowsAffected())
-					}
+					h.RecordDefaultBranch(newBaseRef)
 					h.Retarget(joinPull, newBaseRef)
 					apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
 					after := currentWorkflow()
