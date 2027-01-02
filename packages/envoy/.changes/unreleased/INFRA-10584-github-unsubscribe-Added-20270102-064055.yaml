@@ -1,5 +1,5 @@
 kind: Added
-body: A person can ask a session to stop following specific GitHub pull request topics in Dispatch. Dispatch records the exact topics the session follows on the issue, returns them with the request event ID, and removes the topics from Envoy's listener interests. The session's program reads and reports the request through the existing unsubscribe endpoints.
+body: A person can ask a session to stop following specific GitHub pull requests through Dispatch. Dispatch records every named topic for a known, visible session, returns the topics and the request event ID, and attempts to remove the topics from Envoy's listener interests. The session's program reads and reports the request through the existing unsubscribe endpoints.
 time: 2027-01-02T06:40:55Z
 custom:
   Issue: INFRA-10584

@@ -261,14 +261,28 @@ func presentSession(held presence.SessionPresence, now time.Time) (found Session
 }
 
 func (d *Direct) SessionIncludingStopped(ctx context.Context, sessionID string) (Session, error) {
-	read, err := d.readSend(ctx, sessionID)
-	switch {
-	case err != nil:
+	read, err := d.readKnownSession(ctx, sessionID)
+	if err != nil {
 		return Session{}, d.sessionFailure(sessionID, err)
-	case read.State == listenerwire.ResolvedGone, read.State == listenerwire.ResolvedUnknown:
-		return Session{}, lookupNotFoundError{handoff: read.Handoff}
 	}
 	return resolvedSession(read), nil
+}
+
+// CheckKnownSession checks whether Envoy knows a session, including a stopped one.
+func (d *Direct) CheckKnownSession(ctx context.Context, sessionID string) error {
+	_, err := d.readKnownSession(ctx, sessionID)
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return d.listFailure("the session "+sessionID, err)
+}
+
+func (d *Direct) readKnownSession(ctx context.Context, sessionID string) (listenerwire.ResolvedSession, error) {
+	read, err := d.readSend(ctx, sessionID)
+	if err == nil && (read.State == listenerwire.ResolvedGone || read.State == listenerwire.ResolvedUnknown) {
+		return listenerwire.ResolvedSession{}, lookupNotFoundError{handoff: read.Handoff}
+	}
+	return read, err
 }
 
 func (d *Direct) readSend(ctx context.Context, sessionID string) (listenerwire.ResolvedSession, error) {

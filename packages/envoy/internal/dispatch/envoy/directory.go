@@ -14,6 +14,7 @@ type Directory interface {
 	SessionsByID(ctx context.Context, ids []string) ([]Session, error)
 	Session(ctx context.Context, sessionID string) (Session, error)
 	SessionIncludingStopped(ctx context.Context, sessionID string) (Session, error)
+	CheckKnownSession(ctx context.Context, sessionID string) error
 	SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error)
 	LiveMoveRegistration(ctx context.Context, sessionID string) (listenerwire.LiveMoveRegistration, error)
 	StoppedMoveOwner(ctx context.Context, sessionID string) (listenerwire.StoppedMoveOwner, error)

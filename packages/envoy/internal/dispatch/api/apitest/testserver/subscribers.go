@@ -159,6 +159,10 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
 			return
 		}
+		if state.RegistryRefilling != "" {
+			AnswerListRefilling(w, state.RegistryRefilling)
+			return
+		}
 		for _, session := range state.Sessions {
 			if session["session_id"] == sessionID {
 				core.WriteJSON(w, http.StatusOK, session)

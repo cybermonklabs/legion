@@ -21,23 +21,24 @@ import (
 )
 
 type FakeListener struct {
-	Mu               sync.Mutex
-	Interests        map[string][]string
-	LastSeen         map[string]int64
-	Stopped          map[string]bool
-	Sessions         []map[string]any
-	StoppedSessions  map[string]listenerwire.StoppedSessionInfo
-	HandedOver       map[string]bool
-	Successors       map[string][]string
-	Calls            []UnsubscribeCall
-	Attempts         int
-	FailUnsubscribe  bool
-	Filters          bool
-	Requests         []string
-	InterestSubjects []string
-	RefuseList       func(w http.ResponseWriter, path string) bool
-	RefuseInterest   func(w http.ResponseWriter)
-	RefuseRegistry   bool
+	Mu                sync.Mutex
+	Interests         map[string][]string
+	LastSeen          map[string]int64
+	Stopped           map[string]bool
+	Sessions          []map[string]any
+	StoppedSessions   map[string]listenerwire.StoppedSessionInfo
+	HandedOver        map[string]bool
+	Successors        map[string][]string
+	Calls             []UnsubscribeCall
+	Attempts          int
+	FailUnsubscribe   bool
+	Filters           bool
+	Requests          []string
+	InterestSubjects  []string
+	RefuseList        func(w http.ResponseWriter, path string) bool
+	RefuseInterest    func(w http.ResponseWriter)
+	RefuseRegistry    bool
+	RegistryRefilling string
 
 	pendingSuccessors map[string]bool
 }

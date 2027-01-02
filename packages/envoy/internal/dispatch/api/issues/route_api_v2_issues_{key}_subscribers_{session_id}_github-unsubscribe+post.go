@@ -2,6 +2,7 @@ package issues
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -13,87 +14,65 @@ import (
 )
 
 type gitHubUnsubscribeInput struct {
-	Topics []string `json:"topics" nullable:"false" required:"true" minItems:"1"`
+	Topics []string `json:"topics" nullable:"false" required:"true" minItems:"1" maxItems:"500"`
 }
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	server := &Server{Server: s}
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/subscribers/{session_id}/github-unsubscribe", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Ask the named session's program to stop following the GitHub pull request topics in topics. " +
 			"The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber. " +
-			"An empty list or a topic that does not name a GitHub pull request gives 400 INVALID_BODY. " +
-			"Dispatch reads the session's listener interests using a concrete subject for each requested topic and records only topics listed by exact name. " +
-			"With no exact topic it answers 404 SUBSCRIBER_NOT_FOUND. If the listener read fails it answers 503 ENVOY_UNAVAILABLE. " +
-			"Dispatch appends subscription.remove_requested on the issue and answers 202 with the recorded topics and write_recipients. " +
-			"It asks Envoy to remove the recorded topics from the listener's interests. The request stays open until the session's program reports it. " +
-			"A repeat with the same key can retry a failed listener removal while the request is open.",
-		Handler:                (&Server{Server: s}).unsubscribeGitHubTopicsV2,
-		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeGitHubUnsubscribeReplay,
+			"Missing, null or empty topics, or a topic that does not name a single GitHub pull request, gives 400 INVALID_BODY. " +
+			"A list of more than 500 topics or a topic past Envoy's subject size limit gives 400 CAP_EXCEEDED. " +
+			"A session Envoy does not know or the caller cannot see gives 404 SUBSCRIBER_NOT_FOUND. " +
+			"An unsuccessful listener lookup gives 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING. " +
+			"Dispatch appends subscription.remove_requested on the issue for every distinct topic named and answers 202 with those topics and write_recipients. " +
+			"It asks Envoy to remove the topics from the listener's interests. The request stays open until the session's program reports it. " +
+			"A repeat with the same key returns the original request and retries listener removal while the request is open.",
+		Recovery: core.RecoverableWrite[core.GitHubUnsubscribeRecovery]{
+			Write: server.unsubscribeGitHubTopicsV2, Replay: server.recoverGitHubUnsubscribeV2,
+		}.On(s),
+		AuthorizeStoredSuccess: server.authorizeStoredGitHubUnsubscribe,
 		Resource:               "github-unsubscribe", Kind: routing.KindSingleton, Key: "{session_id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: gitHubUnsubscribeInput{}},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.GitHubUnsubscribeAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
-		NoCommand: "program-only:github-unsubscribe",
-		Refusals: core.UnsubscribeRefusals(
+		NoCommand: "A person calls this endpoint from a cleanup script.",
+		Refusals: core.EnvoyListenerRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.ActingSessionMismatchRefusal,
 			apicode.Refusal{Condition: apicode.BodyMemberInvalid, Code: apicode.InvalidBody},
+			core.ValuePastBoundRefusal,
+			apicode.Refusal{Condition: apicode.SessionNotSubscribed, Code: apicode.SubscriberNotFound},
+			apicode.Refusal{Condition: apicode.UnsubscribeFromEarlierPage, Code: apicode.EarlierPageRefused},
 		),
 	}
 })
 
-func (s *Server) unsubscribeGitHubTopicsV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	actor, ok := s.gitHubUnsubscribeRemover(w, r, key)
-	if !ok {
-		return
-	}
+func (s *Server) unsubscribeGitHubTopicsV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.GitHubUnsubscribeRecovery]) {
 	topics, err := conversationkit.ParseGitHubPullRequestTopics(core.V2Body[gitHubUnsubscribeInput](r).Topics)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	conversationkit.Of(s.Server).UnsubscribeTopics(w, r, actor, core.IssueOwner(key), topics)
+	conversationkit.Of(s.Server).UnsubscribeGitHubTopics(w, r, topics, recovery)
 }
 
-func (s *Server) gitHubUnsubscribeRemover(w http.ResponseWriter, r *http.Request, key string) (model.Actor, bool) {
-	if _, ok := s.RequireSeenIssue(w, r, key); !ok {
-		return model.Actor{}, false
+func (s *Server) recoverGitHubUnsubscribeV2(w http.ResponseWriter, r *http.Request, point core.GitHubUnsubscribeRecovery, _ []byte) {
+	if answer, ok := conversationkit.Of(s.Server).RecoverGitHubUnsubscribe(w, r, point.EventID); ok {
+		routing.WriteJSON(w, http.StatusAccepted, answer)
 	}
-	return conversationkit.Of(s.Server).SubscriptionRemover(w, r, nil)
 }
 
-func (s *Server) authorizeGitHubUnsubscribeReplay(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-	ctx, err := s.CallerAfterWait(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, false
-	}
-	r = r.WithContext(ctx)
-	key, sessionID := r.PathValue("key"), r.PathValue("session_id")
-	actor, ok := s.gitHubUnsubscribeRemover(w, r, key)
-	if !ok {
-		return nil, false
-	}
-	subscribers := conversationkit.Of(s.Server)
-	after, err := subscribers.SeenSubscriber(ctx, w, sessionID)
-	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return nil, false
-	}
-	if after != ctx {
-		r = r.WithContext(after)
-		if _, ok := s.RequireSeenIssue(w, r, key); !ok {
-			return nil, false
-		}
-	}
+func (s *Server) authorizeStoredGitHubUnsubscribe(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	var answer struct {
 		Recipients model.WriteRecipients `json:"write_recipients"`
 	}
-	if json.Unmarshal(stored, &answer) == nil {
-		if ids := answer.Recipients.EventIDs; len(ids) == 1 && ids[0] > 0 {
-			subscribers.RetryUnsubscribeTopics(core.OutlivingTheClient(r), actor, core.IssueOwner(key), ids[0], sessionID)
-		}
+	if err := json.Unmarshal(stored, &answer); err != nil || len(answer.Recipients.EventIDs) != 1 || answer.Recipients.EventIDs[0] <= 0 {
+		s.WriteHandlerError(w, r, errors.New("the stored GitHub unsubscribe answer does not identify its event"))
+		return nil, false
 	}
-	return stored, true
+	_, ok := conversationkit.Of(s.Server).RecoverGitHubUnsubscribe(w, r, answer.Recipients.EventIDs[0])
+	return stored, ok
 }

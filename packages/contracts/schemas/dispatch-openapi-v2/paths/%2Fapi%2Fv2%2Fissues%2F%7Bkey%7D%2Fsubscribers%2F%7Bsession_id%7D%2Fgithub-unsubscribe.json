@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Ask the named session's program to stop following the GitHub pull request topics in topics. The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber. An empty list or a topic that does not name a GitHub pull request gives 400 INVALID_BODY. Dispatch reads the session's listener interests using a concrete subject for each requested topic and records only topics listed by exact name. With no exact topic it answers 404 SUBSCRIBER_NOT_FOUND. If the listener read fails it answers 503 ENVOY_UNAVAILABLE. Dispatch appends subscription.remove_requested on the issue and answers 202 with the recorded topics and write_recipients. It asks Envoy to remove the recorded topics from the listener's interests. The request stays open until the session's program reports it. A repeat with the same key can retry a failed listener removal while the request is open.",
+    "description": "Ask the named session's program to stop following the GitHub pull request topics in topics. The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber. Missing, null or empty topics, or a topic that does not name a single GitHub pull request, gives 400 INVALID_BODY. A list of more than 500 topics or a topic past Envoy's subject size limit gives 400 CAP_EXCEEDED. A session Envoy does not know or the caller cannot see gives 404 SUBSCRIBER_NOT_FOUND. An unsuccessful listener lookup gives 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING. Dispatch appends subscription.remove_requested on the issue for every distinct topic named and answers 202 with those topics and write_recipients. It asks Envoy to remove the topics from the listener's interests. The request stays open until the session's program reports it. A repeat with the same key returns the original request and retries listener removal while the request is open.",
     "operationId": "postApiV2IssuesByKeySubscribersBySessionIdGithubUnsubscribe",
     "parameters": [
       {
@@ -141,7 +141,7 @@
     },
     "x-auth": "any",
     "x-cli": {
-      "no_command": "program-only:github-unsubscribe"
+      "no_command": "A person calls this endpoint from a cleanup script."
     },
     "x-oauth-scopes": [
       "person"
@@ -156,6 +156,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "EARLIER_PAGE_REFUSED": 409,
@@ -178,7 +179,6 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
-      "NOT_REMOVABLE": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OAUTH_SCOPE_REQUIRED": 403,

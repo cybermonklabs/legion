@@ -21,7 +21,7 @@ var keptDocument = "00000000-0000-4000-8000-0000000000a2"
 type keptPoint interface {
 	core.MessageRecovery | core.CommentRecovery | core.BroadcastRecovery | core.UploadRecovery | core.DefinitionRecovery |
 		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery |
-		core.NodeOperationsRecovery | core.AskRecovery | core.InterruptRecovery
+		core.NodeOperationsRecovery | core.AskRecovery | core.InterruptRecovery | core.GitHubUnsubscribeRecovery
 }
 
 func requireListedPoint[T keptPoint]() {}
@@ -114,6 +114,7 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		}}), nil},
 		{"an ask on an issue", bindPoint(core.AskRecovery{AskID: keptItem, Issue: &core.PointIssue{Key: "ALPHA-1"}}), nil},
 		{"an ask on a document", bindPoint(core.AskRecovery{AskID: keptItem, ArtifactID: &keptDocument}), nil},
+		{"a GitHub unsubscribe on an issue", bindPoint(core.GitHubUnsubscribeRecovery{Issue: core.PointIssue{Key: "ALPHA-1"}, EventID: 1}), nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project, owner, also := standing(t, test.bind)

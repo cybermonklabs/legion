@@ -70,7 +70,7 @@ type RosterVisibility struct {
 // Where that took a wait it decides again, and the context that it returns carries the caller's projects as they stand then, for
 // all that the answer reads next.
 func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids, podsOf []string) (context.Context, RosterVisibility, error) {
-	result, podCanAdd, err := s.decideRoster(ctx, ids, RosterVisibility{})
+	result, podCanAdd, err := s.decideRoster(ctx, s.Database(), ids, RosterVisibility{})
 	if err != nil {
 		return ctx, result, err
 	}
@@ -91,7 +91,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 		}
 		return ctx, result, err
 	}
-	return ctx, result, s.addOwnPodSessions(ctx, podCanAdd, result)
+	return ctx, result, s.addOwnPodSessions(ctx, s.Database(), podCanAdd, result)
 }
 
 // ReadPodBindings brings the pod bindings into visibility, where it does not hold them yet, and says whether that took a
@@ -117,19 +117,24 @@ func (s *Server) ReadPodBindings(ctx context.Context, w http.ResponseWriter, vis
 // RosterVisibilityAfterWait says again which of ids the caller sees, by their projects as ctx carries
 // them now and by the pod bindings of before, which it does not wait for again.
 func (s *Server) RosterVisibilityAfterWait(ctx context.Context, ids []string, before RosterVisibility) (RosterVisibility, error) {
-	result, _, err := s.decideRoster(ctx, ids, before)
+	return s.RosterVisibilityIn(ctx, s.Database(), ids, before)
+}
+
+// RosterVisibilityIn rechecks session visibility with the caller's current rights and existing pod bindings.
+func (s *Server) RosterVisibilityIn(ctx context.Context, q Queryer, ids []string, before RosterVisibility) (RosterVisibility, error) {
+	result, _, err := s.decideRoster(ctx, q, ids, before)
 	return result, err
 }
 
 // decideRoster says which of ids the caller of ctx is told of (ListenerVisibleSessions), by their projects and by the bindings of before. Without
 // bindings, podCanAdd holds those of ids that a pod could show to be the caller's own.
-func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVisibility) (result RosterVisibility, podCanAdd []string, err error) {
+func (s *Server) decideRoster(ctx context.Context, q Queryer, ids []string, before RosterVisibility) (result RosterVisibility, podCanAdd []string, err error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return RosterVisibility{}, nil, err
 	}
 	result = before
-	if result.Seen, err = s.ListenerVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
+	if result.Seen, err = s.ListenerVisibleSessions(ctx, q, ids, viewer); err != nil {
 		return RosterVisibility{}, nil, err
 	}
 	if s.Deps.PodView == nil || viewer.Person == "" || viewer.Session != "" ||
@@ -138,15 +143,15 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 		return result, nil, nil
 	}
 	if before.bindingsRead {
-		return result, nil, s.addOwnPodSessions(ctx, ids, result)
+		return result, nil, s.addOwnPodSessions(ctx, q, ids, result)
 	}
-	podCanAdd, err = s.ownPodSessions(ctx, ids, result)
+	podCanAdd, err = s.ownPodSessions(ctx, q, ids, result)
 	return result, podCanAdd, err
 }
 
 // addOwnPodSessions adds to visibility those of ids that its bindings show to be the caller's own.
-func (s *Server) addOwnPodSessions(ctx context.Context, ids []string, visibility RosterVisibility) error {
-	own, err := s.ownPodSessions(ctx, ids, visibility)
+func (s *Server) addOwnPodSessions(ctx context.Context, q Queryer, ids []string, visibility RosterVisibility) error {
+	own, err := s.ownPodSessions(ctx, q, ids, visibility)
 	for _, id := range own {
 		visibility.Seen[id] = true
 	}
@@ -193,7 +198,7 @@ func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter,
 
 // ownPodSessions answers the sessions of ids that their projects do not show to the caller and their pod's owner does.
 // Without bindings it answers each that a pod's owner could show.
-func (s *Server) ownPodSessions(ctx context.Context, ids []string, visibility RosterVisibility) ([]string, error) {
+func (s *Server) ownPodSessions(ctx context.Context, q Queryer, ids []string, visibility RosterVisibility) ([]string, error) {
 	defer AuthTimeOf(ctx).Span()()
 	var candidates []string
 	var owners []*string
@@ -217,7 +222,7 @@ func (s *Server) ownPodSessions(ctx context.Context, ids []string, visibility Ro
 		return nil, err
 	}
 	var own []string
-	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
 		if err != nil {
 			return err

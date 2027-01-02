@@ -58,6 +58,12 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 	return interest, nil
 }
 
+// CheckKnownSession checks whether the listener knows a session, including a stopped one.
+func (c *Client) CheckKnownSession(ctx context.Context, sessionID string) error {
+	_, err := c.readSessionInfo(ctx, sessionID, includeUnresponsiveAndStopped, listFailure)
+	return err
+}
+
 // Unsubscribe removes topics from a session's persisted interests and
 // returns the topics the listener actually removed. The asker goes nowhere: the listener's route
 // has no field for it.

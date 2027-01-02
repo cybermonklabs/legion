@@ -19,7 +19,12 @@ const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
 
 type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
-		NodeOperationsRecovery | AskRecovery | InterruptRecovery
+		NodeOperationsRecovery | AskRecovery | InterruptRecovery | GitHubUnsubscribeRecovery
+}
+
+type GitHubUnsubscribeRecovery struct {
+	Issue   PointIssue `json:"issue"`
+	EventID int64      `json:"event_id"`
 }
 
 type RecoveryHandle[T RecoveryPoint] struct{}

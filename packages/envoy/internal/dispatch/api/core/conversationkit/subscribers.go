@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
-
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -13,11 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -288,7 +288,7 @@ func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWrit
 	}
 }
 
-func (s *Server) recordUnsubscribeRequest(
+func (s *Server) recordIssueUnsubscribeRequest(
 	ctx context.Context, actor model.Actor, own core.Owner, sessionID string, listed []string, refusal error, subjects []EventSubject,
 ) (model.Event, error) {
 	if own.IssueKey != nil {
@@ -299,38 +299,40 @@ func (s *Server) recordUnsubscribeRequest(
 			return model.Event{}, err
 		}
 	}
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
-	})
+	tx, err := s.beginUnsubscribeWrite(ctx, own, actor)
 	if err != nil {
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	topics := listed
-	if len(subjects) != 0 {
-		requests, err := core.SessionUnsubscribeRequests(ctx, tx, own, sessionID)
-		if err != nil {
-			return model.Event{}, err
-		}
-		topics = slices.Clone(listed)
-		for _, request := range requests {
-			if pending := openExactTopics(request, subjects); len(pending) != 0 {
-				topics, refusal = mergedTopics(topics, pending), nil
-			}
+	requests, err := core.SessionUnsubscribeRequests(ctx, tx, own, sessionID)
+	if err != nil {
+		return model.Event{}, err
+	}
+	topics := slices.Clone(listed)
+	for _, request := range requests {
+		if pending := openExactTopics(request, subjects); len(pending) != 0 {
+			topics, refusal = mergedTopics(topics, pending), nil
 		}
 	}
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event(actor), actor,
-		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
+	event, err := s.appendUnsubscribeRequest(ctx, tx, actor, own, sessionID, topics)
 	if err != nil {
 		return model.Event{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.Event{}, err
-	}
-	return request, nil
+	return event, tx.Commit(ctx)
+}
+
+func (s *Server) beginUnsubscribeWrite(ctx context.Context, own core.Owner, actor model.Actor) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
+	})
+}
+
+func (s *Server) appendUnsubscribeRequest(ctx context.Context, tx pgx.Tx, actor model.Actor, own core.Owner, sessionID string, topics []string) (model.Event, error) {
+	return s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event(actor), actor,
+		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 }
 
 func (s *Server) UnsubscribeSession(
@@ -343,9 +345,30 @@ func (s *Server) UnsubscribeSession(
 	if refusedEarlierPage(w, r) {
 		return
 	}
-	if s.unsubscribeSession(w, r, actor, own, nil, subjects) {
-		routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
+	if len(subjects) == 0 {
+		s.WriteEnvoyError(w, r, errNotSubscribed())
+		return
 	}
+	sessionID := r.PathValue("session_id")
+	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
+	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return
+	}
+	request, err := s.recordIssueUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal, subjects)
+	if err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return
+	}
+	ctx := core.OutlivingTheClient(r)
+	s.Publish(ctx, request)
+	if refusal != nil && !namesNoTopicToRemove(refusal) {
+		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
+			append([]any{"operation", core.RouteName(ctx), "session_id", sessionID, "event_id", request.ID},
+				apirefusal.LogFields(refusal)...)...)
+	}
+	s.unlistNewUnsubscribeRequest(ctx, actor, own, request.ID, sessionID, listed)
+	routing.WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
 }
 
 type GitHubUnsubscribeAnswer struct {
@@ -359,79 +382,189 @@ type GitHubPullRequestTopics struct{ sorted []string }
 const gitHubTopicSuffix = `(?:\.(?:\*|[^.*>\s\p{Z}\p{Cc}]+))*\.(?:\*|>|[^.*>\s\p{Z}\p{Cc}]+)`
 
 var gitHubPullRequestTopic = regexp.MustCompile(
-	`^notifications\.github\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.(?:pr\.[1-9][0-9]*(?:` +
-		gitHubTopicSuffix + `)?|(?:pr_workflow|stream)\.[1-9][0-9]*` + gitHubTopicSuffix + `)$`)
+	`^notifications\.github\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.(?:pr|pr_workflow|stream)\.[1-9][0-9]*(?:` +
+		gitHubTopicSuffix + `)?$`)
 
-// ParseGitHubPullRequestTopics refuses the body member topics with 400 INVALID_BODY where it names no topic, or
-// a topic that names no GitHub pull request.
+// ParseGitHubPullRequestTopics validates the number, size and form of the named topics.
 func ParseGitHubPullRequestTopics(topics []string) (GitHubPullRequestTopics, error) {
 	if len(topics) == 0 {
 		return GitHubPullRequestTopics{}, core.InputErrorf("topics", apicode.InvalidBody, "send one or more GitHub pull request topics")
 	}
+	const maxTopics = 500
+	if len(topics) > maxTopics {
+		return GitHubPullRequestTopics{}, core.InputErrorf("topics", apicode.CapExceeded, "send at most %d GitHub pull request topics", maxTopics)
+	}
 	for _, topic := range topics {
-		if len(topic) > contracts.SubjectMaxBytes || !gitHubPullRequestTopic.MatchString(topic) {
+		if len(topic) > contracts.SubjectMaxBytes {
+			return GitHubPullRequestTopics{}, core.InputErrorf("topics", apicode.CapExceeded, "each topic must be at most %d bytes", contracts.SubjectMaxBytes)
+		}
+		if !gitHubPullRequestTopic.MatchString(topic) {
 			return GitHubPullRequestTopics{}, core.InputErrorf("topics", apicode.InvalidBody, "each topic must name a GitHub pull request")
 		}
 	}
 	return GitHubPullRequestTopics{sorted: slices.Compact(slices.Sorted(slices.Values(topics)))}, nil
 }
 
-// UnsubscribeTopics requests removal of those of topics that the named session follows by name.
-func (s *Server) UnsubscribeTopics(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, topics GitHubPullRequestTopics) {
+type gitHubUnsubscribeTarget struct {
+	issueKey   string
+	sessionID  string
+	actor      model.Actor
+	caller     core.ProjectTie
+	visibility core.RosterVisibility
+}
+
+// UnsubscribeGitHubTopics records a request for each validated topic and removes the topics from the listener's registry.
+func (s *Server) UnsubscribeGitHubTopics(
+	w http.ResponseWriter, r *http.Request, topics GitHubPullRequestTopics, recovery core.RecoveryHandle[core.GitHubUnsubscribeRecovery],
+) {
 	if refusedEarlierPage(w, r) {
 		return
 	}
-	listed, err := s.namedTopics(r.Context(), r.PathValue("session_id"), topics)
-	if err != nil {
-		s.WriteEnvoyError(w, r, err)
+	r, target, ok := s.authorizeGitHubUnsubscribe(w, r)
+	if !ok {
 		return
 	}
-	if s.unsubscribeSession(w, r, actor, own, listed, nil) {
-		routing.WriteJSON(w, http.StatusAccepted, GitHubUnsubscribeAnswer{Topics: listed})
+	own := core.IssueOwner(target.issueKey)
+	request, err := s.recordGitHubUnsubscribeRequest(r.Context(), target, own, topics, recovery)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
+	ctx := core.OutlivingTheClient(r)
+	s.Publish(ctx, request)
+	s.unlistNewUnsubscribeRequest(ctx, target.actor, own, request.ID, target.sessionID, topics.sorted)
+	routing.WriteJSON(w, http.StatusAccepted, GitHubUnsubscribeAnswer{Topics: topics.sorted})
 }
 
-func (s *Server) namedTopics(ctx context.Context, sessionID string, topics GitHubPullRequestTopics) ([]string, error) {
-	if s.Deps.Envoy == nil {
-		return nil, errEnvoyUnconfigured()
+func (s *Server) authorizeGitHubUnsubscribe(w http.ResponseWriter, r *http.Request) (*http.Request, gitHubUnsubscribeTarget, bool) {
+	target := gitHubUnsubscribeTarget{issueKey: r.PathValue("key"), sessionID: r.PathValue("session_id")}
+	ctx, err := s.CallerAfterWait(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return r, target, false
 	}
-	var listed []string
-	for _, topic := range topics.sorted {
-		interest, err := s.Deps.Envoy.Interest(ctx, sessionID, literalSubjectUnder(topic))
-		if errors.Is(err, envoy.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if slices.Contains(interest.Topics, topic) {
-			listed = append(listed, topic)
-		}
+	r = r.WithContext(ctx)
+	if _, ok := s.RequireSeenIssue(w, r, target.issueKey); !ok {
+		return r, target, false
 	}
-	if len(listed) == 0 {
-		return nil, errNotSubscribed()
-	}
-	return listed, nil
-}
-
-func literalSubjectUnder(topic string) string {
-	tokens := strings.Split(topic, ".")
-	for index, token := range tokens {
-		if token == "*" || token == ">" {
-			tokens[index] = "x"
-		}
-	}
-	return strings.Join(tokens, ".")
-}
-
-// SeenSubscriber answers the context after the roster read, and 404 SUBSCRIBER_NOT_FOUND for a session that the caller
-// may not see.
-func (s *Server) SeenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string) (context.Context, error) {
-	after, seen, err := s.SeesAgent(ctx, w, sessionID)
-	if err == nil && !seen {
+	ctx, sight, err := s.AgentRosterVisibility(ctx, w, []string{target.sessionID}, nil)
+	if err == nil && !sight.Seen[target.sessionID] {
 		err = errNotSubscribed()
 	}
-	return after, err
+	if err == nil {
+		err = s.checkKnownSubscriber(ctx, target.sessionID)
+	}
+	r = r.WithContext(ctx)
+	if err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return r, target, false
+	}
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return r, target, false
+	}
+	if err := core.PathSessionPersonRefusal(ctx, s.Database(), actor, target.sessionID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return r, target, false
+	}
+	caller, err := s.CallerProject(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return r, target, false
+	}
+	target.actor, target.caller, target.visibility = actor, caller, sight
+	return r, target, true
+}
+
+func (s *Server) checkKnownSubscriber(ctx context.Context, sessionID string) error {
+	if s.Deps.Envoy == nil {
+		return errEnvoyUnconfigured()
+	}
+	err := s.Deps.Envoy.CheckKnownSession(ctx, sessionID)
+	if errors.Is(err, envoy.ErrNotFound) {
+		return errNotSubscribed()
+	}
+	return err
+}
+
+func (s *Server) recheckGitHubUnsubscribe(ctx context.Context, q core.Queryer, target gitHubUnsubscribeTarget) error {
+	ctx, _, err := core.SnapshotViewerOf(ctx, q)
+	if err != nil {
+		return err
+	}
+	issues, err := core.IssuesVisibleTo(ctx, q, target.caller, []string{target.issueKey})
+	if err != nil {
+		return err
+	}
+	if !issues[target.issueKey] {
+		return core.IssueNotFoundV2(target.issueKey)
+	}
+	visible, err := s.RosterVisibilityIn(ctx, q, []string{target.sessionID}, target.visibility)
+	if err != nil {
+		return err
+	}
+	if !visible.Seen[target.sessionID] {
+		return errNotSubscribed()
+	}
+	return core.PathSessionPersonRefusal(ctx, q, target.actor, target.sessionID)
+}
+
+func (s *Server) recordGitHubUnsubscribeRequest(
+	ctx context.Context, target gitHubUnsubscribeTarget, own core.Owner, topics GitHubPullRequestTopics,
+	recovery core.RecoveryHandle[core.GitHubUnsubscribeRecovery],
+) (model.Event, error) {
+	tx, err := s.beginUnsubscribeWrite(ctx, own, target.actor)
+	if err != nil {
+		return model.Event{}, err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.recheckGitHubUnsubscribe(ctx, tx, target); err != nil {
+		return model.Event{}, err
+	}
+	event, err := s.appendUnsubscribeRequest(ctx, tx, target.actor, own, target.sessionID, topics.sorted)
+	if err != nil {
+		return model.Event{}, err
+	}
+	if err := recovery.Bind(ctx, tx, core.GitHubUnsubscribeRecovery{Issue: core.PointIssue{Key: target.issueKey}, EventID: event.ID}); err != nil {
+		return model.Event{}, err
+	}
+	return event, tx.Commit(ctx)
+}
+
+// RecoverGitHubUnsubscribe rechecks access and retries an open request's listener removal before replaying its answer.
+func (s *Server) RecoverGitHubUnsubscribe(w http.ResponseWriter, r *http.Request, eventID int64) (GitHubUnsubscribeAnswer, bool) {
+	r, target, ok := s.authorizeGitHubUnsubscribe(w, r)
+	if !ok {
+		return GitHubUnsubscribeAnswer{}, false
+	}
+	own := core.IssueOwner(target.issueKey)
+	ctx := core.OutlivingTheClient(r)
+	request, err := s.readGitHubUnsubscribe(ctx, target, own, eventID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return GitHubUnsubscribeAnswer{}, false
+	}
+	events.ObserveCommittedID(ctx, eventID)
+	if request.Open {
+		s.logUnlistError(ctx, eventID, target.sessionID, request.Topics, s.unlistTopics(ctx, target.actor, target.sessionID, request.Topics))
+	}
+	return GitHubUnsubscribeAnswer{Topics: request.Topics}, true
+}
+
+func (s *Server) readGitHubUnsubscribe(ctx context.Context, target gitHubUnsubscribeTarget, own core.Owner, eventID int64) (*core.RecordedUnsubscribeRequest, error) {
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.recheckGitHubUnsubscribe(ctx, tx, target); err != nil {
+		return nil, err
+	}
+	request, err := readUnsubscribeRequest(ctx, tx, own, eventID, target.sessionID)
+	if err == nil && request == nil {
+		err = fmt.Errorf("read the committed GitHub unsubscribe event %d: %w", eventID, pgx.ErrNoRows)
+	}
+	return request, err
 }
 
 func refusedEarlierPage(w http.ResponseWriter, r *http.Request) bool {
@@ -444,58 +577,26 @@ func refusedEarlierPage(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, listed []string, subjects []EventSubject) bool {
-	sessionID := r.PathValue("session_id")
-	var refusal error
-	if len(subjects) != 0 {
-		listed, refusal = s.listedTopics(r.Context(), sessionID, subjects...)
+func (s *Server) unlistNewUnsubscribeRequest(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) {
+	if len(topics) == 0 {
+		return
 	}
-	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return false
+	request, err := s.unsubscribeRequest(ctx, own, requestID, sessionID)
+	if err == nil && request != nil && request.Open {
+		err = s.unlistTopics(ctx, actor, sessionID, topics)
 	}
-	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal, subjects)
-	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return false
-	}
-	ctx := core.OutlivingTheClient(r)
-	s.Publish(ctx, request)
-	if refusal != nil && !namesNoTopicToRemove(refusal) {
-		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
-			append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID},
-				apirefusal.LogFields(refusal)...)...)
-	}
-	if len(listed) > 0 {
-		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
-			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				append([]any{"operation", core.RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
-					apirefusal.LogFields(err)...)...)
-		}
-	}
-	return true
+	s.logUnlistError(ctx, requestID, sessionID, topics, err)
 }
 
-// RetryUnsubscribeTopics repeats a listener removal while its original request is open.
-func (s *Server) RetryUnsubscribeTopics(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string) {
-	if err := s.unlistUnlessReported(ctx, actor, own, requestID, sessionID, nil); err != nil {
-		s.Log().WarnContext(ctx, "dispatch: the retried unsubscribe request still holds its listener topics",
-			append([]any{"operation", core.RouteName(ctx), "session_id", sessionID, "event_id", requestID},
+func (s *Server) logUnlistError(ctx context.Context, requestID int64, sessionID string, topics []string, err error) {
+	if err != nil {
+		s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
+			append([]any{"operation", core.RouteName(ctx), "session_id", sessionID, "event_id", requestID, "topics", topics},
 				apirefusal.LogFields(err)...)...)
 	}
 }
 
-func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {
-	request, err := s.openUnsubscribeRequest(ctx, own, requestID, sessionID)
-	if err != nil || request == nil {
-		return err
-	}
-	if topics == nil {
-		topics = request.Topics
-	}
-	if len(topics) == 0 {
-		return nil
-	}
+func (s *Server) unlistTopics(ctx context.Context, actor model.Actor, sessionID string, topics []string) error {
 	if s.Deps.Envoy == nil {
 		return errEnvoyUnconfigured()
 	}
@@ -503,22 +604,26 @@ func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, ow
 	if actor.Kind == "session" {
 		asker.SessionID = actor.ID
 	}
-	_, err = s.Deps.Envoy.Unsubscribe(ctx, sessionID, topics, asker)
+	_, err := s.Deps.Envoy.Unsubscribe(ctx, sessionID, topics, asker)
 	return err
 }
 
-func (s *Server) openUnsubscribeRequest(ctx context.Context, own core.Owner, requestID int64, sessionID string) (*core.RecordedUnsubscribeRequest, error) {
+func (s *Server) unsubscribeRequest(ctx context.Context, own core.Owner, requestID int64, sessionID string) (*core.RecordedUnsubscribeRequest, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	requests, err := core.SessionUnsubscribeRequests(ctx, tx, own, sessionID)
+	return readUnsubscribeRequest(ctx, tx, own, requestID, sessionID)
+}
+
+func readUnsubscribeRequest(ctx context.Context, q core.Queryer, own core.Owner, requestID int64, sessionID string) (*core.RecordedUnsubscribeRequest, error) {
+	requests, err := core.SessionUnsubscribeRequests(ctx, q, own, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	at := slices.IndexFunc(requests, func(request core.RecordedUnsubscribeRequest) bool {
-		return request.ID == requestID && request.Open
+		return request.ID == requestID
 	})
 	if at < 0 {
 		return nil, nil

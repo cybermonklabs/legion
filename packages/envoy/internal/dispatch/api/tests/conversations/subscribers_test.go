@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -861,13 +862,20 @@ func TestGitHubUnsubscribeRemovesOnlyTheTargetSessionsRegistryTopics(t *testing.
 					SessionID: id, Dir: "/work/" + id, Title: id, Topics: append(slices.Clone(ends), kept),
 				})
 			}
+			observed := &askedDirectory{Directory: directory}
 			rig := newUnsubscribeRig(t, testserver.TestServerOptions{
-				EnvoyDirectory: func(*envoy.Client) envoy.Directory { return directory },
+				EnvoyDirectory: func(*envoy.Client) envoy.Directory { return observed },
 			})
 			place := rig.removals[0]
 			body := map[string]any{"topics": requested}
-			path := place.removePath + "/" + targetID + "/github-unsubscribe"
-			response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, path, body, "alice")
+			remove := func(id string) *httptest.ResponseRecorder {
+				request := apitest.NewDispatchRequest(t, http.MethodPost, place.removePath+"/"+id+"/github-unsubscribe", body, "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, "github-registry-"+id)
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				return response
+			}
+			response := remove(targetID)
 			apitest.WantStatus(t, "remove pull request follows", response, http.StatusAccepted)
 			if got := apitest.DecodeBody[struct {
 				Topics []string `json:"topics"`
@@ -885,6 +893,24 @@ func TestGitHubUnsubscribeRemovesOnlyTheTargetSessionsRegistryTopics(t *testing.
 			if rows := rig.rowsOf(t, place, targetID); len(rows) != 0 {
 				t.Errorf("a GitHub-only unsubscribe made an issue subscriber row: %+v", rows)
 			}
+			apitest.WantStatus(t, "create a project", apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+				map[string]string{"key": "HIDDEN", "name": "Hidden"}, "bob"), http.StatusCreated)
+			apitest.SeedExec(t, rig.database, "make the followed session private", `
+				update projects set owner = 'bob', visibility = 'private' where key = 'HIDDEN';
+				insert into session_projects_filled default values`)
+			apitest.SeedExec(t, rig.database, "move the followed session into the private project",
+				`insert into session_projects (session_id, project_key) values ($1, 'HIDDEN')`, targetID)
+			hidden, missing := remove(targetID), remove("ses_never_registered")
+			if got := apitest.DecodeBody[apitest.RefusalAnswer](t, hidden); hidden.Code != http.StatusNotFound || got.Code != apicode.SubscriberNotFound.Name() {
+				t.Fatalf("hidden replay = %d %s, want 404 SUBSCRIBER_NOT_FOUND", hidden.Code, hidden.Body.String())
+			}
+			if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+				t.Errorf("hidden replay = %d %s, missing session = %d %s", hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+			}
+			if len(observed.askers) != 1 {
+				t.Errorf("listener removal calls = %d, want one after the first accepted request", len(observed.askers))
+			}
+			rig.requireRequests(t, place, targetID, requested)
 		})
 	}
 }
@@ -913,11 +939,20 @@ func TestGitHubUnsubscribeChecksTheSessionBeforeRecording(t *testing.T) {
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, unavailable); unavailable.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
 		t.Fatalf("unavailable session lookup = %d %s, want 503 ENVOY_UNAVAILABLE", unavailable.Code, unavailable.Body.String())
 	}
+	rig.listener.Mu.Lock()
+	rig.listener.RefuseRegistry, rig.listener.RegistryRefilling = false, "7"
+	rig.listener.Mu.Unlock()
+	refilling := remove(session, "github-lookup-refilling")
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refilling); refilling.Code != http.StatusServiceUnavailable ||
+		refusal.Code != apicode.EnvoyRefilling.Name() || refilling.Header().Get("Retry-After") != "7" {
+		t.Fatalf("refilling lookup = %d %s, Retry-After %q, want 503 ENVOY_REFILLING and Retry-After 7",
+			refilling.Code, refilling.Body.String(), refilling.Header().Get("Retry-After"))
+	}
 	if events := rig.Stored(t, place, session); len(events) != 0 || rig.attempts() != 0 {
 		t.Fatalf("refused requests wrote %d events and made %d listener writes, want none", len(events), rig.attempts())
 	}
 	rig.listener.Mu.Lock()
-	rig.listener.RefuseRegistry = false
+	rig.listener.RegistryRefilling = ""
 	rig.listener.Mu.Unlock()
 	taken := remove(session, "github-lookup-then-hidden")
 	id := apitest.RequestNamedBy(t, "request before the session is hidden", taken, "topics")
@@ -942,6 +977,56 @@ func TestGitHubUnsubscribeChecksTheSessionBeforeRecording(t *testing.T) {
 	if events := rig.Stored(t, place, session); len(events) != 1 || events[0].ID != id || rig.attempts() != 1 || after != before {
 		t.Fatalf("hidden replay changed the event or listener: %+v, %d removal attempts, %d new calls",
 			events, rig.attempts(), after-before)
+	}
+}
+
+func TestGitHubUnsubscribeDirectLookupCanFailWithoutRecording(t *testing.T) {
+	t.Parallel()
+	const session = "ses_github_direct_failed"
+	for _, check := range []struct {
+		reason string
+		code   apicode.Code
+	}{
+		{listenerwire.DispatchUnavailableFailed, apicode.EnvoyUnavailable},
+		{listenerwire.DispatchUnavailableRefilling, apicode.EnvoyRefilling},
+	} {
+		t.Run(check.reason, func(t *testing.T) {
+			sessions := &apitest.EnvoySessions{
+				Found: func(string) (listenerwire.ResolvedSession, error) {
+					return listenerwire.ResolvedSession{}, &envoybus.ErrUnavailable{Reason: check.reason, Err: io.ErrUnexpectedEOF}
+				},
+			}
+			rig := newUnsubscribeRig(t, testserver.TestServerOptions{EnvoyDirectory: testserver.Direct(sessions, nil)})
+			place := rig.removals[0]
+			target := place.removePath + "/" + session + "/github-unsubscribe"
+			response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, target,
+				map[string]any{"topics": []string{"notifications.github.example.widgets.pr.12.checks"}}, "alice")
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != check.code.Status() || refusal.Code != check.code.Name() {
+				t.Errorf("listener lookup failed: %d %s, want %s", response.Code, response.Body.String(), check.code.Name())
+			}
+			if events := rig.Stored(t, place, session); len(events) != 0 {
+				t.Errorf("refused request wrote %d events, want none", len(events))
+			}
+			if got, want := sessions.Asked(), []string{"read " + listenerwire.ResolveReadSend + "," + session}; !slices.Equal(got, want) {
+				t.Errorf("listener calls = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestUnsubscribeSessionWithNoSubjectsRefusesARequest(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	place := rig.removals[0]
+	const session = "ses_no_issue_subjects"
+	viewer := core.WithHeldViewer(t.Context(), *model.ServerViewer)
+	request := httptest.NewRequestWithContext(viewer, http.MethodDelete, place.removePath+"/"+session, nil)
+	request.SetPathValue("session_id", session)
+	response := httptest.NewRecorder()
+	conversationkit.Of(testserver.DirectServer(rig.deps).Server).UnsubscribeSession(response, request, model.Actor{Kind: "user", ID: "alice"}, place.own)
+	apitest.WantAccess(t, "unsubscribe without an issue subject", response, http.StatusNotFound, apicode.SubscriberNotFound)
+	if events := rig.Stored(t, place, session); len(events) != 0 || rig.Asked() != 0 {
+		t.Fatalf("refused request wrote %d events and made %d listener calls, want none", len(events), rig.Asked())
 	}
 }
 

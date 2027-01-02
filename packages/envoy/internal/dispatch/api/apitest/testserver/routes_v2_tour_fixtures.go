@@ -453,7 +453,9 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 		`"roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + apitest.SightHiddenSession + `","title":"` + SightHiddenSessionTitle +
 		`","dir":"` + SightHiddenSessionFolder + `","machine_id":"` + SightHiddenSessionMachine + `","roles":[],"capabilities":["aside","btw","steer"]},{"session_id":"` + SightHiddenAgentSession +
 		`","title":"` + SightHiddenAgentTitle + `","dir":"` + SightHiddenAgentFolder + `","machine_id":"` + SightHiddenAgentMachine + `","roles":[],"capabilities":["aside","btw","steer"]}]`
+	registrySessions := []string{apitest.TourRecipient, apitest.SightHiddenSession, SightHiddenAgentSession}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session, registry := strings.CutPrefix(r.URL.Path, "/v1/registry/")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
 			registration, live := moveRegistrations.Load(strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
@@ -462,8 +464,8 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 				return
 			}
 			core.WriteJSON(w, http.StatusOK, registration)
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+		case r.Method == http.MethodGet && registry && slices.Contains(registrySessions, session):
+			apitest.WriteSessionRecord(t, w, recipients, session)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var sent struct {
 				TargetSession string `json:"target_session"`
