@@ -41,7 +41,10 @@ import {
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
+import {
+  type OwnSendHold as ListOwnSendHold,
+  useInboxOwnSend,
+} from "../../components/list-pane/own-send-landing";
 import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -52,6 +55,7 @@ import { AskCard } from "./AskCard";
 import { AskThread, type AskThreadQuery } from "./AskThread";
 import { answerDraftsSignedIn } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { useListSendHold } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
@@ -71,6 +75,8 @@ beforeAll(async () => {
 
 installAskCardApiMocks();
 
+type ListOwnSend = ListOwnSendHold<InboxListRow>;
+
 function OwnSendHold({
   children,
   onLanded,
@@ -86,6 +92,7 @@ function OwnSendHold({
   const renders = useRef(0);
   renders.current += 1;
   const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
+  const sendHold = useListSendHold((): ListOwnSend => ownSend);
   const ownSend = useInboxOwnSend({
     idOf: rowId,
     inInbox: () => true,
@@ -94,6 +101,7 @@ function OwnSendHold({
     release: () => setReleased((count) => count + 1),
     renders,
     retained: () => subject,
+    sendHold,
     shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
     viewStop: () => viewStop?.() ?? null,
@@ -1184,6 +1192,7 @@ function KeptHostInbox({
   const renders = useRef(0);
   renders.current += 1;
   const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
+  const sendHold = useListSendHold((): ListOwnSend => ownSend);
   const ownSend = useInboxOwnSend({
     idOf: rowId,
     inInbox: () => true,
@@ -1192,6 +1201,7 @@ function KeptHostInbox({
     release: () => setReleased((count) => count + 1),
     renders,
     retained: () => subject,
+    sendHold,
     shownId: rowId(subject),
     threads: [],
     viewStop: () => null,

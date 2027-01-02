@@ -4167,6 +4167,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return r.readAffectedIssue(ctx, row.Issue)
 	}
+	if ended, err := r.retainedWaitWord(ctx, row, payload); ended || err != nil {
+		return err
+	}
 	if handed, err := r.handOffImportedWorkerStart(ctx, row, payload); handed || err != nil {
 		return err
 	}

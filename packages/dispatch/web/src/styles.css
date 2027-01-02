@@ -767,6 +767,14 @@ html[data-issue-page-drawn]
   min-height: 6rem;
 }
 
+[data-inbox-pane-scroller]
+  [data-ask-documents]
+  .dispatch-doc[data-read-only="true"]
+  .milkdown
+  .editor {
+  min-height: 0;
+}
+
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
   /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);

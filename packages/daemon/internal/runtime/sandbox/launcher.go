@@ -442,6 +442,24 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	return &order
 }
 
+func takesEnvoyProgram(l launch, env []string) bool {
+	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi || shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
+		return false
+	}
+	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {
+		if shimwire.EnvValue(env, name) == "" {
+			return false
+		}
+	}
+	return shimwire.EnvValue(env, "NATS_AUTH") == "broker"
+}
+
+func runEnvoyProgram(command *shimwire.LauncherStart, l launch, stateHome string) {
+	command.Agent.Beside = append(command.Agent.Beside,
+		[]string{launcher.EnvoyProgram, "-role", string(l.spec.Claim), "-title", l.spec.Issue + " " + string(l.spec.Role)})
+	command.Env = append(command.Env, "ENVOY_INBOUND=off", "ENVOY_AGENT_SOCKET="+launcher.BesideSocket(stateHome))
+}
+
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	dir := generationDir(l.spec.Generation)
 	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
@@ -516,6 +534,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
+		if takesEnvoyProgram(l, values) {
+			runEnvoyProgram(&command, l, stateHome)
+		}
 		if l.spec.Role != claim.RoleController {
 			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
 		}

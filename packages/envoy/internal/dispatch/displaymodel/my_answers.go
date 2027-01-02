@@ -43,9 +43,17 @@ type MyAnswerRow struct {
 	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
 }
 
-// MyAnswerV2 is what a person said to an ask, as /api/v2 lists it. Each member of its own is left out
-// where the item has none.
+// MyAnswerV2 is what a person said to an ask, as /api/v2 lists it, and the labels that its issue
+// carries now: the ask's issue, or the issue of the ask's document, and an empty list where there is
+// none.
 type MyAnswerV2 struct {
+	MyAnswerRowV2
+	Labels []string `json:"labels" nullable:"false"`
+}
+
+// MyAnswerRowV2 is the members of MyAnswerV2 that a v1 row (MyAnswerRow) holds too. Each member of
+// its own is left out where the item has none.
+type MyAnswerRowV2 struct {
 	MyAnswerItem
 	Project         string               `json:"project,omitempty"`
 	Root            string               `json:"root,omitempty"`

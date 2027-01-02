@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -335,7 +336,7 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		t.Fatalf("UNKNOWN: no table the refreshes alone write, of %v, holds a row of NAPRIV-1 after them, so the search cannot see a stored view show one", snapshots)
 	}
 	t.Logf("after the refreshes %s, the admin reads rows of NAPRIV-1 in %s", strings.Join(refreshes, " "), strings.Join(holding, " "))
-	matched := func(login telemetry.Login, table, id, where string) string {
+	matched := func(login eventstoreaccess.Login, table, id, where string) string {
 		t.Helper()
 		return store.Query(t, login, "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(id))), ',') FROM (SELECT "+id+
 			" AS id, formatRowNoNewline('TSV', *) AS row FROM events."+table+") WHERE "+where)

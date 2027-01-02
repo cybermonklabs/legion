@@ -32,6 +32,7 @@ import {
 import { drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
 import { onBody } from "./keyboard-issue";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
@@ -157,6 +158,117 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   const first = card.getByRole("radio", { name: "Ship", exact: true });
   await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
   await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
+});
+
+// SLOW(>=2s): Open the same answered card twice, once for each kind of press.
+test("the card's own Change answer puts the focus on the form it opens, by key and by mouse, and Cancel gives it back", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  await openAnswered(page, ask.id);
+  const card = answerCard(page, ask.id);
+  const change = card.locator("[data-ask-result] [data-ask-change-answer]");
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  for (const press of ["key", "mouse"] as const) {
+    await expect(change, `${press}: the band's Change answer`).toBeVisible();
+    await expect(card.getByRole("button", { name: "Save answer" })).toHaveCount(0);
+    if (press === "key") {
+      await change.focus();
+      await expect(change).toBeFocused();
+      await page.keyboard.press("Enter");
+    } else {
+      await change.click();
+    }
+
+    await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+    await expect
+      .poll(() => focusLabel(first, "Ship"), { message: `${press}: the focus after the press` })
+      .toBe("Ship");
+    const cancel = card.getByRole("button", { exact: true, name: "Cancel" });
+    if (press === "key") {
+      await cancel.focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await cancel.click();
+    }
+    await expect(change, `${press}: Cancel gives the focus back to Change answer`).toBeFocused();
+  }
+});
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): Seed an answered ask, then walk its card by Tab.
+  test(`at ${width} px a link in the chosen label is one link and one Tab stop, in the headline`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Linked choice" });
+    const label = "[Read rollout plan](https://example.com/rollout-plan)";
+    const ask = await createAsk(
+      issue.key,
+      {
+        options: [{ description: "Follow the plan.", label }, { label: "Wait" }],
+        question: "Which path?",
+      },
+      session
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+    await page.setViewportSize({ height: width === 390 ? 844 : 900, width });
+
+    await openAnswered(page, ask.id);
+    const card = answerCard(page, ask.id);
+    const headline = card.locator("[data-ask-result-headline]");
+    await expect(headline).toHaveText("You chose Read rollout plan");
+    const link = card.getByRole("link", { name: "Read rollout plan", exact: true });
+    await expect(link).toHaveCount(1);
+    await expect(
+      headline.getByRole("link", { name: "Read rollout plan", exact: true })
+    ).toHaveCount(1);
+    await expect(link).toHaveAttribute("href", "https://example.com/rollout-plan");
+
+    await link.focus();
+    await page.keyboard.press("Tab");
+    await expect(card.locator("[data-ask-result] [data-ask-change-answer]")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(card.getByRole("button", { name: "Agree", exact: true })).toBeFocused();
+  });
+}
+
+// SLOW(>=2s): Seed an answered ask, then open its card in Done.
+test("a chosen label that is only a picture stands once, in the headline, which reads You chose and the picture's words", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Picture choice" });
+  const label = `![Deploy the canary](data:image/png;base64,${ONE_PIXEL_PNG})`;
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label }, { label: "Wait" }], question: "Which path?" },
+    session
+  );
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+
+  await openAnswered(page, ask.id);
+  const card = answerCard(page, ask.id);
+  const headline = card.locator("[data-ask-result-headline]");
+  await expect(headline.getByRole("img", { name: "Deploy the canary", exact: true })).toHaveCount(
+    1
+  );
+  await expect(card.getByRole("img", { name: "Deploy the canary", exact: true })).toHaveCount(1);
+  const read = await headline.evaluate((root) => {
+    const parts: string[] = [];
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent ?? "");
+      else if (node instanceof HTMLImageElement) parts.push(` ${node.alt} `);
+      else for (const child of node.childNodes) walk(child);
+    };
+    walk(root);
+    return parts.join("").replace(/\s+/g, " ").trim();
+  });
+  expect(read, "the headline's words with its picture named").toBe("You chose Deploy the canary");
 });
 
 // SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself
@@ -417,10 +529,13 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(entries.nth(0)).toContainText("Hold");
     await expect(entries.nth(0)).not.toContainText("Changed since");
     await expect(entries.nth(1)).toContainText("Changed since");
-    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You answered");
-    await expect(card.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
-      "Hold"
-    );
+    await expect(card.locator('[data-ask-result="answered"]')).toContainText("You chose Hold");
+    await expect(
+      card.getByRole("list", { name: "Not chosen" }).locator("[data-ask-option-label]")
+    ).toHaveText(["Ship"]);
+    await expect(card.getByRole("list", { name: "Options" })).toHaveCount(0);
+    await expect(card.getByRole("img", { name: "Selected" })).toHaveCount(0);
+    await expect(card.locator("[data-ask-option-label]")).toHaveText(["Ship"]);
     await card.getByText("Show 1 earlier answer").click();
     await expect(card).toContainText("Freeze after the run.");
 

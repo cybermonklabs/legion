@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,7 +39,7 @@ func pluginsWithOneSetDown(t *testing.T) agentstream.Source {
 
 // TestAnAgentOverACPOpensWhileOneSetOfServersIsDown: while one of two sets of servers is down, the plugins' stream
 // cannot say that no plugin serves a session. The page of an agent that the launcher runs opens all the same, and
-// the question for earlier rows reaches the agent.
+// a stop and the question for earlier rows reach the agent.
 func TestAnAgentOverACPOpensWhileOneSetOfServersIsDown(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -49,6 +50,24 @@ func TestAnAgentOverACPOpensWhileOneSetOfServersIsDown(t *testing.T) {
 	ctx := testwait.Context(t)
 	if answer, err := newSource(t, l, plugins).History(ctx, dispatchSession, contracts.AgentStreamHistoryProbe); err != nil || !strings.Contains(string(answer), `"kind":"history"`) {
 		t.Errorf("the question for earlier rows answered %s, %v, want an answer of the agent", answer, err)
+	}
+	answers := make(chan string, 1)
+	go func() {
+		answer, err := newSource(t, l, plugins).Interrupt(ctx, ctx, dispatchSession, "t1", ana)
+		answers <- fmt.Sprint(string(answer), err)
+	}()
+	stops := func() []string {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return slices.Clone(l.cancels)
+	}
+	testwait.Eventually(t, "the stop reaches the launcher", func() bool { return len(stops()) != 0 })
+	l.say(programSession, turnEnded("t1", "cancelled"))
+	if got, want := testwait.Receive(t, "the answer to the stop", answers), `{"outcome":"stopped","v":1,"withdrawn":[]}<nil>`; got != want {
+		t.Errorf("the stop of the turn that runs answered %s, want %s", got, want)
+	}
+	if got := stops(); len(got) != 1 || got[0] != "write "+ana+" stops root t1" {
+		t.Errorf("the launcher got %q, want one stop of t1 in %s's name", got, ana)
 	}
 }
 
@@ -63,16 +82,17 @@ func TestNobodyOverACPWhileOneSetIsDownIsNotCalledNobody(t *testing.T) {
 	watch(t, source)
 	ctx := testwait.Context(t)
 	_, view := source.Replay(ctx, dispatchSession)
+	_, stop := source.Interrupt(ctx, ctx, dispatchSession, "t1", ana)
 	_, earlier := source.History(ctx, dispatchSession, contracts.AgentStreamHistoryProbe)
-	for name, err := range map[string]error{"a view": view, "earlier rows": earlier} {
+	for name, err := range map[string]error{"a view": view, "a stop": stop, "earlier rows": earlier} {
 		if err == nil || errors.Is(err, agentstream.ErrNoResponder) {
 			t.Errorf("%s answered %v, want the error of the plugins' stream", name, err)
 		}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.dials < 2 {
-		t.Errorf("the agent was dialled %d times, want once for each of the two requests", l.dials)
+	if l.dials < 3 {
+		t.Errorf("the agent was dialled %d times, want once for each of the three requests", l.dials)
 	}
 }
 

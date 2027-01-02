@@ -8,19 +8,6 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import {
-  answerArtifactComments,
-  answerAskAnswers,
-  answerIssueComments,
-} from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
@@ -28,7 +15,19 @@ import type {
   Comment,
   CreateCommentInput,
   TextAsk,
-} from "../../api/types";
+} from "@legion/contracts";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import {
+  answerArtifactComments,
+  answerAskAnswers,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { api, type WriteBounds } from "../../api/client";
 import { AskCard } from "../inbox/AskCard";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether } from "../refs/reference-reads-together";
