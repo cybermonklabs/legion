@@ -54,7 +54,7 @@ import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
-import { type BrowserContext, expect, type Locator, test } from "./test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -1371,6 +1371,21 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
   }
 });
 
+const manyPeople = () =>
+  Array.from({ length: 1290 }, (_, at) => `person-${String(at).padStart(4, "0")}`);
+
+async function answerPeople(page: Page, people: readonly string[]): Promise<void> {
+  await page.route("**/api/v2/users?*", async (route) => {
+    const response = await route.fetch();
+    const body: { readonly items: readonly object[] } = await response.json();
+    const asked = new URL(route.request().url()).searchParams;
+    const from = Number(asked.get("offset") ?? 0);
+    const logins = people.slice(from, from + Number(asked.get("limit") ?? people.length));
+    const items = logins.map((login) => ({ ...body.items[0], login }));
+    await route.fulfill({ json: { ...body, items, total: people.length }, response });
+  });
+}
+
 // SLOW(>=2s): it opens a menu of 1,290 people, and goes to both ends and the middle of it.
 test("a menu of 1,290 people draws only the choices in sight, and the arrows, a scroll, the search and Enter reach each of them @phone @webkit", async ({
   browser,
@@ -1378,19 +1393,11 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Alice's issue" });
   const ask = await createAsk(issue.key, { question: "Alice's decision" }, session);
-  const people = Array.from({ length: 1290 }, (_, at) => `person-${String(at).padStart(4, "0")}`);
+  const people = manyPeople();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.route("**/api/v2/users?*", async (route) => {
-      const response = await route.fetch();
-      const body: { readonly items: readonly object[] } = await response.json();
-      const asked = new URL(route.request().url()).searchParams;
-      const from = Number(asked.get("offset") ?? 0);
-      const logins = people.slice(from, from + Number(asked.get("limit") ?? people.length));
-      const items = logins.map((login) => ({ ...body.items[0], login }));
-      await route.fulfill({ json: { ...body, items, total: people.length }, response });
-    });
+    await answerPeople(page, people);
     await page.goto("/");
     await expect(page.getByTestId(`ask-${ask.id}`)).toBeVisible();
     await openAssigneeFilter(page);
@@ -1457,6 +1464,42 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
     await expect(options).toHaveCount(1);
     await search.press("Enter");
     await expect(page).toHaveURL(/[?&]assignee=person-0777(?:&|$)/);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an issue's page opens, and its menu of 1,290 people.
+test("a menu of 1,290 people opens with a picked person from its middle in sight, where a row is 36 px high", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ assignee: "alice", project: "CORE", title: "Alice's issue" });
+  const people = manyPeople().map((login, at) => (at === 776 ? "alice" : login));
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  try {
+    const page = await alice.newPage();
+    await answerPeople(page, people);
+    await page.goto(`/issues/${issue.key}`);
+    await listTrigger(page, `Assignee of ${issue.key}`).click();
+    const options = page.getByRole("listbox", { name: `Assignee of ${issue.key} options` });
+    const picked = options.getByRole("option", { exact: true, name: "alice" });
+    await expect(picked).toHaveAttribute("aria-posinset", "778");
+    await expect
+      .poll(
+        () =>
+          picked.evaluate((row) => {
+            const { height, left, top, width } = row.getBoundingClientRect();
+            const over = document.elementFromPoint(left + width / 2, top + height / 2);
+            return { height, seen: row.contains(over) };
+          }),
+        "the picked person"
+      )
+      .toEqual({ height: 36, seen: true });
   } finally {
     await alice.close();
   }
