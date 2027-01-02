@@ -124,7 +124,7 @@ A filter that takes several leaves such a thing out, and a person, an agent or a
 Where the body of a write names an issue, ask `core.IssuesVisibleTo` in the transaction that writes, with the `caller` that `s.CallerProject(r)` answers.
 It says for each key whether the issue exists, the caller sees it and their token reaches it.
 It learns from the `Sight` of the route who asks.
-Under `SightOwn` and `SightDeployment` it does not know that, and lets every issue through; under each other class it does.
+Under `SightOwn` and `SightDeployment` it does not know that and returns an error; under each other class it does.
 `s.RequireIssueV2` is for the issue that the address names.
 `Scope: routing.ScopeProjectInBody` in the row says that the handler checks the project itself, also for a token that holds one project, as in `api/issues/route_api_v2_issues+post.go`.
 

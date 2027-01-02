@@ -96,6 +96,7 @@ type outbox struct {
 	catchUps              *catchUpPacing
 	readiedMu             sync.Mutex
 	readied               map[int64][]claim.Token
+	launchSettle          launchSettle
 	handoverReadMu        sync.Mutex
 	handoverRead          map[int64]string
 	supervisor            *supervisor
@@ -607,6 +608,11 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if finished != nil && finished.stopped != "" {
 			if err := keepStop(ctx, tx, finished, row.ID); err != nil {
+				return err
+			}
+		}
+		if finished == nil || finished.stopped != "" {
+			if err := forgetUnsaidWait(ctx, tx, r.project, row); err != nil {
 				return err
 			}
 		}
@@ -1481,7 +1487,7 @@ func closeRequestID(project string, row record.OutboxRow, revision int64) string
 const closedOutcome = "closed"
 
 // finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
-// ended an architect's start still stands. word is the mark of the word of an ended wait that such a start carried.
+// ended an architect's start still stands. personWait says that such a start carried the word of an ended wait.
 type finishedWith struct {
 	successor        record.OutboxRow
 	settleTaskNotice func(context.Context, pgx.Tx) error
@@ -1489,31 +1495,65 @@ type finishedWith struct {
 	closeHeld        bool
 	recheckClose     bool
 	stopped          claim.Token
-	word             string
+	personWait       bool
 }
 
 // errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
 // the outbox and queued no other, so the start runs again.
 var errStopLifted = errors.New("the stop that ended this start was lifted meanwhile")
 
+// holdsWaitWord keeps the word of a wait that a run declared in the outbox while a stop of its claim holds: the run's wait
+// has ended, so nothing would queue that word again. It answers nil for a word that the wait no longer calls for. The word
+// of a wait on a person ends under the stop instead, and the read of the issue after the lift queues it again (keepStop).
+func (r *outbox) holdsWaitWord(ctx context.Context, issue string, payload record.SuperviseRequest, token claim.Token) error {
+	if payload.WaitID == "" || carriesPersonWait(payload) {
+		return nil
+	}
+	current, err := r.waitTimeCurrent(ctx, issue, token, payload.WaitID)
+	if err != nil || !current {
+		return err
+	}
+	return wait.Routine(wait.Errorf("the word that wait %s ended waits until the stop of %s is lifted", payload.WaitID, token))
+}
+
 // endsStopped ends the start of an architect that a stop of its claim ended.
-func endsStopped(issue string, payload record.SuperviseRequest, token claim.Token) error {
+func endsStopped(payload record.SuperviseRequest, token claim.Token) error {
 	if payload.Role != claim.RoleArchitect {
 		return nil
 	}
-	ends := &finishedWith{stopped: token}
-	if carriesPersonWait(payload) {
-		ends.word = issue + "/" + payload.WaitID
-	}
-	return ends
+	return &finishedWith{stopped: token, personWait: carriesPersonWait(payload)}
 }
 
-// keepStop also forgets that the word of an ended wait was queued: the read of the issue after the lift queues it again. A
-// word that the agent was given before the stop, whose start ends only now, stays known, so it is not said twice.
+// forgetUnsaidWait forgets that the word of an ended wait was queued, where its row ends and the architect was not given it:
+// a person stopped the architect, or the issue left the workflow. The read of the issue after that queues the word again, if
+// the wait still stands. A word that the architect was given stays known, so it is not said twice.
+func forgetUnsaidWait(ctx context.Context, tx pgx.Tx, project string, row record.OutboxRow) error {
+	if row.Kind != record.OutboxKindSupervise {
+		return nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return err
+	}
+	start, ok := payload.(record.SuperviseRequest)
+	if !ok || !carriesPersonWait(start) {
+		return nil
+	}
+	architect, err := claim.NewToken(project, row.Issue, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	given, err := store.ClaimWasGivenRow(ctx, tx, architect, row.ID)
+	if err != nil || given {
+		return err
+	}
+	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, row.Issue+"/"+start.WaitID)
+}
+
 func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) error {
 	var stands bool
 	var err error
-	if ends.word != "" {
+	if ends.personWait {
 		stands, err = store.KeepClaimStop(ctx, tx, ends.stopped)
 	} else {
 		var stop int64
@@ -1525,14 +1565,8 @@ func keepStop(ctx context.Context, tx pgx.Tx, ends *finishedWith, row int64) err
 		return err
 	case !stands:
 		return fmt.Errorf("end the start of claim %s: %w", ends.stopped, errStopLifted)
-	case ends.word == "":
-		return nil
 	}
-	given, err := store.ClaimWasGivenRow(ctx, tx, ends.stopped, row)
-	if err != nil || given {
-		return err
-	}
-	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, ends.word)
+	return nil
 }
 
 func (f *finishedWith) Error() string {
@@ -1647,7 +1681,7 @@ func closeRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWrit
 		}
 	}
 	told := fmt.Sprintf("Dispatch did not close %s, and the daemon will not ask again: %s. The issue stays open; "+
-		"once what blocks the close is gone, close_root asks Dispatch again.", row.Issue, storetext.FarSideError(cause.Error()))
+		"once what blocks the close is gone, ask for the close again.", row.Issue, storetext.FarSideError(cause.Error()))
 	if payload.Reason != "" {
 		told += fmt.Sprintf(" The reason the close posts is on no issue; it begins %q.", refusedPreview(payload.Reason))
 	}
@@ -4032,6 +4066,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 	default:
 		current := issue.GenerationOf(payload.Op, payload.Role)
+		if carriesPersonWait(payload) {
+			// The word belongs to its wait, and whether that still stands is asked below (waitTimeCurrent).
+			payload.Generation, payload.Tree = current, issue.Tree
+		}
 		if payload.Generation != current {
 			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "outbox supervise row serves an earlier generation; finished without acting",
 				"serves an earlier generation", "row", row.ID, "issue", issue.Key, "generation", payload.Generation, "current", current, "op", payload.Op,
@@ -4103,7 +4141,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "start":
 		var stop int64
 		stopped, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			if carriesPersonWait(payload) {
+			if payload.WaitID != "" {
 				return store.ClaimStopHolds(ctx, tx, token)
 			}
 			var err error
@@ -4114,6 +4152,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if stopped {
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
+			}
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
 			if payload.News && found && machine.TakesTasksByCommand() {
@@ -4122,7 +4163,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
 				return err
 			}
-			return endsStopped(issue.Key, payload, token)
+			return endsStopped(payload, token)
 		}
 		if r.passedStartStop != nil {
 			r.passedStartStop(ctx, row)
@@ -4305,10 +4346,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.queueStartWords(row, payload, token)
 		}
 		underStop := machine.Claim().StopHolds()
-		if underStop && carriesPersonWait(payload) {
+		if underStop && payload.WaitID != "" {
 			// The stop took its number before this word was queued and was stored after the check above, so the record of
 			// this start would end it.
-			return endsStopped(issue.Key, payload, token)
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
+			}
+			return endsStopped(payload, token)
 		}
 		lifts := payload.Role == claim.RoleArchitect && underStop
 		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
@@ -4405,7 +4449,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.News && byCommand {
 				return r.queueStartWords(row, payload, token)
 			}
-			return endsStopped(issue.Key, payload, token)
+			if err := r.holdsWaitWord(ctx, issue.Key, payload, token); err != nil {
+				return err
+			}
+			return endsStopped(payload, token)
 		}
 		if brought != nil {
 			return brought
@@ -4670,6 +4717,10 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 }
 
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+	return r.stopElsewhereWhile(ctx, issue, nil)
+}
+
+func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, stands func(context.Context) (bool, error)) error {
 	var running []string
 	var left []string
 	for _, machine := range r.claimsOfIssue(issue.Key) {
@@ -4677,7 +4728,11 @@ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 		if tree == issue.Tree {
 			continue
 		}
-		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{})
+		ending := ctx
+		if stands != nil {
+			ending = supervise.Standing(ctx, stands)
+		}
+		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{Tree: tree})
 		if err != nil {
 			return err
 		}
@@ -4708,11 +4763,16 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	if request.Reason == "" {
 		request.Reason = fmt.Sprintf("%s moved from tree %s to tree %s", issue.Key, held.Tree, issue.Tree)
 	}
+	why, release := r.settleBeforeMove(ctx, machine)
+	if why != "" {
+		return why, false, nil
+	}
+	defer release()
 	held, err = endClaim(ctx, machine, request)
 	if err != nil {
 		return "", false, err
 	}
-	if !held.RunsNothing() {
+	if !held.RunsNothing() && held.Tree != issue.Tree {
 		return fmt.Sprintf("%s:%s in tree %s", token, held.State, held.Tree), false, nil
 	}
 	return "", true, nil
@@ -4734,8 +4794,8 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if machine.View().Claim.Tree != payload.Tree {
 		return nil
 	}
-	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Reason: payload.Reason,
-		CutsTurn: payload.CutsTurn, Release: payload.Release})
+	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason,
+		Release: payload.Release})
 	if err != nil {
 		return err
 	}

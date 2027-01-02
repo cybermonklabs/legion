@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -725,20 +726,28 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 		fence      *fence
 		lifecycles map[string]string
 		want       string
+		rootStatus string
+		waits      bool
 	}{
-		{"a child of a live tree", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "open"}, rootIssue},
-		{"a child of a tree whose cleanup is releasing", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "releasing"}, rootIssue},
-		{"a child of a tree whose cleanup confirmed", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "confirmed"}, ""},
-		{"a child whose hand-over is pending", rootIssue, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, childIssue},
-		{"a child whose hand-over was cancelled", rootIssue, "in_progress", false, false, &fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "open"}, rootIssue},
-		{"a fence its child's record moved away from, to a live tree", otherTree, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open", otherTree: "open"}, otherTree},
-		{"a fence its child's record moved away from, to its own tree it left", childIssue, "backlog", true, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, ""},
-		{"a carried child waiting for admission", childIssue, "todo", true, false, nil, map[string]string{rootIssue: "confirmed"}, childIssue},
-		{"a carried child admitted into its own tree", childIssue, "in_progress", true, false, nil, map[string]string{childIssue: "open"}, childIssue},
-		{"a carried child that left the line for backlog", childIssue, "backlog", true, false, nil, nil, ""},
-		{"a carried child closed as done before admission", childIssue, "done", true, false, nil, nil, ""},
-		{"a carried child whose label was taken off", childIssue, "todo", false, false, nil, nil, ""},
-		{"a carried child that left the line, inside its own linger", childIssue, "done", true, true, nil, nil, childIssue},
+		{"a child of a live tree", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "open"}, rootIssue, "", false},
+		{"a child of a tree whose cleanup is releasing", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "releasing"}, rootIssue, "", false},
+		{"a child of a tree whose cleanup confirmed", rootIssue, "in_progress", false, false, nil, map[string]string{rootIssue: "confirmed"}, "", "", false},
+		{"a child whose hand-over is pending", rootIssue, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, childIssue, "", false},
+		{"a child whose hand-over was cancelled", rootIssue, "in_progress", false, false, &fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "open"}, rootIssue, "", false},
+		{"a fence its child's record moved away from, to a live tree", otherTree, "in_progress", false, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open", otherTree: "open"}, otherTree, "", false},
+		{"a fence its child's record moved away from, to its own tree it left", childIssue, "backlog", true, false, &fence{tree: rootIssue}, map[string]string{rootIssue: "open"}, "", "", false},
+		{"a carried child waiting for admission", childIssue, "todo", true, false, nil, map[string]string{rootIssue: "confirmed"}, childIssue, "", true},
+		{"a carried child waiting for admission after its own tree's cleanup confirmed", childIssue, "todo", true, false, nil, map[string]string{childIssue: "confirmed"}, childIssue, "", true},
+		{"a carried child admitted into its own tree", childIssue, "in_progress", true, false, nil, map[string]string{childIssue: "open"}, childIssue, "", false},
+		{"a carried child that left the line for backlog", childIssue, "backlog", true, false, nil, nil, "", "", false},
+		{"a carried child closed as done before admission", childIssue, "done", true, false, nil, nil, "", "", false},
+		{"a carried child whose label was taken off", childIssue, "todo", false, false, nil, nil, "", "", false},
+		{"a carried child that left the line, inside its own linger", childIssue, "done", true, true, nil, nil, childIssue, "", false},
+		{"a child whose hand-over was cancelled, of a root that waits for its slot after its tree's cleanup confirmed", rootIssue, "in_progress", false, false,
+			&fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "confirmed"}, rootIssue, "todo", true},
+		{"a child of a root that waits for its slot and never had a tree", rootIssue, "in_progress", false, false, nil, nil, rootIssue, "todo", true},
+		{"a child of a root that left its wait for its slot for backlog", rootIssue, "in_progress", false, false,
+			&fence{tree: rootIssue, cancelled: true}, map[string]string{rootIssue: "confirmed"}, "", "backlog", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := store.Pool().Exec(ctx, `truncate handovers, tree_lifecycles, issues, issue_plans, step_starts cascade`); err != nil {
@@ -751,6 +760,10 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 			}
 			putRunIssue(t, store, record.Issue{Key: childIssue, Tree: tc.tree, Project: "LEGION", Title: "child", Phase: phase.Implementing,
 				Generation: 2, Status: tc.status, Rank: "B", LastDispatchSeq: 1, HandedOver: tc.handedOver, LingerUntil: lingerUntil})
+			if tc.rootStatus != "" {
+				putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Implementing,
+					Generation: 3, Status: tc.rootStatus, Rank: "A", LastDispatchSeq: 3, HandedOver: true})
+			}
 			if tc.fence != nil {
 				if _, err := store.Pool().Exec(ctx, `insert into handovers (issue, tree, linger_generation, cancelled) values ($1, $2, 1, $3)`,
 					childIssue, tc.fence.tree, tc.fence.cancelled); err != nil {
@@ -769,6 +782,22 @@ func TestIssueSandboxHomeIsATreeTheIssueIsInOrCanStillBeAdmittedInto(t *testing.
 			}
 			if got != tc.want {
 				t.Errorf("IssueSandboxHome = %q, want %q", got, tc.want)
+			}
+			homeLive, err := store.TreeLive(ctx, "legion", got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownLive, err := store.TreeLive(ctx, "legion", childIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			elsewhere, err := store.IssueRunsElsewhere(ctx, "legion", childIssue, got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := runtime.IssueHome{Tree: got, TreeLive: homeLive, OwnTreeLive: ownLive, TreeWaits: tc.waits, RunsElsewhere: elsewhere}
+			if read, err := store.ReadIssueHome(ctx, "legion", childIssue); err != nil || read != want {
+				t.Errorf("ReadIssueHome = %+v, %v; want %+v, what the separate reads answer, with TreeWaits %t", read, err, want, tc.waits)
 			}
 		})
 	}
