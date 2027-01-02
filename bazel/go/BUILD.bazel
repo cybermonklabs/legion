@@ -102,8 +102,6 @@ harness_test(
             "go_name_lists.py",
             "//bazel:bazel_patterns.py",
             "//bazel:ratchet_moves.py",
-            # Four cases read the export resolver of the Bun timeout census, which reads these
-            # (graph.py also reads //bazel:ratchet_moves.py above).
             "//bazel/casecap:bun_timeouts.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
@@ -149,7 +147,10 @@ go_vet_suite_test(
 
 exports_files(
     ["vet-tag-sets.sh"],
-    visibility = ["//packages:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages:__subpackages__",
+    ],
 )
 
 exports_files(
@@ -197,8 +198,12 @@ deadline_test(
     name = "required_cases_check_test",
     size = "small",
     src = "required-cases-check.test.sh",
+    args = ["$(rootpath //bazel/go/internal/requiredcases)"],
     command_case = True,
-    data = ["required-cases-check.sh"],
+    data = [
+        "required-cases-check.sh",
+        "//bazel/go/internal/requiredcases",
+    ],
 )
 
 deadline_test(
@@ -223,7 +228,6 @@ deadline_test(
     env = {"NATIVE_RECORD_CHECKER": "$(rlocationpath //bazel/casecap:check)"},
 )
 
-# The compiled Go fixture used by wrapper_shard_test.
 go_test(
     name = "shard_fixture_test",
     size = "small",
@@ -272,6 +276,7 @@ exports_files(
 workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//dispatch/internal:go_import_tree",
         "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
@@ -318,6 +323,7 @@ tree_files(
     srcs = ["//:tree"],
     name_suffixes = ["Dockerfile"],
     paths = [
+        "dispatch/internal/go.mod",
         "packages/daemon/go.mod",
         "packages/envoy/go.mod",
         "packages/envoy/infra/go.mod",
