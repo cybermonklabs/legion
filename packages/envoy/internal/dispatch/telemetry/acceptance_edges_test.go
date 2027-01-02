@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
@@ -246,7 +246,7 @@ func TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone(t *test
 		t.Errorf("legion_reader reads %q of TL's public views before TL is marked public, want none", got)
 	}
 	for _, view := range acceptanceEdgesViews {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
 	}
