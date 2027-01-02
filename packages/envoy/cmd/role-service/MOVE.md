@@ -82,7 +82,8 @@ But compare the three servers before it too.
 
 ### Compare the three servers
 
-**Do this before each move, in both directions, and again after it has ended.**
+**Do this before each move, in both directions.**
+A comparison after the move is too late: by then the command has deleted what it brought over, so the three servers can hold the same number of messages although one of them still lacks a file.
 
 A server that has lost a file of a stream does not say so, and the other servers do not repair it.
 While it leads the stream, the messages of that file are hidden from every reader.
