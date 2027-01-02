@@ -44,6 +44,16 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+type TaskProcessAbsenceVerifier interface {
+	TaskProcessFinder
+	TaskProcessMissProvesAbsence() bool
+}
+
+type PreparedTaskPodReader interface {
+	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
+	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
+}
+
 // RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
 // then fetches instead of waiting for its backstop. An empty branch means the repository
 // itself changed: a rename, a transfer or a new default branch.
@@ -164,7 +174,7 @@ type AwaitingPodRound struct {
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
 
-func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingPodRound }
+func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
@@ -390,6 +400,13 @@ type IssuePodDriftReader interface {
 
 type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
+}
+
+// IssuePodDeleter ends the pod that an issue has now, whatever its agents do, and answers its name. end says why,
+// for the record of each agent in it. The name is empty when the issue has no pod, or its pod is ending already.
+// The error is ErrTurnBusy while a start or another end holds the pod.
+type IssuePodDeleter interface {
+	DeleteIssuePod(ctx context.Context, issue, end string) (pod string, err error)
 }
 
 // UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
@@ -745,6 +762,9 @@ var ErrProcessStartStopped = errors.New("the issue stopped before process creati
 // run before saved. Only the login of that run can send it, and the next run ends that login.
 var ErrReportsWait = wait.New("the start waits for the answer to a report of the run before")
 
+// ErrPreparedCheckoutNeedsScopeProof marks a prepared Start whose checkout failed and whose scope may still run.
+var ErrPreparedCheckoutNeedsScopeProof = errors.New("the prepared task start could not open its checkout and needs scope-end proof")
+
 // ErrProgramMissing says that the launcher of the pod takes no run of the agent program of the start.
 var ErrProgramMissing = wait.New("the pod's launcher is too old to run the agent program of this start")
 
@@ -867,6 +887,7 @@ func (s SpawnSpec) RoleProfile() string {
 }
 
 const RoleTypeVariable = "LEGION_ROLE_TYPE"
+const GeneratedRetroVariable = "LEGION_GENERATED_RETRO"
 
 type Variant struct {
 	Experiment       string
