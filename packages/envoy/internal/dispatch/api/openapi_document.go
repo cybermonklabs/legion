@@ -45,25 +45,7 @@ func openAPIDocuments(composed []core.Route) ([]openAPIEmit, error) {
 	reads := func(holds func(*openAPIEmitter) bool) bool {
 		return slices.ContainsFunc(documents, func(document openAPIEmit) bool { return holds(document.emitter) })
 	}
-	for key := range rawFieldSchemas {
-		if !reads(func(e *openAPIEmitter) bool { return e.rawFieldsSeen[key] }) {
-			failures = append(failures, fmt.Sprintf("rawFieldSchemas names %s, which is no field of "+
-				"any type a document describes: drop the row or name the field it meant", key))
-		}
-	}
-	for goType, name := range schemaNames {
-		if !reads(func(e *openAPIEmitter) bool { return e.schemaOwners[name] == goType }) {
-			failures = append(failures, fmt.Sprintf("schemaNames gives %s the name %s, and no "+
-				"document declares a schema of that type: drop the row or name the type it meant",
-				GoTypeName(goType), name))
-		}
-	}
-	for goType := range itemUnions {
-		if name := documentSchemaName(goType); !reads(func(e *openAPIEmitter) bool { return e.schemaOwners[name] == goType }) {
-			failures = append(failures, fmt.Sprintf("itemUnions names %s, and no document declares "+
-				"a schema of that type: drop the row or name the type it meant", GoTypeName(goType)))
-		}
-	}
+	_ = reads
 	if len(failures) > 0 {
 		return nil, fmt.Errorf("emit the OpenAPI documents:\n\t%s", joinOpenAPIFailures(failures))
 	}

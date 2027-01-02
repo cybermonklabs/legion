@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/artifacts/{id}/subscribers",
+	Pattern:     "/api/v1/artifacts/{id}/subscribers", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Sessions subscribed to a document's topics, and each session with an open unsubscribe request on the document that Envoy still knows, for every authenticated caller that sees the document's project. A session the caller may not see is not listed; a document that does not exist, or is of a project the caller does not see, is 404 ARTIFACT_NOT_FOUND.",

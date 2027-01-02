@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/dashboard/builds",
+	Pattern: "/api/v1/dashboard/builds", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightDeployment,
 	Description: "Which dashboard builds are served: {serving, live}, serving the entry chunk (/assets/index-*.js) of the build this process serves (empty when none), live the distinct entry chunks of the builds every live server process serves, sorted. A tab offers its reload notice only when live holds exactly one entry and it is not the tab's own." +

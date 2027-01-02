@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPost,
-	Pattern:     "/api/v1/messages/{id}/deliveries",
+	Pattern:     "/api/v1/messages/{id}/deliveries", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "Retry delivering a targeted message; answers 201 with the attempt as the relay settled it within a second, or pending. For a message to an agent that the caller may not see, it answers the first attempt as it was stored and write_recipients with known false and no item, whatever becomes of the new one.",

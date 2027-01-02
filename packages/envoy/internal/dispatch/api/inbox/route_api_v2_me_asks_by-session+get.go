@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/asks/by-session", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Method: http.MethodGet, Pattern: "/me/asks/by-session", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerPerson},
 		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The caller's counts (the person scope) of the open asks each session wrote, over the rows of " +

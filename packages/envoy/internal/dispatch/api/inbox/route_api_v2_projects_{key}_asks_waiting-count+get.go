@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Method: http.MethodGet, Pattern: "/projects/{key}/asks/waiting-count", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerPerson},
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "The number of open asks of one project waiting on the caller (the person scope), by the rule " +

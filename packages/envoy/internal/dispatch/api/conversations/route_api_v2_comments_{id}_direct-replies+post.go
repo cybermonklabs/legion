@@ -3,6 +3,7 @@ package conversations
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -11,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
+		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Ended: routing.EndedV1, Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
 		Sight: core.SightPathForAPI,
 		Description: "A session's answer to one attempt of a post of a direct conversation, the id a direct post's " +
 			"frame names in delivery.comment_id: actor, the answering session, attempt, the frame's delivery.attempt, " +

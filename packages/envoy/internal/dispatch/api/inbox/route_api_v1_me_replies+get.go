@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/me/replies",
+	Pattern: "/api/v1/me/replies", Ended: routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerPerson},
 	Sight:   routing.SightOpenOnly,
 	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. " +

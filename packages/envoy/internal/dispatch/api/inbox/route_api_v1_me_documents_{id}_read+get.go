@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/me/documents/{id}/read",
+	Pattern:     "/api/v1/me/documents/{id}/read", Ended: routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerPerson},
 	Sight:       routing.SightPath,
 	ProjectOf:   routing.ProjectPathArtifact,

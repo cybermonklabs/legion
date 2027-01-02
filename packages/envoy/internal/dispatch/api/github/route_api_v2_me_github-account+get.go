@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/github-account", Caller: routing.Caller{Kind: routing.CallerBrowser},
+		Method: http.MethodGet, Pattern: "/me/github-account", Ended: routing.EndedV1, Caller: routing.Caller{Kind: routing.CallerBrowser},
 		Sight: routing.SightOwn, OnRequestPool: true,
 		Read: core.ReadNoHistory,
 		Description: "The GitHub account linked to the caller's verified browser principal: the immutable account " +
