@@ -204,7 +204,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const saveAll = async (batch: readonly HostRecord[]): Promise<void> => {
     await settled<{ readonly kind: string }>(() => store.append(binding, batch));
   };
-  const save: RecordRuntime["save"] = async (kind, payload) =>
+  const save: RecordRuntime["save"] = (kind, payload) =>
     saveAll([hostRecord<HostRecordKind>(binding, kind, payload, Date.now())]);
   const complete = (identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void> =>
     save("completion", { identity, confirmation: store.capability, outcome } as CompletionPayload);
