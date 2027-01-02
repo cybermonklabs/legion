@@ -136,6 +136,14 @@ type rankCheckRun struct {
 	CompletedAt                      time.Time
 }
 
+// rankCheckWrite is one create (POST) or update (PATCH) of a check run, in the order the stand-in
+// took it: the run's name, head and id, and the conclusion and title the write left it with.
+type rankCheckWrite struct {
+	Name, Head, Method, Conclusion, Title string
+	ID                                    int64
+	At                                    time.Time
+}
+
 type rankWindowGitHub struct {
 	t             *testing.T
 	mu            sync.Mutex
@@ -150,6 +158,11 @@ type rankWindowGitHub struct {
 	runs          []rankCheckRun
 	nextRun       int64
 	unserved      []string
+	// verification, set by the stack part statesWriterStack, makes the stand-in take
+	// `Dispatch verification` runs, kept apart from the window's runs in verificationRuns.
+	verification     bool
+	verificationRuns []rankCheckRun
+	writes           []rankCheckWrite
 }
 
 func newRankWindowGitHub(t *testing.T, repo, base string) *rankWindowGitHub {
@@ -252,25 +265,49 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != rankWindowCheck {
+		err := json.NewDecoder(r.Body).Decode(&run)
+		verification := g.verification && run.Name == statesVerificationCheck
+		if err != nil || (run.Name != rankWindowCheck && !verification) {
 			g.t.Errorf("the window created a check run that is not %s: %+v (%v)", rankWindowCheck, run, err)
 		}
 		g.nextRun++
-		g.runs = append(g.runs, rankCheckRun{ID: g.nextRun, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title,
-			Summary: run.Output.Summary, CompletedAt: run.CompletedAt})
+		created := rankCheckRun{ID: g.nextRun, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title,
+			Summary: run.Output.Summary, CompletedAt: run.CompletedAt}
+		name := rankWindowCheck
+		if verification {
+			name = statesVerificationCheck
+			g.verificationRuns = append(g.verificationRuns, created)
+		} else {
+			g.runs = append(g.runs, created)
+		}
+		g.writes = append(g.writes, rankCheckWrite{Name: name, Head: run.HeadSHA, Method: r.Method, ID: g.nextRun,
+			Conclusion: run.Conclusion, Title: run.Output.Title, At: time.Now()})
 		g.encode(w, http.StatusCreated, map[string]any{"id": g.nextRun})
 	case r.Method == http.MethodPatch && strings.HasPrefix(path, repo+"/check-runs/"):
 		id, _ := strconv.ParseInt(strings.TrimPrefix(path, repo+"/check-runs/"), 10, 64)
 		var patch struct {
-			Output struct{ Title, Summary string }
+			Status, Conclusion string
+			Output             struct{ Title, Summary string }
 		}
 		_ = json.NewDecoder(r.Body).Decode(&patch)
+		if i := slices.IndexFunc(g.verificationRuns, func(run rankCheckRun) bool { return run.ID == id }); i >= 0 {
+			g.verificationRuns[i].Title, g.verificationRuns[i].Summary = patch.Output.Title, patch.Output.Summary
+			if patch.Conclusion != "" {
+				g.verificationRuns[i].Conclusion = patch.Conclusion
+			}
+			g.writes = append(g.writes, rankCheckWrite{Name: statesVerificationCheck, Head: g.verificationRuns[i].Head, Method: r.Method,
+				ID: id, Conclusion: g.verificationRuns[i].Conclusion, Title: patch.Output.Title, At: time.Now()})
+			g.encode(w, http.StatusOK, map[string]any{"id": id})
+			return
+		}
 		i := slices.IndexFunc(g.runs, func(run rankCheckRun) bool { return run.ID == id })
 		if i < 0 {
 			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 			return
 		}
 		g.runs[i].Title, g.runs[i].Summary = patch.Output.Title, patch.Output.Summary
+		g.writes = append(g.writes, rankCheckWrite{Name: rankWindowCheck, Head: g.runs[i].Head, Method: r.Method, ID: id,
+			Conclusion: g.runs[i].Conclusion, Title: patch.Output.Title, At: time.Now()})
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/pulls/"):
 		g.pull(w, strings.TrimPrefix(path, repo+"/pulls/"))
@@ -280,9 +317,16 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// checkRuns answers the runs at head: the `Dispatch verification` runs where the read names that
+// check, else the window's runs. An unnamed read answers the window's runs alone, as before the
+// writer's stack part, so no CI read of another case sees the writer's runs.
 func (g *rankWindowGitHub) checkRuns(w http.ResponseWriter, r *http.Request, head string) {
+	source, name := g.runs, rankWindowCheck
+	if r.URL.Query().Get("check_name") == statesVerificationCheck {
+		source, name = g.verificationRuns, statesVerificationCheck
+	}
 	var runs []rankCheckRun
-	for _, run := range g.runs {
+	for _, run := range source {
 		if run.Head == head {
 			runs = append(runs, run)
 		}
@@ -301,7 +345,7 @@ func (g *rankWindowGitHub) checkRuns(w http.ResponseWriter, r *http.Request, hea
 	end := min(start+100, len(runs))
 	answer := []any{}
 	for _, run := range runs[start:end] {
-		answer = append(answer, map[string]any{"id": run.ID, "name": rankWindowCheck, "head_sha": head, "status": "completed",
+		answer = append(answer, map[string]any{"id": run.ID, "name": name, "head_sha": head, "status": "completed",
 			"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": 1},
 			"output": map[string]any{"title": run.Title, "summary": run.Summary}})
 	}
