@@ -48,6 +48,7 @@ export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentity
       wordsDigest: z.string().min(1).optional(),
       silent: z.literal(true).optional(),
       person: PersonIdentitySchema.optional(),
+      postId: z.string().min(1).optional(),
     })
     .passthrough()
 );
@@ -146,7 +147,6 @@ export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean
   return (
     earlier !== undefined &&
     person !== undefined &&
-    earlier.resource === person.resource &&
     earlier.id === person.id &&
     earlier.target === person.target &&
     earlier.attempt < person.attempt &&
