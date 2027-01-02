@@ -13,6 +13,7 @@ import {
   remarkInlineHtmlLines,
   remarkStrictHtmlFlow,
 } from "./html-blocks.js";
+import { remarkLabelEnd } from "./label-end.js";
 import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkLinkDefinitions } from "./link-definitions.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
@@ -171,6 +172,7 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
+  { plugin: remarkLabelEnd },
   { plugin: remarkStrictHtmlFlow },
   { plugin: remarkInlineHtmlLines },
   { plugin: remarkProofMarks },

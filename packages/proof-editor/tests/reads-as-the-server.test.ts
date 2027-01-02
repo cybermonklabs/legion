@@ -68,6 +68,26 @@ const STORED: Readonly<Record<string, readonly (readonly [markdown: string, stor
     ["[![a][p]][r]\n\n[r]: /u\n[p]: /i.png", "paragraph[image(/i.png /u)]"],
     ["> [r]: /u\n\n[a][r]", 'blockquote[paragraph[]] paragraph["a"(/u)]'],
   ],
+  "brackets that are no link label stay text after a link": [
+    ["[a][y[z]] c\n\n[a]: /w", 'paragraph["a"(/w) "[y[z]] c"]'],
+    ["[a][ ] b\n\n[a]: /w", 'paragraph["a"(/w) "[ ] b"]'],
+    ["![a][y[z]](/q) b\n\n[a]: /w", 'paragraph[image(/w) "y[z]"(/q) " b"]'],
+    ["[a][[a]] b\n\n[a]: /w", 'paragraph["a"(/w) "[" "a"(/w) "] b"]'],
+    ["[a][ b\n\n[a]: /w", 'paragraph["a"(/w) "[ b"]'],
+    ["[a][\\] b\n\n[a]: /w", 'paragraph["a"(/w) "[] b"]'],
+    ["[a][y\\]z] b\n\n[a]: /w", 'paragraph["[a][y]z] b"] paragraph["[a]: /w"]'],
+    ["[a][b] c\n\n[a]: /w", 'paragraph["[a][b] c"] paragraph["[a]: /w"]'],
+    ["[a][] b\n\n[a]: /w", 'paragraph["a"(/w) " b"]'],
+  ],
+  "a box that does not open its item is the name of a link where one is defined": [
+    ["- [x]: u\n  [x] r", 'bullet_list[list_item[paragraph["x"(u) " r"]]]'],
+    [
+      "- [a]: u\n  [X] r\n\n[x]: /v 't'",
+      'bullet_list[spaced list_item[paragraph["[a]: u"] paragraph["X"(/v "t") " r"]]]',
+    ],
+    ["- [a]: u\n  [x] r", 'bullet_list[spaced list_item[paragraph["[a]: u"] paragraph["[x] r"]]]'],
+    ["-\n\n  [x] r\n\n[x]: /u", 'bullet_list[list_item[paragraph[]]] paragraph["x"(/u) " r"]'],
+  ],
   "a raw carriage return ends a line": [
     ["a\rb", 'paragraph["a b"]'],
     ["a\r\nb", 'paragraph["a b"]'],
