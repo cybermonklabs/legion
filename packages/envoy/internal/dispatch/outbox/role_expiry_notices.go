@@ -106,7 +106,7 @@ func (o *Outbox) readKeptNotices(ctx context.Context, hold fence, read keptNotic
 
 const (
 	keptExpiryCursor  = "outbox_kept_expiry_cursor"
-	keptForwardCursor = "outbox_kept_forward_cursor"
+	keptForwardCursor = "outbox_kept_expiry_cursor.forward_sequence"
 )
 
 func keptNoticeStart(ctx context.Context, deps Deps, instance uuid.UUID, stream *keptStreamRead, cursorTable string) (after uint64, proceed, failed bool) {
@@ -120,10 +120,13 @@ func keptNoticeStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 			  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
 		`
 	case keptForwardCursor:
-		readCursor = `select sequence, stream_id from outbox_kept_forward_cursor`
+		readCursor = `
+			select forward_sequence, forward_stream_id from outbox_kept_expiry_cursor
+			where forward_sequence is not null and forward_stream_id is not null
+		`
 		setBack = `
-			update outbox_kept_forward_cursor set sequence = 0, stream_id = $3
-			where sequence = $1 and stream_id = $2
+			update outbox_kept_expiry_cursor set forward_sequence = 0, forward_stream_id = $3
+			where forward_sequence = $1 and forward_stream_id = $2
 			  and exists (select 1 from duty_holds where name = $4 and holder = $5 and expires_at > now())
 		`
 	default:
@@ -339,11 +342,11 @@ func moveKeptNoticeCursor(ctx context.Context, tx pgx.Tx, cursorTable string, se
 		`
 	case keptForwardCursor:
 		move = `
-			insert into outbox_kept_forward_cursor (id, sequence, stream_id) values (true, $1, $2)
+			insert into outbox_kept_expiry_cursor (id, sequence, stream_id, forward_sequence, forward_stream_id) values (true, 0, $2, $1, $2)
 			on conflict (id) do update set
-				sequence = case when outbox_kept_forward_cursor.stream_id = excluded.stream_id
-					then greatest(outbox_kept_forward_cursor.sequence, excluded.sequence) else excluded.sequence end,
-				stream_id = excluded.stream_id
+				forward_sequence = case when outbox_kept_expiry_cursor.forward_stream_id = excluded.forward_stream_id
+					then greatest(outbox_kept_expiry_cursor.forward_sequence, excluded.forward_sequence) else excluded.forward_sequence end,
+				forward_stream_id = excluded.forward_stream_id
 		`
 	default:
 		panic("dispatch outbox: " + cursorTable + " is no notice read's cursor")

@@ -4,7 +4,7 @@
 -- told Dispatch it forwarded to the session that holds the role (bus.KeptCopyForwarded, read by
 -- the outbox in internal/dispatch/outbox/role_forward_notices.go): one row per copy, post and role,
 -- written when the outbox reads the listener's notice of that copy, whether or not any attempt is
--- queued under the copy's envelope yet, and the cursor of that read.
+-- queued under the copy's envelope yet.
 --
 -- The attempt a copy carries is recorded queued, with the copy's envelope id, when the API's send
 -- reports (internal/dispatch/api, settleRelayIntent), and a listener's notice can be read
@@ -23,12 +23,11 @@
 -- outbox recorded the notice, and a row is kept as long as a kept_delivery_expiries row is
 -- (store.KeptDeliveryExpiryRetention), for the same one reader, and pruned by the same pass.
 --
--- outbox_kept_forward_cursor is its one row: the stream sequence of the last forward notice the
--- outbox read, and the identity of the stream it counts in, as outbox_kept_expiry_cursor is for the
--- expiry notices.
+-- The place of that read in the stream is in outbox_kept_expiry_cursor, beside the place of the
+-- expiry notices (20270102022904_outbox_kept_expiry_cursor_forward_place).
 --
--- Two new tables: nothing existing is read, locked or rewritten here, and the release before this
--- one neither reads nor writes them, which is what a rolling update requires of a migration
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this one
+-- neither reads nor writes it, which is what a rolling update requires of a migration
 -- (cmd/dispatch/README.md, "Database migrations").
 create table kept_delivery_forwards (
     envelope_id text not null,
@@ -40,19 +39,11 @@ create table kept_delivery_forwards (
     primary key (envelope_id, role, post_kind, post_id)
 );
 
-create table outbox_kept_forward_cursor (
-    id boolean primary key default true check (id),
-    sequence bigint not null,
-    stream_id text not null
-);
-
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (envelope_id, post_id, post_kind, recorded_at, role, session_id)
       on public.kept_delivery_forwards to dispatch_reader;
-    grant select (id, sequence, stream_id)
-      on public.outbox_kept_forward_cursor to dispatch_reader;
   end if;
 end
 $$;

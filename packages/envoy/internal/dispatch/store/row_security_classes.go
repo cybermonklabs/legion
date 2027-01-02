@@ -503,7 +503,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_event_stream":                {Class: RowSecurityNone},
 	"merge_window_file_bootstrap_budget":       {Class: RowSecurityNone},
 	"outbox_kept_expiry_cursor":                {Class: RowSecurityNone},
-	"outbox_kept_forward_cursor":               {Class: RowSecurityNone},
 	"people":                                   {Class: RowSecurityNone},
 	"podview_metric_refreshes":                 {Class: RowSecurityNone},
 	"release_pass_receipts":                    {Class: RowSecurityNone},

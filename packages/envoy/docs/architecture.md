@@ -5325,7 +5325,11 @@ hold no stream read, and the publish route refuses it. A legacy host's sessions 
 the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
 seconds: a stream created again numbers its notices below a cursor of the one before it, so the
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
-notices from the first. It passes over a notice whose role is no valid role name, whose role,
+notices from the first. The forward notices (`readKeptForwards`) keep a place of their own in the
+same row, `forward_sequence` and `forward_stream_id`, which only their read writes and sets back:
+a row with no forward place reads as no forward notice read, and the expiry read, also that of a
+build before those columns, writes and sets back only `sequence` and `stream_id`. The outbox
+passes over a notice whose role is no valid role name, whose role,
 envelope id or dedupe key is longer than the longest Envoy mints (`keptIdentityPastItsBound`), that
 was stored on another role's expiry subject, whose event was never routed to that role, or that
 does not name that event's copy: the notice's sequence is not below its own; the stream

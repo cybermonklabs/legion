@@ -1,10 +1,12 @@
 kind: Changed
 body: |-
     The read role `dispatch_reader` reads the columns this change adds: `kept_delivery_forwards`,
-    `outbox_kept_forward_cursor`, `kept_delivery_expiries.cause`, `.delivery_mode` and
-    `.keep_for`, and `kept_expiry_envelope_id` on `comment_deliveries` and on
-    `message_deliveries`. None of them holds a credential. Each migration grants its own columns,
-    and `20261229094700_dispatch_reader_kept_delivery_columns` grants those but `keep_for` again,
-    so a database that runs `20261224052013_dispatch_reader_columns` after them, whose revoke takes
-    every earlier grant away, still reads them. `keep_for` comes in
-    `20261231015501_kept_delivery_expiry_keep_for`, numbered after both.
+    `kept_delivery_expiries.cause`, `.delivery_mode` and `.keep_for`, `kept_expiry_envelope_id` on
+    `comment_deliveries` and on `message_deliveries`, and `forward_sequence` and
+    `forward_stream_id` on `outbox_kept_expiry_cursor`. None of them holds a credential. Each
+    migration grants its own columns, and `20261229094700_dispatch_reader_kept_delivery_columns`
+    grants those but `keep_for` and the cursor's again, so a database that runs
+    `20261224052013_dispatch_reader_columns` after them, whose revoke takes every earlier grant
+    away, still reads them. `keep_for` comes in `20261231015501_kept_delivery_expiry_keep_for`
+    and the cursor's columns in `20270102022904_outbox_kept_expiry_cursor_forward_place`, each
+    numbered after those two.

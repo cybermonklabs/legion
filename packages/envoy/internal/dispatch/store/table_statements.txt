@@ -322,8 +322,7 @@ message_send_request_keys link | the repeat key with which a message was sent | 
 messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
-outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
-outbox_kept_forward_cursor duty | how far in Envoy's stream the notices of kept messages forwarded to a holder of their role are read | nearest outbox_kept_expiry_cursor: it is the place in the notices of kept messages whose time ran out, which the outbox reads apart
+outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read, and how far the notices of kept messages forwarded to a holder of their role are
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
 outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until production holds no row of it, then INFRA-10507 deletes it
 people actor | the people who have signed in: address, name, last sign-in and membership

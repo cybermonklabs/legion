@@ -81,3 +81,4 @@
 20270102022900_kept_delivery_forwards_keys.up.sql
 20270102022902_comment_deliveries_deferred_by.up.sql
 20270102022903_message_deliveries_deferred_by.up.sql
+20270102022904_outbox_kept_expiry_cursor_forward_place.up.sql

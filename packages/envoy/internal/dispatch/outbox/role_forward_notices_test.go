@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -46,7 +47,7 @@ func forward(t *testing.T, client *envoybustest.Client, role, session string, st
 func forwardCursor(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var cursor int64
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(sequence), 0) from outbox_kept_forward_cursor`).Scan(&cursor); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(forward_sequence), 0) from outbox_kept_expiry_cursor`).Scan(&cursor); err != nil {
 		t.Fatalf("read the forward notices' cursor: %v", err)
 	}
 	return cursor
@@ -365,7 +366,7 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 					t.Fatalf("the forward notices' cursor is %d, want it at the notice's sequence %d", cursor, notice)
 				}
 
-				if _, err := rig.database.Pool.Exec(ctx, `update outbox_kept_forward_cursor set sequence = 0; update outbox_kept_expiry_cursor set sequence = 0`); err != nil {
+				if _, err := rig.database.Pool.Exec(ctx, `update outbox_kept_expiry_cursor set sequence = 0, forward_sequence = 0`); err != nil {
 					t.Fatalf("set the notice cursors back: %v", err)
 				}
 				passExpiries(t, outbox)
@@ -570,7 +571,7 @@ func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {
 			}
 			instance := uuid.New()
 			holdRow(t, rig.database, instance)
-			unlocked := append([]string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_forward_cursor"}, kind.unlockedBeforeOwner...)
+			unlocked := append([]string{"kept_delivery_forwards", "issues", "graph_nodes", "graph_tuples", "outbox_kept_expiry_cursor"}, kind.unlockedBeforeOwner...)
 			watch := &ownerLockWatch{database: rig.database, owner: store.IssueOwner("T-1"), tables: unlocked}
 			single := storetest.Reopened(t, rig.database, func(config *pgxpool.Config) {
 				config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
@@ -713,5 +714,142 @@ func (w *ownerLockWatch) requireOwnerLockFirst(t *testing.T, run string) {
 	if wrote == 0 {
 		t.Errorf("no statement of %s started holding %s's owner lock and a lock on kept_delivery_forwards (%d statements read), so the forward's record was never seen written",
 			run, w.owner.LockKey(), len(readings))
+	}
+}
+
+type keptCursorRow struct {
+	sequence        int64
+	stream          string
+	forwardSequence *int64
+	forwardStream   *string
+}
+
+func (r keptCursorRow) String() string {
+	forward := "no forward place"
+	if r.forwardSequence != nil || r.forwardStream != nil {
+		forward = fmt.Sprintf("the forward place %s in %s", nullText(r.forwardSequence), nullText(r.forwardStream))
+	}
+	return fmt.Sprintf("the expiry place %d in %q and %s", r.sequence, r.stream, forward)
+}
+
+func nullText[T any](v *T) string {
+	if v == nil {
+		return "null"
+	}
+	return fmt.Sprintf("%q", fmt.Sprint(*v))
+}
+
+func keptCursor(t *testing.T, database *store.Store) keptCursorRow {
+	t.Helper()
+	var row keptCursorRow
+	if err := database.Pool.QueryRow(context.Background(), `
+		select sequence, stream_id, forward_sequence, forward_stream_id from outbox_kept_expiry_cursor
+	`).Scan(&row.sequence, &row.stream, &row.forwardSequence, &row.forwardStream); err != nil {
+		t.Fatalf("read the kept notices' cursor row: %v", err)
+	}
+	return row
+}
+
+func placedAt(sequence int64, stream string, forwardSequence int64, forwardStream string) keptCursorRow {
+	return keptCursorRow{sequence: sequence, stream: stream, forwardSequence: &forwardSequence, forwardStream: &forwardStream}
+}
+
+func TestTheForwardPlaceStandsThroughTheExpiryPlacesMovesAndSetBacks(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "kept-forward-place-stands"
+	const holder = "ses_kept_forward_place_stands"
+	const otherStream = "a-stream-before-this-one"
+	seedIssue(t, rig.database, "T-1", nil)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+	kept := keepDelivery(t, rig, role, post)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	streamID, err := rig.client.StreamID(ctx)
+	if err != nil || streamID == "" {
+		t.Fatalf("the stream's identity is %q (%v), want one", streamID, err)
+	}
+	forward(t, rig.client, role, holder, kept)
+	notice := int64(lastNotice(t, rig, envoybustest.KeptForwardedSubject(role)))
+
+	passExpiries(t, outbox)
+	if got, want := keptCursor(t, rig.database), placedAt(0, streamID, notice, streamID); got.String() != want.String() {
+		t.Fatalf("after the forward notice alone the cursor row holds %s, want %s", got, want)
+	}
+
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
+		on conflict (id) do update set
+			sequence = case when outbox_kept_expiry_cursor.stream_id = excluded.stream_id
+				then greatest(outbox_kept_expiry_cursor.sequence, excluded.sequence) else excluded.sequence end,
+			stream_id = excluded.stream_id
+	`, notice+1000, otherStream); err != nil {
+		t.Fatalf("move the expiry place into another stream with the release before's statement: %v", err)
+	}
+	if got, want := keptCursor(t, rig.database), placedAt(notice+1000, otherStream, notice, streamID); got.String() != want.String() {
+		t.Fatalf("after the release before's move of the expiry place the cursor row holds %s, want %s", got, want)
+	}
+	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the expiry read failed")
+	}
+	if got, want := keptCursor(t, rig.database), placedAt(0, streamID, notice, streamID); got.String() != want.String() {
+		t.Fatalf("after the expiry read set its place back to this stream's start the cursor row holds %s, want %s", got, want)
+	}
+
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update outbox_kept_expiry_cursor set sequence = $1, forward_sequence = $2, forward_stream_id = $3
+	`, notice+500, notice+1000, otherStream); err != nil {
+		t.Fatalf("name another stream in the forward place: %v", err)
+	}
+	if _, failed := outbox.readKeptForwards(ctx, unfenced{}); failed {
+		t.Fatal("the forward read failed")
+	}
+	if got, want := keptCursor(t, rig.database), placedAt(notice+500, streamID, notice, streamID); got.String() != want.String() {
+		t.Fatalf("after the forward read set its place back to this stream's start the cursor row holds %s, want %s", got, want)
+	}
+	if records := forwardRecords(t, rig.database); !reflect.DeepEqual(records, map[string]string{envelopeOf(t, kept).EventID: holder}) {
+		t.Fatalf("the forward records are %v, want the copy's one reaching %s", records, holder)
+	}
+}
+
+func TestACursorRowWithNoForwardPlaceReadsTheForwardNoticesFromTheFirst(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role, expiredRole = "kept-forward-place-missing", "kept-forward-place-expired"
+	const holder = "ses_kept_forward_place_missing"
+	seedIssue(t, rig.database, "T-1", nil)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+	kept := keepDelivery(t, rig, role, post)
+	expired := keepDelivery(t, rig, expiredRole, post)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	streamID, err := rig.client.StreamID(ctx)
+	if err != nil || streamID == "" {
+		t.Fatalf("the stream's identity is %q (%v), want one", streamID, err)
+	}
+	forward(t, rig.client, role, holder, kept)
+	forwarded := int64(lastNotice(t, rig, envoybustest.KeptForwardedSubject(role)))
+	expire(t, rig.client, expiredRole, expired)
+	expiry := int64(lastNotice(t, rig, envoybustest.KeptExpiredSubject(expiredRole)))
+	if expiry <= forwarded {
+		t.Fatalf("the expiry notice is at %d, want it past the forward notice at %d", expiry, forwarded)
+	}
+
+	if _, failed := outbox.readKeptExpiries(ctx, unfenced{}); failed {
+		t.Fatal("the expiry read failed")
+	}
+	if got, want := keptCursor(t, rig.database), (keptCursorRow{sequence: expiry, stream: streamID}); got.String() != want.String() {
+		t.Fatalf("after the expiry read alone the cursor row holds %s, want %s", got, want)
+	}
+	if records := forwardRecords(t, rig.database); len(records) != 0 {
+		t.Fatalf("the expiry read recorded the forwards %v, want none", records)
+	}
+
+	if _, failed := outbox.readKeptForwards(ctx, unfenced{}); failed {
+		t.Fatal("the forward read failed")
+	}
+	if records := forwardRecords(t, rig.database); !reflect.DeepEqual(records, map[string]string{envelopeOf(t, kept).EventID: holder}) {
+		t.Fatalf("the forward records are %v, want the copy %s reaching %s, whose notice is below the expiry place", records, envelopeOf(t, kept).EventID, holder)
+	}
+	if got, want := keptCursor(t, rig.database), placedAt(expiry, streamID, forwarded, streamID); got.String() != want.String() {
+		t.Fatalf("after the forward read the cursor row holds %s, want %s", got, want)
 	}
 }

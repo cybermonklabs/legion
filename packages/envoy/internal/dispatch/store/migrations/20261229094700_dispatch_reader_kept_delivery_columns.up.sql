@@ -12,12 +12,6 @@ begin
       on public.kept_delivery_forwards to dispatch_reader;
   end if;
   present := array(select attname::text from pg_catalog.pg_attribute
-    where attrelid = to_regclass('public.outbox_kept_forward_cursor') and attnum > 0 and not attisdropped);
-  if present @> array['id', 'sequence', 'stream_id'] then
-    grant select (id, sequence, stream_id)
-      on public.outbox_kept_forward_cursor to dispatch_reader;
-  end if;
-  present := array(select attname::text from pg_catalog.pg_attribute
     where attrelid = to_regclass('public.kept_delivery_expiries') and attnum > 0 and not attisdropped);
   if 'cause' = any (present) then
     grant select (cause) on public.kept_delivery_expiries to dispatch_reader;
