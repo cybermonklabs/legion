@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In an issue's Conversation, a post stands once while its answer is on the way. Before, when the
+  page read the conversation again before that answer came, it showed the same words twice: as the
+  line that was written and as the stored row.
+time: 2027-01-02T12:45:00Z
+custom:
+  Issue: post-stands-once

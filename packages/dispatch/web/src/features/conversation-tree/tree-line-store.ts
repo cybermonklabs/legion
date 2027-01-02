@@ -25,6 +25,7 @@ import {
   madeRowOf,
   onKeptLinesSignedOut,
 } from "./kept-lines";
+import { sentAmong } from "./own-rows";
 import { mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
 import {
@@ -590,6 +591,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       return undefined;
     }
     const create = {
+      among: sentAmong(place.row, line, tree, lines()),
       key: crypto.randomUUID(),
       negative: line.negative,
       request: built,
