@@ -253,6 +253,7 @@ func (s *randomSchedule) notKept(host *randomHost, sequence uint64) bool {
 func newRandomListener(t *testing.T, url string, at func(time.Time) time.Time) *randomListener {
 	t.Helper()
 	l := &randomListener{misses: &missedReads{}, clock: clocktest.New(time.Now()), tokens: map[string]string{}}
+	l.letWritesTryAgain(t)
 	server := testnats.StartPublishRewriteRelayOn(t, url, storedReads, l.misses.rewrite)
 	server.ShiftTimes(at)
 	client := relayRigClient(t, server.URL(), bus.WithKeepInterval(backgroundReadsHeld))
@@ -269,6 +270,32 @@ func newRandomListener(t *testing.T, url string, at func(time.Time) time.Time) *
 		return l.access.call(t, http.MethodPost, l.tokens[l.rig.sessionID], "/v1/interests/subscribe", body)
 	}
 	return l
+}
+
+func (l *randomListener) letWritesTryAgain(t *testing.T) {
+	ended, stopped := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(ended)
+		<-stopped
+	})
+	go func() {
+		defer close(stopped)
+		looks := time.NewTicker(expiryWriteWait)
+		defer looks.Stop()
+		for {
+			select {
+			case <-ended:
+				return
+			case <-looks.C:
+				l.clock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+					if len(armed) == 0 || armed[0].After(now.Add(expiryWriteWaitMax)) {
+						return now, false
+					}
+					return armed[0], true
+				})
+			}
+		}
+	}()
 }
 
 func (l *randomListener) open(t *testing.T) {
