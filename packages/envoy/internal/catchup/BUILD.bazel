@@ -257,6 +257,7 @@ _LIVE_PARTS = {
     "program_topics": [
         "TestEachProgramFollowsWhatItsRecordGives",
         "TestNoReadServiceRunsWithRecordsThatItMayNotUse",
+        "TestATopicThatIsTakenBackLeavesTheListWhateverTheProgramSends",
         "TestSettingsCloseATopicAtTheNextHeartbeat",
     ],
     "receipt": [
