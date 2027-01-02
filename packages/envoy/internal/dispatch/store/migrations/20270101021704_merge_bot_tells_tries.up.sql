@@ -1,3 +1,6 @@
+-- replaces: 20270101021704_merge_bot_tells_tries.up.sql sha256:2f6ec838bbdb79be2273c122bb9751476e7917bf39fb4178c406521ef5a5458e
+-- A database that ran the first text has the same schema: the two texts differ in comments alone.
+--
 -- 20270101021704_merge_bot_tells_tries.up.sql: merge_bot_tells holds the merge bot's tries at
 -- telling a departure or a unit member as well as its tells, and merge_bot_tell_attempts goes.
 --

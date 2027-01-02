@@ -1,9 +1,12 @@
+-- replaces: 20261231222520_merge_bot_merges_refused_another_branch.up.sql sha256:d0e7c5c45dd1cba404b808b126ba2bcb02ae7602efb8aa13c9c0ff3b83a07e4c
+-- A database that ran the first text has the same check: the two texts differ in the header alone.
+--
 -- 20261231222520_merge_bot_merges_refused_another_branch.up.sql: the merge journal
 -- (merge_bot_merges) records a pull request that merged into another branch than the landing's, or
 -- into one the bot could not read, with a refusal kind of its own, merged_into_another_branch, in
 -- place of merged_outside_landing. The main failure record reads merged_outside_landing as a squash
--- on the landing's branch with the tested tree (mergebotstore/main_failure_records.go), and a squash
--- in another branch is none.
+-- on the landing's branch (mergebotstore/main_failure_records.go), and a squash in another branch
+-- is none.
 --
 -- A row an earlier release refused keeps its kind. The release before this one never writes the new
 -- kind and reads a row of it as a refused merge that is none of the bot's, as it reads its own, so
