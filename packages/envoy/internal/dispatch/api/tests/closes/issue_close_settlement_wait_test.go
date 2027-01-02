@@ -86,7 +86,7 @@ func TestACloseThatBeginsAgainHasOneTimeToWaitForItsSettlements(t *testing.T) {
 				meetAnotherWriteAtTheClose(t, database, test.conflicts)
 				apitest.WantStatus(t, "close the issue", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 			} else {
-				apitest.RequireRefused(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, apicode.IssueChecksChanged.V1Name())
+				apitest.RequireRefused(t, closeCheckPatch(t, handler, issue, "done"), http.StatusServiceUnavailable, apicode.IssueChecksChanged.V1Name())
 			}
 			if len(settled) != 3 {
 				t.Fatalf("the close settled its documents %d times (%v), want 3", len(settled), settled)

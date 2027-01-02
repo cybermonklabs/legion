@@ -223,9 +223,9 @@ func TestASettlementThatWaitsForAPlaceKeepsItsTime(t *testing.T) {
 		places <- struct{}{}
 	}
 	settled := make(chan settleOutcome, 1)
-	ctx := withSettlementWait(context.Background(), &settlementWait{left: time.Hour})
+	ctx := withSettlementWait(context.Background(), &settlementWait{left: 2 * time.Hour})
 	go func() { settled <- settleAtOnce(ctx, l.service, l.document) }()
-	l.fake.AwaitArmedAt(t, "the settlement to wait for a place", l.fake.Now().Add(time.Hour))
+	l.fake.AwaitArmedAt(t, "the settlement to wait for a place", l.fake.Now().Add(2*time.Hour))
 	l.fake.Advance(2 * l.service.settlementLimits.deadline)
 	for range settlementsAtOnce {
 		<-places
