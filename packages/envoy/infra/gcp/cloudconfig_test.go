@@ -2,6 +2,9 @@ package gcp_test
 
 import (
 	"bytes"
+	"flag"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,13 +13,19 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/natsgrant"
 )
+
+var updateHubGoldens = flag.Bool("update-hub-goldens", false, "rewrite the VM cloud-config golden")
 
 // If this test fails because it is brittle, delete it.
 func TestCloudConfigParsesBackIntoTheSameDocument(t *testing.T) {
 	t.Parallel()
-	doc, _, err := gcp.CloudConfigOf(exampleArgs())
+	doc, text, err := gcp.CloudConfigOf(exampleArgs())
 	require.NoError(t, err)
+	if *updateHubGoldens {
+		require.NoError(t, os.WriteFile(filepath.Join("testdata", "cloud-config.golden"), []byte(text), 0o644))
+	}
 	golden := readGolden(t, "cloud-config.golden")
 	require.True(t, strings.HasPrefix(golden, "#cloud-config\n"))
 
@@ -76,6 +85,7 @@ func TestCloudConfigUnitsFollowTheHostnameTagsAndImages(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
 	args.Hostname = "other-hub"
+	args.ProtectedConsumers.ListenerMachineIDs[0] = args.Hostname
 	args.Tags = []string{"tag:example-host", "tag:example-hub"}
 	args.NatsImage = strings.Replace(natsImage, "example.invalid/nats", "example.invalid/other-nats", 1)
 	args.TailscaleImage = strings.Replace(tailscaleImage, "example.invalid/tailscale", "example.invalid/other-tailscale", 1)
@@ -180,4 +190,40 @@ func TestCloudConfigWithoutAListenerClearsTailscaleServe(t *testing.T) {
 	tailscaled := fileOf(t, doc, "/etc/systemd/system/tailscaled.service")
 	require.Contains(t, tailscaled, " -v /etc/tailscale-serve:/etc/tailscale-serve:ro ")
 	require.Contains(t, tailscaled, " -e TS_SERVE_CONFIG=/etc/tailscale-serve/serve.json ")
+}
+
+func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
+	t.Parallel()
+	args := exampleArgs()
+	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
+	require.NoError(t, err)
+	kindGrant := func(kind core.UserKind, machineID string) core.Permissions {
+		grant, ok := core.KindGrant(kind, machineID, false)
+		require.True(t, ok, "%s has no grant", kind)
+		return grant
+	}
+	users := make([]core.User, 0, len(args.Users)+2)
+	for _, row := range []struct {
+		user  gcp.NATSUserArgs
+		grant core.Permissions
+	}{
+		{args.Users[0], core.WithProtectedConsumerDenies(kindGrant(core.KindHost, "example-host-a"), pc, natsgrant.ListenerPairOwner("example-host-a"))},
+		{args.Users[1], core.Permissions{Publish: *args.Users[1].Permissions.Publish.Core(), Subscribe: *args.Users[1].Permissions.Subscribe.Core()}},
+		{args.Users[2], core.WithProtectedConsumerDenies(kindGrant(core.KindDispatch, "example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch"))},
+		{args.Users[3], core.WithProtectedConsumerDenies(kindGrant(core.KindListenerHost, "example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a"))},
+	} {
+		users = append(users, core.User{Name: row.user.Name, NKey: row.user.NKey,
+			Publish: &row.grant.Publish, Subscribe: &row.grant.Subscribe, HasSeed: true})
+	}
+	listener := core.WithProtectedConsumerDenies(kindGrant(core.KindListener, args.Hostname), pc, natsgrant.SessionListenerOwner(args.Hostname))
+	session := core.SessionPermissions()
+	users = append(users,
+		core.User{Name: args.Hostname, NKey: keyListener, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true, Label: "listener"},
+		core.User{Name: args.SessionUser.Name, NKey: keySessions, Publish: &session.Publish, Subscribe: &session.Subscribe, Label: "sessionUser"},
+	)
+	want, err := (core.Authorization{Users: users, NoAuthUser: args.SessionUser.Name}).Render([]string{"Rendered by envoy-infra. Public keys only."})
+	require.NoError(t, err)
+	got, err := gcp.NatsHubAuthConf(args)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }

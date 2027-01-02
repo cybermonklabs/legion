@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,15 +18,8 @@ func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]stri
 }
 
 func threadLoginsQuery(param string) string {
-	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid`
-}
-
-func issueLoginsQuery(param string) string {
-	return `
-		select coalesce(array_agg(distinct u.login order by u.login), '{}')
-		from user_threads u
-		where u.thread_id in (select a.id from asks a where a.issue_key = ` + param + ` and a.state = 'open')
-	`
+	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid and ` +
+		store.ProjectThreadPartSQL("user_threads")
 }
 
 type Logins struct {
@@ -42,16 +36,25 @@ func (l *Logins) SQL(first int) (string, []any) {
 	}
 	return fmt.Sprintf(`
 		select coalesce(array_agg(distinct login order by login), '{}')
-		from (select unnest((%s)) as login union all select unnest($%d::text[])) as named
+		from (select unnest((%s)) as login union all select user_threads_login(added) from unnest($%d::text[]) as added) as named
 	`, query, first+1), append(args, l.also)
 }
 
-func ThreadLoginsOf(threadID string) *Logins {
-	return &Logins{query: threadLoginsQuery, key: threadID}
+// ThreadLoginsOf are the people in a thread, with those of also.
+func ThreadLoginsOf(threadID string, also ...string) *Logins {
+	return &Logins{query: threadLoginsQuery, key: threadID, also: also}
 }
 
-func IssueLoginsOf(issueKey string, also ...string) *Logins {
-	return &Logins{query: issueLoginsQuery, key: issueKey, also: also}
+// IssueLoginsOf are the people in the threads of the open asks of an issue. openAsks is a select,
+// to stand in a FROM, of the id and the issue_key of each open ask.
+func IssueLoginsOf(openAsks, issueKey string, also ...string) *Logins {
+	return &Logins{key: issueKey, also: also, query: func(param string) string {
+		return `
+		select coalesce(array_agg(distinct u.login order by u.login), '{}')
+		from user_threads u
+		where u.thread_id in (select a.id from ` + openAsks + ` a where a.issue_key = ` + param + `)
+		  and ` + store.ProjectThreadPartSQL("u")
+	}}
 }
 
 func withThreadLogins(payload any, logins []string) (any, error) {
@@ -73,4 +76,21 @@ func withThreadLogins(payload any, logins []string) (any, error) {
 		return typed, nil
 	}
 	return nil, fmt.Errorf("event payload %T names no thread_logins", payload)
+}
+
+// MovedLogins adds to logins each person that a write moved something from or to, in the order of
+// their logins.
+func MovedLogins(logins []string, moved ...string) []string {
+	if logins == nil {
+		logins = []string{}
+	}
+	for _, person := range moved {
+		login := model.CanonicalLogin(person)
+		if login == "" || slices.Contains(logins, login) {
+			continue
+		}
+		logins = append(logins, login)
+	}
+	slices.Sort(logins)
+	return logins
 }

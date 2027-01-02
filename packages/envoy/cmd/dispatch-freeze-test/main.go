@@ -23,11 +23,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 type options struct {
@@ -318,14 +320,21 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		return err
 	}
 	if which == "seed" {
+		bare, password, given, split := pgdsn.WithoutPassword(dsn)
+		if split != nil {
+			return split
+		}
 		seedLog := filepath.Join(dir, "seed.log")
 		log, open := os.OpenFile(seedLog, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 		if open != nil {
 			return open
 		}
 		endSeed := stage(which + "/dispatch-seed")
-		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", dsn, "--scale", "1")
+		seed := exec.CommandContext(ctx, o.seedBinary, "--database-url", bare, "--scale", "1")
 		seed.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}
+		if given {
+			seed.Env = append(seed.Env, "PGPASSWORD="+password)
+		}
 		output := &seedCapture{log: log}
 		seed.Stdout, seed.Stderr = output, output
 		seedErr := seed.Run()
@@ -509,7 +518,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 			say("stage=%s/%s/readiness port-discovered", which, label)
 		}
 		if !listening {
-			if !strings.Contains(logs(), `msg="dispatch: listening"`) {
+			if !slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(logs()), isListeningLine) {
 				return false, nil
 			}
 			say("stage=%s/%s/readiness listening", which, label)
@@ -533,3 +542,5 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	}
 	return freezetest.Process{Logs: logs, Stop: stop, URL: baseURL}, nil
 }
+
+func isListeningLine(line dispatchlog.Line) bool { return line.Message == "dispatch: listening" }

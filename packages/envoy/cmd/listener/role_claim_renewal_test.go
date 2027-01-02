@@ -334,7 +334,8 @@ func TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair(t *tes
 	alonetest.Measured(t, "%v allocations for the consumer filter of %d planned topics, %d subjects; %.2f a topic",
 		filterAllocs, len(topics), len(filter), filterAllocs/float64(len(topics)))
 	var filters []string
-	reduceAllocs := testing.AllocsPerRun(1, func() { filters = bus.SessionConsumerFilters(filter) })
+	own := bus.SessionOwnSubjects(largestShapeHolder)
+	reduceAllocs := testing.AllocsPerRun(1, func() { filters = bus.SessionConsumerFilters(own, filter) })
 	alonetest.Measured(t, "%v allocations to reduce those %d subjects in %d forms to %d filters; %.2f a topic",
 		reduceAllocs, len(filter), forms, len(filters), reduceAllocs/float64(len(topics)))
 	if bound := float64(consumerFilterAllocsPerTopic * len(topics)); filterAllocs > bound {
@@ -432,7 +433,7 @@ func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testin
 		t.Fatalf("the renewal made %d conditional updates, want exactly one: a lost renewal is never retried", racing.updates)
 	}
 	stored := rig.stored(role)
-	stored.Revision = 0
+	stored.Revision, stored.Created = 0, time.Time{}
 	if !reflect.DeepEqual(stored, winner) {
 		t.Fatalf("the claim is now %+v, want the claim that won the race, %+v", stored, winner)
 	}

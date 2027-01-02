@@ -59,8 +59,12 @@ func lockOrderExec(t *testing.T, ctx context.Context, tx pgx.Tx, what, sql strin
 func appendTitled(t *testing.T, ctx context.Context, tx pgx.Tx, issueKey, eventType string) {
 	t.Helper()
 	key := issueKey
+	var payload any = model.IssueEventPayload{}
+	if eventType == model.CommentCreated.Type() {
+		payload = model.CommentEventPayload{}
+	}
 	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-		IssueKey: &key, Type: eventType, Actor: lockOrderActor, Payload: map[string]any{},
+		IssueKey: &key, Type: eventType, Actor: lockOrderActor, Payload: payload,
 	}); err != nil {
 		t.Fatalf("append %s to %s: %v", eventType, issueKey, err)
 	}
@@ -78,7 +82,7 @@ func fireBehind(t *testing.T, ctx context.Context, holder, waiter pgx.Tx, constr
 		_, err := waiter.Exec(ctx, `set constraints `+constraint+` immediate`)
 		fired <- err
 	}()
-	answer, early := storetest.WaitForQueuedBehind(t, holder, waiter.Conn().PgConn().PID(), fired)
+	answer, early := storetest.WaitForQueuedBehind(t, holder, storetest.ConnOf(waiter).PgConn().PID(), fired)
 	if early {
 		t.Logf("%s ran without waiting for the other transaction", constraint)
 		return func() error { return answer }

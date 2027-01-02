@@ -23,7 +23,6 @@ const (
 type Config struct {
 	Pool       *pg.Pool
 	Project    string
-	Owners     *Owners
 	Messages   []MessageHandler
 	Workers    int
 	QueueBound int
@@ -34,7 +33,6 @@ type Config struct {
 type Engine struct {
 	pool      *pg.Pool
 	project   string
-	owners    *Owners
 	workers   int
 	log       *slog.Logger
 	now       func() time.Time
@@ -100,7 +98,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	slices.Sort(kinds)
 	e := &Engine{
-		pool: cfg.Pool, project: cfg.Project, owners: cfg.Owners, workers: workers,
+		pool: cfg.Pool, project: cfg.Project, workers: workers,
 		log: log, now: now, handlers: handlers, kinds: kinds, wake: make(chan struct{}, 1),
 		places: make(chan struct{}, queueBound),
 		queues: map[Key][]*run{}, holders: map[Key]int{}, flight: map[Root]int{},
@@ -127,9 +125,6 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	if err := checkTask(&t); err != nil {
 		return Done{}, err
 	}
-	if err := checkFactOwner(e.owners, t.Fact); err != nil {
-		return Done{}, err
-	}
 	keys := lockOrder(t.Keys)
 	if pg.CommitScoped(ctx) {
 		return runJoined(ctx, e, &t, keys)
@@ -147,6 +142,37 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 		return Done{}, err
 	}
 	r := e.enqueue(keys, t.Root)
+	return e.waitRun(ctx, r, &t, keys)
+}
+
+// Offer queues work without making a receiver hold a broker delivery through capacity or execution.
+func (e *Engine) Offer(ctx context.Context, t Task, completed func(Done, error)) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if pg.CommitScoped(ctx) || scopeOf(ctx).holdsKeys() {
+		return false, fmt.Errorf("%w: cannot offer %q from another task's scope", ErrSelfWait, t.Name)
+	}
+	if err := checkTask(&t); err != nil {
+		return false, err
+	}
+	select {
+	case e.places <- struct{}{}:
+	default:
+		return false, nil
+	}
+	keys := lockOrder(t.Keys)
+	r := e.enqueue(keys, t.Root)
+	go func() {
+		done, err := e.waitRun(ctx, r, &t, keys)
+		if completed != nil {
+			completed(done, err)
+		}
+	}()
+	return true, nil
+}
+
+func (e *Engine) waitRun(ctx context.Context, r *run, t *Task, keys []Key) (Done, error) {
 	select {
 	case <-r.start:
 	case <-ctx.Done():
@@ -157,7 +183,7 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 		e.release(r)
 		return Done{}, err
 	}
-	scope := newScope(e, r, &t, keys)
+	scope := newScope(e, r, t, keys)
 	defer e.release(r)
 	openCtx := pg.WithFirst(pg.InClass(ctx, pg.ClassFacts), scope.opening()...)
 	err := t.Open(withScope(openCtx, scope))

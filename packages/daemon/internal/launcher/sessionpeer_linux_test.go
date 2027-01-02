@@ -151,7 +151,7 @@ func TestAMicroVMSessionPeerRefusesADumpableAgentNamingWhatItRead(t *testing.T) 
 	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || err.Error() != want {
 		t.Fatalf("a microVM pod's check answered the dumpable agent %v; want %q", err, want)
 	}
-	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+	if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
 		t.Fatalf("the launcher was refused: %v", err)
 	}
 	notOwn := "/"
@@ -203,6 +203,18 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	}
 	if dumpableAsTheCheckReads(t, agent.PID) {
 		t.Errorf("the agent, pid %d, of a microVM pod's generation is dumpable; want its preload's stand-in to have made it not dumpable", agent.PID)
+	}
+}
+
+func TestARealMicroVMRunOverACPIsAdmittedAndItsChildIsRefused(t *testing.T) {
+	if !inMicroVMStage(t) {
+		return
+	}
+	g := startPeerGenerationBy(t, true, true)
+	defer g.release()
+	_, agent := g.requireAgentAdmittedAndChildRefused()
+	if dumpableAsTheCheckReads(t, agent.PID) {
+		t.Errorf("the agent, pid %d, of a microVM pod's run over ACP is dumpable; want its preload's stand-in to have made it not dumpable", agent.PID)
 	}
 }
 

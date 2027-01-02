@@ -106,6 +106,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const active = right !== null && selected === right ? "right" : "left";
   const activeSession = active === "right" ? right : (left ?? invalid);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `left`, `login` and `shown` are the triggers: the composer room a narrowing holds is let go when the left pane, the login or the workspace changes, and the release reads only its ref
   useLayoutEffect(
     () => () => {
       narrowingRoom.current?.release();
@@ -274,7 +275,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const navigation = useMemo(
     () => ({
       activeSession,
-      open: (sessionId: string, source: HTMLAnchorElement) => {
+      open: (sessionId: string, source: HTMLElement) => {
         if (shown) {
           const sourcePane = area.current?.contains(source)
             ? source.closest(`[${PANE_ATTRIBUTE}]`)?.getAttribute(PANE_ATTRIBUTE)

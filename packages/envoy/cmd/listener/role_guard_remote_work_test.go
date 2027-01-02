@@ -90,13 +90,11 @@ func TestASweepHandoverStartedFromAStaleLaneHeadHandsNoCopyOverAgain(t *testing.
 			}
 			ctx := testwait.Context(t)
 			lane := keptLane{role: rig.role}
-			if !laneHasCopiesLeft(ctx, rig.cfg, lane, []walkedKeptCopy{{seq: kept.sequence}}, &keptSweepHold{}) {
+			if !laneHasCopiesLeft(ctx, rig.cfg, lane, []walkedKeptCopy{{KeptPosition: bus.KeptPosition{Sequence: kept.sequence}}}, &keptSweepHold{}) {
 				t.Fatalf("control: the sweep's read of the lane found no copy left past its cursor; the listener log says why:\n%s", rig.harness.logs.String())
 			}
 			other := rig.cfg
-			other.dedupeCache, other.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
-			t.Cleanup(other.dedupeCache.Stop)
-			t.Cleanup(other.attemptCache.Stop)
+			other.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 			if err := drainKeptRole(ctx, other, rig.role, other.now); err != nil {
 				t.Fatalf("the other handover of the role: %v", err)
 			}

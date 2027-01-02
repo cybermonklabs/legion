@@ -10,17 +10,25 @@ import type { DeliveryAnswer } from "@legion/envoy-client/transport";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
+import { killProcess, processesWhere } from "@legion/test-fixtures/process-end";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
+import {
+  parseSendOrder,
+  SEND_ORDER_HEADER,
+  SEND_ORDER_LAUNCH_ENV,
+  type SendOrder,
+} from "./standin-send-order";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
   readonly body: Record<string, unknown>;
+  readonly sendOrder?: SendOrder;
 }
 
 export type Block =
@@ -53,7 +61,26 @@ export async function ompRoot(
   const kept = await keptParseCache(binary);
   await seedParseCache(kept, home);
   cleanup.push(() => keepParseCache(kept, home));
+  cleanup.push(() => endProcessesOf(home));
   return { root, home, workspace, sessions };
+}
+
+async function endProcessesOf(home: string): Promise<void> {
+  if (!existsSync("/proc/self/environ")) return;
+  const ofHome = () => processesWhere((pid) => environmentOf(pid).includes(`HOME=${home}`));
+  await until(`every process whose HOME is ${home} to end`, () => {
+    const left = ofHome();
+    for (const owned of left) killProcess(owned);
+    return left.length === 0 && ofHome().length === 0;
+  });
+}
+
+function environmentOf(pid: number): string[] {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+  } catch {
+    return [];
+  }
 }
 
 export function serveStandin(
@@ -72,9 +99,20 @@ export function serveStandin(
     ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
+      const sent = request.headers.get(SEND_ORDER_HEADER);
+      const sendOrder = sent === null ? undefined : parseSendOrder(sent);
+      if (sent !== null && sendOrder === undefined) {
+        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is no send order`;
+        console.error(error);
+        return Response.json({ error }, { status: 400 });
+      }
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
-      requests.push({ path: url.pathname, body });
+      requests.push({
+        path: url.pathname,
+        body,
+        ...(sendOrder === undefined ? {} : { sendOrder }),
+      });
       return answer(url, body, request);
     }),
   });
@@ -106,6 +144,17 @@ export interface RelayConnection {
     payload: Uint8Array,
     options?: { readonly timeout: number; readonly headers?: RelayFrameHeaders }
   ): Promise<{ readonly data: Uint8Array }>;
+}
+
+export function natsConnection<C>(
+  connect: (options: { readonly servers: string; readonly timeout: number }) => Promise<C>,
+  servers: string,
+  purpose: string
+): Promise<C> {
+  return settled(
+    `the NATS server at ${servers} to take the connection for ${purpose}`,
+    connect({ servers, timeout: LONGEST_TIMER_MS })
+  );
 }
 
 export interface RelayFrameHeaders {
@@ -161,7 +210,13 @@ function relayTakes(word: string): word is RelayTake {
 }
 
 function isRequestTimeout(error: unknown): boolean {
-  return (error as { readonly code?: unknown } | undefined)?.code === "TIMEOUT";
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+function isNoResponders(error: unknown): boolean {
+  return (
+    error instanceof Error && error.cause instanceof Error && error.cause.name === "NoResponders"
+  );
 }
 
 function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
@@ -312,7 +367,7 @@ async function relayCapturingStreams(connection: RelayConnection): Promise<strin
         new TextEncoder().encode(JSON.stringify({ subject, offset: names.length }))
       );
     } catch (error) {
-      if (names.length === 0 && error instanceof Error && "code" in error && error.code === "503") {
+      if (names.length === 0 && isNoResponders(error)) {
         return names;
       }
       throw new Error(`list the NATS server's streams on ${subject}: ${String(error)}`);
@@ -352,7 +407,8 @@ export interface StandinProvider {
   readonly provider: string;
   readonly models: readonly string[];
   readonly images?: boolean;
-  readonly api?: "openai-completions";
+  readonly api?: "openai-completions" | "openai-responses";
+  readonly usdPerMillionTokens?: number;
 }
 
 export const DEFAULT_STANDIN_PROVIDERS: readonly StandinProvider[] = [
@@ -377,9 +433,9 @@ export function standinModelsYml(
 ): string {
   return [
     "providers:",
-    ...providers.flatMap(({ provider, models, images, api }) => [
+    ...providers.flatMap(({ provider, models, images, api, usdPerMillionTokens = 0 }) => [
       `  ${provider}:`,
-      `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
+      `    baseUrl: ${base}/${api === undefined ? "anthropic" : "openai"}`,
       "    auth: apiKey",
       `    api: ${api ?? "anthropic-messages"}`,
       "    apiKey: standin-key",
@@ -387,11 +443,16 @@ export function standinModelsYml(
       ...models.flatMap((id) => [
         `      - id: ${id}`,
         `        name: Stand-in ${id}`,
-        "        reasoning: false",
+        ...(api === "openai-responses"
+          ? [
+              "        reasoning: true",
+              "        compat: {supportsDeveloperRole: true, statefulResponses: false}",
+            ]
+          : ["        reasoning: false"]),
         `        input: ${images === true ? "[text, image]" : "[text]"}`,
         "        contextWindow: 200000",
         "        maxTokens: 8000",
-        "        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}",
+        `        cost: {input: ${usdPerMillionTokens}, output: 0, cacheRead: 0, cacheWrite: 0}`,
       ]),
     ]),
     "",
@@ -422,6 +483,8 @@ export async function writeStandinProfile(
       ...providers.map(({ provider }) => `  - ${provider}/*`),
       ...registered.map((provider) => `  - ${provider}/*`),
       "disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]",
+      "composer:",
+      "  predictions: false",
       "modelRoles:",
       ...STANDIN_MODEL_ROLES.map((name) => `  ${name}: ${role}`),
       ...config,
@@ -492,7 +555,7 @@ export function spawnRpc(
     },
     async end() {
       child.stdin.end();
-      await child.exited;
+      await settled(`omp (pid ${child.pid}) to exit after its stdin closed`, child.exited);
     },
     closed,
     exited: child.exited,
@@ -614,7 +677,12 @@ export function spawnInteractive(
   };
 }
 
-export function messageStream(blocks: readonly Block[], id: string, inputTokens = 5): string {
+export function messageStream(
+  blocks: readonly Block[],
+  id: string,
+  inputTokens = 5,
+  outputTokens = 1
+): string {
   const events: [string, unknown][] = [
     [
       "message_start",
@@ -674,7 +742,7 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
     {
       type: "message_delta",
       delta: { stop_reason: stopReason, stop_sequence: null },
-      usage: { output_tokens: 1 },
+      usage: { output_tokens: outputTokens },
     },
   ]);
   events.push(["message_stop", { type: "message_stop" }]);
@@ -823,6 +891,17 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
+export function pluginCall(request: Request, name: string, input: Record<string, unknown>): Block {
+  const { tools } = request.body;
+  if (Array.isArray(tools) && tools.some((tool) => tool?.name === name)) {
+    return { type: "tool_use", name, input };
+  }
+  const json = JSON.stringify(input);
+  return systemText(request).includes("xd://")
+    ? call("write", { path: `xd://${name}`, content: json })
+    : call("bash", { command: `${name} --json '${json.replaceAll("'", "'\\''")}'` });
+}
+
 export function systemText(request: Request): string {
   const { system } = request.body;
   if (typeof system === "string") return system;
@@ -919,6 +998,7 @@ export interface LegionPaneOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly args?: readonly string[];
   readonly extensions?: readonly string[];
+  readonly pluginDirectory?: string;
   readonly config?: readonly string[];
   readonly providers?: readonly StandinProvider[];
   readonly answer?: (
@@ -1108,6 +1188,7 @@ export async function runLegionPane(
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
+  let launches = 0;
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
@@ -1115,13 +1196,23 @@ export async function runLegionPane(
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     let endedAtTurns = -1;
+    const launch = launches;
+    launches += 1;
     const rpc = spawnRpc(
       binary,
       {
         extensions: [
+          path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
-          path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion"),
+          ...(options.pluginDirectory === undefined
+            ? [
+                path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+                path.resolve(import.meta.dir, "../../pi-legion"),
+              ]
+            : [
+                path.join(options.pluginDirectory, "pi-envoy"),
+                path.join(options.pluginDirectory, "pi-legion"),
+              ]),
         ],
         home,
         workspace,
@@ -1146,6 +1237,7 @@ export async function runLegionPane(
               }
             : {}),
           ...options.env,
+          [SEND_ORDER_LAUNCH_ENV]: String(launch),
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);

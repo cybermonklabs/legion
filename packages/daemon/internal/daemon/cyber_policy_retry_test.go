@@ -36,7 +36,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause)); err != nil {
 				t.Fatalf("create the failed controller: %v", err)
 			}
-			k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.DiscardHandler))
+			k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, slog.New(slog.DiscardHandler))
 			clock := time.Now()
 			k.now = func() time.Time { return clock }
 			m, _ := sup.Machine(token)
@@ -128,7 +128,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, issue)
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
-	if _, err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RoleTester},
+	if _, err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester},
 		supervise.CauseProviderError)); err != nil {
 		t.Fatalf("store the held tester: %v", err)
 	}

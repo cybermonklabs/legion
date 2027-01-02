@@ -32,16 +32,18 @@ type notDeployedRig struct {
 	conn     *natsgo.Conn
 }
 
-func newNotDeployedRig(t *testing.T) *notDeployedRig {
+func newNotDeployedRig(t *testing.T, options ...bus.ConnectOption) *notDeployedRig {
 	t.Helper()
-	return newNotDeployedRigReading(t, 100*time.Millisecond)
+	return newNotDeployedRigReading(t, 100*time.Millisecond, options...)
 }
 
-func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedRig {
+func newNotDeployedRigReading(t *testing.T, refresh time.Duration, options ...bus.ConnectOption) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
-		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{
+		bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
+		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)),
+	}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -194,8 +196,9 @@ func requireNotDeployedAnswer(t *testing.T, what string, a limitedAnswer, topic 
 	if !strings.HasPrefix(a.Error, contracts.MessageNotSentPrefix+": ") || !strings.Contains(a.Error, bus.ErrSubjectNotDeployed.Error()) || !strings.Contains(a.Error, topic) {
 		t.Fatalf("%s: error %q, want it to open with %q and hold %q and %s", what, a.Error, contracts.MessageNotSentPrefix+": ", bus.ErrSubjectNotDeployed, topic)
 	}
-	if strings.Contains(a.raw, `"code"`) {
-		t.Fatalf("%s: answer %s carries a code; a message nothing stored is no maybe_stored answer", what, a.raw)
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal([]byte(a.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeNotSent {
+		t.Fatalf("%s: answer %s (%v), want code %q: nothing stored it, so it is no %s answer", what, a.raw, err, listenerwire.CodeNotSent, listenerwire.CodeMaybeStored)
 	}
 	a.requireOutcome(t, what, outcomeSubjectNotDeployed)
 	if a.line["status"] != float64(http.StatusServiceUnavailable) {
@@ -285,6 +288,43 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	handed.requireNamed(t, again, sender)
 	if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
 		t.Fatalf("%s: the stream holds %d hand-offs for %s, want 1; the last: %s", again, count, agent, data)
+	}
+}
+
+// A keyed send to a stopped Legion agent whose project answers, while a narrowing has taken the
+// agent's own subject from the deployed stream and left the hand-off subject, is handed off, as an
+// unkeyed one is: the hand-off takes precedence over the not-sent 503 of the agent subject, and the
+// key's lookup, published on the agent subject's exception lane, which the narrowing left, answers
+// whatever subject the narrowing took. A second send under the same key, from a second sender since
+// this rig lets each sender one message a minute, is answered that hand-off as a duplicate, with
+// the stream still holding the one hand-off.
+func TestAKeyedSendToAStoppedLegionAgentWhileTheDeployedStreamLacksItsAgentSubjectIsHandedOff(t *testing.T) {
+	t.Parallel()
+	const agent = "ses_not_deployed_keyed_handoff"
+	own := contracts.LegacyAgentSubject(agent)
+	rig := newNotDeployedRig(t)
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-209", "implementer"), handoffRegistryOptions(t)...)
+	rig.deps.handoff.clock = heldToTheGiveUp(t)
+	bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, own) })
+	awaitDeployedCapture(t, rig.harness.client, own, false)
+	if handoff := listenerwire.LegionHandoffSubject("infra", agent); !rig.harness.client.DeployedStreamCaptures(handoff) {
+		t.Fatalf("the narrowed stream does not capture %s, so the hand-off would be refused too", handoff)
+	}
+	key := map[string]any{"idempotency_key": "keyed-handoff-while-narrowed"}
+	for i, sender := range []string{"ses_not_deployed_keyed_handoff_sender", "ses_not_deployed_keyed_handoff_repeater"} {
+		attempt := []string{"the first send", "the second send under the key"}[i]
+		handed := rig.sendFrom(t, sender, agent, key)
+		handed.requireStatus(t, attempt, http.StatusOK)
+		var answer listenerwire.SendResponse
+		if err := json.Unmarshal([]byte(handed.raw), &answer); err != nil || answer.Recipient != agent || answer.RecipientState != session.Gone {
+			t.Fatalf("%s: body %s (%v), want it handed off to %s with recipient_state %s", attempt, handed.raw, err, agent, session.Gone)
+		}
+		if i == 1 && !answer.Duplicate {
+			t.Errorf("%s answers %s, want the first hand-off as a duplicate", attempt, handed.raw)
+		}
+		if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
+			t.Fatalf("%s: the stream holds %d hand-offs for %s, want 1; the last: %s", attempt, count, agent, data)
+		}
 	}
 }
 
@@ -433,8 +473,10 @@ func TestAKeepNoJetStreamAnswersDuringANarrowingNoFreshReadConfirmsAnswers503And
 				t.Fatalf("%s: error %q, want it to open with %q and hold %q, and not %q: no read confirmed that the stream does not capture %s",
 					what, answer.Error, busUnansweredPrefix+": ", natsgo.ErrNoStreamResponse, bus.ErrSubjectNotDeployed, kept)
 			}
-			if strings.Contains(answer.raw, `"code"`) {
-				t.Fatalf("%s: answer %s carries a code; a keep no JetStream answered stored nothing, so it is no maybe_stored answer", what, answer.raw)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeBusUnanswered {
+				t.Fatalf("%s: answer %s (%v), want code %q: a keep no JetStream answered stored nothing, so it is no %s answer",
+					what, answer.raw, err, listenerwire.CodeBusUnanswered, listenerwire.CodeMaybeStored)
 			}
 			answer.requireOutcome(t, what, outcomeBusUnavailable)
 			answer.requireUnnamed(t, what)
@@ -588,4 +630,39 @@ func TestAPublishTheHeldSubjectsWouldRefuseIsStoredOnceAFreshReadCapturesItsTopi
 
 	rig.publishFrom(t, sender, topic, nil).requireStatus(t, "a publish the client's held list does not capture", http.StatusOK)
 	rig.requireStoredOnce(t, topic)
+}
+
+func TestAKeyedSendWhoseLookupLaneIsUncapturedFallsBackAndWarnsOncePerLane(t *testing.T) {
+	t.Parallel()
+	const agent = "ses_keyed_lookup_lane_uncaptured"
+	rig := newNotDeployedRig(t)
+	rig.limit(4, 2)
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-210", "implementer"), handoffRegistryOptions(t)...)
+	rig.deps.handoff.clock = heldToTheGiveUp(t)
+	rig.deps.lookupLaneWarnings = &lookupLaneWarnings{}
+	lane := narrowAwayLookupLane(t, rig.harness.client, contracts.LegacyAgentSubject(agent))
+	key := map[string]any{"idempotency_key": "keyed-uncaptured-lookup-lane"}
+	for i, attempt := range []string{"the first send", "its repeat"} {
+		handed := rig.sendFrom(t, "ses_keyed_lookup_lane_sender", agent, key)
+		handed.requireStatus(t, attempt, http.StatusOK)
+		var answer listenerwire.SendResponse
+		if err := json.Unmarshal([]byte(handed.raw), &answer); err != nil || answer.Recipient != agent || answer.RecipientState != session.Gone {
+			t.Fatalf("%s: body %s (%v), want the hand-off to %s", attempt, handed.raw, err, agent)
+		}
+		if answer.Duplicate != (i == 1) {
+			t.Errorf("%s: duplicate %t, want %t", attempt, answer.Duplicate, i == 1)
+		}
+		if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
+			t.Fatalf("%s: the stream holds %d hand-offs, want one; the last: %s", attempt, count, data)
+		}
+	}
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(agent)); held != 0 {
+		t.Errorf("the stream holds %d session copies, want none", held)
+	}
+	logs := rig.harness.logs.String()
+	warnings := linesIn(logs, "listener skipped a keyed send lookup because the deployed stream does not capture its lane",
+		map[string]any{"lane": lane, "level": "WARN"})
+	if len(warnings) != 1 {
+		t.Fatalf("two sends on uncaptured lookup lane %s logged %d warnings, want exactly one:\n%s", lane, len(warnings), logs)
+	}
 }

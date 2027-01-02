@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -11,25 +12,123 @@ import (
 
 var errPeerReadPending = errors.New("the window is waiting for facts that decide admission")
 
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member) error {
-	idx := slices.IndexFunc(seen.snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == member.Number })
-	if idx < 0 {
-		return fmt.Errorf("member #%d is absent from the latest window read", member.Number)
+var errLandingWaits = errors.New("the landing waits for the next step")
+
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) (checks []GroupTargetCheck, named []int, err error) {
+	if pr.Number == 0 {
+		return nil, []int{}, fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
-	pr := seen.snapshot.PullRequests[idx]
-	if pr.Head != member.Head || pr.ChecksHead != member.Head {
-		return fmt.Errorf("member #%d head or checks changed", member.Number)
+	if pr.Head != member.Head {
+		return nil, []int{}, fmt.Errorf("member #%d head changed", member.Number)
 	}
-	r, err := b.readStagedMember(ctx, s.Repo, &seen, pr, member, nil)
+	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base)
 	switch {
 	case err == errPeerReadPending:
-		return err
+		return nil, nil, err
 	case err == errNoWindowAdmission:
-		return fmt.Errorf("member #%d has no current window admission", member.Number)
+		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)
 	case err != nil:
-		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
+		return nil, nil, fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
+	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:
+		fact, others := readinessFact(r)
+		return nil, others, fmt.Errorf("member #%d: %s: %w", member.Number, fact, errLandingWaits)
 	case !r.Ready:
-		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
+		fact, others := readinessFact(r)
+		return nil, others, fmt.Errorf("member #%d is not ready: %s", member.Number, fact)
 	}
-	return nil
+	return checks, nil, nil
+}
+
+func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {
+	repo := l.s.Repo
+	numbers := make([]int, len(rest))
+	var issues, heads []string
+	for i, member := range rest {
+		numbers[i] = member.Number
+		rank := prs[member.Number].Rank
+		if !rank.HasIssue {
+			continue
+		}
+		heads = append(heads, member.Head)
+		if !slices.Contains(issues, rank.IssueKey) {
+			issues = append(issues, rank.IssueKey)
+		}
+	}
+	revisions, err := l.store.IssueRevisions(ctx, repo, issues)
+	if err != nil {
+		return nil, err
+	}
+	if len(revisions) != len(issues) {
+		return nil, errLandingWaits
+	}
+	records, err := l.store.CIRecordRevisions(ctx, repo, heads)
+	if err != nil {
+		return nil, err
+	}
+	observed := func(ctx context.Context) error {
+		current, err := l.store.LandingObservations(ctx, repo, numbers)
+		if err != nil {
+			return err
+		}
+		for _, member := range rest {
+			pr := prs[member.Number]
+			facts, found := current[member.Number]
+			if !found || facts.GitHub == nil || !pr.Rank.Known || pr.ClaimIssueMissing || facts.IssueKey != landingIssueKey(pr.Rank) ||
+				facts.HeadRef != pr.StoredHeadRef || facts.GitHub.Head != pr.Head || facts.GitHub.BaseRef != pr.BaseRef ||
+				!mergewindow.SameGitHubEvidence(facts.GitHub, pr.GitHubReadiness) {
+				return errLandingWaits
+			}
+		}
+		return ctx.Err()
+	}
+	if err := observed(ctx); err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		if !seen.readinessCurrent() {
+			return errLandingWaits
+		}
+		input, err := l.b.Stagings.StagingWindowInput(ctx, repo)
+		if err != nil {
+			return err
+		}
+		if input != seen.evaluation.InputFingerprint {
+			return errLandingWaits
+		}
+		// The rules GitHub applies now, read again at each guard after the merge call's grant,
+		// before each post and before the merge: a change since the judgment, or a read that fails,
+		// stops the post or the merge until the window judges again.
+		if l.b.Modes.Of(repo) == ModeLand && !l.b.landingRulesCurrent(ctx, repo, *seen) {
+			return errLandingWaits
+		}
+		if err := observed(ctx); err != nil {
+			return err
+		}
+		if len(issues) != 0 {
+			got, err := l.store.IssueRevisions(ctx, repo, issues)
+			if err != nil {
+				return err
+			}
+			if !maps.Equal(got, revisions) {
+				return errLandingWaits
+			}
+		}
+		if len(heads) != 0 {
+			got, err := l.store.CIRecordRevisions(ctx, repo, heads)
+			if err != nil {
+				return err
+			}
+			if !maps.Equal(got, records) {
+				return errLandingWaits
+			}
+		}
+		return observed(ctx)
+	}, nil
+}
+
+func landingIssueKey(rank mergewindow.DeliveryRank) string {
+	if rank.HasIssue {
+		return rank.IssueKey
+	}
+	return ""
 }

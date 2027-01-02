@@ -69,6 +69,7 @@ type Config struct {
 	Machine         *requests.Machine
 	Hold            *hold.Gate
 	Clock           clock.Clock
+	WaitArm         oidc.WaitArm
 }
 
 type Page struct {
@@ -87,7 +88,7 @@ func New(cfg Config) (*Page, error) {
 	if cfg.Store == nil || cfg.Machine == nil {
 		return nil, errors.New("approval: the page needs the store and the request machine")
 	}
-	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain)
+	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain, oidc.WithWaitArm(cfg.WaitArm))
 	if cfg.Clock != nil {
 		signIn.SpaceFailuresOn(cfg.Clock)
 	}
@@ -259,8 +260,11 @@ func writeMessage(w http.ResponseWriter, status int, code string, m message) {
 
 func writeUnavailable(w http.ResponseWriter, op string, err error) {
 	slog.Error("approval page: "+op, "error", err)
-	writeMessage(w, http.StatusServiceUnavailable, "", say("Unavailable",
-		"The secrets broker could not "+op+" just now. Try again shortly."))
+	writeMessage(w, http.StatusServiceUnavailable, "", unavailable(op))
+}
+
+func unavailable(op string) message {
+	return say("Unavailable", "The secrets broker could not "+op+" just now. Try again shortly.")
 }
 
 func writePage(w http.ResponseWriter, status int, name string, view any) {

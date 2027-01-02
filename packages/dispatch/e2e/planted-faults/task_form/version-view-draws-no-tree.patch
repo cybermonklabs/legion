@@ -1,5 +1,5 @@
 diff --git a/packages/dispatch/web/src/features/doc/VersionView.tsx b/packages/dispatch/web/src/features/doc/VersionView.tsx
-index 0ac878e01fd1e3a5016141057808a03a7f8de8f4..0d718ab0bdedd9ae309b96b505be6859a6f3d944 100644
+index f066a4f2b04347b6027e7b18381296d67a9ba2bc..c2e775cff711e70237a4f06b365c4b736c677b43 100644
 --- a/packages/dispatch/web/src/features/doc/VersionView.tsx
 +++ b/packages/dispatch/web/src/features/doc/VersionView.tsx
 @@ -147,8 +147,6 @@
@@ -9,5 +9,5 @@ index 0ac878e01fd1e3a5016141057808a03a7f8de8f4..0d718ab0bdedd9ae309b96b505be6859
 -      } else if (tree !== undefined) {
 -        editor.setDocumentJSON(tree);
        }
-       editor.reveal();
-       setHighlightMissing(highlighted !== undefined && embedded === undefined);
+       if (baseline !== undefined) {
+         await warmMarkdownRenderer().catch(() => undefined);

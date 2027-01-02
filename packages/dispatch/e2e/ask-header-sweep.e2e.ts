@@ -11,12 +11,12 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-import { ASK_LINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "../web/src/features/margin/margin-width";
+import { expectAgentNamed } from "./agent-name";
 import {
   answerAsk,
   createAsk,
@@ -40,19 +40,25 @@ import {
   WIDEST,
 } from "./ask-header-reader";
 import {
-  ANSWERED_BLOCK,
   ASK_BODY_WIDE,
+  answeredBlockLayout,
   asker,
+  BYLINE,
   CARD_HEADER,
   DEFAULT_FONT,
+  FRAME_HEAD,
   planner,
+  READING_STRIP,
+  READING_VIEW_HEAD,
   resetToPlanner,
 } from "./ask-header-rows";
 import { expectRootFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
+import { changeItems } from "./hand-written-rows";
 import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
 import { marginResizeHandle } from "./issue-page";
-import { sql } from "./psql";
+import { openView } from "./issue-views";
+import { isPhone } from "./reading-pane";
 import { asUser } from "./users";
 
 test.beforeEach(resetToPlanner);
@@ -157,16 +163,135 @@ async function alicePage(browser: Browser, options: BrowserContextOptions = {}) 
   return { alice, page };
 }
 
+async function loadedAnsweredBlock(page: Page): Promise<Locator> {
+  const block = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
+  await expect(block.locator("[data-dispatch-ask-answered]")).toBeVisible();
+  await expect(block.locator("[data-dispatch-ask-asked] > [title]")).toBeVisible();
+  return block;
+}
+
 async function changing(host: Locator): Promise<Locator> {
   await host.getByRole("button", { name: "Change answer" }).click();
   await expect(host.getByRole("button", { name: "Save answer" })).toBeVisible();
   return host.locator("[data-ask-header]").first();
 }
 
+async function frameHead(card: Locator, issueKey: string, what: string): Promise<Drawn> {
+  if (!isPhone(card.page())) return FRAME_HEAD;
+  const head = card.locator("[data-ask-card-head]").first();
+  await expect
+    .soft(
+      head.locator("[data-ask-head-issue], [data-ask-issue-key], [data-issue-unit]"),
+      `${what}: the head draws no issue in the reading view, whose strip draws it`
+    )
+    .toHaveCount(0);
+  const strip = card
+    .locator("xpath=ancestor::*[@data-inbox-reading-row][1]")
+    .locator("[data-inbox-reading-bar]");
+  await expect(strip, `${what}: the reading view's strip`).toBeVisible();
+  await expect
+    .soft(
+      strip.locator("[data-inbox-reading-title] a"),
+      `${what}: the reading view's strip names the card's issue`
+    )
+    .toHaveAccessibleName(new RegExp(`^${issueKey} `));
+  expect
+    .soft(
+      (await readAtHostWidth(strip, READING_STRIP)).failures,
+      `${what}: the reading view's strip`
+    )
+    .toEqual([]);
+  return READING_VIEW_HEAD;
+}
+
+async function cardHoldsNarrow(
+  card: Locator,
+  issueKey: string,
+  what: string,
+  without: readonly string[] = []
+): Promise<void> {
+  const head = card.locator("[data-ask-card-head]").first();
+  if (!without.includes("priority")) {
+    await expect(
+      head.locator("[data-ask-head-priority]"),
+      `${what}: the head's priority`
+    ).toBeVisible();
+  }
+  const drawn = await frameHead(card, issueKey, what);
+  const fields = Object.entries(drawn.fields).filter(([name]) => !without.includes(name));
+  await holdsAt(
+    head,
+    { ...drawn, fields: Object.fromEntries(fields) },
+    NARROW_WIDTHS,
+    `${what}'s head`
+  );
+  await holdsAt(
+    card.locator("[data-ask-byline]").first(),
+    BYLINE,
+    NARROW_WIDTHS,
+    `${what}'s byline`
+  );
+}
+
+async function clearsQuestion(card: Locator, widths: readonly number[], what: string) {
+  const body = card.locator("[data-ask-body]").first();
+  await expect(body.locator("[data-ask-byline]")).toBeVisible();
+  await expect(body.locator("[data-ask-card-words]")).toBeVisible();
+  const readings = await body.evaluate(async (node, widths) => {
+    const root = node as HTMLElement;
+    const style = root.getAttribute("style");
+    const clock = Reflect.get(window, "__pwClock") as
+      | {
+          builtins?: {
+            requestAnimationFrame?: typeof requestAnimationFrame;
+            setTimeout?: typeof setTimeout;
+          };
+        }
+      | undefined;
+    const frame = clock?.builtins?.requestAnimationFrame ?? requestAnimationFrame.bind(window);
+    const later = clock?.builtins?.setTimeout ?? setTimeout.bind(window);
+    const read: { gap: number; taken: number; width: number; whole: number }[] = [];
+    try {
+      for (const width of widths) {
+        root.style.width = `${width}px`;
+        root.style.maxWidth = "none";
+        root.style.minWidth = "0px";
+        root.style.flex = "none";
+        const drawn = Promise.withResolvers<void>();
+        frame(() => later(drawn.resolve, 0));
+        await drawn.promise;
+        const byline = root.querySelector("[data-ask-byline]")?.getBoundingClientRect();
+        const words = root.querySelector("[data-ask-card-words]")?.getBoundingClientRect();
+        read.push({
+          gap: words === undefined || byline === undefined ? -1 : words.top - byline.bottom,
+          taken: words?.width ?? 0,
+          width,
+          whole: root.getBoundingClientRect().width,
+        });
+      }
+    } finally {
+      if (style === null) root.removeAttribute("style");
+      else root.setAttribute("style", style);
+    }
+    return read;
+  }, widths);
+  for (const { gap, taken, whole, width } of readings) {
+    expect
+      .soft(gap, `${what} at ${width} px: the byline's foot stands under the question's top`)
+      .toBeGreaterThanOrEqual(-0.5);
+    expect
+      .soft(
+        Math.abs(taken - whole),
+        `${what} at ${width} px: the question takes ${taken} of ${whole} px`
+      )
+      .toBeLessThanOrEqual(1);
+  }
+}
+
 test("the Inbox card's narrow header holds its layout, whoever's turn it is and while an answer changes @phone", async ({
   browser,
 }) => {
-  const { answered, theirs, yours } = await seedAsks();
+  const { answered, issue, theirs, yours } = await seedAsks();
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto("/");
@@ -175,22 +300,18 @@ test("the Inbox card's narrow header holds its layout, whoever's turn it is and 
       ["an agent's turn", theirs],
     ] as const) {
       const card = await askCard(page, ask.id);
-      await holdsAt(
-        card.locator("[data-ask-header]").first(),
-        CARD_HEADER,
-        NARROW_WIDTHS,
-        `the Inbox card, ${state}`
-      );
+      await cardHoldsNarrow(card, issue.key, `the Inbox card, ${state}`);
     }
     await page.goto(DONE);
     const card = await pressChangeAnswer(page, answered.id);
     await expect(card.getByRole("button", { name: "Save answer" })).toBeVisible();
-    await holdsAt(
-      card.locator("[data-ask-header]").first(),
-      CARD_HEADER,
-      NARROW_WIDTHS,
-      "the Inbox card, answered, while the answer changes"
-    );
+    const what = "the Inbox card, answered, while the answer changes";
+    await cardHoldsNarrow(card, issue.key, what, ["urgency"]);
+    const live = card
+      .locator("[data-ask-byline] [data-byline-name]")
+      .getByRole("link", { exact: true, name: planner.title });
+    await expect(live, `${what}: the byline's live link`).toBeVisible();
+    await expect(live).toHaveAttribute("href", /^\/agents\/[^/]+\/live$/);
   } finally {
     await alice.close();
   }
@@ -210,26 +331,47 @@ test("an open ask's narrow header clears a long question, for a person and a tok
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto("/");
-    const ownedHeader = (await askCard(page, owned.id)).locator("[data-ask-header]").first();
-    const asked = ownedHeader.locator("[data-ask-card-asked]");
-    await expect(asked.locator("button[aria-expanded]")).toBeVisible();
-    await expect(asked).toContainText(`${planner.title} (for alice)`);
-    await expect(asked.locator('a[aria-label^="Open live conversation"]')).toBeVisible();
-    await holdsAt(
-      ownedHeader,
-      { ...CARD_HEADER, kindAboveQuestion: ASK_LINE_WORDS.kind },
-      NARROW_WIDTHS,
-      "the Inbox card, a long question asked by a long-named agent"
-    );
+    const ownedCard = await askCard(page, owned.id);
+    const ownedName = ownedCard.locator("[data-ask-byline] [data-byline-name]");
+    await expect(
+      ownedCard.locator("[data-ask-card-head] [data-ask-more-menu]").getByText("Copy ID", {
+        exact: true,
+      })
+    ).toHaveCount(1);
+    await expect(ownedName).toContainText(`${planner.title} (for alice)`);
+    const shown = await ownedName.evaluate((element) => {
+      const part = element.querySelector<HTMLElement>("[data-agent-attribution]");
+      const before = part?.previousElementSibling ?? null;
+      if (part === null || before === null) return null;
+      const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      const node = walk.nextNode();
+      const at = (node?.textContent ?? "").indexOf("(");
+      if (node === null || at < 0) return null;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      return {
+        gap: range.getBoundingClientRect().left - before.getBoundingClientRect().right,
+        text: (element as HTMLElement).innerText,
+      };
+    });
+    expect(shown, "the card draws the name and the part after it").not.toBeNull();
+    expect(
+      shown?.gap ?? 0,
+      `the card draws no space before "(for alice)": ${JSON.stringify(shown?.text)}`
+    ).toBeGreaterThan(1);
+    const live = ownedName.getByRole("link", { name: planner.title, exact: true });
+    await expect(live).toBeVisible();
+    await expect(live).toHaveAttribute("href", /^\/agents\/[^/]+\/live$/);
+    const ownedWhat = "the Inbox card, a long question asked by a long-named agent";
+    await cardHoldsNarrow(ownedCard, issue.key, ownedWhat);
+    await clearsQuestion(ownedCard, NARROW_WIDTHS, ownedWhat);
 
-    const personHeader = (await askCard(page, person.id)).locator("[data-ask-header]").first();
-    await expect(personHeader.locator("[data-ask-asker-name]")).toHaveText("bob");
-    await holdsAt(
-      personHeader,
-      { ...PERSON_CARD, kindAboveQuestion: ASK_LINE_WORDS.kind },
-      NARROW_WIDTHS,
-      "the Inbox card, a long question asked by a person"
-    );
+    const personCard = await askCard(page, person.id);
+    await expect(personCard.locator("[data-ask-byline] [data-byline-name]")).toHaveText("bob");
+    const personWhat = "the Inbox card, a long question asked by a person";
+    await cardHoldsNarrow(personCard, issue.key, personWhat);
+    await clearsQuestion(personCard, NARROW_WIDTHS, personWhat);
   } finally {
     await alice.close();
   }
@@ -272,7 +414,7 @@ test("the margin card's narrow header holds its layout, whoever's turn it is and
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     const changingHeader = await changing(marginCard(page, answered.id));
     await holdsNarrow([
@@ -311,19 +453,23 @@ test("narrowing the review margin to its minimum and widening it keeps the heade
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`
+  );
   const person = await createAsk(issue.key, {
     anchor: { artifact: "spec", quote: "the budget holds" },
     question: "Which budget?",
   });
-  await sql(`update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '45 minutes' where id = '${person.id}'`
+  );
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
@@ -429,13 +575,12 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
     await holdsNarrow(openSweeps);
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     const resolvedBlock = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
     await holdsNarrow([
       {
-        drawn: ANSWERED_BLOCK,
+        drawn: await answeredBlockLayout(page),
         header: answeredBlock.locator("header[data-ask-header]"),
         what: "a closed issue's answered block",
       },
@@ -494,8 +639,13 @@ async function failCopies(page: Page): Promise<void> {
 
 const FAILED_COPY = '[data-copy-status="failed"]';
 
+function expectPlannerNamed(header: Locator, what: string): Promise<void> {
+  return expectAgentNamed(header, planner.session_id, planner.title, `${what}: the asker's name`);
+}
+
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
+  await expectPlannerNamed(header, what);
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
   await header.locator("[data-copy-ref] button").first().click();
   const words = header.locator(FAILED_COPY);
@@ -535,8 +685,157 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
   ).not.toBe("none");
 }
 
-// SLOW(>=2s): six asks and two issues of decision blocks seeded, the Inbox, three issue pages and
-// If this test fails because it is brittle, delete it.
+type PartBoxes = Record<string, { height: number; left: number; top: number; width: number }>;
+
+function headParts(head: Locator, drawn: Drawn): Promise<PartBoxes> {
+  return head.evaluate((band, fields) => {
+    const lines =
+      getComputedStyle(band).display === "contents"
+        ? [...band.children]
+            .map((line) => line.getBoundingClientRect())
+            .filter((rect) => rect.width > 0 || rect.height > 0)
+        : [band.getBoundingClientRect()];
+    if (lines.length === 0) throw new Error("the head band draws no line");
+    const own = {
+      left: Math.min(...lines.map((line) => line.left)),
+      top: Math.min(...lines.map((line) => line.top)),
+    };
+    const read: PartBoxes = {
+      band: {
+        height: Math.max(...lines.map((line) => line.bottom)) - own.top,
+        left: 0,
+        top: 0,
+        width: Math.max(...lines.map((line) => line.right)) - own.left,
+      },
+    };
+    for (const [name, selector] of Object.entries(fields)) {
+      const part = band.querySelector(selector);
+      if (part === null) continue;
+      const box = part.getBoundingClientRect();
+      read[name] = {
+        height: box.height,
+        left: box.left - own.left,
+        top: box.top - own.top,
+        width: box.width,
+      };
+    }
+    return read;
+  }, drawn.fields);
+}
+
+function expectSameBoxes(is: PartBoxes, was: PartBoxes, what: string): void {
+  expect(Object.keys(is).sort(), `${what}: the parts drawn`).toEqual(Object.keys(was).sort());
+  for (const [name, from] of Object.entries(was)) {
+    const to = is[name];
+    expect
+      .soft(
+        to === undefined
+          ? Number.POSITIVE_INFINITY
+          : Math.max(
+              Math.abs(to.left - from.left),
+              Math.abs(to.top - from.top),
+              Math.abs(to.width - from.width),
+              Math.abs(to.height - from.height)
+            ),
+        `${what}: the ${name} stands where it stood before the copy`
+      )
+      .toBeLessThanOrEqual(1);
+  }
+}
+
+async function openMore(card: Locator): Promise<Locator> {
+  const head = card.locator("[data-ask-card-head]").first();
+  await head.locator("[data-ask-more]").click();
+  const menu = head.locator("[data-ask-more-menu]");
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+async function holdsFailedCopyInMore(card: Locator, issueKey: string, what: string): Promise<void> {
+  const head = card.locator("[data-ask-card-head]").first();
+  const drawn = await frameHead(card, issueKey, what);
+  await holdsAt(head, drawn, [NARROWEST, WIDEST], `${what}'s head, before its copy`);
+  const before = await headParts(head, drawn);
+  const menu = await openMore(card);
+  const copy = menu.locator("[data-copy-ref] button");
+  await copy.click();
+  const words = menu.locator(FAILED_COPY);
+  await expect(words).toContainText("Copy failed");
+  expectSameBoxes(await headParts(head, drawn), before, `${what}, its copy failed`);
+  const place = await words.evaluate((failure) => {
+    const own = failure.getBoundingClientRect();
+    const menu = failure.closest("[data-ask-more-menu]");
+    const beside: string[] = [];
+    for (const item of menu?.querySelectorAll("button, a, [role='menuitem']") ?? []) {
+      if (failure.contains(item) || item.contains(failure)) continue;
+      const box = item.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) continue;
+      if (Math.min(box.bottom, own.bottom) - Math.max(box.top, own.top) > 1) {
+        beside.push((item.getAttribute("aria-label") ?? item.textContent ?? "").trim());
+      }
+    }
+    const control = menu?.querySelector("[data-copy-ref] button")?.getBoundingClientRect();
+    return { below: control === undefined ? -1 : own.top - control.bottom, beside };
+  });
+  expect(place.beside, `${what}: what stands beside the failed copy's words`).toEqual([]);
+  expect(
+    place.below,
+    `${what}: the failed copy's words start under the copy control`
+  ).toBeGreaterThanOrEqual(-1);
+  const reference = await head.getAttribute("data-ask-copy");
+  expect(reference, `${what}: the head's reference`).not.toBeNull();
+  const code = words.locator("code");
+  await expect(code).toHaveText(reference ?? "");
+  expect(
+    await code.evaluate((node) => getComputedStyle(node).userSelect),
+    `${what}: the reference is text a reader selects`
+  ).not.toBe("none");
+}
+
+async function holdsCopiedInMore(card: Locator, issueKey: string, what: string): Promise<void> {
+  const head = card.locator("[data-ask-card-head]").first();
+  const drawn = await frameHead(card, issueKey, what);
+  const host = await readAtHostWidth(head, drawn);
+  expect.soft(host.failures, `${what}'s head, before its copy, at its host's width`).toEqual([]);
+  await holdsAt(head, drawn, [NARROWEST, WIDEST], `${what}'s head, before its copy`);
+  const before = await headParts(head, drawn);
+  const menu = await openMore(card);
+  const control = menu.locator("[data-copy-ref] button");
+  const boxes = async () => ({
+    control: await control.boundingBox(),
+    menu: await menu.boundingBox(),
+  });
+  const was = await boxes();
+  await control.click();
+  const status = menu.locator('[data-copy-status="copied"]');
+  await expect(status).toHaveText("Copied");
+  await expect(
+    control.locator("[data-copy-mark]"),
+    `${what}: the copy control draws its check mark while it says Copied`
+  ).toBeVisible();
+  const is = await boxes();
+  await expect(status, `${what}: its readings were taken while it said Copied`).toHaveCount(1);
+  expectSameBoxes(await headParts(head, drawn), before, `${what}, while it says Copied`);
+  for (const name of ["control", "menu"] as const) {
+    const from = was[name];
+    const to = is[name];
+    expect
+      .soft(
+        from === null || to === null
+          ? Number.POSITIVE_INFINITY
+          : Math.max(
+              Math.abs(to.x - from.x),
+              Math.abs(to.y - from.y),
+              Math.abs(to.width - from.width),
+              Math.abs(to.height - from.height)
+            ),
+        `${what}: the ${name === "control" ? "copy control's box" : "More menu"} while it says Copied`
+      )
+      .toBeLessThanOrEqual(1);
+  }
+}
+
+// SLOW(>=2s): seeds ask states and reads copy failures on the Inbox and three issue pages.
 test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
   browser,
 }, testInfo) => {
@@ -546,10 +845,10 @@ test("a failed copy's words stand on a line of their own under the header's firs
     await failCopies(page);
     await page.goto("/");
     const card = await askCard(page, yours.id);
-    await holdsFailedCopy(card.locator("[data-ask-header]").first(), CARD_HEADER, "the Inbox card");
+    await holdsFailedCopyInMore(card, issue.key, "the Inbox card");
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     await holdsFailedCopy(
       marginCard(page, yours.id).locator("[data-ask-header]").first(),
@@ -567,11 +866,10 @@ test("a failed copy's words stand on a line of their own under the header's firs
     );
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     await holdsFailedCopy(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -605,6 +903,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     expect.soft(host.failures, `${what}, ${when}, at its host's width`).toEqual([]);
     return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
   };
+  if (drawn !== PERSON_CARD) await expectPlannerNamed(header, what);
   const before = await read("before its copy");
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
@@ -647,8 +946,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   }
 }
 
-// SLOW(>=2s): six asks, a person's ask and two issues of decision blocks seeded, the Inbox,
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads successful copies on the Inbox and three issue pages.
 test("a press of the copy control changes no line of the header and moves no part of it, and confirms in the control's own box, in the Inbox card, the margin card, a decision block and the records, for a person and an agent asker @phone", async ({
   browser,
 }, testInfo) => {
@@ -669,20 +967,16 @@ test("a press of the copy control changes no line of the header and moves no par
   );
   try {
     await page.goto("/");
-    for (const [who, ask, drawn] of [
-      ["an agent", yours, CARD_HEADER],
-      ["a person", person, PERSON_CARD],
+    for (const [who, ask] of [
+      ["an agent", yours],
+      ["a person", person],
     ] as const) {
       const card = await askCard(page, ask.id);
-      await holdsCopied(
-        card.locator("[data-ask-header]").first(),
-        drawn,
-        `the Inbox card asked by ${who}`
-      );
+      await holdsCopiedInMore(card, issue.key, `the Inbox card asked by ${who}`);
     }
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     for (const [who, ask, drawn] of [
       ["an agent", yours, CARD_HEADER],
@@ -705,11 +999,10 @@ test("a press of the copy control changes no line of the header and moves no par
     );
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     await holdsCopied(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -743,14 +1036,16 @@ test("the narrowest review margin fits the German time label and keeps the copy 
     { anchor: { artifact: "spec", quote: "replays the ledger" }, question: "Who replays it?" },
     asker
   );
-  await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
+  await changeItems(
+    `update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`
+  );
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));

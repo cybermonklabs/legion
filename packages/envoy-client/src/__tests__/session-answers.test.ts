@@ -691,7 +691,7 @@ const failedReads: readonly {
   {
     kind: "a proxy's 404 page",
     reason:
-      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 404 Not Found with a body that is not Dispatch's error JSON \(.*\), which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
+      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 404 Not Found with a body that is not Dispatch's error JSON \(.*\), which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
     deadlineMs: 2_000,
     respond: () =>
       page(404, "<html><body><h1>404 Not Found</h1><hr>nginx</body></html>", "Not Found"),
@@ -699,7 +699,7 @@ const failedReads: readonly {
   {
     kind: "a 404 with an empty body",
     reason:
-      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 404 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
+      /^HTTP_404: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 404 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so /,
     deadlineMs: 2_000,
     respond: () => new Response("", { status: 404 }),
   },
@@ -712,7 +712,7 @@ const failedReads: readonly {
   {
     kind: "a 200 HTML sign-in page",
     reason:
-      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 200 with a body that is not JSON \("Sign in"\), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
+      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 200 with a body that is not JSON \("Sign in"\), which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
     deadlineMs: 2_000,
     respond: () => page(200, "<!doctype html><html><title>Sign in</title><form></form></html>"),
   },
@@ -731,7 +731,7 @@ const failedReads: readonly {
   {
     kind: "a 200 with an empty body",
     reason:
-      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true answered 200 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
+      /^HTTP_200: GET \S+\/answers\?since=[^&\s]+&max_chars=8000&command_outcomes=true&targeted_comments=true answered 200 with an empty body, which looks like a proxy or gateway page rather than Dispatch's own answer, so a retry may succeed\.$/,
     deadlineMs: 2_000,
     respond: () => new Response("", { status: 200 }),
   },
@@ -809,7 +809,7 @@ describe("readSessionAnswers", () => {
       since: SINCE,
     });
     expect(paths).toEqual([
-      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true`,
+      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
     ]);
     expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8"))).toEqual({
       dispatch_url: dispatch.url,
@@ -1581,8 +1581,8 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(fresh.text).toContain(`Question: left out at ${CUT}`);
     expect(fresh.text).not.toContain("undefined");
     expect(paths).toEqual([
-      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true`,
-      `/api/v1/agents/${session}/answers?max_chars=8000&command_outcomes=true`,
+      `/api/v1/agents/${session}/answers?since=${encodeURIComponent(SINCE)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
+      `/api/v1/agents/${session}/answers?max_chars=8000&command_outcomes=true&targeted_comments=true`,
     ]);
     expect(JSON.parse(readFileSync(cacheFile(root, session), "utf-8")).as_of).toBe(CUT);
 
@@ -1599,7 +1599,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     expect(reloaded.text).toContain(`Question: left out at ${CUT}`);
   });
 
-  test("a named omission neither shows another cut's list nor overwrites its cache", async () => {
+  test("a named omission clears the previous list; a malformed absent header preserves it", async () => {
     const root = stateDir();
     const session = newSession();
     const dispatch = dispatchAt();
@@ -1632,7 +1632,105 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     });
     expect(calls).toHaveLength(4);
     expect(calls.at(-1)?.url.searchParams.has("since")).toBe(false);
-    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("a failed read after an omission cannot reuse the old list", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    const omissionResponse = () =>
+      Response.json(missing, {
+        headers: {
+          [DISPATCH_AS_OF_HEADER]: later,
+          [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+        },
+      });
+    const failureResponse = () => json({ code: "INTERNAL", error: "database is down" }, 500);
+    let respond: () => Response = () => listed(recent);
+    const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
+    const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+
+    const fresh = await readSessionAnswers(options);
+    expect(fresh.source).toBe("fresh");
+    expect(fresh.text).toContain("newest words");
+    expect(fresh.text).toContain("older words");
+    const file = cacheFile(root, session);
+    const savedCache = readFileSync(file, "utf8");
+
+    respond = omissionResponse;
+    const omitted = await readSessionAnswers(options);
+    expect(omitted.source).toBe("omitted");
+    expect(existsSync(file)).toBe(false);
+
+    respond = failureResponse;
+    const inProcess = await readSessionAnswers(options);
+    expect(inProcess.source).toBe("failure");
+    expect(inProcess.text).not.toContain("newest words");
+    expect(inProcess.text).not.toContain("older words");
+
+    const control = newSession();
+    mkdirSync(join(root, "sessions", control), { recursive: true });
+    writeFileSync(cacheFile(root, control), savedCache);
+    const cached = await readSessionAnswers({ ...options, session: control });
+    expect(cached.source).toBe("cache");
+    expect(cached.text).toContain("newest words");
+  });
+
+  test("an omission preserves a different Dispatch server's saved list", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatchA = dispatchAt();
+    const dispatchB = dispatchAt();
+    const later = "2026-10-27T11:30:00.000000Z";
+    const missing = { session_id: session, since: "2026-10-24T11:30:00Z" };
+    let mode: "list" | "omission" | "failure" = "list";
+    const { fetchImpl } = fakeDispatchFetch({
+      handler: () => {
+        if (mode === "failure") return json({ code: "INTERNAL", error: "database is down" }, 500);
+        if (mode === "omission")
+          return Response.json(missing, {
+            headers: {
+              [DISPATCH_AS_OF_HEADER]: later,
+              [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
+            },
+          });
+        return listed(recent);
+      },
+    });
+    const env = envAt(root);
+    const now = () => NOW;
+
+    await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
+    await readSessionAnswers({ session, dispatch: dispatchB, env, fetchImpl, now });
+    const file = cacheFile(root, session);
+    expect(JSON.parse(readFileSync(file, "utf8")).dispatch_url).toBe(dispatchB.url);
+
+    mode = "omission";
+    const omitted = await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
+    expect(omitted.source).toBe("omitted");
+    expect(existsSync(file)).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8")).dispatch_url).toBe(dispatchB.url);
+
+    mode = "failure";
+    const aFailed = await readSessionAnswers({ session, dispatch: dispatchA, env, fetchImpl, now });
+    expect(aFailed.source).toBe("failure");
+    expect(aFailed.text).not.toContain("newest words");
+
+    const freshSession = newSession();
+    mkdirSync(join(root, "sessions", freshSession), { recursive: true });
+    writeFileSync(cacheFile(root, freshSession), readFileSync(file, "utf8"));
+    const bResult = await readSessionAnswers({
+      session: freshSession,
+      dispatch: dispatchB,
+      env,
+      fetchImpl,
+      now,
+    });
+    expect(bResult.source).toBe("cache");
+    expect(bResult.text).toContain("newest words");
   });
 
   test("a fresh omission learns its cut in two requests, and the next read asks at it in one", async () => {

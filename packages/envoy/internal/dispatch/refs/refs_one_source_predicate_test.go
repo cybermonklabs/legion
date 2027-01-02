@@ -17,6 +17,10 @@ import (
 // tab, `~~~` or four spaces in a row, anywhere in the text, with no bare candidate asked for.
 const oldOneSourceCodeMarker = "'[`\\t]|~~~| {4}'"
 
+// oldOneSourceJSONCodeMarker is the JSON code marker before OneSourceJSONCodeMarker read an escape
+// in a footnote label: the negative control of the predicates over an ask's options and answer.
+const oldOneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
+
 // everyCandidateResolver resolves every bare candidate a text writes: each key names an issue,
 // each `#id` a question block of the text's document. So a text's scan holds every reference
 // any resolver could make of it, which is the most the code rule can move.
@@ -30,7 +34,9 @@ func (r everyCandidateResolver) Issues(keys []string) (map[string]bool, error) {
 	return found, nil
 }
 
-func (r everyCandidateResolver) Questions() (map[string]text.Ref, error) { return r.ids, nil }
+func (r everyCandidateResolver) Questions() (mentions.Questions, error) {
+	return mentions.NewQuestions(r.ids), nil
+}
 
 func (r everyCandidateResolver) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
@@ -63,6 +69,9 @@ func codeRuleMoves(t *testing.T, body string) bool {
 var containerPrefixes = []struct{ first, rest string }{
 	{"", ""}, {"> ", "> "}, {">", ">"}, {"> > ", "> > "}, {">\t", ">\t"},
 	{"- ", "  "}, {"* ", "  "}, {"+ ", "  "}, {"1. ", "   "}, {"10) ", "    "}, {"1.\t", "\t"},
+	{`[^a"b]: `, "    "}, {`[^a""b]: `, "    "}, {`[^a\b]: `, "    "},
+	{`[^a\"b]: `, "    "}, {`[^a\\\"b]: `, "    "}, {"[^a\b\"b]: ", "    "}, {"[^a\f\"b]: ", "    "},
+	{`[^a\]b]: `, "    "}, {`[^a\]]:`, "    "},
 	{"  - ", "    "}, {"[^n]: ", "    "}, {"> - ", ">   "}, {"- > ", "  > "},
 }
 
@@ -75,6 +84,7 @@ var codeTemplates = [][]string{
 	{"Prose.", "", "    %s"}, {"Prose.", "", "\t%s"}, {"Prose.", "", "  \t%s"}, {"Prose.", "", "        %s"},
 	{"# Title", "    %s"}, {"***", "    %s"},
 	{"    %s"}, {"\t%s"}, {"     %s"}, {"~~~", "%s"}, {"```", "%s"},
+	{":::note{#n}", "    %s", ":::"}, {"<b>", "", "    %s"}, {"<div>", "```", "%s", "", "    %s"}, {"| a |", "| - |", "- 2. ~~~", "     %s"},
 	{"Prose", "    %s"}, {"Prose with    %s"}, {"%s in prose"},
 }
 
@@ -112,6 +122,8 @@ func predicateCorpus() []string {
 		"\n", "\n\n", "\r\n", " ", "  ", "    ", "\t", "> ", ">", "- ", "* ", "1. ", "[^a]: ",
 		"`", "``", "```", "~~~", "#", "# ", "CORE-1", "#q1", "AB-9", "word", "x", "(", "*", "_", "|",
 		"dispatch://CORE-2", "&#32;",
+		`[^a"b]: `, `[^a""b]: `, `[^a\b]: `, `[^a\"b]: `, `[^a\\\"b]: `,
+		"[^a\b\"b]: ", "[^a\f\"b]: ", `[^a\]b]: `, "\n:::note{#n}\n", "\n:::\n", "\n<b>\n", "\n<div>\n", "| a |\n| - |\n",
 	}
 	random := rand.New(rand.NewPCG(7366, 2))
 	for range 4000 {
@@ -127,15 +139,6 @@ func predicateCorpus() []string {
 	return corpus
 }
 
-// The seed's narrowed predicates owe every text whose edges the code rule moves: over every
-// container a line can stand in, every way a text writes code, every candidate shape and fuzzed
-// markdown, each text whose scan with every candidate resolved holds a reference written bare in
-// code (codeRuleMoves) is held by the code marker and the bare token together, as a comment's,
-// a message's and a document's text (OneSourceCodeOwed), and as an ask's option label read in
-// its column's JSON text. The narrowed predicates owe no text the old one did not, and fewer.
-//
-// The control is a predicate too narrow, a backtick alone: it misses texts whose edges move (a
-// tilde fence, an indented block), so the check can fail.
 func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -151,24 +154,41 @@ func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T)
 	if movedCount < 1000 {
 		t.Fatalf("the code rule moves the edges of %d of %d texts, too few to show the predicates hold them", movedCount, len(corpus))
 	}
-
-	label := `jsonb_build_array(jsonb_build_object('label', b))::text`
+	previousAskOwed := "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
+		oneSourceAskJSON + " ~ " + oldOneSourceJSONCodeMarker + ") and (question || " + oneSourceAskJSON +
+		") ~ " + OneSourceJSONBareToken + ")"
+	optionAsk := `(select ` + OneSourceAskOwed + ` from (
+		select null::text as block_id, 'Which way?'::text as question,
+		       jsonb_build_array(jsonb_build_object('label', b)) as options, null::jsonb as answer
+	) standalone)`
+	answerAsk := `(select ` + OneSourceAskOwed + ` from (
+		select null::text as block_id, 'Which way?'::text as question, '[]'::jsonb as options,
+		       jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', b, 'at', '2026-12-26T00:00:00Z') as answer
+	) standalone)`
+	previousOptionAsk := `(select ` + previousAskOwed + ` from (
+		select null::text as block_id, 'Which way?'::text as question,
+		       jsonb_build_array(jsonb_build_object('label', b)) as options, null::jsonb as answer
+	) standalone)`
+	previousAnswerAsk := `(select ` + previousAskOwed + ` from (
+		select null::text as block_id, 'Which way?'::text as question, '[]'::jsonb as options,
+		       jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', b, 'at', '2026-12-26T00:00:00Z') as answer
+	) standalone)`
 	rows, err := database.Pool.Query(ctx, `
 		select `+OneSourceCodeOwed("b")+`,
 		       b ~ `+oldOneSourceCodeMarker+`,
 		       b ~ '`+"`"+`',
-		       (`+label+` ~ `+OneSourceJSONCodeMarker+` and `+label+` ~ `+OneSourceJSONBareToken+`)
+		       `+optionAsk+`, `+answerAsk+`, `+previousOptionAsk+`, `+previousAnswerAsk+`
 		from unnest($1::text[]) with ordinality as corpus (b, n)
 		order by n
 	`, corpus)
 	if err != nil {
 		t.Fatalf("read the predicates of the corpus: %v", err)
 	}
-	type held struct{ owed, old, backtick, label bool }
+	type held struct{ owed, old, backtick, option, answer, prevOption, prevAnswer bool }
 	var helds []held
 	for rows.Next() {
 		var h held
-		if err := rows.Scan(&h.owed, &h.old, &h.backtick, &h.label); err != nil {
+		if err := rows.Scan(&h.owed, &h.old, &h.backtick, &h.option, &h.answer, &h.prevOption, &h.prevAnswer); err != nil {
 			t.Fatalf("scan a predicate: %v", err)
 		}
 		helds = append(helds, h)
@@ -178,7 +198,7 @@ func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T)
 		t.Fatalf("read %d predicates of %d texts: %v", len(helds), len(corpus), err)
 	}
 
-	var misses, labelMisses, backtickMisses []string
+	var misses, optionMisses, answerMisses, prevOptionMisses, prevAnswerMisses, backtickMisses []string
 	owed, old := 0, 0
 	for index, h := range helds {
 		if h.owed {
@@ -196,8 +216,17 @@ func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T)
 		if !h.owed {
 			misses = append(misses, fmt.Sprintf("%q", corpus[index]))
 		}
-		if !h.label {
-			labelMisses = append(labelMisses, fmt.Sprintf("%q", corpus[index]))
+		if !h.option {
+			optionMisses = append(optionMisses, fmt.Sprintf("%q", corpus[index]))
+		}
+		if !h.answer {
+			answerMisses = append(answerMisses, fmt.Sprintf("%q", corpus[index]))
+		}
+		if !h.prevOption {
+			prevOptionMisses = append(prevOptionMisses, fmt.Sprintf("%q", corpus[index]))
+		}
+		if !h.prevAnswer {
+			prevAnswerMisses = append(prevAnswerMisses, fmt.Sprintf("%q", corpus[index]))
 		}
 		if !h.backtick {
 			backtickMisses = append(backtickMisses, fmt.Sprintf("%q", corpus[index]))
@@ -208,14 +237,20 @@ func TestTheSeedsPredicatesHoldEveryTextWhoseEdgesTheCodeRuleMoves(t *testing.T)
 	if len(misses) > 0 {
 		t.Fatalf("the narrowed predicate misses %d texts whose edges the code rule moves, among them %s", len(misses), strings.Join(misses[:min(5, len(misses))], ", "))
 	}
-	if len(labelMisses) > 0 {
-		t.Fatalf("the narrowed JSON predicate misses %d option labels whose edges the code rule moves, among them %s", len(labelMisses), strings.Join(labelMisses[:min(5, len(labelMisses))], ", "))
+	if len(optionMisses) > 0 {
+		t.Errorf("the narrowed JSON predicate misses %d standalone option labels whose edges the code rule moves, among them %s", len(optionMisses), strings.Join(optionMisses[:min(5, len(optionMisses))], ", "))
+	}
+	if len(answerMisses) > 0 {
+		t.Errorf("the narrowed JSON predicate misses %d standalone free-text answers whose edges the code rule moves, among them %s", len(answerMisses), strings.Join(answerMisses[:min(5, len(answerMisses))], ", "))
 	}
 	if owed >= old {
 		t.Fatalf("the narrowed predicate owes %d texts and the old one %d, want fewer", owed, old)
 	}
 	if len(backtickMisses) == 0 {
 		t.Fatal("a backtick alone misses no text whose edges the code rule moves: the check cannot fail")
+	}
+	if len(prevOptionMisses) == 0 || len(prevAnswerMisses) == 0 {
+		t.Fatalf("the superseded JSON predicate missed %d option labels and %d free-text answers, want misses in both as negative control", len(prevOptionMisses), len(prevAnswerMisses))
 	}
 }
 
@@ -250,6 +285,8 @@ func TestTheSeedsParseOwesExactlyTheTextsWhoseEdgesTheCodeRuleMoves(t *testing.T
 		"Run `dispatch://CORE-1` now.\n",
 		"```\nmake test\n```\nThen CORE-2.\n",
 		"Run `xCORE-1` now.\n",
+		"[^a\"b]:    CORE-1\n",
+		"[^a\"b]: ~~~ dispatch://CORE-1\n",
 	} {
 		if moved, err := OneSourceCodeRuleMoves(body, testOrigins); err != nil || moved {
 			t.Fatalf("the seed's parse owes %q (%v), whose code holds no bare candidate", body, err)

@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { type EnvoyEnvironment, envoySettings } from "@legion/envoy-client/envoy-settings"
 import {
@@ -10,7 +11,6 @@ import {
 } from "@legion/envoy-client/test/relay-socket-stand-in"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
@@ -29,9 +29,6 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
-
-setDefaultTimeout(HANG_GUARD_MS)
-beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 isolatePaneEnvironment()
 
@@ -106,6 +103,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   ])
 
   const claude = startAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     connection: dialled.connection,
     followsSessionId: false,
     link: quietLink(),
@@ -115,6 +113,7 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   })
   started.push(() => claude.stop())
   const codex = startCodexAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     connection: dialled.connection,
     liveView: dialled.liveView,
     sessionId: SESSION,
@@ -276,6 +275,11 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   )
   started.push(() => dialled.connection.close())
   const notifier = new FakeNotifier()
+  const stderr: string[] = []
+  const stderrSpy = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk))
+    return true
+  })
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
       connection: dialled.connection,
@@ -292,13 +296,14 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     server.refuseOwnSubject = true
     server.close(1012, "listener_stopping")
     await waitFor(
-      async () => notices(notifier, "Envoy inbound unavailable").length === 1,
-      "the refusal told",
-      () => JSON.stringify(notifier.notifications),
+      async () =>
+        stderr.some((line) => line.includes("this session receives nothing")),
+      "the outage told on stderr",
+      () => JSON.stringify(stderr),
     )
-    expect(notices(notifier, "Envoy inbound unavailable")[0]).toContain(
-      `the listener's relay socket refused the subject ${relaySubject} (subject_not_granted)`,
-    )
+    expect(
+      stderr.find((line) => line.includes("this session receives nothing")),
+    ).toContain(`the listener's relay socket refused the subject ${relaySubject} (subject_not_granted)`)
     const refusedOnce = server.refusedSubs.length
     await waitFor(
       async () => server.refusedSubs.length > refusedOnce,
@@ -306,13 +311,16 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     )
     server.refuseOwnSubject = false
     await waitFor(
-      async () => notices(notifier, "Envoy inbound restored").length === 1,
-      "the session told it receives again once the subject is granted",
-      () => JSON.stringify(notifier.notifications),
+      async () =>
+        stderr.some((line) => line.includes("this session receives again")),
+      "the restored outage told on stderr",
+      () => JSON.stringify(stderr),
     )
     expect(server.subs.at(-1)).toEqual({ session: SESSION, subject: relaySubject })
-    expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
+    expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+    expect(notices(notifier, "Envoy inbound restored")).toEqual([])
   } finally {
+    stderrSpy.mockRestore()
     await session.shutdown()
   }
 }, 30_000)

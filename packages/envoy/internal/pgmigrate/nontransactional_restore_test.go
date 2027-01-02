@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -216,7 +217,7 @@ func requireRestorePending(t *testing.T, restore context.Context, done <-chan er
 func requireUndefinedTable(t *testing.T, err error) {
 	t.Helper()
 	var statementErr *pgconn.PgError
-	if !errors.As(err, &statementErr) || statementErr.Code != "42P01" {
+	if !errors.As(err, &statementErr) || statementErr.Code != pgerrcode.UndefinedTable {
 		t.Fatalf("ExecNonTransactional returned %v, want the original undefined_table (42P01) error", err)
 	}
 }
@@ -263,7 +264,7 @@ func TestExecIndexBuildOutlivingCancelRebuildsAndRestoresAfterCancellation(t *te
 	defer endCtx()
 	locking := Locking{Clock: clocktest.New(time.Unix(0, 0).UTC())}
 	sent := 0
-	if err := locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, func() {
+	if err := locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, func() {
 		sent++
 		endCtx()
 	}); err != nil {
@@ -283,7 +284,7 @@ func TestExecIndexBuildOutlivingCancelRebuildsAndRestoresAfterCancellation(t *te
 	if lockTimeout != "123ms" {
 		t.Fatalf("lock_timeout after the build = %q, want the session's own 123ms given back", lockTimeout)
 	}
-	if err := locking.ExecIndexBuildOutlivingCancel(background, conn, build, nil, func() { sent++ }); err != nil {
+	if err := locking.ExecIndexBuildOutlivingCancel(background, conn, build, func() { sent++ }); err != nil {
 		t.Fatalf("rerun the build: %v", err)
 	}
 	if got := indexState(t, background, conn, "things_kind"); got != built || sent != 2 {

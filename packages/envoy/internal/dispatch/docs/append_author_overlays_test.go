@@ -23,24 +23,26 @@ func browserUpdateBytes() []byte {
 func appendCredit(t *testing.T, service *Service, artifactID string, authors []model.Actor, askAuthors map[string]model.Actor) *UpdateCredit {
 	t.Helper()
 	state := service.lockState(artifactID)
-	record := &inflightCredit{seq: state.creditSeq.Add(1), authors: make(map[string]model.Actor, len(authors))}
+	record := &inflightCredit{seq: state.creditSeq.Add(1), authors: make(map[string]model.Actor, len(authors)), askAuthors: askAuthors}
 	for _, author := range authors {
 		record.authors[actorKey(author)] = author
 	}
 	state.inflight[record.seq] = record
 	service.unlockState(artifactID, state)
-	credit := &UpdateCredit{service: service, room: artifactID, state: state, record: record, askAuthors: askAuthors}
+	credit := &UpdateCredit{service: service, room: artifactID, state: state, record: record}
 	testcleanup.Add(t, credit.landed)
 	return credit
 }
 
-func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
+func TestTheLastAuthorOfAnAppendsQuestionIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n")
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	credit := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"bob-ask": bob})
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	recordAuthorAsEarlierRelease(t, service.store, artifactID, "reused-ask", alice)
+	removed := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"reused-ask": alice})
+	written := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"reused-ask": bob})
 
 	var recorded map[string]model.Actor
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -49,7 +51,8 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 			return err
 		}
 		if _, _, err := service.persistence.AppendRoomUpdatesTx(ctx, tx, artifactID, nil, []BrowserUpdate{
-			{Update: browserUpdateBytes(), ContentChanged: true, Credit: credit, Observed: time.Now()},
+			{Update: browserUpdateBytes(), ContentChanged: true, Credit: removed, Observed: time.Now()},
+			{Update: browserUpdateBytes(), ContentChanged: true, Credit: written, Observed: time.Now()},
 		}); err != nil {
 			return err
 		}
@@ -60,11 +63,11 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 		t.Fatalf("append the update and read its ask block authors back: %v", err)
 	}
 
-	if recorded["bob-ask"] != bob {
-		t.Fatalf("the transaction reads the durable ask authors as %+v, want bob-ask as bob: its own append queued that row", recorded)
+	if recorded["reused-ask"] != bob {
+		t.Fatalf("the transaction reads the durable ask authors as %+v, want reused-ask as bob: its own append queued that row", recorded)
 	}
-	if stored := recordedAskAuthors(t, service.store, artifactID); stored["bob-ask"] != bob {
-		t.Fatalf("doc_ask_block_authors after the commit = %+v, want bob-ask as bob", stored)
+	if stored := recordedAskAuthors(t, service.store, artifactID); stored["reused-ask"] != bob {
+		t.Fatalf("doc_ask_block_authors after the commit = %+v, want reused-ask as bob", stored)
 	}
 }
 

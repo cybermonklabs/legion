@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -39,6 +40,10 @@ const CacheTokenFileEnv = "LEGION_REPOSITORY_CACHE_TOKEN_FILE"
 
 const BucketEnv = "LEGION_REPOSITORY_CACHE_BUCKET"
 
+// DefaultBackstop is the backstop a cache pod runs with: the daemon starts it with no
+// --backstop, so the command's default applies.
+const DefaultBackstop = time.Hour
+
 type Options struct {
 	Repo           ghrepo.Repository
 	Origin         workspace.GitOrigin
@@ -46,12 +51,18 @@ type Options struct {
 	TokenFile      string
 	CacheTokenFile string
 	CredentialDir  string
-	Refresh        time.Duration
-	Listen         string
-	Bucket         string
-	Log            func(line string)
-	Run            workspace.Runner
-	ErrorLog       *log.Logger
+	// Refresh is the least time between two fetches, and the most a reader that names
+	// a tip the cache lacks may find the clone behind GitHub. Upkeep, which asks nothing
+	// of GitHub, comes every Refresh between fetches.
+	Refresh time.Duration
+	// Backstop is the most time between two fetches when no push notice or reader
+	// says GitHub moved, for a notice that was lost. Below Refresh it is Refresh.
+	Backstop time.Duration
+	Listen   string
+	Bucket   string
+	Log      func(line string)
+	Run      workspace.Runner
+	ErrorLog *log.Logger
 }
 
 type Health struct {
@@ -59,6 +70,7 @@ type Health struct {
 	DefaultBranchOnly  bool      `json:"defaultBranchOnly,omitempty"`
 	Repo               string    `json:"repo"`
 	Head               string    `json:"head,omitempty"`
+	Branch             string    `json:"branch,omitempty"`
 	LastFetchAt        time.Time `json:"lastFetchAt,omitzero"`
 	Bytes              int64     `json:"bytes"`
 	Streams            *int      `json:"streams,omitempty"`
@@ -67,6 +79,9 @@ type Health struct {
 	VolumeError        string    `json:"volumeError,omitempty"`
 	FetchOutOfSpaceAt  time.Time `json:"fetchOutOfSpaceAt,omitzero"`
 	RepackOutOfSpaceAt time.Time `json:"repackOutOfSpaceAt,omitzero"`
+	// Fetching names the tip a reader named that the cache fetches before the reader
+	// may take the clone; the answer is then 503 though the cache is ready.
+	Fetching string `json:"fetching,omitempty"`
 }
 
 var readVolume = volumestat.Read
@@ -81,6 +96,15 @@ var repackTimeout = 2 * time.Hour
 
 var maxStreams = 32
 
+// Serve: the cache leaves an object in place for at least 30 minutes after the first switch that
+// leaves it outside both the clone and the listed set. A restarted cache starts that clock again
+// at its first switch. At retirement, Google Cloud Storage deletes by generation. Amazon S3
+// deletes by version ID after checking that the current object still matches the listing. The
+// cache leaves unversioned S3 objects in place. It retries failed deletions at the next fetch or
+// upkeep.
+//
+// Of /packs, each answer signs a fresh GET for each object using the cache identity. The requested
+// lifetime is 15 minutes. On Amazon S3, the signing credentials can expire sooner.
 func Serve(ctx context.Context, opts Options) error {
 	if err := opts.check(); err != nil {
 		return err
@@ -116,7 +140,9 @@ func Serve(ctx context.Context, opts Options) error {
 	}()
 	opts.Log(fmt.Sprintf("serving %s on %s", opts.Repo, listener.Addr()))
 
-	if err := c.refresh(ctx); err != nil {
+	c.schedule.begin()
+	fetched := c.refresh(ctx)
+	if err := fetched; err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -138,21 +164,55 @@ func Serve(ctx context.Context, opts Options) error {
 		c.maint.Unlock()
 	}
 	c.checkHistory(ctx)
-	ticker := time.NewTicker(opts.Refresh)
-	defer ticker.Stop()
+	c.schedule.end(fetched == nil)
+	soonest, _ := c.schedule.next()
+	opts.Log("the first fetch and the check after it ended: the next fetch starts no sooner than " + soonest.UTC().Format(time.RFC3339))
 	for {
+		at, fetch := c.schedule.next()
+		next := c.clock.NewTimerAt(at)
 		select {
 		case <-ctx.Done():
+			next.Stop()
 			return nil
 		case err := <-served:
+			next.Stop()
 			return fmt.Errorf("serve %s: %w", opts.Repo, err)
-		case <-ticker.C:
-			if err := c.refresh(ctx); err != nil && ctx.Err() == nil {
-				opts.Log("fetch failed; serving the clone as it was: " + oneLine(err))
+		case <-c.schedule.wake:
+			next.Stop()
+		case <-next.C():
+			if fetch {
+				c.attempt(ctx)
+			} else {
+				c.upkeep(ctx)
 			}
-			c.checkHistory(ctx)
 		}
 	}
+}
+
+// attempt fetches and then checks the history /tar streams. Its turn of the schedule ends
+// after the check, so a reader waiting on the fetch is answered once /tar can stream it.
+func (c *cache) attempt(ctx context.Context) {
+	c.schedule.begin()
+	err := c.refresh(ctx)
+	if err != nil && ctx.Err() == nil {
+		c.opts.Log("fetch failed; serving the clone as it was: " + oneLine(err))
+	}
+	c.checkHistory(ctx)
+	c.schedule.end(err == nil)
+}
+
+// upkeep does again, without a fetch, what follows one: it publishes the ready clone's
+// packs to the bucket, with the uploads and deletes a publication makes, and checks the
+// history /tar streams. The fixed refresh timer ran both every refresh, so a failure of
+// either is still tried again within refresh while nothing moves; neither asks GitHub.
+func (c *cache) upkeep(ctx context.Context) {
+	c.schedule.tend()
+	if c.health.Load().Ready {
+		c.maint.Lock()
+		c.syncPacks(ctx)
+		c.maint.Unlock()
+	}
+	c.checkHistory(ctx)
 }
 
 func (opts Options) check() error {
@@ -169,6 +229,8 @@ func (opts Options) check() error {
 		return errors.New("repository cache credential directory is required")
 	case opts.Refresh <= 0:
 		return fmt.Errorf("repository cache refresh must be positive (got %s)", opts.Refresh)
+	case opts.Backstop <= 0:
+		return fmt.Errorf("repository cache backstop must be positive (got %s)", opts.Backstop)
 	case opts.Listen == "":
 		return errors.New("repository cache listen address is required")
 	case opts.Log == nil:
@@ -192,12 +254,14 @@ type cache struct {
 	streams          chan struct{}
 	inFlight         atomic.Int64
 	listed           atomic.Pointer[listedSet]
-	store            *bucket
+	store            bucketStore
 	digests          map[string]packDigest
 	absent           map[string]absence
 	foreign          map[string]bool
 	lone             map[string]bool
 	clock            clock.Clock
+	schedule         *fetchSchedule
+	tipChecks        chan struct{}
 	verified         atomic.Pointer[verifiedHistory]
 	packsGate        sync.RWMutex
 	packsWrite       time.Duration
@@ -230,10 +294,11 @@ func (r *room) setRepack(at time.Time) {
 }
 
 func newCache(opts Options, dir string) *cache {
+	wall := clock.Real()
 	return &cache{
-		opts: opts, dir: dir, streams: make(chan struct{}, maxStreams),
+		opts: opts, dir: dir, streams: make(chan struct{}, maxStreams), tipChecks: make(chan struct{}, maxTipChecks),
 		digests: map[string]packDigest{}, absent: map[string]absence{}, foreign: map[string]bool{}, lone: map[string]bool{},
-		clock: clock.Real(), packsWrite: packsWriteBound,
+		clock: wall, schedule: newFetchSchedule(opts.Refresh, opts.Backstop, wall), packsWrite: packsWriteBound,
 	}
 }
 
@@ -403,10 +468,12 @@ func (c *cache) fetch(ctx context.Context) (time.Time, bool, error) {
 			return time.Time{}, first, err
 		}
 	}
+	resumed := ""
 	fetchErr := workspace.Fetch(ctx, c.opts.Run, workspace.FetchRequest{
 		Repo: c.opts.Repo, Origin: c.opts.Origin, CredentialDir: c.opts.CredentialDir, Root: c.opts.Root,
 		Token: func() (string, error) { return config.ReadSecretPointer(tokenFileEnv, c.opts.TokenFile) },
 		Log:   c.opts.Log, Clock: clock.Real(), Bound: bound,
+		Resumed: func(tip string) { resumed = tip },
 	})
 	present, err := pathExists(c.dir)
 	if err != nil {
@@ -415,6 +482,9 @@ func (c *cache) fetch(ctx context.Context) (time.Time, bool, error) {
 	if present {
 		c.removeKept(c.dropUnreachedLocked(ctx))
 		rewritten := headMissing
+		if previous == "" {
+			previous = resumed
+		}
 		if previous != "" {
 			changed, err := c.defaultBranchRewritten(ctx, previous)
 			if err != nil {
@@ -528,7 +598,7 @@ func reapExited() (int, error) {
 		return 0, err
 	}
 	reaped := 0
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 1 || pid == os.Getpid() {
 			continue
@@ -565,6 +635,10 @@ func (c *cache) publishLocked(ctx context.Context, fetched time.Time) error {
 	if err != nil {
 		return fmt.Errorf("read the default branch's head: %w", err)
 	}
+	named, err := workspace.CacheGit(ctx, c.opts.Run, c.dir, "symbolic-ref", "HEAD")
+	if err != nil {
+		return fmt.Errorf("read the default branch's name: %w", err)
+	}
 	var size int64
 	if err := c.walk(func(_ string, _ fs.DirEntry, info fs.FileInfo) error {
 		if info.Mode().IsRegular() {
@@ -574,7 +648,8 @@ func (c *cache) publishLocked(ctx context.Context, fetched time.Time) error {
 	}); err != nil {
 		return err
 	}
-	c.health.Store(&Health{Ready: true, DefaultBranchOnly: true, Repo: c.opts.Repo.String(), Head: strings.TrimSpace(head.Stdout), LastFetchAt: fetched, Bytes: size})
+	branch := strings.TrimPrefix(strings.TrimSuffix(named.Stdout, "\n"), "refs/heads/")
+	c.health.Store(&Health{Ready: true, DefaultBranchOnly: true, Repo: c.opts.Repo.String(), Head: strings.TrimSpace(head.Stdout), Branch: branch, LastFetchAt: fetched, Bytes: size})
 	return nil
 }
 
@@ -599,24 +674,115 @@ func (c *cache) handler() http.Handler {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		fetching := c.awaitTip(r.Context(), r.URL.Query().Get("tip"))
 		answer := *c.health.Load()
 		streams := int(c.inFlight.Load())
 		answer.Streams = &streams
+		answer.Fetching = fetching
 		c.fillRoom(&answer)
 		health := &answer
 		w.Header().Set(workspace.CacheRepositoryHeader, c.opts.Repo.String())
 		w.Header().Set("Content-Type", "application/json")
-		if !health.Ready {
+		if !health.Ready || fetching != "" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 		_ = json.NewEncoder(w).Encode(health)
 	})
+	mux.HandleFunc("POST /fetch", c.serveFetch)
 	mux.HandleFunc("GET /tar", c.authorized(c.serveTar))
 	if c.opts.Bucket != "" {
 		mux.HandleFunc("GET /packs", c.authorized(c.servePacks))
 	}
 	return mux
+}
+
+// tipWait bounds how long one /healthz holds a reader while the cache fetches the tip
+// it named; the reader asks again after its poll.
+var tipWait = 20 * time.Second
+
+// maxTipChecks bounds the git processes that /healthz?tip= starts at once.
+var maxTipChecks = 4
+
+// awaitTip owes a fetch when a reader names a tip that /tar does not stream. It holds
+// the reader until a fetch that began after it asked ends with its history check, unless
+// the last fetch that ended began within Refresh: a fixed Refresh timer would leave the
+// clone that stale too. It returns the tip while the reader still has to wait, and holds
+// no reader past tipWait, its check of the tip included; a check that runs past it owes a
+// fetch too, so the reader told the cache fetches is not told so falsely. No token is
+// needed: a reader can make the cache fetch no more often than Refresh, and learns only
+// whether /tar streams a commit it names, besides what /healthz shows.
+func (c *cache) awaitTip(ctx context.Context, tip string) string {
+	if !commitid.Valid(tip) {
+		return ""
+	}
+	bound, cancel := context.WithTimeout(ctx, tipWait)
+	defer cancel()
+	asked := c.schedule.now()
+	for {
+		if !c.health.Load().Ready || c.tarHolds(bound, tip) {
+			return ""
+		}
+		if bound.Err() != nil {
+			c.schedule.oweIdle()
+			return tip
+		}
+		current, changed := c.schedule.current(asked)
+		c.schedule.oweIdle()
+		if current {
+			return ""
+		}
+		select {
+		case <-changed:
+		case <-bound.Done():
+			return tip
+		}
+	}
+}
+
+// tarHolds reports whether /tar streams a history that holds the commit: the snapshot whose
+// history the cache checked last where it keeps one, else the clone. While a fetch or a
+// repack rewrites the clone it answers false, and the reader waits for it to end.
+func (c *cache) tarHolds(ctx context.Context, commit string) bool {
+	select {
+	case c.tipChecks <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	defer func() { <-c.tipChecks }()
+	if !c.lock.TryRLock() {
+		return false
+	}
+	defer c.lock.RUnlock()
+	heads := []string{"HEAD"}
+	if recorded := c.verified.Load(); c.narrowed && recorded != nil && recorded.dir != "" {
+		heads = recorded.Tips
+	}
+	for _, head := range heads {
+		if head == commit {
+			return true
+		}
+		if _, err := workspace.CacheGit(ctx, c.opts.Run, c.dir, "merge-base", "--is-ancestor", commit, head); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// serveFetch takes a push notice from the daemon, naming the pushed branch, or no branch
+// after a rename, transfer or change of the default branch. A push to another branch owes
+// nothing. No token is needed: a notice can make the cache fetch no more often than
+// Refresh, and its answer says nothing of the clone.
+func (c *cache) serveFetch(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(workspace.CacheRepositoryHeader, c.opts.Repo.String())
+	if branch := r.URL.Query().Get("branch"); branch != "" {
+		if held := c.health.Load().Branch; held != "" && held != branch {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	c.schedule.owe()
+	w.WriteHeader(http.StatusAccepted)
 }
 
 func (c *cache) authorized(next http.HandlerFunc) http.HandlerFunc {

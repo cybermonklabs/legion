@@ -3,6 +3,7 @@ package duty_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -73,6 +74,41 @@ func TestHoldRefusesASecondHolderWhileTheFirstHoldsItLive(t *testing.T) {
 	mustTakeHold(t, second.Pool, first, opts)
 }
 
+func TestATakeNamesTheHolderWhoseLapsedRowItReplaced(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		end      func(*duty.Hold, context.Context) error
+		own      bool
+		replaces bool
+	}{
+		{name: "another holder's lapsed row", end: (*duty.Hold).Lapse, replaces: true},
+		{name: "no row, after a release", end: (*duty.Hold).Release},
+		{name: "its own lapsed row", end: (*duty.Hold).Lapse, own: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			opts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
+			earlier := uuid.New()
+			if err := row.end(mustTakeHold(t, database.Pool, earlier, opts), context.Background()); err != nil {
+				t.Fatalf("end the earlier hold: %v", err)
+			}
+			holder, want := uuid.New(), duty.ReplacedHold{}
+			if row.own {
+				holder = earlier
+			}
+			if row.replaces {
+				want.Holder = earlier
+				_, _, want.ExpiresAt = holdRow(t, database.Pool)
+			}
+			if got := mustTakeHold(t, database.Pool, holder, opts).Replaced(); got.Holder != want.Holder || !got.ExpiresAt.Equal(want.ExpiresAt) {
+				t.Fatalf("Replaced() = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 type stampedHolds struct {
 	pool *store.Pool
 
@@ -81,30 +117,41 @@ type stampedHolds struct {
 }
 
 func (s *stampedHolds) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	var now time.Time
-	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	tag, err := tx.Exec(ctx, sql, args...)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	s.mu.Lock()
-	s.stamps = append(s.stamps, now)
-	s.mu.Unlock()
-	return tag, nil
+	return s.pool.Exec(ctx, sql, args...)
 }
 
 func (s *stampedHolds) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return s.pool.QueryRow(ctx, sql, args...)
+	return stampedRow{ctx: ctx, holds: s, sql: sql, args: args}
+}
+
+type stampedRow struct {
+	ctx   context.Context
+	holds *stampedHolds
+	sql   string
+	args  []any
+}
+
+func (r stampedRow) Scan(dest ...any) error {
+	tx, err := r.holds.pool.Begin(r.ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var now time.Time
+	if err := tx.QueryRow(r.ctx, `select now()`).Scan(&now); err != nil {
+		return err
+	}
+	scanned := tx.QueryRow(r.ctx, r.sql, r.args...).Scan(dest...)
+	if scanned != nil && !errors.Is(scanned, pgx.ErrNoRows) {
+		return scanned
+	}
+	if err := tx.Commit(r.ctx); err != nil {
+		return err
+	}
+	r.holds.mu.Lock()
+	r.holds.stamps = append(r.holds.stamps, now)
+	r.holds.mu.Unlock()
+	return scanned
 }
 
 func (s *stampedHolds) firstStamp(t *testing.T) time.Time {
@@ -112,7 +159,7 @@ func (s *stampedHolds) firstStamp(t *testing.T) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.stamps) == 0 {
-		t.Fatal("stampedHolds recorded no Exec statement")
+		t.Fatal("stampedHolds recorded no QueryRow statement")
 	}
 	return s.stamps[0]
 }
@@ -360,6 +407,49 @@ func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), opts)
 }
 
+func TestTheEndOfAPersonsHoldNamesNoPerson(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	listener := storetest.LoginWithNoRights(t, database)
+	if _, err := listener.Exec(ctx, `listen `+duty.HoldReleasedChannel); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	take := func(ctx context.Context, db duty.Holds) (*duty.Hold, error) {
+		return duty.TryHold(ctx, db, "short-card:thistledown", uuid.New(),
+			duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second})
+	}
+	ended := func(end func(*duty.Hold, context.Context) error) func() error {
+		return func() error {
+			hold, err := take(ctx, database.Pool)
+			if err != nil || hold == nil {
+				return fmt.Errorf("take the hold: %v, %w", hold, err)
+			}
+			return end(hold, ctx)
+		}
+	}
+	unanswered := func() error {
+		stopped, stop := context.WithCancel(ctx)
+		defer stop()
+		if hold, err := take(stopped, unansweredTake(t, database, stop)); err == nil {
+			return fmt.Errorf("control: the take without an answer returned %v and no error", hold)
+		}
+		return nil
+	}
+	for _, end := range []struct {
+		how string
+		end func() error
+	}{{"release", ended((*duty.Hold).Release)}, {"lapse", ended((*duty.Hold).Lapse)}, {"unanswered take", unanswered}} {
+		if err := end.end(); err != nil {
+			t.Fatalf("%s: %v", end.how, err)
+		}
+		notice, err := listener.WaitForNotification(ctx)
+		if err != nil || notice.Payload != "short-card" {
+			t.Errorf("the %s of a person's hold sends %+v (%v), want its fixed part, short-card", end.how, notice, err)
+		}
+	}
+}
+
 func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -436,17 +526,22 @@ func TestHoldZeroRowRenewalClosesLost(t *testing.T) {
 
 type dayLongRows struct{ duty.Holds }
 
+const dayLongRow = 24 * time.Hour
+
 func (d dayLongRows) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	const day = 24 * time.Hour
-	switch sql {
-	case duty.TakeHold:
+	if sql == duty.RenewHold {
 		args = slices.Clone(args)
-		args[3] = day.Seconds()
-	case duty.RenewHold:
-		args = slices.Clone(args)
-		args[2] = day.Seconds()
+		args[2] = dayLongRow.Seconds()
 	}
 	return d.Holds.Exec(ctx, sql, args...)
+}
+
+func (d dayLongRows) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if sql == duty.TakeHold {
+		args = slices.Clone(args)
+		args[3] = dayLongRow.Seconds()
+	}
+	return d.Holds.QueryRow(ctx, sql, args...)
 }
 
 type unansweredRenewal struct {
@@ -520,6 +615,97 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 	}
 }
 
+// pooledRenewal stands in for a lease pool with no free connection. The first renewal draws no
+// answer. The second waits for a connection until the test frees one, and then goes to the
+// database only while its context is still live, as pgxpool hands a waiting caller a connection.
+type pooledRenewal struct {
+	duty.Holds
+	clock   *clocktest.Fake
+	waiting chan struct{}
+	free    chan struct{}
+	done    chan error
+
+	mu      sync.Mutex
+	started []time.Time
+}
+
+func (p *pooledRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if sql != duty.RenewHold {
+		return p.Holds.Exec(ctx, sql, args...)
+	}
+	p.mu.Lock()
+	p.started = append(p.started, p.clock.Now())
+	n := len(p.started)
+	p.mu.Unlock()
+	switch n {
+	case 1:
+		<-ctx.Done()
+		return pgconn.CommandTag{}, ctx.Err()
+	case 2:
+		tag, err := p.afterAConnectionFrees(ctx, sql, args)
+		p.done <- err
+		return tag, err
+	}
+	return p.Holds.Exec(ctx, sql, args...)
+}
+
+func (p *pooledRenewal) afterAConnectionFrees(ctx context.Context, sql string, args []any) (pgconn.CommandTag, error) {
+	close(p.waiting)
+	select {
+	case <-ctx.Done():
+	case <-p.free:
+	}
+	if err := ctx.Err(); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return p.Holds.Exec(ctx, sql, args...)
+}
+
+// A process whose lease pool has fewer connections than callers makes this late renewal: the
+// renewal after one that drew no answer starts at once, before the loss deadline, and waits for a
+// connection past it. Sent then, it would extend the row of a hold that has already reported itself
+// lost, and every process, the holder too, would stand by that row until its new expiry.
+func TestARenewalStillWaitingForAConnectionAtTheLossDeadlineNeverExtendsTheRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fake := clocktest.New(tickDue)
+	db := &pooledRenewal{Holds: dayLongRows{database.Pool}, clock: fake,
+		waiting: make(chan struct{}), free: make(chan struct{}), done: make(chan error, 1)}
+	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Clock: fake}
+	hold := mustTakeHold(t, db, uuid.New(), opts)
+	_, _, taken := holdRow(t, database.Pool)
+
+	first := tickDue.Add(opts.Renew)
+	second := first.Add(opts.Renew)
+	deadline := tickDue.Add(opts.TTL - opts.Margin)
+	fake.AwaitArmedAt(t, "the first renewal at 5 s", first)
+	fake.Set(first)
+	fake.AwaitArmedAt(t, "the unanswered first renewal's bound at 10 s", second)
+	fake.Set(second)
+	testwait.Receive(t, "the second renewal to start and wait for a connection", db.waiting)
+
+	fake.Set(deadline.Add(time.Second))
+	waitLost(t, hold)
+	close(db.free)
+	err := testwait.Receive(t, "the second renewal to end", db.done)
+
+	db.mu.Lock()
+	started := slices.Clone(db.started)
+	db.mu.Unlock()
+	if want := []time.Time{first, second}; !slices.EqualFunc(started, want, time.Time.Equal) {
+		t.Fatalf("control: renewals started at %v on the hold's clock, want %v, the second before the loss deadline %s",
+			started, want, deadline)
+	}
+	if _, _, expires := holdRow(t, database.Pool); !expires.Equal(taken) {
+		t.Fatalf("the renewal that started at 10 s and got a connection at 14 s, after the loss deadline at 13 s, "+
+			"moved the row's expiry from %s to %s (it returned %v); want it ended at the deadline, unsent",
+			taken.Format(time.RFC3339Nano), expires.Format(time.RFC3339Nano), err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the second renewal returned %v, want context.DeadlineExceeded at the loss deadline", err)
+	}
+}
+
 type lateStatement struct {
 	duty.Holds
 	sql     string
@@ -538,13 +724,13 @@ func newLateStatement(t *testing.T, holds duty.Holds, sql string) *lateStatement
 	return l
 }
 
-func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (l *lateStatement) giveUp(ctx context.Context, sql string, args []any) error {
 	held := false
 	if sql == l.sql {
 		l.once.Do(func() { held = true })
 	}
 	if !held {
-		return l.Holds.Exec(ctx, sql, args...)
+		return nil
 	}
 	close(l.reached)
 	go func() {
@@ -553,8 +739,26 @@ func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgco
 		l.landed <- err
 	}()
 	<-ctx.Done()
-	return pgconn.CommandTag{}, ctx.Err()
+	return ctx.Err()
 }
+
+func (l *lateStatement) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := l.giveUp(ctx, sql, args); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return l.Holds.Exec(ctx, sql, args...)
+}
+
+func (l *lateStatement) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := l.giveUp(ctx, sql, args); err != nil {
+		return failedRow{err}
+	}
+	return l.Holds.QueryRow(ctx, sql, args...)
+}
+
+type failedRow struct{ err error }
+
+func (r failedRow) Scan(...any) error { return r.err }
 
 func TestARenewalThatLandsAfterALapseLeavesTheNameFree(t *testing.T) {
 	t.Parallel()

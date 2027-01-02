@@ -55,6 +55,7 @@ import {
   unfoldEveryBranch,
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
+import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
@@ -236,7 +237,7 @@ test("a node draws its kind at the right of its row and every node starts at one
     await expect(picture).toBeVisible();
     await picture.click();
     await expect(
-      page.locator("dialog[open] img"),
+      page.getByRole("dialog").getByRole("img"),
       "a press does not open the picture whole"
     ).toBeVisible();
     await page.keyboard.press("Escape");
@@ -317,8 +318,7 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page, "t s did not open Spec").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "spec")}$`)
     );
@@ -496,7 +496,7 @@ test("an agent message and an answered question are cut at six lines, and the wo
       Number(/([\d,]+)/u.exec(cut?.more ?? "")?.[1]?.replace(",", "")),
       "the cut holds back 20 words or fewer"
     ).toBeGreaterThan(20);
-    expect((await rowWords(agent).boundingBox())?.height ?? 1e6).toBeLessThanOrEqual(6 * 24 + 12);
+    expect((await rowWords(agent).boundingBox())?.height ?? 1e6).toBeLessThanOrEqual(6 * 22 + 12);
     await rowMore(agent).click();
     await focusRow(page, seeded.longMessage);
     await focusRow(page, seeded.comment);

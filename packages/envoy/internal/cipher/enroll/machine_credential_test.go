@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -228,6 +232,40 @@ func TestAMachineSessionRenewsOnlyWhileItsMachineLoginIsLive(t *testing.T) {
 	}
 }
 
+func TestALossNamesTheTokensOfARetiredLogin(t *testing.T) {
+	const person = "ada@example.com"
+	for name, loss := range map[string]wire.AccessLoss{
+		"a person loses a project":  {Person: person, Project: "ACME"},
+		"a person becomes limited":  {Person: person, Limited: true},
+		"a project becomes private": {Project: "ACME"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			svc := newService(t)
+			credential := machineCredentialFor(t, svc, google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine"), "tp-machine").ID.String()
+			if _, err := svc.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, credential_id, expires_at)
+				values ('one', 'the-token', jsonb_build_object('session', jsonb_build_object('extra', jsonb_build_object('session', 'example-session', 'person', $2::text, 'projects', 'ACME'))), $1, now() + interval '10 minutes')`, credential, person); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.RetireCredential(ctx, credential, "broker"); err != nil {
+				t.Fatalf("RetireCredential: %v", err)
+			}
+			var active int
+			if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where active`).Scan(&active); err != nil || active != 0 {
+				t.Errorf("%d tokens of the retired login are good (%v), want none", active, err)
+			}
+			tokens := oauthstore.New(svc.Store.Pool)
+			loss.ID, loss.RecordedAt = uuid.NewString(), time.Now()
+			if err := tokens.EndLost(ctx, []wire.AccessLoss{loss}); err != nil {
+				t.Fatalf("EndLost: %v", err)
+			}
+			if ends, err := tokens.UnwrittenEnds(ctx); err != nil || len(ends) != 1 || !slices.Equal(ends[0].Tokens, []string{"the-token"}) {
+				t.Errorf("the loss names the connections %v (%v), want those of the retired login's token", ends, err)
+			}
+		})
+	}
+}
+
 func TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded(t *testing.T) {
 	ctx := context.Background()
 	const person = "ada@example.com"
@@ -261,14 +299,29 @@ func TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded(t *testing.T) {
 		t.Fatalf("CredentialForKey: %v", err)
 	}
 	operator := person
+	before := time.Now()
 	enrolled, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-1", Operator: &operator, Thumbprint: "tp-person-session"})
+	after := time.Now()
 	if err != nil {
 		t.Fatalf("a person's session enrollment on a machine: %v", err)
 	}
+	oneLease := func(what string, answered, before, after time.Time) {
+		t.Helper()
+		recorded := leaseEnd(t, svc, enrolled.ID)
+		within(t, "the end of the lease that "+what+" recorded", recorded, before.Add(svc.Lease).Truncate(time.Microsecond), after.Add(svc.Lease))
+		if !answered.Equal(recorded) {
+			t.Fatalf("%s answered a lease ending %s and recorded one ending %s", what, answered, recorded)
+		}
+	}
+	oneLease("the enrollment", enrolled.LeaseExpires, before, after)
 	id := enrolled.ID.String()
-	if _, err := svc.Renew(ctx, id, ""); err != nil {
+	before = time.Now()
+	renewed, err := svc.Renew(ctx, id, "")
+	after = time.Now()
+	if err != nil {
 		t.Fatalf("the renewal of a person's sign-in session while its credential is live: %v; want it renewed", err)
 	}
+	oneLease("the renewal", renewed.LeaseExpires, before, after)
 
 	if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() - interval '1 second' where id = $1`, credID); err != nil {
 		t.Fatal(err)

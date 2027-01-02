@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `POST /api/v2/me/capability-checks`, which said whether its caller's
+  credential may make one command's call. It answers `410 API_ROUTE_ENDED`, and no route takes its
+  place. Make the call: a refusal names its code. The refusals of read-only, results-only,
+  approve-only and deploys-only tokens, which name the routes that such a token may call, no longer
+  name it. Each other route answers as before.
+time: 2027-01-01T00:50:00Z
+custom:
+  Issue: INFRA-7182

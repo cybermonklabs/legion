@@ -1,7 +1,9 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,24 +15,158 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
-	return e.leaveCutting(ctx, tx, issue, status, by, true)
+func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, nativeWorkers ...claim.Token) error {
+	return e.leaveCutting(ctx, tx, issue, status, by, true, false, nil, nativeWorkers...)
 }
 
-func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
-	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn); err != nil {
+// leaveHolding is leave where the caller knows whether this leave's writer is one whose move holds
+// what the leave reaches. Dispatch decides who may stop work (R36): only a person or the project's
+// controller can remove the label, and Dispatch refuses the rest with 403; a park it accepted from a
+// person, the controller or a session stops work, each with the authority Dispatch checked. A leave
+// from any other mover (the daemon's own write that no person or controller asked for, or a read
+// that names no mover) is an internal park, which keeps the runs beneath the issue for its return,
+// as a release for want of a slot does. seq is the Dispatch sequence of the issue's own event that
+// made the stop, zero where the caller does not know it (see record.StopInput.BySeq). actor names
+// who made the stop (record.StopInput.Actor).
+func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool, seq int64, actor string, nativeWorkers ...claim.Token) error {
+	if !holds || !stopsWork(status) {
+		return e.leave(ctx, tx, issue, status, by, nativeWorkers...)
+	}
+	cause := record.StopBacklog
+	if status == labelRemovedLeave {
+		cause = record.StopLabelRemoved
+	}
+	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause, BySeq: seq, Actor: actor}
+	if status == labelRemovedLeave {
+		reaches, err := e.stopReaches(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		in.SparesIssue = reaches[issue.Key] != stopReachesIssue
+	}
+	if !in.SparesIssue {
+		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
+			return err
+		}
+	}
+	return e.stopLeaving(ctx, tx, issue, status, by, in)
+}
+
+func (e *Engine) stopLeaving(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, in record.StopInput) error {
+	in.LeaveStatus = status
+	fenced, err := e.ApplyStop(ctx, tx, issue, in)
+	if err != nil {
+		return err
+	}
+	spare := e.spareProvenRuns
+	if in.Alone {
+		spare = e.spareTree
+	}
+	if fenced, err = spare(ctx, tx, issue, fenced); err != nil {
+		return err
+	}
+	return e.leaveCutting(ctx, tx, issue, status, by, true, true, fenced)
+}
+
+type taskStopMarksKey struct{}
+
+// WithTaskStopMarks identifies stops marked by task custody earlier in the same fact.
+// Their legacy claims still need release rows.
+func WithTaskStopMarks(ctx context.Context, marked func(string) bool) context.Context {
+	return context.WithValue(ctx, taskStopMarksKey{}, marked)
+}
+
+func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
+	if issue.StoppedBy == "" {
+		return true
+	}
+	marked, ok := ctx.Value(taskStopMarksKey{}).(func(string) bool)
+	return ok && marked(issue.Key)
+}
+
+// fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it
+// already stood, also one that has run again since on its own move, and those that joined after it.
+func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holding bool, fenced map[string]bool, nativeWorkers ...claim.Token) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn, holding, fenced, nativeWorkers); err != nil {
 		return err
 	}
 	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
-func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn bool) error {
+func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	left, err := e.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
+		return err
+	}
+	if err := e.store.DropStatusWrites(ctx, tx, left.Key); err != nil {
+		return err
+	}
+	if err := record.ForgetPodFailures(ctx, tx, left.Key); err != nil {
+		return err
+	}
+	if err := e.store.EndFlowRun(ctx, tx, left, e.now(), "cancelled"); err != nil {
+		return err
+	}
+	if err := e.endSlotBinding(ctx, tx, &left); err != nil {
+		return err
+	}
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, left.Key)
+	if err != nil {
+		return err
+	}
+	for _, check := range checks {
+		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
+			return err
+		}
+	}
+	left.Status, left.NextChange = record.DoneStatus, 0
+	if err := e.endTaskWithLeave(ctx, tx, &left, "cancelled"); err != nil {
+		return err
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	beneath := record.Beneath(issue, members)
+	reaches, err := e.stopReaches(ctx, tx, beneath...)
+	if err != nil {
+		return err
+	}
+	cut := slices.DeleteFunc(beneath, func(member record.Issue) bool { return !stopEligibleForRelease(ctx, member, reaches) })
+	reason := fmt.Sprintf("%s was cancelled", left.Key)
+	request := record.SuperviseRequest{Op: "issue_close", CutsTurn: true, FoldedClose: fact.FoldedCloseSeq > 0, Reason: reason}
+	for _, member := range append(cut, issue) {
+		if err := e.superviseIssueClaims(ctx, tx, member, request, false); err != nil {
+			return err
+		}
+	}
+	if fact.FoldedCloseSeq > 0 {
+		root, err := e.store.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if root != nil {
+			if err := e.replacePendingSuspension(ctx, tx, issue.Key, record.IssueSuspend{
+				Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return e.dropUnreadRows(ctx, tx, left.Key, left.Status)
+}
+
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holding bool, fenced map[string]bool, nativeWorkers []claim.Token) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if err := record.ForgetPodFailures(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	// A root's leave other than done ends its tree's runs. Every other leave ends the issue's own
+	// run: ApplyStop ends the runs of the members beneath a named issue, never the named issue's.
 	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
-		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
+		if err := e.endTreeFlowRuns(ctx, tx, issue, status, fenced); err != nil {
 			return err
 		}
 	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
@@ -45,13 +181,10 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
-		return err
-	}
 	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
 		return err
 	}
-	if record.VerificationParked(issue) {
+	if !holding && record.VerificationParked(issue) {
 		if err := e.resumeChecks(ctx, tx, issue); err != nil {
 			return err
 		}
@@ -88,7 +221,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.beginLinger(ctx, tx, issue, status, plan, by, cutsTurn); err != nil {
+		if err := e.beginLinger(ctx, tx, issue, status, plan, by, cutsTurn, holding, fenced, nativeWorkers...); err != nil {
 			return err
 		}
 		if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -101,31 +234,18 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
-			return err
-		}
-		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
-		if err != nil {
-			return err
-		}
-		return e.openChecksIfMerged(ctx, tx, issue, merges, false)
+		return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 	}
 	plan, err := e.retroAtClose(ctx, tx, issue, status)
 	if err != nil {
 		return err
-	}
-	var merges []*record.PullRequest
-	if status == "done" {
-		if merges, _, err = e.mergesOfRun(ctx, tx, issue, "the leave"); err != nil {
-			return err
-		}
 	}
 	if issue.Phase != phase.Done {
 		if err := e.endTaskWithLeave(ctx, tx, &issue, status); err != nil {
 			return err
 		}
 	}
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.newestMergeOfRun(ctx, tx, issue, nil)
 	if err != nil {
 		return err
 	}
@@ -137,32 +257,9 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	podFree := len(retro) == 0
+	podFree := len(retro) == 0 && len(nativeWorkers) == 0
 	var checking claim.Token
-	if len(merges) > 0 && e.checkRole() != "" {
-		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		task, err := e.mergingTask(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
-		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
-			return err
-		}
-		if checking != "" {
-			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
-			for _, pr := range merges {
-				merge := e.mergeOf(issue, *pr)
-				podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
-					return e.checkStands(issue, check, merge)
-				})
-			}
-		}
-	}
-	if status != "done" && e.checkRole() != "" {
+	if !holding && status != "done" {
 		merged := pr != nil && pr.State == record.PullRequestMerged
 		if !merged {
 			set, err := e.pullRequestSet(ctx, tx, issue.Key)
@@ -186,9 +283,13 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 	}
-	spared := spareClaim(slices.Clone(retro), checking)
-	if err := e.everyClaim(ctx, tx, issue, op, cutsTurn && status != record.DoneStatus, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
-		return err
+	spared := spareClaim(slices.Concat(retro, nativeWorkers), checking)
+	if !holding || stopNeedsRelease(ctx, issue) {
+		request := record.SuperviseRequest{Op: op, CutsTurn: cutsTurn && status != record.DoneStatus,
+			Release: stopsWork(status) && op == "end_session", Reason: leftReason(issue.Key, status)}
+		if err := e.superviseIssueClaims(ctx, tx, issue, request, holding, spared...); err != nil {
+			return err
+		}
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
 		return err
@@ -200,7 +301,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	above := record.Above(issue, members)
 	var root *record.Issue
 	for i := range members {
 		if members[i].Key == issue.Tree {
@@ -212,9 +312,12 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return fmt.Errorf("suspend issue %s: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
 	if podFree {
-		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
-			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
-		}); err != nil {
+		suspension := record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}
+		if status == record.DoneStatus && issue.ClosedOnChecksAt != nil && !record.OutOfWorkflow(issue.DispatchStatus) {
+			if err := e.replacePendingSuspension(ctx, tx, issue.Key, suspension); err != nil {
+				return err
+			}
+		} else if err := e.enqueue(ctx, tx, issue.Key, suspension); err != nil {
 			return err
 		}
 	}
@@ -229,32 +332,41 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, openNames, members)}); err != nil {
 		return err
 	}
-	for _, ancestor := range above {
-		current, err := e.store.Issue(ctx, tx, ancestor.Key)
-		if err != nil {
-			return err
-		}
-		if current == nil || current.Phase != phase.Verifying {
-			continue
-		}
-		if err := e.askCloseRead(ctx, tx, *current); err != nil {
-			return err
-		}
-		if err := e.judgeClose(ctx, tx, *current); err != nil {
-			return err
-		}
+	return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
+}
+
+// endTreeFlowRuns ends the runs of the root's tree, each but the run of a member fenced by the stop
+// that leaves the root: that stop already reached it, and a run it holds began on its own move since.
+func (e *Engine) endTreeFlowRuns(ctx context.Context, tx pgx.Tx, root record.Issue, status string, fenced map[string]bool) error {
+	if len(fenced) == 0 {
+		return e.store.EndTreeFlowRuns(ctx, tx, root, e.now(), status)
 	}
-	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
-		return err
-	}
-	if len(merges) == 0 {
-		return nil
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
 		return err
 	}
-	return e.openChecksIfMerged(ctx, tx, issue, merges, lingers)
+	for _, member := range members {
+		if fenced[member.Key] {
+			continue
+		}
+		if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) replacePendingSuspension(ctx context.Context, tx pgx.Tx, issue string, suspension record.IssueSuspend) error {
+	row, err := record.NewOutboxRow(issue, suspension, e.now())
+	if err != nil {
+		return err
+	}
+	// The new suspension must follow this transition's stop rows.
+	id, err := e.store.EnqueueID(ctx, tx, row)
+	if err != nil {
+		return err
+	}
+	return e.store.DropOlderUnattemptedSuspensions(ctx, tx, row, id)
 }
 
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
@@ -262,32 +374,7 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status stri
 	if err != nil || issue == nil {
 		return err
 	}
-	used, err := ChecksReadUsed(ctx, e.store, tx, *issue)
-	if err != nil {
-		return err
-	}
-	if !used {
-		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindCloseRead,
-			"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it"); err != nil {
-			return err
-		}
-	}
 	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
-}
-
-func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, kind record.OutboxKind, line string) error {
-	for {
-		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, kind)
-		if err != nil || !found {
-			return err
-		}
-		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
-		if err != nil || !dropped {
-			return err
-		}
-		e.logOnCommit(ctx, line, "issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status,
-			"leave", status)
-	}
 }
 
 func (e *Engine) dropUnwaitedBasisSeeds(ctx context.Context, tx pgx.Tx, key string) error {
@@ -374,7 +461,7 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 func leftNotice(child record.Issue, status string, names []string, members []record.Issue) string {
-	reason := fmt.Sprintf("%s is %s", child.Key, status)
+	reason := leftReason(child.Key, status)
 	switch {
 	case len(names) == 1:
 		reason += fmt.Sprintf(". Its pull request %s is open", names[0])
@@ -408,18 +495,26 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err
 	}
-	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver)
+	return e.leaveCutting(ctx, tx, root, root.Status, "Legion's admission", !root.HandedOver, false, nil)
 }
 
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
-	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
+	selected, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
 	}
-	return e.mergesOfRunWithOwn(ctx, tx, issue, own, reader)
+	return e.mergesOfRunWithSelected(ctx, tx, issue, selected, reader)
 }
 
 func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
+	var selected []record.PullRequest
+	if own != nil {
+		selected = []record.PullRequest{*own}
+	}
+	return e.mergesOfRunWithSelected(ctx, tx, issue, selected, reader)
+}
+
+func (e *Engine) mergesOfRunWithSelected(ctx context.Context, tx pgx.Tx, issue record.Issue, selected []record.PullRequest, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
@@ -428,16 +523,21 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return nil, nil, err
 	}
-	snapshot := e.snapshotRow(issue, own, set)
+	snapshot := e.snapshotRow(issue, nil, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
-		merges = append(merges, own)
+	for i := range selected {
+		pr := &selected[i]
+		if snapshot == nil {
+			snapshot = e.snapshotRow(issue, pr, nil)
+		}
+		if record.IssueMerged(pr) && ownMergeOfRun(pr, issue, run) {
+			merges = append(merges, pr)
+		}
 	}
 	for at := range set {
 		pr := &set[at]
-		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
-		if pr.State != record.PullRequestMerged || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
-			!madeInRun(pr, false, issue, run) {
+		if !record.IssueMerged(pr) || pr.Task != "" || !madeInRun(pr, false, issue, run) ||
+			slices.ContainsFunc(selected, func(own record.PullRequest) bool { return e.samePullRequest(own, *pr) }) {
 			continue
 		}
 		merges = append(merges, pr)
@@ -550,7 +650,7 @@ func changedInRun(made time.Time, own bool, issue record.Issue, run *record.RunR
 		return true
 	}
 	if run == nil {
-		return own || !closableAtPhase(issue.Phase)
+		return own || issue.Phase != phase.Admitted && issue.Phase != phase.AwaitingPerson
 	}
 	return !madeBeforeStart(made, run.StartedAt)
 }
@@ -569,195 +669,24 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 	return pr.ChangedAfter(other)
 }
 
-func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, wake bool) error {
-	for _, pr := range merges {
-		if err := e.openCheck(ctx, tx, issue, e.mergeOf(issue, *pr), wake); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
+// closeCheckOfARunThatLeft closes as not run each open production check of a done issue, which
+// starts no look, and each open check of an earlier run of an issue that left otherwise.
 func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
-	checks, err := e.earlierRunsOpenChecks(ctx, tx, issue)
-	if err != nil || len(checks) == 0 {
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	if err != nil {
 		return err
 	}
-	var opened []record.Merge
-	if status == record.DoneStatus {
-		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
-		if err != nil {
-			return err
-		}
-		for _, pr := range merges {
-			opened = append(opened, e.mergeOf(issue, *pr))
-		}
-	}
 	for _, check := range checks {
-		if slices.ContainsFunc(opened, func(merge record.Merge) bool { return !e.checksMerge(check, merge) }) {
+		if status != record.DoneStatus && !ranAgain(issue, check) {
 			continue
 		}
-		e.logOnCommit(ctx, "workflow: production check of a run that left with no merge closes as not run", "issue", issue.Key,
+		e.logOnCommit(ctx, "workflow: production check of an issue that left closes as not run", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
 		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-type judgedMerge struct {
-	moved bool
-	holds []heldLink
-	waits bool
-}
-
-func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, applied *record.PullRequest, why string) (judgedMerge, error) {
-	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return judgedMerge{}, err
-	}
-	if issue.Phase == phase.Verifying {
-		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
-	}
-	if !awaitsMerge(*issue) {
-		return judgedMerge{}, nil
-	}
-	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
-}
-
-func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	held, err := storedWaitOf(issue)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if len(holds) == 0 {
-		merge, err := e.newestMergeOfRun(ctx, tx, issue, applied)
-		if err != nil {
-			return judgedMerge{}, err
-		}
-		if merge != nil {
-			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge, false)
-			if err != nil {
-				return judgedMerge{}, err
-			}
-			if changed {
-				e.logOnCommit(ctx, "workflow: a merge of the set that GitHub made later is the merge an issue in verifying waits on", "issue", issue.Key,
-					"pullRequest", prName(merge.Repo, merge.Number), "mergeCommit", issue.Merge.SHA, "why", why)
-				return judgedMerge{}, e.reenterVerifying(ctx, tx, issue)
-			}
-		}
-	}
-	if err := e.judgeClose(ctx, tx, issue); err != nil {
-		return judgedMerge{}, err
-	}
-	now, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if now == nil || now.Phase != phase.Verifying {
-		return judgedMerge{moved: true, holds: holds}, nil
-	}
-	if len(holds) == 0 && len(held.PullRequests) > 0 {
-		e.logOnCommit(ctx, "workflow: the last pull request that held the close of an issue in verifying holds it no more; its checks are read again at once",
-			"issue", issue.Key, "held", len(held.PullRequests), "why", why)
-		if err := e.askCloseRead(ctx, tx, *now); err != nil {
-			return judgedMerge{}, err
-		}
-	}
-	if len(holds) == 0 {
-		waits, err := e.awaitsBoot(ctx, tx)
-		if err != nil {
-			return judgedMerge{}, err
-		}
-		if waits {
-			view, err := e.closeWait(ctx, tx, *now)
-			if err != nil {
-				return judgedMerge{}, err
-			}
-			return judgedMerge{waits: view.wait.Done()}, nil
-		}
-	}
-	return judgedMerge{holds: holds}, nil
-}
-
-func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := e.closeEarlierCheck(ctx, tx, issue); err != nil {
-		return err
-	}
-	now := e.now()
-	entering, err := enteredAt(issue, now)
-	if err != nil {
-		return err
-	}
-	view, err := e.closeWaitFrom(ctx, tx, issue, entering)
-	if err != nil {
-		return err
-	}
-	if err := e.enterWait(&issue, view, nil, now); err != nil {
-		return err
-	}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
-		return err
-	}
-	return e.waitEntered(ctx, tx, issue, view, nil)
-}
-
-func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	var s TaskScope
-	switch {
-	case pr == nil:
-		s, pr, err = e.linkedMergeWithoutOwn(ctx, tx, merged, applied)
-	case record.IssueMerged(pr):
-		s, err = pullRequestScope(ctx, e.store, tx, merged, *pr)
-	default:
-		return judgedMerge{}, nil
-	}
-	if err != nil || pr == nil {
-		return judgedMerge{}, err
-	}
-	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
-	if err != nil || len(holds) > 0 {
-		return judgedMerge{holds: holds}, err
-	}
-	now, err := e.store.Issue(ctx, tx, merged.Key)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	if now == nil || !awaitsMerge(*now) {
-		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
-			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
-		return judgedMerge{moved: true}, nil
-	}
-	waits, err := e.awaitsBoot(ctx, tx)
-	return judgedMerge{waits: waits}, err
-}
-
-func (e *Engine) linkedMergeWithoutOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) (TaskScope, *record.PullRequest, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return TaskScope{}, nil, err
-	}
-	task, merges := stored.MergingTask()
-	if !merges {
-		return TaskScope{}, nil, nil
-	}
-	row, _ := stored.TaskOf(task)
-	s := scopeOfTask(issue, stored, row, task)
-	pr, err := e.linkedMergeOfTask(ctx, tx, s, applied, false)
-	if err != nil || pr == nil {
-		return TaskScope{}, nil, err
-	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
-	return s, pr, err
 }
 
 func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, applied *record.PullRequest, ownAbsenceKnown bool) (*record.PullRequest, error) {
@@ -797,7 +726,89 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn bool) error {
+func taskCloseWorkerClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, workers []intake.TaskCloseWorker) ([]claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return nil, err
+	}
+	var kept []claim.Token
+	for _, worker := range workers {
+		if worker.Issue != issue.Key {
+			continue
+		}
+		if worker.Session == "" {
+			token, err := queuedCloseRetroClaim(ctx, tx, worker)
+			if err != nil {
+				return nil, err
+			}
+			kept = spareClaim(kept, token)
+			continue
+		}
+		var token claim.Token
+		err := tx.QueryRow(ctx, `
+			select c.token
+			from task_agent_launches l
+			join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+			join issues i on i.key = team.issue
+			join claims c on c.token = l.claim_token and c.issue = i.key
+			left join pending_task_deliveries d on d.claim_token = c.token
+			where l.issue = $1 and c.project = $2
+			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
+			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
+			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
+			  and c.generation = l.process_generation and c.process_ended_generation is distinct from c.generation
+			  and c.locator = l.process_locator
+			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
+			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
+			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
+			issue.Key, project, worker.Task, worker.Attempt, worker.Launch, worker.TeamRun, worker.Session).Scan(&token)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		kept = spareClaim(kept, token)
+	}
+	return kept, nil
+}
+
+func queuedCloseRetroClaim(ctx context.Context, tx pgx.Tx, retro intake.TaskCloseWorker) (claim.Token, error) {
+	var token claim.Token
+	err := tx.QueryRow(ctx, `
+		select coalesce(open.claim_token, $4)
+		from task_issue_custody team
+		join issues i on i.key = team.issue
+		left join lateral (select l.claim_token, l.launch from task_agent_launches l
+			where l.issue = team.issue and l.team_run = team.team_run and l.task_key = $2 and l.attempt = $3::uuid and l.ended_at is null
+			order by l.launch desc limit 1) open on true
+		where team.issue = $1 and team.team_run = $5::uuid and i.stopped_by = '' and (open.launch is null or open.launch >= $6)`,
+		retro.Issue, retro.Task, retro.Attempt, retro.Claim, retro.TeamRun, retro.Launch).Scan(&token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return token, err
+}
+
+// stopsWork says whether a leave with this status stops the issue's work rather than closing it. It
+// is not the test of whether the leave cuts a running turn: that is #10680's rule, that only an
+// issue's own stop cuts, which each caller keeps as it has it.
+func stopsWork(status string) bool {
+	return status == labelRemovedLeave || record.OutOfWorkflow(status) && status != record.DoneStatus
+}
+
+const labelRemovedLeave = "unlabelled"
+
+const legionLabelRemoved = "the legion label was removed"
+
+func leftReason(key, status string) string {
+	if status == labelRemovedLeave {
+		return key + ": " + legionLabelRemoved
+	}
+	return fmt.Sprintf("%s is %s", key, status)
+}
+
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string, cutsTurn, holding bool, fenced map[string]bool, nativeWorkers ...claim.Token) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -807,10 +818,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared := map[string][]claim.Token{}
-	for _, retro := range open {
-		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
-	}
+	spared := record.LingerRetroAgents(open)
 	if plan.kind != retroCloseNone {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
@@ -819,27 +827,44 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err := e.endTaskWithLeave(ctx, tx, &root, status); err != nil {
 		return err
 	}
-	for _, member := range members {
-		if !record.RunsAgain(member) {
-			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
-			if err != nil {
-				return err
-			}
-			for _, check := range checks {
-				if ranAgain(member, check) {
-					continue
-				}
-				worker, err := checkWorker(ctx, e.store, tx, member, check)
-				if err != nil {
-					return err
-				}
-				spared[member.Key] = spareClaim(spared[member.Key], worker)
-			}
-		}
-		if err := e.everyClaim(ctx, tx, member, "end_session", cutsTurn, fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
+	stops := stopsWork(status)
+	var shown map[string]string
+	if status == record.DoneStatus {
+		if shown, err = e.shownStatuses(ctx, tx, members); err != nil {
 			return err
 		}
-		if len(spared[member.Key]) > 0 {
+	}
+	for _, member := range members {
+		if member.Key != root.Key && member.Closed() {
+			continue
+		}
+		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
+			continue
+		}
+		workers, err := record.LingerCheckWorkers(ctx, e.store, tx, member, holding)
+		if err != nil {
+			return err
+		}
+		for _, worker := range workers {
+			spared[member.Key] = spareClaim(spared[member.Key], worker)
+		}
+		keep := spared[member.Key]
+		if member.Key == root.Key {
+			keep = slices.Concat(keep, nativeWorkers)
+		}
+		request := record.SuperviseRequest{Op: "end_session", CutsTurn: cutsTurn, Release: stops,
+			Reason: fmt.Sprintf("the tree of %s lingers", root.Key)}
+		if status == record.DoneStatus && member.Key != root.Key && shown[member.Key] == record.DoneStatus {
+			// A member Dispatch shows done by its newest observation, the issue row's or the blockers
+			// mirror's (R41), as a done the daemon kept in verifying, has no work left once its root
+			// closed done, since Dispatch's verified close counted it done. Its claims are released now,
+			// as its own done close and stopMembers release them, not at the linger's expiry.
+			request = record.SuperviseRequest{Op: "issue_close", Reason: leftReason(member.Key, record.DoneStatus)}
+		}
+		if err := e.superviseIssueClaims(ctx, tx, member, request, holding && member.Key == root.Key, keep...); err != nil {
+			return err
+		}
+		if len(keep) > 0 {
 			continue
 		}
 		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
@@ -859,6 +884,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
+	var running []string
+	for _, member := range members {
+		if fenced[member.Key] {
+			running = append(running, member.Key)
+		}
+	}
+	if err := record.SpareThroughLinger(ctx, tx, root, running); err != nil {
+		return err
+	}
 	if err := e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, until); err != nil {
 		return err
 	}
@@ -866,15 +900,243 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return nil
 }
 
+func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue, status, by string) error {
+	if len(members) == 0 {
+		return nil
+	}
+	open, err := e.store.OpenRetrosOfTree(ctx, tx, root.Tree)
+	if err != nil {
+		return err
+	}
+	spared := map[string][]claim.Token{}
+	for _, retro := range open {
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
+	}
+	request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(by, status)}
+	for _, member := range members {
+		if member.Phase != phase.Done {
+			if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
+				return err
+			}
+			if err := e.endTaskWithLeave(ctx, tx, &member, status); err != nil {
+				return err
+			}
+		}
+		if err := e.superviseIssueClaims(ctx, tx, member, request, true, spared[member.Key]...); err != nil {
+			return err
+		}
+		if len(spared[member.Key]) > 0 {
+			continue
+		}
+		if err := e.enqueue(ctx, tx, member.Key, record.IssueSuspend{
+			Tree: member.Tree, Generation: member.Generation, TreeGeneration: root.TreeRun(),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) openStopMembers(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Issue, []record.Issue, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
+			return issue, nil, err
+		}
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return record.Issue{}, nil, err
+	}
+	root := issue
+	if i := slices.IndexFunc(members, func(member record.Issue) bool { return member.Key == issue.Tree }); i >= 0 {
+		root = members[i]
+	}
+	beneath := record.Beneath(issue, members)
+	reaches, err := e.walkReaches(ctx, tx, beneath...)
+	if err != nil {
+		return record.Issue{}, nil, err
+	}
+	return root, slices.DeleteFunc(beneath, func(member record.Issue) bool { return reaches[member.Key] != stopReachesIssue }), nil
+}
+
+func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, issues ...record.Issue) (map[string]stopReach, error) {
+	reaches, err := e.stopReaches(ctx, tx, issues...)
+	if err != nil {
+		return nil, err
+	}
+	for _, issue := range issues {
+		if issue.Readmitted() != nil {
+			reaches[issue.Key] = stopDoesNotReach
+		}
+	}
+	return reaches, nil
+}
+
+func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Issue, fenced map[string]bool) (map[string]bool, error) {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return fenced, nil
+	}
+	members, err := e.treeMembers(ctx, tx, root)
+	if err != nil {
+		return nil, err
+	}
+	for _, member := range members {
+		if member.Key != root.Key && member.Readmitted() != nil {
+			if fenced == nil {
+				fenced = map[string]bool{}
+			}
+			fenced[member.Key] = true
+		}
+	}
+	return fenced, nil
+}
+
+func (e *Engine) spareTree(ctx context.Context, tx pgx.Tx, root record.Issue, fenced map[string]bool) (map[string]bool, error) {
+	if !claim.IsTreeRoot(root.Key, root.Tree) {
+		return fenced, nil
+	}
+	members, err := e.treeMembers(ctx, tx, root)
+	if err != nil {
+		return nil, err
+	}
+	if fenced == nil {
+		fenced = map[string]bool{}
+	}
+	for _, member := range members {
+		if member.Key != root.Key {
+			fenced[member.Key] = true
+		}
+	}
+	return fenced, nil
+}
+
+type stopReach uint8
+
+const (
+	stopDoesNotReach stopReach = iota
+	stopReachesIssue
+	stopShownDone
+)
+
+func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Issue) (map[string]stopReach, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(issues))
+	for i, issue := range issues {
+		keys[i] = issue.Key
+	}
+	rows, err := e.store.DispatchIssuesOf(ctx, tx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the Dispatch mirror of the issues a stop may reach: %w", err)
+	}
+	mirrored := make(map[string]record.DispatchIssueRow, len(rows))
+	for _, row := range rows {
+		mirrored[row.Key] = row
+	}
+	reaches := make(map[string]stopReach, len(issues))
+	for _, issue := range issues {
+		var row *record.DispatchIssueRow
+		if found, ok := mirrored[issue.Key]; ok {
+			row = &found
+		}
+		shown := record.StopShownStatus(issue, row)
+		if shown == record.DoneStatus {
+			reaches[issue.Key] = stopShownDone
+			continue
+		}
+		observed := issue
+		observed.DispatchStatus = shown
+		if parkedHere(observed) {
+			through, err := e.parkedIntermediate(ctx, tx, issue)
+			if err != nil {
+				return nil, err
+			}
+			if through {
+				reaches[issue.Key] = stopDoesNotReach
+				continue
+			}
+		}
+		reaches[issue.Key] = stopReachesIssue
+	}
+	return reaches, nil
+}
+
+func parkedHere(issue record.Issue) bool {
+	if issue.Phase != phase.Done {
+		return false
+	}
+	if issue.Status != record.DoneStatus {
+		return record.OutOfWorkflow(issue.Status)
+	}
+	return issue.DispatchStatus != "" && issue.DispatchStatus != record.DoneStatus && record.OutOfWorkflow(issue.DispatchStatus)
+}
+
+func (e *Engine) parkedIntermediate(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	roots, err := e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
+	if err != nil || len(roots) > 0 {
+		return len(roots) > 0, err
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	return len(record.Beneath(issue, members)) > 0, err
+}
+
+// stopEligibleForRelease says whether a stop marks and releases an issue it reaches: one no other
+// stop holds, or one task custody marked earlier in this fact (WithTaskStopMarks).
+func stopEligibleForRelease(ctx context.Context, issue record.Issue, reaches map[string]stopReach) bool {
+	return reaches[issue.Key] == stopReachesIssue && stopNeedsRelease(ctx, issue)
+}
+
+// fenceStop claims a stop that knows By's own sequence on one issue it reaches. The pair (By,
+// BySeq) is the one Dispatch's notice of the stop carries to each open descendant of By, so of the
+// local walk, that notice and a replay of either, whichever comes after the first finds the claim
+// and leaves the issue as it stands, also after the issue's own todo resumed it. It answers false
+// where the claim already stands. A stop with no sequence claims nothing and reaches each issue:
+// ClaimStopSeen refuses a sequence of zero or less.
+func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record.StopInput) (bool, error) {
+	if in.BySeq <= 0 {
+		return true, nil
+	}
+	claimed, err := e.store.ClaimStopSeen(ctx, tx, key, in.By, in.BySeq, e.now())
+	if err != nil || claimed {
+		return claimed, err
+	}
+	e.logOnCommit(ctx, "workflow: this stop already reached the issue, so it leaves the issue as it stands",
+		"issue", key, "named", in.Issue, "by", in.By, "bySeq", in.BySeq, "cause", string(in.Cause))
+	return false, nil
+}
+
+// fenceStops claims the stop on each reached issue, and answers the ones whose claim it won and that
+// it releases (stopNeedsRelease): the open ones it marks and releases. A held issue is claimed too,
+// so a replay of this stop after the issue's own todo does not take it again. It also answers the
+// issues whose claim already stood, and those that joined the tree after the stop (stopJoinedKeys).
+func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, map[string]bool, error) {
+	reached = stopLeavesJoined(ctx, in.Issue, reached)
+	open := make([]record.Issue, 0, len(reached))
+	fenced := stopJoinedKeys(ctx, in.Issue)
+	for _, issue := range reached {
+		won, err := e.fenceStop(ctx, tx, issue.Key, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !won {
+			fenced[issue.Key] = true
+		} else if stopNeedsRelease(ctx, issue) {
+			open = append(open, issue)
+		}
+	}
+	return open, fenced, nil
+}
+
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
 	done := root.Status == "done"
 	var handed []record.Issue
 	for _, member := range members {
-		if member.Key == root.Key || record.OutOfWorkflow(member.Status) {
+		if member.Key == root.Key || record.OutOfWorkflow(member.Status) || member.StoppedBy != "" {
 			continue
 		}
 		if !done {
-			if member.Phase != phase.Merging {
+			if member.Phase == phase.Held {
 				continue
 			}
 			toLand, err := e.mergeToLand(ctx, tx, member)
@@ -891,14 +1153,35 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 }
 
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key)
-	if err != nil || pr == nil {
+	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, member.Key)
+	if err != nil || len(rows) == 0 {
 		return false, err
 	}
-	switch pr.State {
-	case record.PullRequestOpen:
-		return true, nil
-	case record.PullRequestMerged:
+	stored, err := e.store.Plan(ctx, tx, member.Key, member.Generation)
+	if err != nil || stored == nil && !awaitsMerge(member) {
+		return false, err
+	}
+	merged := false
+	for i := range rows {
+		pr := &rows[i]
+		if e.LeftBehind(&member, pr) || e.followedMerge(member, pr) {
+			continue
+		}
+		if stored != nil {
+			if owner, owned := stored.TaskOfBranch(member, pr.Repo, pr.Branch); owned && owner != pr.Task {
+				continue
+			}
+			s, ok := scopeOn(member, stored, pr.Task)
+			if !ok || s.at() != phase.Merging && (member.Phase != phase.Held || !s.awaitsMerge()) {
+				continue
+			}
+		}
+		if pr.State == record.PullRequestOpen {
+			return true, nil
+		}
+		merged = merged || record.IssueMerged(pr)
+	}
+	if merged {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)
 		return len(holds) > 0, err
 	}
@@ -914,6 +1197,236 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 	return e.enqueue(ctx, tx, child.Key, record.HandOverStatusWrite("todo", child.Status, root.Tree, root.Generation))
 }
 
+type treeStop struct {
+	root    record.Issue
+	reached bool
+	members []record.Issue
+	fenced  map[string]bool
+}
+
+// ApplyStop records the original issue as the source for all reached issues.
+// The caller owns the named issue's status and phase, which a verification park keeps. Where the
+// stop knows its source's sequence, the caller has claimed it on the named issue, and ApplyStop
+// claims it on each issue beneath that it marks or releases, skipping each whose claim stands. It
+// answers those skipped members of the issue's own tree, for the caller's leave.
+func (e *Engine) ApplyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) (map[string]bool, error) {
+	marked, fenced, err := e.applyStop(ctx, tx, issue, in)
+	if err != nil {
+		return nil, err
+	}
+	e.logOnCommit(ctx, "workflow: a stop reached an issue", "issue", in.Issue, "by", in.By,
+		"cause", string(in.Cause), "stopped", len(marked))
+	return fenced, nil
+}
+
+func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, in record.StopInput) ([]string, map[string]bool, error) {
+	status := in.LeaveStatus
+	if status == "" {
+		status = labelRemovedLeave
+		if in.Cause != record.StopLabelRemoved {
+			status = issue.Status
+			if !stopsWork(status) {
+				status = "backlog"
+			}
+		}
+	}
+	root, reached := issue, []record.Issue(nil)
+	if !in.Alone {
+		var err error
+		if root, reached, err = e.openStopMembers(ctx, tx, issue); err != nil {
+			return nil, nil, err
+		}
+	}
+	members, fenced, err := e.fenceStops(ctx, tx, in, reached)
+	if err != nil {
+		return nil, nil, err
+	}
+	var roots []record.Issue
+	if !in.Alone {
+		if roots, err = e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key); err != nil {
+			return nil, nil, err
+		}
+	}
+	roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
+	trees, below, err := e.treeStops(ctx, tx, roots, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys := make([]string, 0, 1+len(members)+len(below))
+	if !in.SparesIssue {
+		keys = append(keys, in.Issue)
+	}
+	for _, member := range members {
+		keys = append(keys, member.Key)
+	}
+	marked, err := e.store.MarkStoppedBy(ctx, tx, append(keys, below...), in.By, in.Actor)
+	if err != nil {
+		return nil, nil, err
+	}
+	if in.By == in.Issue && in.BySeq > 0 {
+		if _, err := e.store.HoldStopSeq(ctx, tx, in.Issue, in.By, in.BySeq); err != nil {
+			return nil, nil, err
+		}
+	}
+	if in.LeaveStatus == "" && stopNeedsRelease(ctx, issue) {
+		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(in.By, status)}
+		if err := e.superviseIssueClaims(ctx, tx, issue, request, true); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := e.stopMembers(ctx, tx, root, members, status, in.By); err != nil {
+		return nil, nil, err
+	}
+	return marked, fenced, e.stopTrees(ctx, tx, trees, status, in.By)
+}
+
+// treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
+// there. A root the stop reaches, held by another stop or not, takes the claim, and the stop goes
+// into its tree only on a won claim: a lost one means this stop already reached that tree.
+func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
+	roots = stopLeavesJoined(ctx, in.Issue, roots)
+	reaches, err := e.walkReaches(ctx, tx, roots...)
+	if err != nil {
+		return nil, nil, err
+	}
+	trees := make([]treeStop, 0, len(roots))
+	var keys []string
+	for _, below := range roots {
+		if reaches[below.Key] == stopReachesIssue {
+			won, err := e.fenceStop(ctx, tx, below.Key, in)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !won {
+				continue
+			}
+		}
+		_, reachedMembers, err := e.openStopMembers(ctx, tx, below)
+		if err != nil {
+			return nil, nil, err
+		}
+		open, fenced, err := e.fenceStops(ctx, tx, in, reachedMembers)
+		if err != nil {
+			return nil, nil, err
+		}
+		reached := stopEligibleForRelease(ctx, below, reaches)
+		trees = append(trees, treeStop{root: below, reached: reached, members: open, fenced: fenced})
+		if reached {
+			keys = append(keys, below.Key)
+		}
+		for _, member := range open {
+			keys = append(keys, member.Key)
+		}
+	}
+	return trees, keys, nil
+}
+
+func (e *Engine) stopTrees(ctx context.Context, tx pgx.Tx, trees []treeStop, status, by string) error {
+	for _, tree := range trees {
+		if err := e.stopMembers(ctx, tx, tree.root, tree.members, status, by); err != nil {
+			return err
+		}
+		if !tree.reached {
+			continue
+		}
+		if !tree.root.Lingers() && tree.root.Phase != phase.Done {
+			fenced, err := e.spareProvenRuns(ctx, tx, tree.root, tree.fenced)
+			if err != nil {
+				return err
+			}
+			if err := e.leaveCutting(ctx, tx, tree.root, status, by, true, true, fenced); err != nil {
+				return err
+			}
+		} else if err := e.stopMembers(ctx, tx, tree.root, []record.Issue{tree.root}, status, by); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type stopNoticeHistoryKey struct{}
+
+type stopNoticeHistory struct {
+	issue string
+	seq   int64
+	after int64
+}
+
+// WithStopNoticeHistory records that the issue worker found no pending move away
+// from done through the event before this notice, starting at the record's cursor.
+func WithStopNoticeHistory(ctx context.Context, notice intake.StopReached, after int64) context.Context {
+	history := stopNoticeHistory{issue: notice.Issue, seq: notice.Seq, after: after}
+	return context.WithValue(ctx, stopNoticeHistoryKey{}, history)
+}
+
+func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopReached) (intake.Result, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if issue == nil {
+		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
+			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
+		return intake.Result{}, nil
+	}
+	if parkedHere(*issue) {
+		if through, err := e.parkedIntermediate(ctx, tx, *issue); err != nil || through {
+			return intake.Result{}, err
+		}
+	}
+	held := issue.StoppedBy != ""
+	reaches, err := e.stopReaches(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if reach := reaches[issue.Key]; reach != stopReachesIssue {
+		history, checked := ctx.Value(stopNoticeHistoryKey{}).(stopNoticeHistory)
+		checked = checked && history.issue == fact.Issue && history.seq == fact.Seq && issue.LastDispatchSeq >= history.after
+		closedBeforeNotice := reach == stopShownDone && !held && ClosedHere(*issue) &&
+			!claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Behind(fact.Seq)
+		return intake.Result{Unspent: closedBeforeNotice && !checked}, nil
+	}
+	if fact.BySeq <= 0 {
+		return intake.Result{}, unsequencedStop(fact)
+	}
+	claimed, err := e.claimStop(ctx, tx, fact, fact.Issue)
+	if err != nil || !claimed {
+		return intake.Result{}, err
+	}
+	if held {
+		e.logOnCommit(ctx, "workflow: a stop of another project's issue reached one that a stop already holds; it keeps that stop",
+			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "heldBy", issue.StoppedBy, "cause", string(fact.Cause))
+		return intake.Result{}, nil
+	}
+	in := record.StopInput{Issue: fact.Issue, By: fact.By, Cause: fact.Cause, BySeq: fact.BySeq, Alone: true}
+	if issue.Phase == phase.Done {
+		_, err := e.ApplyStop(ctx, tx, *issue, in)
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.stopLeaving(ctx, tx, *issue, receivedLeave(fact.Cause), fact.By, in)
+}
+
+func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {
+	claimed, err := e.store.ClaimStopSeen(ctx, tx, key, fact.By, fact.BySeq, e.now())
+	if err != nil || claimed {
+		return claimed, err
+	}
+	e.logOnCommit(ctx, "workflow: a stop of another project's issue already reached this one",
+		"issue", key, "named", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
+	return false, nil
+}
+
+func unsequencedStop(fact intake.StopReached) error {
+	return fmt.Errorf("the stop of %s by %s carries no Dispatch sequence of %s's own event", fact.Issue, fact.By, fact.By)
+}
+
+func receivedLeave(cause record.StopCause) string {
+	if cause == record.StopLabelRemoved {
+		return labelRemovedLeave
+	}
+	return "backlog"
+}
+
 func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.LingerExpired) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || !issue.Lingers() {
@@ -922,14 +1435,16 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if fact.RetrosEnded != nil && record.Lingering(*issue, e.now()) {
 		return e.endArchitectAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
 	}
-	open, err := e.checksTheLingerWaitsOn(ctx, tx, issue.Tree)
+	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if len(open) > 0 {
-		earliest := slices.MinFunc(open, func(a, b record.ProductionCheck) int { return a.BoundAt.Compare(b.BoundAt) })
-		return intake.Result{}, wait.Until(earliest.BoundAt.Add(CheckLookBound),
-			fmt.Sprintf("tree %s lingers past its deadline; member %s's production check is open", issue.Key, earliest.Issue))
+	for i := range open {
+		e.logOnCommit(ctx, "workflow: the tree's close closes an open production check as not run; the check held nothing", "tree", issue.Key,
+			"issue", open[i].Issue, "mergeCommit", open[i].MergeSHA, "look", open[i].Looks)
+		if err := e.markCheckClosed(ctx, tx, &open[i], record.CheckNotRun, ""); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if fact.RetrosEnded != nil {
 		return e.closeAfterRetros(ctx, tx, *issue, *fact.RetrosEnded)
@@ -942,9 +1457,19 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var closing []record.Issue
+	spared, err := e.store.SparedThroughLinger(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	var closing, stays []record.Issue
 	var kept []string
+	running := map[string]bool{}
 	for _, member := range members {
+		if leftRunning(spared, member) {
+			running[member.Key] = true
+			continue
+		}
+		stays = append(stays, member)
 		if slices.ContainsFunc(retros, func(retro record.RunRetro) bool { return retro.Issue == member.Key }) {
 			kept = append(kept, member.Key)
 			continue
@@ -959,14 +1484,14 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		closed = append(closed, "retrosOpen", kept)
 	}
 	e.logOnCommit(ctx, "workflow: linger closed the tree", closed...)
-	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, members)
+	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, stays)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.closeLinger(ctx, issue.Tree); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), "linger-closed"); err != nil {
+	if err := e.endTreeFlowRuns(ctx, tx, *issue, "linger-closed", running); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {
@@ -980,23 +1505,8 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	return intake.Result{}, nil
 }
 
-func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree string) ([]record.ProductionCheck, error) {
-	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, tree)
-	if err != nil {
-		return nil, err
-	}
-	waits := open[:0]
-	for _, check := range open {
-		issue, err := e.store.Issue(ctx, tx, check.Issue)
-		if err != nil {
-			return nil, err
-		}
-		if issue != nil && ranAgain(*issue, check) {
-			continue
-		}
-		waits = append(waits, check)
-	}
-	return waits, nil
+func leftRunning(spared map[string]bool, member record.Issue) bool {
+	return spared[member.Key] && member.StoppedBy == "" && record.InWorkflow(member)
 }
 
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
@@ -1051,6 +1561,19 @@ func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue
 			"ref", ref, "root", root, "issue", issue, "where", where)
 		return
 	}
-	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice",
+	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; no architect will be told of it",
 		"ref", ref, "root", root, "issue", issue, "where", where)
+}
+
+func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool {
+	if !issue.Merge.Merged() || issue.Merge.Number != number {
+		return false
+	}
+	named := cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo)
+	return named == "" || e.sameRepository(named, repo)
+}
+
+func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
+	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
+		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
 }

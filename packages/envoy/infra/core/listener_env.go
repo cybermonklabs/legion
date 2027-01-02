@@ -3,34 +3,46 @@ package core
 import (
 	"fmt"
 	"net"
+	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 const DefaultListenerPort = 9020
 
 const EnvNATSSeed = bus.NkeySeedEnvVar
 
+const EnvNATSServiceTokenFile = bus.ServiceTokenFileEnvVar
+
 type ListenerConfig struct {
-	MachineID               string
-	Port                    int
-	ListenHost              string
-	SOCKS5Proxy             string
-	AllowedHosts            []string
-	NATSReplicas            int
-	StreamMaxBytes          int
-	NotificationsRetention  string
-	SenderMessagesPerMinute int
-	SenderMessageBurst      int
-	AgentSecretsURL         string
-	AgentSecretsAudience    string
-	PublicURL               string
-	HostListener            bool
-	ConsumerNames           string
+	MachineID                    string
+	Port                         int
+	ListenHost                   string
+	SOCKS5Proxy                  string
+	AllowedHosts                 []string
+	NATSReplicas                 int
+	NATSServiceTokenFile         string
+	StreamMaxBytes               int
+	NotificationsRetention       string
+	NotificationsAllowMsgTTL     bool
+	SenderMessagesPerMinute      int
+	SenderMessageBurst           int
+	AgentSecretsURL              string
+	AgentSecretsAudience         string
+	AgentSecretsAccountTokenFile string
+	PublicURL                    string
+	ProofOrigins                 []string
+	StreamsOperatorMade          bool
+	HostListener                 bool
+	ConsumerNames                string
+	SourceCheck                  bool
 }
 
 func TailnetHostName(hostname, tailnetDNSName string) string {
@@ -72,40 +84,82 @@ func CheckAllowedHosts(input string, hosts []string) error {
 	return nil
 }
 
-var brokerVars = [3]struct{ input, variable string }{
-	{"agentSecretsUrl", "ENVOY_AGENT_SECRETS_URL"},
-	{"agentSecretsAudience", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"},
-	{"publicUrl", "ENVOY_PUBLIC_URL"},
+type listenerBrokerSetting struct{ input, variable, value string }
+
+func (c ListenerConfig) brokerSettings() [3]listenerBrokerSetting {
+	auth := listenerBrokerSetting{"agentSecretsAudience", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE", c.AgentSecretsAudience}
+	if c.AgentSecretsAccountTokenFile != "" {
+		auth = listenerBrokerSetting{"agentSecretsAccountTokenFile", "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", c.AgentSecretsAccountTokenFile}
+	}
+	return [3]listenerBrokerSetting{
+		{"agentSecretsUrl", "ENVOY_AGENT_SECRETS_URL", c.AgentSecretsURL},
+		auth,
+		{"publicUrl", "ENVOY_PUBLIC_URL", c.PublicURL},
+	}
 }
 
 func CheckBroker(prefix, brokerURL, audience, origin string) error {
-	values := [3]string{brokerURL, audience, origin}
-	for i, v := range brokerVars {
-		input := prefix + v.input
-		if bus.HoldsSeed(values[i]) {
+	return (ListenerConfig{AgentSecretsURL: brokerURL, AgentSecretsAudience: audience, PublicURL: origin}).checkBroker(prefix)
+}
+
+func (c ListenerConfig) checkBroker(prefix string) error {
+	if c.AgentSecretsAccountTokenFile != "" && c.AgentSecretsAudience != "" {
+		return InputErrorf(prefix+"agentSecretsAccountTokenFile", "%sagentSecretsAccountTokenFile and %sagentSecretsAudience both configure the listener's identity at the broker", prefix, prefix)
+	}
+	if err := checkListenerTokenPath(prefix+"agentSecretsAccountTokenFile", c.AgentSecretsAccountTokenFile); err != nil {
+		return err
+	}
+	settings := c.brokerSettings()
+	for _, setting := range settings {
+		input := prefix + setting.input
+		if bus.HoldsSeed(setting.value) {
 			return InputErrorf(input, "%w", SeedRefusal(input))
 		}
-		if strings.ContainsFunc(values[i], unicode.IsSpace) || strings.ContainsFunc(values[i], unicode.IsControl) {
-			return InputErrorf(input, "%s holds whitespace or a control character, which %s cannot carry (not echoed)", input, v.variable)
+		if strings.ContainsFunc(setting.value, unicode.IsSpace) || strings.ContainsFunc(setting.value, unicode.IsControl) {
+			return InputErrorf(input, "%s holds whitespace or a control character, which %s cannot carry (not echoed)", input, setting.variable)
 		}
 	}
 	set := -1
-	for i, value := range values {
-		if value != "" {
+	for i, setting := range settings {
+		if setting.value != "" {
 			set = i
 			break
 		}
 	}
 	if set < 0 {
+		if len(c.ProofOrigins) != 0 {
+			return InputErrorf(prefix+"proofOrigins", "%sproofOrigins requires broker access-token verification", prefix)
+		}
 		return nil
 	}
-	for i, value := range values {
-		if value == "" {
-			return InputErrorf(prefix+brokerVars[i].input,
+	for _, setting := range settings {
+		if setting.value == "" {
+			return InputErrorf(prefix+setting.input,
 				"%s is required when %s is set: the listener takes a broker access token only with %s, %s and %s together, and refuses a partial set when it boots",
-				prefix+brokerVars[i].input, prefix+brokerVars[set].input,
-				brokerVars[0].variable, brokerVars[1].variable, brokerVars[2].variable)
+				prefix+setting.input, prefix+settings[set].input,
+				settings[0].variable, settings[1].variable, settings[2].variable)
 		}
+	}
+	for i, raw := range c.ProofOrigins {
+		input := fmt.Sprintf("%sproofOrigins[%d]", prefix, i)
+		if bus.HoldsSeed(raw) {
+			return InputErrorf(prefix+"proofOrigins", "%w", SeedRefusal(input))
+		}
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+			u.Path != "" || strings.ContainsAny(raw, ",?#") || strings.ContainsFunc(raw, unicode.IsSpace) || strings.ContainsFunc(raw, unicode.IsControl) {
+			return InputErrorf(prefix+"proofOrigins", "%s must be an HTTP(S) origin without credentials, path, query or fragment", input)
+		}
+	}
+	return nil
+}
+
+func checkListenerTokenPath(input, file string) error {
+	if bus.HoldsSeed(file) {
+		return InputErrorf(input, "%w", SeedRefusal(input))
+	}
+	if file != "" && (!path.IsAbs(file) || strings.ContainsFunc(file, unicode.IsControl)) {
+		return InputErrorf(input, "%s must be an absolute file path without control characters", input)
 	}
 	return nil
 }
@@ -149,7 +203,7 @@ func (c ListenerConfig) Check() error {
 	if bus.HoldsSeed(c.MachineID) {
 		return InputErrorf("machineId", "%w", SeedRefusal("machineId"))
 	}
-	if err := CheckMachineIDInMode("machineId", c.MachineID, c.ConsumerNames); err != nil {
+	if err := CheckMachineID("machineId", c.MachineID); err != nil {
 		return err
 	}
 	if c.Port < 1 || c.Port > 65535 {
@@ -172,6 +226,9 @@ func (c ListenerConfig) Check() error {
 	if c.NATSReplicas < 0 || c.NATSReplicas > bus.MaxReplicas {
 		return InputErrorf("natsReplicas", "natsReplicas %d is outside 0-%d", c.NATSReplicas, bus.MaxReplicas)
 	}
+	if err := checkListenerTokenPath("natsServiceTokenFile", c.NATSServiceTokenFile); err != nil {
+		return err
+	}
 	if c.StreamMaxBytes < 0 {
 		return InputErrorf("streamMaxBytes", "streamMaxBytes %d is below 0", c.StreamMaxBytes)
 	}
@@ -179,6 +236,9 @@ func (c ListenerConfig) Check() error {
 		if err := CheckNotificationsRetention("notificationsRetention", c.NotificationsRetention); err != nil {
 			return err
 		}
+	}
+	if c.NotificationsAllowMsgTTL && (c.HostListener || c.NotificationsRetention == bus.NotificationsRetentionInterest) {
+		return InputErrorf("notificationsAllowMsgTtl", "notificationsAllowMsgTtl requires a stream-owning listener with Limits retention")
 	}
 	if c.SenderMessagesPerMinute < 0 || c.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute {
 		return InputErrorf("senderMessagesPerMinute", "senderMessagesPerMinute %d is outside 0-%d",
@@ -192,10 +252,47 @@ func (c ListenerConfig) Check() error {
 			"senderMessageBurst %d is set with no senderMessagesPerMinute, and the listener refuses a burst with no rate when it boots",
 			c.SenderMessageBurst)
 	}
-	if err := CheckBroker("", c.AgentSecretsURL, c.AgentSecretsAudience, c.PublicURL); err != nil {
+	if err := c.checkBroker(""); err != nil {
 		return err
 	}
 	return CheckConsumerNames("consumerNames", c.ConsumerNames)
+}
+
+func checkNATSURLs(input, setting string, urls []string) error {
+	for i, u := range urls {
+		if bus.HoldsSeed(u) {
+			return InputErrorf(input, "%w", SeedRefusal(fmt.Sprintf("%s[%d]", input, i)))
+		}
+		if strings.TrimSpace(u) == "" {
+			return InputErrorf(input, "%s[%d] is empty", input, i)
+		}
+		if strings.Contains(u, ",") {
+			return InputErrorf(input, "%s[%d] contains a comma, which separates URLs in %s", input, i, setting)
+		}
+		if strings.ContainsFunc(u, unicode.IsControl) {
+			return InputErrorf(input, "%s[%d] contains a control character", input, i)
+		}
+	}
+	return nil
+}
+
+// DispatchNativeNATSURLs is the value of EnvDispatchNativeNATSURLs for a component's nativeNatsUrls, and empty
+// where that input is. It refuses a list that Dispatch would refuse at its start, and a server of the
+// container's own.
+func DispatchNativeNATSURLs(urls []string) (string, error) {
+	const input = "nativeNatsUrls"
+	if err := checkNATSURLs(input, EnvDispatchNativeNATSURLs, urls); err != nil {
+		return "", err
+	}
+	for i, u := range urls {
+		if bus.LocalNATSURL(u) {
+			return "", InputErrorf(input, "%s[%d] names a local NATS server, which Dispatch's container would look for in itself", input, i)
+		}
+	}
+	if _, position, why := natsurl.Check(urls); why != "" {
+		return "", InputErrorf(input, "%s[%d] cannot be read: %s", input, position-1, why)
+	}
+	return strings.Join(urls, ","), nil
 }
 
 func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
@@ -205,24 +302,22 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if len(natsURLs) == 0 {
 		return nil, InputErrorf("natsUrls", "natsUrls needs at least one URL")
 	}
-	remote := false
+	if err := checkNATSURLs("natsUrls", EnvNATSURLs, natsURLs); err != nil {
+		return nil, err
+	}
 	for i, u := range natsURLs {
-		if bus.HoldsSeed(u) {
-			return nil, InputErrorf("natsUrls", "%w", SeedRefusal(fmt.Sprintf("natsUrls[%d]", i)))
-		}
-		if strings.TrimSpace(u) == "" {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] is empty", i)
-		}
-		if strings.Contains(u, ",") {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a comma, which separates URLs in NATS_URLS", i)
-		}
-		if strings.ContainsFunc(u, unicode.IsControl) {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a control character", i)
-		}
-		if !bus.LocalNATSURL(u) {
-			remote = true
+		if c.NATSServiceTokenFile != "" {
+			address := u
+			if !strings.Contains(address, "://") {
+				address = "nats://" + address
+			}
+			parsed, err := url.Parse(address)
+			if err != nil || parsed.Hostname() == "" || parsed.User != nil {
+				return nil, InputErrorf("natsUrls", "natsUrls[%d] must name a NATS server without URL credentials when a service token file is set", i)
+			}
 		}
 	}
+	remote := slices.ContainsFunc(natsURLs, func(u string) bool { return !bus.LocalNATSURL(u) })
 	env := []string{"PORT=" + strconv.Itoa(c.Port)}
 	if c.ListenHost != "" {
 		env = append(env, "ENVOY_LISTEN_HOST="+c.ListenHost)
@@ -244,13 +339,19 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		env = append(env, bus.SOCKS5ProxyEnvVar+"="+c.SOCKS5Proxy)
 	}
 	if c.NATSReplicas > 0 {
-		env = append(env, "ENVOY_NATS_REPLICAS="+strconv.Itoa(c.NATSReplicas))
+		env = append(env, bus.ReplicasEnvVar+"="+strconv.Itoa(c.NATSReplicas))
+	}
+	if c.NATSServiceTokenFile != "" {
+		env = append(env, EnvNATSServiceTokenFile+"="+c.NATSServiceTokenFile)
 	}
 	if c.StreamMaxBytes > 0 {
-		env = append(env, "ENVOY_STREAM_MAX_BYTES="+strconv.Itoa(c.StreamMaxBytes))
+		env = append(env, bus.StreamMaxBytesEnvVar+"="+strconv.Itoa(c.StreamMaxBytes))
 	}
 	if c.NotificationsRetention != "" {
 		env = append(env, bus.NotificationsRetentionEnvVar+"="+c.NotificationsRetention)
+	}
+	if c.NotificationsAllowMsgTTL {
+		env = append(env, bus.NotificationsAllowMsgTTLEnvVar+"=true")
 	}
 	if c.SenderMessagesPerMinute > 0 {
 		env = append(env, bus.SenderMessagesPerMinuteEnvVar+"="+strconv.Itoa(c.SenderMessagesPerMinute))
@@ -258,16 +359,25 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if c.SenderMessageBurst > 0 {
 		env = append(env, bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(c.SenderMessageBurst))
 	}
-	for i, value := range [3]string{c.AgentSecretsURL, c.AgentSecretsAudience, c.PublicURL} {
-		if value != "" {
-			env = append(env, brokerVars[i].variable+"="+value)
+	for _, setting := range c.brokerSettings() {
+		if setting.value != "" {
+			env = append(env, setting.variable+"="+setting.value)
 		}
+	}
+	if len(c.ProofOrigins) != 0 {
+		env = append(env, "ENVOY_PROOF_ORIGINS="+strings.Join(c.ProofOrigins, ","))
+	}
+	if c.StreamsOperatorMade {
+		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
 	}
 	if c.HostListener {
 		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)
 	}
 	if c.ConsumerNames != "" {
 		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)
+	}
+	if c.SourceCheck {
+		env = append(env, "ENVOY_LISTENER_SOURCE_CHECK=true")
 	}
 	return env, nil
 }

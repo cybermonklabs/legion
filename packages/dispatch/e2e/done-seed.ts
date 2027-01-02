@@ -20,8 +20,8 @@ import {
   withOpenedAsk,
 } from "./api";
 import { seedDismissedThreads } from "./dismissed-seed";
+import { changeItems } from "./hand-written-rows";
 import { replyRowId, seedAskThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
-import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
 
@@ -51,7 +51,7 @@ const asAsker = {
 };
 
 async function mintToken(name: string, scopes: readonly string[]): Promise<string> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
+  const response = await fetch(new URL("/api/v2/me/agent-tokens", baseUrl), {
     body: JSON.stringify({ name, scopes }),
     headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
     method: "POST",
@@ -100,14 +100,9 @@ async function restate(askId: string, state: "open" | "resolved"): Promise<void>
             reason: "Settled in the thread.",
           })
         )}::jsonb`;
-  const written = await sql(
-    `update asks set node_kind = null, node_address = null, state = ${sqlLiteral(state)},
-       answer = null, resolution = ${resolution}
-     where id = ${sqlLiteral(askId)} and state = 'answered'`
+  await changeItems(
+    `select by_hand.settle(${sqlLiteral(askId)}, ${sqlLiteral(state)}, null, ${resolution})`
   );
-  if (!written.includes("UPDATE 1")) {
-    throw new Error(`restating answered ask ${askId} as ${state} changed no row: ${written}`);
-  }
 }
 
 export async function answerEvents(askId: string): Promise<number[]> {

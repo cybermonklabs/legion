@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -139,6 +140,32 @@ func TestTheProcPolicyReadsEachStatALiveDyingAndDeadProcessGives(t *testing.T) {
 	t.Run("probes waits and signals", testProcErrnos)
 }
 
+func TestAProcListingThatRepeatsANameGivesEachNameOnce(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for _, name := range []string{"1", "12", "204", "self"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listed, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"1", "12", "204", "self"}
+	repeated := []os.DirEntry{listed[0], listed[0], listed[1], listed[2], listed[2], listed[2], listed[3]}
+	var got []string
+	for _, entry := range fault.ProcEntries(repeated) {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ProcEntries of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
+	if got := fault.ProcNames([]string{"204", "1", "self", "12", "204", "1"}); !slices.Equal(got, want) {
+		t.Errorf("ProcNames of a listing that repeats 1 and 204 = %q, want %q", got, want)
+	}
+}
+
 type procCapture struct{ stat, link, fd string }
 
 func procFixture(t *testing.T, name string) procCapture {
@@ -266,11 +293,6 @@ func testProcErrnos(t *testing.T) {
 		{"a raw kill does not pass over EPERM", fault.ProcKillError, fault.ProcSignal, syscall.EPERM, fault.Permanent, "EPERM"},
 		{"a handle reports a reaped process before ESRCH", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(syscall.ESRCH, os.ErrProcessDone), fault.Gone, "process_done"},
 		{"a handle passes over ESRCH even with unsupported", fault.ProcHandleSignalError, fault.ProcSignal, errors.Join(errors.ErrUnsupported, syscall.ESRCH), fault.Gone, "ESRCH"},
-		{"a broadcast skips EPERM", fault.ProcSignalEachError, fault.ProcSignal, syscall.EPERM, 0, ""},
-		{"a broadcast skips EPERM before EACCES", fault.ProcSignalEachError, fault.ProcSignal, errors.Join(syscall.EACCES, syscall.EPERM), 0, ""},
-		{"a broadcast passes over ESRCH before EPERM", fault.ProcSignalEachError, fault.ProcSignal, errors.Join(syscall.EPERM, syscall.ESRCH), fault.Gone, "ESRCH"},
-		{"a broadcast does not skip EACCES", fault.ProcSignalEachError, fault.ProcSignal, syscall.EACCES, fault.Permanent, "EACCES"},
-		{"a broadcast does not skip a handle error", fault.ProcSignalEachError, fault.ProcSignal, os.ErrProcessDone, fault.Transient, "unknown"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			err := fmt.Errorf("process: %w", row.err)

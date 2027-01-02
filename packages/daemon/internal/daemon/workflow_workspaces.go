@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -24,14 +26,14 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		place = sandbox.WorkspaceDir
+		place = rolestart.WorkspaceDir
 		if k := cfg.Runtime.Kubernetes; k != nil && k.Sandbox.Virtual != nil {
 			place = func(repo ghrepo.Repository, name string) (string, error) {
 				issue, _, task := strings.Cut(name, ".")
 				if !task && k.Sandbox.VirtualWorkspace(issue, repo.String()) {
 					return sandbox.VirtualWorkspaceDir(repo, name)
 				}
-				return sandbox.WorkspaceDir(repo, name)
+				return rolestart.WorkspaceDir(repo, name)
 			}
 		}
 	}
@@ -56,7 +58,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 		}
 		dir := func(name string, repo ghrepo.Repository) string {
 			_, _, task := strings.Cut(name, ".")
-			place := sandbox.WorkspaceDir
+			place := rolestart.WorkspaceDir
 			if virtual && !task {
 				place = sandbox.VirtualWorkspaceDir
 			}
@@ -87,6 +89,72 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	return task, news, nil
 }
 
+func (w *workflowRuntime) taskWorkingCopy(ctx context.Context, c supervise.Claim, task string) (string, error) {
+	rewritten, _, err := w.workingCopy(ctx, c, supervise.Delivery{Task: task})
+	return rewritten, err
+}
+
+type ownerStepPlacement int
+
+const (
+	ownerStepWaitsForCheckout ownerStepPlacement = iota
+	ownerStepCanPublish
+	ownerStepNoHolder
+)
+
+func (w *workflowRuntime) ownerStepWorkingCopy(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim, task string) (string, ownerStepPlacement, error) {
+	owner, placement, err := waitingOwnerCheckout(ctx, rt, policy, issue, owner)
+	if err != nil || placement != ownerStepCanPublish {
+		return "", placement, err
+	}
+	rendered, err := w.taskWorkingCopy(ctx, owner, task)
+	return rendered, placement, err
+}
+
+func waitingOwnerCheckout(ctx context.Context, rt runtime.Runtime, policy *codexIssuePolicy, issue record.Issue, owner supervise.Claim) (supervise.Claim, ownerStepPlacement, error) {
+	missing := owner.Token == "" && owner.Issue == ""
+	if policy == nil || policy.cfg.Runtime.Name != "kubernetes" || (!missing && owner.Issue != issue.Key) {
+		return owner, ownerStepCanPublish, nil
+	}
+	scoped, err := policy.wasAdmitted(ctx, issue.Key)
+	if err != nil {
+		return owner, ownerStepWaitsForCheckout, err
+	}
+	if !scoped {
+		return owner, ownerStepCanPublish, nil
+	}
+	if record.ClaimEnded(owner.State) {
+		return owner, ownerStepNoHolder, nil
+	}
+	loc := owner.Locator
+	if !supervise.SaidReady(owner.State) || loc == nil || loc.Sandbox == nil || loc.Claim != owner.Token ||
+		loc.Sandbox.Generation != owner.Generation {
+		return owner, ownerStepWaitsForCheckout, nil
+	}
+	pods, ok := rt.(runtime.IssuePodReader)
+	if !ok {
+		return owner, ownerStepWaitsForCheckout, nil
+	}
+	uid, read := pods.IssuePod(issue.Key)
+	if !read || uid == "" || uid != loc.Sandbox.PodUID {
+		return owner, ownerStepWaitsForCheckout, nil
+	}
+	process, err := rt.Probe(ctx, *loc)
+	if err != nil || process.Kind != runtime.Alive {
+		return owner, ownerStepWaitsForCheckout, err
+	}
+	physical, err := rt.PodRepository(ctx, runtime.Known{Claim: owner.Token, Locator: loc})
+	if err != nil || physical == "" {
+		return owner, ownerStepWaitsForCheckout, err
+	}
+	repo, err := ghrepo.Parse("the retained checkout of "+issue.Key, physical)
+	if err != nil {
+		return owner, ownerStepWaitsForCheckout, err
+	}
+	owner.WorkingRepository = &repo
+	return owner, ownerStepCanPublish, nil
+}
+
 func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
@@ -109,6 +177,13 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 		return fmt.Errorf("provision the workspace of %s: the workflow's outbox is not attached yet", issue)
 	}
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
+}
+
+func (w *workflowRuntime) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
+	if w.outbox == nil {
+		return "", fmt.Errorf("provision the task workspace of %s: the workflow's outbox is not attached", issue)
+	}
+	return w.outbox.provisionTask(ctx, issue, repo, defaultBranch, task)
 }
 
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {

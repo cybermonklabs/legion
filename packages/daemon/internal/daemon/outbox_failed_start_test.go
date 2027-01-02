@@ -33,8 +33,8 @@ func TestTheStartRowRetriesAFailedClaimOnFreshBudgets(t *testing.T) {
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("claim state = %s, want failed: the fixture's own premise", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("claim state = %s, want exhausted: the fixture's own premise", got)
 	}
 
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,

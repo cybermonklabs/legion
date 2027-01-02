@@ -1,5 +1,22 @@
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import path from "node:path";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import {
+  BUILD_ENVIRONMENT,
+  environmentOf,
+  envoyImportPrefix,
+  PROGRAM_ENVIRONMENT,
+  templateEnvoyImportPrefix,
+} from "./dispatch-blocks-environment";
 import {
   type ParserDeclarations,
   type ParserDocsGlue,
@@ -7,6 +24,7 @@ import {
   parserDocsGlue,
   parserGlue,
 } from "./scored-runs-contracts";
+import { PARSER_BUILD } from "./test-limit";
 
 const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
@@ -22,7 +40,7 @@ type GoCode = { readonly text: string; readonly code: string };
 
 type Declared = (files: readonly GoCode[]) => GoCode[];
 
-type GluePackage = "api" | "docs" | "pmdoc";
+type GluePackage = "api" | "api/core" | "api/documents" | "docs" | "pmdoc";
 
 type Held = {
   readonly directory: string;
@@ -64,6 +82,14 @@ function declaredFunction(name: string): Declared {
       "gm"
     )
   );
+}
+
+/** The packages whose declarations api/core gives a name: its own, and those of the packages below it. */
+const CORE_PACKAGES = ["core", "wirekit"];
+
+function inPackage(names: string | readonly string[], declared: Declared): Declared {
+  const held = new RegExp(`^package (?:${[names].flat().join("|")})\\b`, "m");
+  return (files) => declared(files.filter(({ code }) => held.test(code)));
 }
 
 function declaredMember(owner: string, field: string): Declared {
@@ -124,6 +150,15 @@ function namedRefusal(what: string): Glue["refusal"] {
     `no one form of its ${what} matches what ${directory} declares of ${names.join(", ")}: ${lines.join("; ") || "it declares none"}`;
 }
 
+const SPLIT_HANDLER = "WriteHandlerError(w, r, err)";
+const SPLIT_API_SOURCE = "dispatch-blocks-api-split.go";
+const SPLIT_CORE_SOURCE = "dispatch-blocks-api-core.go";
+const SPLIT_SUBJECT_INPUTS_SOURCE = "dispatch-blocks-api-split-subject-inputs.go";
+const SPLIT_SUBJECT_INPUTS_PLACED = "internal/dispatch/api/skill_scenarios_subject_inputs.go";
+const SPLIT_KITS_API_SOURCE = "dispatch-blocks-api-split-kits.go";
+const SPLIT_DOCUMENTKIT_SOURCE = "dispatch-blocks-api-documentkit.go";
+const LEGACY_SERVER_SOURCE = "dispatch-blocks-api-legacy-server.go";
+
 const HANDLER_ERROR_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_glue.go",
@@ -148,15 +183,7 @@ const HANDLER_ERROR_GLUE = {
   },
   refusal: ({ directory, lines }) =>
     `no one form of its glue (${parserGlue.options.join(", ")}) calls writeHandlerError as ${directory} declares it: ${lines.length === 0 ? "it declares none" : lines.join("; ")}`,
-} as const satisfies Glue & { forms: Record<ParserGlue, unknown> };
-
-export function glueForm(
-  module: string,
-  commit: string,
-  api: readonly GoCode[] = goSources(apiPackage(module))
-): ParserGlue {
-  return chosenForm(HANDLER_ERROR_GLUE, module, commit, api);
-}
+} as const satisfies Glue & { forms: Record<Exclude<ParserGlue, typeof SPLIT_HANDLER>, unknown> };
 
 const DOCS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_glue.go";
 
@@ -212,6 +239,13 @@ export const VERSION_BLOCKS_GLUE = {
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
   declarations: { VersionBlocks: linesOf(/^func VersionBlocks\(.*$/gm) },
   forms: {
+    artifact: {
+      source: "dispatch-blocks-docs-with-artifact-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ string, \w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
     declared: {
       source: "dispatch-blocks-docs-with-version-blocks.go",
       declares: {
@@ -264,6 +298,13 @@ export const ASK_GLUE = {
       source: "dispatch-blocks-docs-with-node-asks.go",
       declares: {
         keptAskState: /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
+        servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
+      },
+    },
+    ownType: {
+      source: "dispatch-blocks-docs-with-own-ask-type.go",
+      declares: {
+        keptAskState: /^func keptAskState\(\w+ asks\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
         servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
     },
@@ -391,6 +432,255 @@ const INPUT_TYPES = [
   "editArtifactInput",
 ] as const;
 
+const ROOT_INPUT_TYPES = ["claimIssueInput", "approvalRequestInput"] as const;
+/** ROOT_INPUT_TYPES as the packages under api/ name them once the api package declares none of
+ * them, each with the folder under api/ that declares it. */
+const SUBJECT_INPUT_TYPES = [
+  ["ClaimIssueInput", "issues"],
+  ["ApprovalRequestInput", "documents"],
+] as const;
+const CORE_INPUT_TYPES = [
+  "CreateIssueInput",
+  "UpdateIssueInput",
+  "ActorInput",
+  "EditArtifactInput",
+  "CreateMessageInput",
+  "CommentInput",
+] as const;
+
+function inputDeclarations(names: readonly string[]): Record<string, Declared> {
+  return Object.fromEntries(
+    names.map((name) => [name, linesOf(new RegExp(`^type ${name}\\b.*$`, "gm"))])
+  );
+}
+
+function inputSignatures(names: readonly string[]): Record<string, RegExp> {
+  return Object.fromEntries(names.map((name) => [name, new RegExp(`^type ${name} struct\\s*\\{`)]));
+}
+
+function inputsOfPackage(
+  names: string | readonly string[],
+  inputs: readonly string[]
+): Record<string, Declared> {
+  return Object.fromEntries(
+    Object.entries(inputDeclarations(inputs)).map(([input, declared]) => [
+      input,
+      inPackage(names, declared),
+    ])
+  );
+}
+
+const embeddedCoreServer = declaredMember("server", "\\*core\\.Server");
+const writeCoreHandlerError = declaredFunction("Server.WriteHandlerError");
+
+const SPLIT_ROOT_GLUE = {
+  reads: "api",
+  placed: HANDLER_ERROR_GLUE.placed,
+  declarations: {
+    ...inputDeclarations([...INPUT_TYPES, "createMessageInput", "commentInput"]),
+    "server.*core.Server": embeddedCoreServer,
+    writeHandlerError: HANDLER_ERROR_GLUE.declarations.writeHandlerError,
+    decodeJSON: declaredFunction("decodeJSON"),
+    decodeJSONBody: declaredFunction("decodeJSONBody"),
+    replaceFieldsRefusal: declaredFunction("replaceFieldsRefusal"),
+  },
+  forms: {
+    split: {
+      source: SPLIT_API_SOURCE,
+      declares: {
+        ...inputSignatures(ROOT_INPUT_TYPES),
+        "server.*core.Server": /^\*core\.Server$/,
+      },
+    },
+    subjectInputs: {
+      source: SPLIT_SUBJECT_INPUTS_SOURCE,
+      declares: { "server.*core.Server": /^\*core\.Server$/ },
+    },
+  },
+  refusal: namedRefusal("split API input glue"),
+} as const satisfies Glue;
+
+const SPLIT_CORE_GLUE = {
+  reads: "api/core",
+  placed: "internal/dispatch/api/core/skill_scenarios_blocks.go",
+  declarations: {
+    ...inputDeclarations(CORE_INPUT_TYPES),
+    "Server.Deps": declaredMember("Server", "Deps"),
+    "Deps.Docs": declaredMember("Deps", "Docs"),
+    WriteHandlerError: writeCoreHandlerError,
+    DecodeJSON: declaredFunction("DecodeJSON"),
+    DecodeJSONBody: declaredFunction("DecodeJSONBody"),
+    replaceFieldsRefusal: declaredFunction("replaceFieldsRefusal"),
+    fileUnderRoleNameRefusal: declaredFunction("fileUnderRoleNameRefusal"),
+    createRoleNameRefusal: declaredFunction("createRoleNameRefusal"),
+    blankWriteToADocumentThatExists: declaredFunction("blankWriteToADocumentThatExists"),
+    documentTextRefusal: linesOf(/^func documentTextRefusal\b.*$/gm),
+    PrepareArtifactUpload: declaredFunction("Server.PrepareArtifactUpload"),
+    readPreparedArtifactUpload: declaredFunction("Server.readPreparedArtifactUpload"),
+  },
+  forms: {
+    split: {
+      source: SPLIT_CORE_SOURCE,
+      declares: {
+        ...inputSignatures(CORE_INPUT_TYPES),
+        "Server.Deps": /^Deps\s+Deps$/,
+        "Deps.Docs": /^Docs\s+docs\.API$/,
+        WriteHandlerError:
+          /^func \(\w+ \*Server\) WriteHandlerError\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ error\)/,
+        DecodeJSON: /^func DecodeJSON\(\w+ \*http\.Request, \w+ any\) error/,
+        DecodeJSONBody: /^func DecodeJSONBody\(\w+ \*http\.Request, \w+ any\) \(\[\]byte, error\)/,
+        replaceFieldsRefusal:
+          /^func replaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error/,
+        fileUnderRoleNameRefusal:
+          /^func fileUnderRoleNameRefusal\(\w+ ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
+        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
+        blankWriteToADocumentThatExists:
+          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
+        documentTextRefusal:
+          /^func documentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error/,
+        PrepareArtifactUpload:
+          /^func \(\w+ \*Server\) PrepareArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*ArtifactUploadPreparation, \w+ ArtifactUploadMedia\) \{/,
+        readPreparedArtifactUpload:
+          /^func \(\w+ \*Server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*ArtifactUploadPreparation\) \(artifactUploadInput, bool\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("split core input glue"),
+} as const satisfies Glue;
+
+/** The glue of a checkout whose api/core gave the documents and the issues their own packages: what
+ * the root glue SPLIT_KITS_API_SOURCE names, each in the package that declares it. The glue in
+ * api/documents and the one in api/core/documentkit open the private functions of their package. */
+const SPLIT_KITS_GLUE = {
+  reads: "api/documents",
+  placed: "internal/dispatch/api/documents/skill_scenarios_blocks.go",
+  declarations: {
+    "server.*core.Server": inPackage("api", embeddedCoreServer),
+    WriteHandlerError: inPackage(CORE_PACKAGES, writeCoreHandlerError),
+    DecodeJSON: inPackage(CORE_PACKAGES, declaredFunction("DecodeJSON")),
+    DecodeJSONBody: inPackage(CORE_PACKAGES, declaredFunction("DecodeJSONBody")),
+    ...inputsOfPackage(CORE_PACKAGES, [
+      "UpdateIssueInput",
+      "ActorInput",
+      "CreateMessageInput",
+      "CommentInput",
+    ]),
+    ...inputsOfPackage("issuekit", ["CreateIssueInput"]),
+    ...inputsOfPackage("issues", ["ClaimIssueInput"]),
+    ...inputsOfPackage("documents", ["ApprovalRequestInput"]),
+    ...inputsOfPackage("documentkit", ["EditArtifactInput", "ArtifactUploadInput"]),
+    ReplaceFieldsRefusal: inPackage("documentkit", declaredFunction("ReplaceFieldsRefusal")),
+    DocumentTextRefusal: inPackage("documentkit", linesOf(/^func DocumentTextRefusal\b.*$/gm)),
+    PrepareArtifactUpload: inPackage(
+      "documentkit",
+      declaredFunction("Server.PrepareArtifactUpload")
+    ),
+    readPreparedArtifactUpload: inPackage(
+      "documents",
+      declaredFunction("Server.readPreparedArtifactUpload")
+    ),
+    FileUnderRoleNameRefusal: inPackage(
+      "documentkit",
+      declaredFunction("FileUnderRoleNameRefusal")
+    ),
+    createRoleNameRefusal: inPackage("documentkit", declaredFunction("createRoleNameRefusal")),
+    blankWriteToADocumentThatExists: inPackage(
+      "documentkit",
+      declaredFunction("blankWriteToADocumentThatExists")
+    ),
+    AnswerMarkdownRoundTrip: inPackage("graph", declaredFunction("Server.AnswerMarkdownRoundTrip")),
+    AnswerFileRoundTrip: inPackage("graph", declaredFunction("Server.AnswerFileRoundTrip")),
+  },
+  forms: {
+    kits: {
+      source: "dispatch-blocks-api-documents.go",
+      declares: {
+        "server.*core.Server": /^\*core\.Server$/,
+        WriteHandlerError:
+          /^func \(\w+ \*Server\) WriteHandlerError\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ error\)/,
+        DecodeJSON: /^func DecodeJSON\(\w+ \*http\.Request, \w+ any\) error/,
+        DecodeJSONBody: /^func DecodeJSONBody\(\w+ \*http\.Request, \w+ any\) \(\[\]byte, error\)/,
+        ...inputSignatures([
+          "UpdateIssueInput",
+          "ActorInput",
+          "CreateMessageInput",
+          "CommentInput",
+          "CreateIssueInput",
+          "ClaimIssueInput",
+          "ApprovalRequestInput",
+          "EditArtifactInput",
+          "ArtifactUploadInput",
+        ]),
+        ReplaceFieldsRefusal:
+          /^func ReplaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error/,
+        DocumentTextRefusal:
+          /^func DocumentTextRefusal\[(\w+) string \| \[\]byte\]\(\w+ \1, \w+ bool\) error/,
+        PrepareArtifactUpload:
+          /^func \(\w+ \*Server\) PrepareArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*ArtifactUploadPreparation, \w+ ArtifactUploadMedia\) \{/,
+        readPreparedArtifactUpload:
+          /^func \(\w+ \*Server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*documentkit\.ArtifactUploadPreparation\) \(documentkit\.ArtifactUploadInput, bool\)/,
+        FileUnderRoleNameRefusal:
+          /^func FileUnderRoleNameRefusal\(\w+ (?:core|sightkit)\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
+        createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
+        blankWriteToADocumentThatExists:
+          /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
+        AnswerMarkdownRoundTrip:
+          /^func \(\w+ \*Server\) AnswerMarkdownRoundTrip\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ MarkdownRoundTripInput\)/,
+        AnswerFileRoundTrip:
+          /^func \(\w+ \*Server\) AnswerFileRoundTrip\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ FileRoundTripInput\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("glue of the packages below the split API"),
+} as const satisfies Glue;
+
+type SplitInputGlue = SourceOf<typeof SPLIT_ROOT_GLUE> | typeof SPLIT_KITS_API_SOURCE;
+
+function hasSplitApi(root: readonly GoCode[], core: readonly GoCode[]): boolean {
+  return embeddedCoreServer(root).length !== 0 || writeCoreHandlerError(core).length !== 0;
+}
+
+export function glueForm(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module)),
+  core: readonly GoCode[] = goSources(coreApiPackage(module))
+): ParserGlue {
+  if (!hasSplitApi(api, core)) return chosenForm(HANDLER_ERROR_GLUE, module, commit, api);
+  splitInputGlue(module, commit, api, core);
+  return SPLIT_HANDLER;
+}
+
+/** The split API's input glue: the api package declares ROOT_INPUT_TYPES, or it declares none of
+ * them and the packages under api/ declare SUBJECT_INPUT_TYPES, whose aliases the subjectInputs
+ * form places, or api/core/documentkit is there and SPLIT_KITS_GLUE holds. */
+function splitInputGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[],
+  core: readonly GoCode[]
+): SplitInputGlue {
+  const kits = kitSources(module);
+  if (kits.length !== 0) {
+    chosenForm(SPLIT_KITS_GLUE, module, commit, [...api, ...core, ...kits]);
+    return SPLIT_KITS_API_SOURCE;
+  }
+  chosenForm(SPLIT_CORE_GLUE, module, commit, core);
+  const root = chosenForm(SPLIT_ROOT_GLUE, module, commit, api);
+  if (root === "subjectInputs") {
+    for (const [name, folder] of SUBJECT_INPUT_TYPES) {
+      const directory = path.join(apiPackage(module), folder);
+      const lines = inputDeclarations([name])[name](goSources(directory));
+      if (lines.length !== 1 || !inputSignatures([name])[name].test(lines[0].code)) {
+        throw new NoGlueForm(
+          `dispatch-blocks.go does not build against ${module} at ${commit}: ${apiPackage(module)} declares none of ${ROOT_INPUT_TYPES.join(", ")}, and ${directory} does not declare ${name} as one struct: ${lines.map(({ text }) => text).join("; ") || "it declares none"}`
+        );
+      }
+    }
+  }
+  return SPLIT_ROOT_GLUE.forms[root].source;
+}
+
 export const INPUT_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_inputs.go",
@@ -451,6 +741,46 @@ export const BLANK_UPLOAD_GLUE = {
   refusal: namedRefusal("blank-upload glue"),
 } as const satisfies Glue;
 
+export const ASK_ROUTE_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_ask_routes.go",
+  declarations: {
+    parseAskListState: inPackage("api", declaredFunction("parseAskListState")),
+    anchorBlock: inPackage("api", declaredFunction("server.anchorBlock")),
+    ParseAskListState: inPackage("core", declaredFunction("ParseAskListState")),
+    AnchorBlock: inPackage("core", declaredFunction("Server.AnchorBlock")),
+    ListState: inPackage("routes", declaredFunction("ListState")),
+    PositionOf: inPackage("docs", declaredFunction("PositionOf")),
+  },
+  forms: {
+    api: {
+      source: "dispatch-blocks-api-with-ask-routes.go",
+      declares: {
+        parseAskListState: /^func parseAskListState\(\w+ \*http\.Request\) \(string, error\)/,
+        anchorBlock:
+          /^func \(\w+ \*server\) anchorBlock\(\w+ context\.Context, \w+ \*model\.Anchor\) \(model\.AnchorPosition, error\)/,
+      },
+    },
+    core: {
+      source: "dispatch-blocks-api-core-ask-routes.go",
+      declares: {
+        ParseAskListState: /^func ParseAskListState\(\w+ \*http\.Request\) \(string, error\)/,
+        AnchorBlock:
+          /^func \(\w+ \*Server\) AnchorBlock\(\w+ context\.Context, \w+ \*model\.Anchor\) \(model\.AnchorPosition, error\)/,
+      },
+    },
+    asks: {
+      source: "dispatch-blocks-api-without-ask-routes.go",
+      declares: {
+        ListState: /^func ListState\(\w+ \*http\.Request\) \(string, error\)/,
+        PositionOf:
+          /^func PositionOf\(\w+ context\.Context, \w+ API, \w+ \*model\.Anchor, \w+ string, \w+ bool\) \(model\.AnchorPosition, error\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("ask-route glue"),
+} as const satisfies Glue;
+
 export const DOCUMENT_TEXT_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_document_text.go",
@@ -466,6 +796,79 @@ export const DOCUMENT_TEXT_GLUE = {
     undeclared: { source: "dispatch-blocks-api-without-document-text.go", declares: {} },
   },
   refusal: namedRefusal("document-text glue"),
+} as const satisfies Glue;
+
+export const ADMITTED_CALLER_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_admitted_caller.go",
+  declarations: { admittedCallerKey: linesOf(/^type admittedCallerKey\b.*$/gm) },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-admitted-caller.go",
+      declares: { admittedCallerKey: /^type admittedCallerKey struct\{\}/ },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-admitted-caller.go", declares: {} },
+  },
+  refusal: namedRefusal("admitted-caller glue"),
+} as const satisfies Glue;
+
+export const PREPARED_UPLOAD_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_prepared_upload.go",
+  declarations: {
+    prepareArtifactUpload: declaredFunction("server.prepareArtifactUpload"),
+    readPreparedArtifactUpload: declaredFunction("server.readPreparedArtifactUpload"),
+  },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-prepared-upload.go",
+      declares: {
+        prepareArtifactUpload:
+          /^func \(\w+ \*server\) prepareArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*artifactUploadPreparation, \w+ artifactUploadMedia\) \{/,
+        readPreparedArtifactUpload:
+          /^func \(\w+ \*server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*artifactUploadPreparation\) \(artifactUploadInput, bool\)/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-api-without-prepared-upload.go", declares: {} },
+  },
+  refusal: namedRefusal("prepared-upload glue"),
+} as const satisfies Glue;
+
+export const UPLOAD_RECOVERY_GLUE = {
+  reads: "api/core",
+  placed: "internal/dispatch/api/skill_scenarios_upload_recovery.go",
+  declarations: { UploadArtifactFor: declaredFunction("Server.UploadArtifactFor") },
+  forms: {
+    withRecovery: {
+      source: "dispatch-blocks-api-with-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ ArtifactTarget, \w+ RecoveryHandle\[UploadRecovery\]\)/,
+      },
+    },
+    withoutRecovery: {
+      source: "dispatch-blocks-api-without-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ ArtifactTarget\)/,
+      },
+    },
+    kitsWithRecovery: {
+      source: "dispatch-blocks-api-kits-with-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget, \w+ core\.RecoveryHandle\[(?:core|wirekit)\.UploadRecovery\]\)/,
+      },
+    },
+    kitsWithoutRecovery: {
+      source: "dispatch-blocks-api-kits-without-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("upload-recovery glue"),
 } as const satisfies Glue;
 
 export const BLOCK_ID_GLUE = {
@@ -518,6 +921,22 @@ export const COVERAGE_GLUE = {
     "EditOutcome.UnguardedBlocks": declaredMember("EditOutcome", "UnguardedBlocks"),
   },
   forms: {
+    hashedOnDemand: {
+      source: "dispatch-blocks-docs-with-coverage-on-demand.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ stillWorking\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
+    working: {
+      source: "dispatch-blocks-docs-with-working-coverage.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string, \w+ stillWorking\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
     unguarded: {
       source: "dispatch-blocks-docs-with-unguarded-blocks.go",
       declares: {
@@ -544,6 +963,29 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
+export const MARK_QUOTE_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_mark_quote.go",
+  declarations: { markQuoteInTxn: declaredFunction("markQuoteInTxn") },
+  forms: {
+    near: {
+      source: "dispatch-blocks-docs-with-near-mark.go",
+      declares: {
+        markQuoteInTxn:
+          /^func markQuoteInTxn\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+ \*pmdoc\.Node, \w+ string, \w+, \w+ \*int, \w+ MarkSpec\) \(pmdoc\.Range, error\)/,
+      },
+    },
+    occurrenceOnly: {
+      source: "dispatch-blocks-docs-without-near-mark.go",
+      declares: {
+        markQuoteInTxn:
+          /^func markQuoteInTxn\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+ \*pmdoc\.Node, \w+ string, \w+ \*int, \w+ MarkSpec\) \(pmdoc\.Range, error\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("mark-quote glue"),
+} as const satisfies Glue;
+
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
@@ -551,10 +993,15 @@ type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
 type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
+type AskRouteGlue = SourceOf<typeof ASK_ROUTE_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
+type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
+type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
+type UploadRecoveryGlue = SourceOf<typeof UPLOAD_RECOVERY_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type MarkQuoteGlue = SourceOf<typeof MARK_QUOTE_GLUE>;
 
 export function writtenAskGlue(
   module: string,
@@ -612,12 +1059,44 @@ export function blankUploadGlue(
   return formSource(BLANK_UPLOAD_GLUE, module, commit, api);
 }
 
+export function askRouteGlue(
+  module: string,
+  commit: string,
+  code: readonly GoCode[]
+): AskRouteGlue {
+  return formSource(ASK_ROUTE_GLUE, module, commit, code);
+}
+
 export function documentTextGlue(
   module: string,
   commit: string,
   api: readonly GoCode[] = goSources(apiPackage(module))
 ): DocumentTextGlue {
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
+}
+
+export function admittedCallerGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): AdmittedCallerGlue {
+  return formSource(ADMITTED_CALLER_GLUE, module, commit, api);
+}
+
+export function preparedUploadGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = goSources(apiPackage(module))
+): PreparedUploadGlue {
+  return formSource(PREPARED_UPLOAD_GLUE, module, commit, api);
+}
+
+export function uploadRecoveryGlue(
+  module: string,
+  commit: string,
+  api: readonly GoCode[] = [...goSources(coreApiPackage(module)), ...kitSources(module)]
+): UploadRecoveryGlue {
+  return formSource(UPLOAD_RECOVERY_GLUE, module, commit, api);
 }
 
 export function blockIdGlue(
@@ -644,8 +1123,19 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
+export function markQuoteGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): MarkQuoteGlue {
+  return formSource(MARK_QUOTE_GLUE, module, commit, docs);
+}
+
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
+  SPLIT_ROOT_GLUE,
+  SPLIT_CORE_GLUE,
+  SPLIT_KITS_GLUE,
   VERSION_BLOCKS_GLUE,
   ASK_GLUE,
   WRITTEN_ASK_GLUE,
@@ -655,18 +1145,24 @@ const CHOSEN_GLUES: readonly Glue[] = [
   INPUT_GLUE,
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
+  ASK_ROUTE_GLUE,
   DOCUMENT_TEXT_GLUE,
+  ADMITTED_CALLER_GLUE,
+  PREPARED_UPLOAD_GLUE,
+  UPLOAD_RECOVERY_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
+  MARK_QUOTE_GLUE,
 ];
 
 export type ParserBuildForms = {
   glue: ParserGlue;
+  splitInputGlue: SplitInputGlue | null;
   docsGlue: ParserDocsGlue;
   versionBlocksGlue: VersionBlocksGlue;
   roleNameGlue: RoleNameGlue;
-  uploadPreconditionGlue: UploadPreconditionGlue;
+  uploadPreconditionGlue: UploadPreconditionGlue | null;
   askGlue: AskGlue;
   writtenAskGlue: WrittenAskGlue;
   layoutGlue: LayoutGlue;
@@ -675,10 +1171,15 @@ export type ParserBuildForms = {
   inputGlue: InputGlue;
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
+  askRouteGlue: AskRouteGlue;
   documentTextGlue: DocumentTextGlue;
+  admittedCallerGlue: AdmittedCallerGlue | null;
+  preparedUploadGlue: PreparedUploadGlue | null;
+  uploadRecoveryGlue: UploadRecoveryGlue | null;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
+  markQuoteGlue: MarkQuoteGlue;
 };
 
 export type ParserBuildSelection = {
@@ -686,51 +1187,98 @@ export type ParserBuildSelection = {
   readonly declares: ParserDeclarations;
 };
 
-type GlueCode = Readonly<Record<GluePackage, readonly GoCode[]>>;
+type GlueCode = Readonly<Record<Exclude<GluePackage, "api/documents">, readonly GoCode[]>>;
 
 export function selectParserBuild(module: string, commit: string): ParserBuildSelection {
   const code: GlueCode = {
     api: goSources(apiPackage(module)),
+    "api/core": goSources(coreApiPackage(module)),
     docs: goSources(docsPackage(module)),
     pmdoc: goSources(pmdocPackage(module)),
   };
-  const declares = declarationsOf(module, code.api);
+  const glue = glueForm(module, commit, code.api, code["api/core"]);
+  const split = glue === SPLIT_HANDLER;
+  const kits = split ? kitSources(module) : [];
+  const api = split ? [...code["api/core"], ...kits] : code.api;
+  const declares = declarationsOf(module, split ? [...code.api, ...api] : api);
   return {
     forms: {
-      glue: glueForm(module, commit, code.api),
+      glue,
+      splitInputGlue: split ? splitInputGlue(module, commit, code.api, code["api/core"]) : null,
       docsGlue: docsGlueForm(module, commit, code.docs),
       versionBlocksGlue: versionBlocksGlue(module, commit, code.docs),
       roleNameGlue: roleNameGlue(declares),
-      uploadPreconditionGlue: uploadPreconditionGlue(declares),
+      uploadPreconditionGlue: split ? null : uploadPreconditionGlue(declares),
       askGlue: askGlue(module, commit, code.docs),
       writtenAskGlue: writtenAskGlue(module, commit, code.docs),
       layoutGlue: layoutGlue(module, commit, code.docs),
       readBackGlue: readBackGlue(module, commit, code.docs),
       schemaGlue: schemaGlue(module, commit, code.pmdoc),
-      inputGlue: inputGlue(module, commit, code.api),
-      jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
-      blankUploadGlue: blankUploadGlue(module, commit, code.api),
-      documentTextGlue: documentTextGlue(module, commit, code.api),
+      inputGlue: split ? INPUT_GLUE.forms.declared.source : inputGlue(module, commit, api),
+      jsonBodyGlue: split
+        ? JSON_BODY_GLUE.forms.declared.source
+        : jsonBodyGlue(module, commit, api),
+      blankUploadGlue: blankUploadGlue(module, commit, api),
+      askRouteGlue: askRouteGlue(module, commit, [
+        ...code.api,
+        ...code["api/core"],
+        ...goSources(path.join(module, "internal", "dispatch", "asks", "routes")),
+        ...code.docs,
+      ]),
+      documentTextGlue:
+        kits.length !== 0
+          ? DOCUMENT_TEXT_GLUE.forms.declared.source
+          : documentTextGlue(module, commit, api),
+      admittedCallerGlue: split ? null : admittedCallerGlue(module, commit, api),
+      preparedUploadGlue: split ? null : preparedUploadGlue(module, commit, api),
+      uploadRecoveryGlue: split ? uploadRecoveryGlue(module, commit, api) : null,
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      markQuoteGlue: markQuoteGlue(module, commit, code.docs),
     },
     declares,
   };
 }
 
-export function parserOverlay(module: string, forms: ParserBuildForms): Record<string, string> {
+export function parserOverlay(
+  module: string,
+  forms: ParserBuildForms,
+  directory: string
+): Record<string, string> {
   const placed = (at: string, source: string): [string, string] => [
     path.join(module, at),
     path.join(import.meta.dir, source),
   ];
-  return Object.fromEntries([
+  const sources = Object.fromEntries([
     ...SOURCES.map(([at, source]) => placed(at, source)),
-    placed(HANDLER_ERROR_GLUE.placed, HANDLER_ERROR_GLUE.forms[forms.glue].source),
+    ...(forms.splitInputGlue === SPLIT_KITS_API_SOURCE
+      ? [
+          placed(SPLIT_ROOT_GLUE.placed, SPLIT_KITS_API_SOURCE),
+          placed(SPLIT_KITS_GLUE.placed, SPLIT_KITS_GLUE.forms.kits.source),
+          placed(
+            "internal/dispatch/api/core/documentkit/skill_scenarios_blocks.go",
+            SPLIT_DOCUMENTKIT_SOURCE
+          ),
+        ]
+      : forms.glue === SPLIT_HANDLER
+        ? [
+            placed(SPLIT_ROOT_GLUE.placed, SPLIT_API_SOURCE),
+            placed(SPLIT_CORE_GLUE.placed, SPLIT_CORE_SOURCE),
+            ...(forms.splitInputGlue === SPLIT_SUBJECT_INPUTS_SOURCE
+              ? [placed(SPLIT_SUBJECT_INPUTS_PLACED, SPLIT_SUBJECT_INPUTS_SOURCE)]
+              : []),
+          ]
+        : [
+            placed(HANDLER_ERROR_GLUE.placed, HANDLER_ERROR_GLUE.forms[forms.glue].source),
+            placed("internal/dispatch/api/skill_scenarios_server.go", LEGACY_SERVER_SOURCE),
+          ]),
     placed(DOCS_GLUE_PLACED, DOCS_GLUE_SOURCES[forms.docsGlue].source),
     placed(VERSION_BLOCKS_GLUE.placed, forms.versionBlocksGlue),
     placed(ROLE_NAME_GLUE_PLACED, forms.roleNameGlue),
-    placed(UPLOAD_PRECONDITION_GLUE_PLACED, forms.uploadPreconditionGlue),
+    ...(forms.uploadPreconditionGlue === null
+      ? []
+      : [placed(UPLOAD_PRECONDITION_GLUE_PLACED, forms.uploadPreconditionGlue)]),
     placed(ASK_GLUE.placed, forms.askGlue),
     placed(WRITTEN_ASK_GLUE.placed, forms.writtenAskGlue),
     placed(LAYOUT_GLUE.placed, forms.layoutGlue),
@@ -739,23 +1287,118 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(INPUT_GLUE.placed, forms.inputGlue),
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
+    placed(ASK_ROUTE_GLUE.placed, forms.askRouteGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
+    ...(forms.admittedCallerGlue === null
+      ? []
+      : [placed(ADMITTED_CALLER_GLUE.placed, forms.admittedCallerGlue)]),
+    ...(forms.preparedUploadGlue === null
+      ? []
+      : [placed(PREPARED_UPLOAD_GLUE.placed, forms.preparedUploadGlue)]),
+    ...(forms.uploadRecoveryGlue === null
+      ? []
+      : [placed(UPLOAD_RECOVERY_GLUE.placed, forms.uploadRecoveryGlue)]),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(MARK_QUOTE_GLUE.placed, forms.markQuoteGlue),
   ]);
+  const templates = path.resolve(import.meta.dir, "../../../envoy");
+  if (existsSync(templates) && realpathSync(module) === realpathSync(templates)) return sources;
+  const from = templateEnvoyImportPrefix(path.resolve(import.meta.dir, "../../../.."));
+  const to = envoyImportPrefix(module);
+  if (from === to) return sources;
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const tool = path.join(directory, "target-go");
+  if (!existsSync(tool)) {
+    const main = path.join(directory, "target-go-main.go");
+    const rewriter = path.join(directory, "target-go-rewrite.go");
+    copyFileSync(IMPORT_REWRITER, rewriter);
+    copyFileSync(IMPORT_REWRITER_MAIN, main);
+    goOutputSync(["build", "-trimpath", "-buildvcs=false", "-o", tool, main, rewriter], {
+      cwd: directory,
+      env: {
+        ...environmentOf(BUILD_ENVIRONMENT),
+        GOWORK: "off",
+        GOFLAGS: "",
+        CGO_ENABLED: "0",
+      },
+      quiet: true,
+    });
+  }
+  const materialized = mkdtempSync(path.join(directory, "materialized-"));
+  const pairs: string[] = [];
+  const replacements = Object.fromEntries(
+    Object.entries(sources).map(([at, source]) => {
+      const output = path.join(materialized, path.basename(source));
+      pairs.push(source, output);
+      return [at, output];
+    })
+  );
+  const rewritten = spawnWithin(
+    { ...PARSER_BUILD, part: "materializing selected parser imports" },
+    [tool, "rewrite", from, to, ...pairs],
+    { cwd: directory, env: environmentOf(PROGRAM_ENVIRONMENT) }
+  );
+  if (rewritten.exitCode !== 0) {
+    throw new Error(
+      `parser import materialization from ${JSON.stringify(from)} to ${JSON.stringify(to)} exited ${rewritten.exitCode}: ${rewritten.stderr.toString()}`
+    );
+  }
+  return replacements;
 }
 
+export const IMPORT_REWRITER = path.resolve(
+  import.meta.dir,
+  "../../../../scripts/e2e/lib/target-go.go.txt"
+);
+
+export const IMPORT_REWRITER_MAIN = path.resolve(
+  import.meta.dir,
+  "../../../../scripts/e2e/lib/target-go-main.go.txt"
+);
+
 export const SOURCE_FILES = [
-  ...SOURCES.map(([, source]) => source),
-  ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
-  ...Object.values(ROLE_NAME_GLUE_SOURCES),
-  ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
-  ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
-].map((source) => path.join(import.meta.dir, source));
+  ...[
+    ...SOURCES.map(([, source]) => source),
+    LEGACY_SERVER_SOURCE,
+    SPLIT_KITS_API_SOURCE,
+    SPLIT_DOCUMENTKIT_SOURCE,
+    ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
+    ...Object.values(ROLE_NAME_GLUE_SOURCES),
+    ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
+    ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
+  ].map((source) => path.join(import.meta.dir, source)),
+  IMPORT_REWRITER,
+  IMPORT_REWRITER_MAIN,
+];
 
 function apiPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "api");
+}
+
+function coreApiPackage(module: string): string {
+  return path.join(apiPackage(module), "core");
+}
+
+/** The packages under api/ that hold what the glue reads of a split API, beside the api package. */
+export const SPLIT_API_PACKAGES = [
+  "core",
+  "core/wirekit",
+  "core/documentkit",
+  "documents",
+  "graph",
+  "issues",
+  "issues/issuekit",
+].map((name) => path.join("internal", "dispatch", "api", name));
+
+/** What the packages below a split API declare, or nothing for a checkout whose api/core still
+ * holds the documents. */
+function kitSources(module: string): GoCode[] {
+  if (goSources(path.join(coreApiPackage(module), "documentkit")).length === 0) return [];
+  return SPLIT_API_PACKAGES.filter(
+    (at) => path.join(module, at) !== coreApiPackage(module)
+  ).flatMap((at) => goSources(path.join(module, at)));
 }
 
 function docsPackage(module: string): string {
@@ -820,10 +1463,15 @@ export function docsGlueForm(
 const ROLE_FILE_CONVERSION = /update artifacts set kind = 'doc', role = /;
 
 const FILE_PRECONDITION_REFUSAL =
-  /if\s+kind\s*!=\s*\{\s*\w+\.writeHandlerError\([^;{}]*&docs\.ErrInvalidPrecondition\s*\{/g;
+  /if\s+kind\s*!=\s*\{\s*\w+\.[wW]riteHandlerError\([^;{}]*&docs\.ErrInvalidPrecondition\s*\{/g;
 
 export function parserDeclarations(module: string): ParserDeclarations {
-  return declarationsOf(module, goSources(apiPackage(module)));
+  const root = goSources(apiPackage(module));
+  const core = goSources(coreApiPackage(module));
+  return declarationsOf(
+    module,
+    hasSplitApi(root, core) ? [...root, ...core, ...kitSources(module)] : root
+  );
 }
 
 export function issueReadCounts(module: string): boolean {
@@ -838,7 +1486,7 @@ function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarati
     )
   );
   return {
-    fileUnderRoleNameRefusal: declaresFunction(api, "fileUnderRoleNameRefusal"),
+    fileUnderRoleNameRefusal: declaresFunction(api, "[fF]ileUnderRoleNameRefusal"),
     roleFileConversion: sql.some((source) => ROLE_FILE_CONVERSION.test(source)),
     filePreconditionRefusal: api.some((file) =>
       spansOf(FILE_PRECONDITION_REFUSAL, file).some(({ text }) =>
@@ -849,7 +1497,8 @@ function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarati
       "Version",
       "Token"
     )(model).some(({ code }) => /^Token\s+\*string\b/.test(code)),
-    uploadPrecondition: declaredMember("artifactUploadInput", "precondition")(api).length !== 0,
+    uploadPrecondition:
+      declaredMember("[aA]rtifactUploadInput", "[pP]recondition")(api).length !== 0,
     approvalCarriesVersion:
       declaredMember("ArtifactApproval", "CarriesVersion")(model).length !== 0,
   };

@@ -1,0 +1,5 @@
+kind: Added
+body: '`legion-store-check` says whether a build takes over a project''s stored work without losing any of it. It restores a dump on an empty scratch PostgreSQL server with a user that has no special rights, runs the build''s migration and the store-only part of its boot on copies, and refuses each lost or changed row unless the same work stands elsewhere after the move, the row is only a cache or a flag, or a recorded decision retires it. The daemon''s own loader and import converter read the result, and a dump whose definitions are not those of the build is not restored. Of the stored values it prints only project keys, issue keys, and the words that the migrations or the review list name. Its image is `ghcr.io/cybermonklabs/legion/store-check`.'
+time: 2026-12-29T09:00:00Z
+custom:
+    Issue: INFRA-10219

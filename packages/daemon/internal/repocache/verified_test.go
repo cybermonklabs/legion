@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -90,6 +91,11 @@ func fill(t *testing.T, remote, url string) (workspace.StreamReport, int, error)
 	t.Helper()
 	pod := newTestRunner(t, remote)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	format := git(t, remote, "--git-dir="+remote, "rev-parse", "--show-object-format")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, gitDir, "--git-dir="+gitDir, "init", "--bare", "--quiet", "--object-format="+format)
 	report, err := workspace.StreamCache(context.Background(), pod, workspace.CacheStream{
 		Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
@@ -104,8 +110,20 @@ func checkedLine(lines []string, dir, how string) bool {
 	return logged(lines, "checked the history of "+dir+" whole ("+how)
 }
 
+func checkedLines(lines []string, dir string) int {
+	return len(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !checkedLine([]string{line}, dir, "") }))
+}
+
 func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
-	remote := newRemote(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			checkCacheHistoryAndVouch(t, newRemoteFormat(t, format))
+		})
+	}
+}
+
+func checkCacheHistoryAndVouch(t *testing.T, remote string) {
+	t.Helper()
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
 	log := &syncLog{}
@@ -959,15 +977,12 @@ func TestAFailedRecordWriteKeepsTheSnapshotTheVolumeNames(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(record, "in-the-way"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	checkedLines := func() int {
-		return len(slices.DeleteFunc(log.all(), func(line string) bool { return !checkedLine([]string{line}, c.dir, "") }))
-	}
-	checks := checkedLines()
+	checks := checkedLines(log.all(), c.dir)
 	c.checkHistory(ctx)
 	if !logged(log.all(), "record the verified history sha256:") {
 		t.Fatalf("the cache logged %q, want the failed record write", log.all())
 	}
-	if checkedLines() != checks {
+	if checkedLines(log.all(), c.dir) != checks {
 		t.Errorf("the cache logged %q, want no line that it checked a snapshot it did not switch to", log.all())
 	}
 	if got := c.verified.Load(); got == nil || got.Digest != first.Digest || got.dir != first.dir {
@@ -1111,5 +1126,32 @@ func dropABlob(t *testing.T, dir string) {
 		if err := os.Remove(filepath.Join(packs, name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestARecordReadBackNamesTheHashSizeOfAFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		size, width int
+		want        bool
+	}{
+		{20, 40, true}, {32, 64, true}, {20, 64, false}, {32, 40, false},
+		{20 + math.MinInt, 40, false}, {32 + math.MinInt, 64, false},
+		{0, 0, false}, {19, 38, false}, {21, 42, false}, {31, 62, false}, {33, 66, false},
+	} {
+		t.Run(fmt.Sprintf("%d-bytes-%d-digits", tc.size, tc.width), func(t *testing.T) {
+			opts := testOptions(t, newTestRunner(t, newRemote(t)))
+			c := cacheOn(t, opts)
+			body := fmt.Sprintf(`{"digest":"sha256:%s","hashSize":%d,"tips":[%q],"packs":[%q]}`,
+				strings.Repeat("d", 64), tc.size, strings.Repeat("a", tc.width),
+				"objects/pack/pack-"+strings.Repeat("b", tc.width)+".pack "+strings.Repeat("b", tc.width))
+			if err := os.WriteFile(filepath.Join(opts.Root, verifiedHistoryFile), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.readVerified()
+			if (err == nil) != tc.want || tc.want && (got == nil || got.HashSize != tc.size) {
+				t.Fatalf("readVerified = %+v, %v; want admitted=%t", got, err, tc.want)
+			}
+		})
 	}
 }

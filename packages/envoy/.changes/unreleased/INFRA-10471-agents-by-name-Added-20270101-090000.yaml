@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `GET /api/v2/agents` answers the sessions that `ids` names and the holders of each `role`, also a
+  session that has ended: its `state` is `gone`, or `unknown` while the listener does not answer. A
+  session that the caller may not see has no item, as one that never was. `include=pod` gives each
+  named session its pod, and `include=asks` gives a person, for each session, how many of its open
+  asks wait on them and on an agent, and the keys of the issues that those asks are on. Where one
+  source fails, `unread` names it and the list still answers; `role` there says that the holders of
+  the named roles are missing. A page has 50 sessions without `limit`, also with `ids` and `role`,
+  and `limit=0` answers the count alone. Without `sort` the list is now in the order of
+  `session_id`, and a reader that pages with `after` misses no session; one that pages with `offset`
+  can miss one when a session leaves between two pages. `sort=-last_seen` gives the order of before,
+  the newest heartbeat first. `open_asks` counts the asks that the caller can open, here and
+  on `GET /api/v1/agents`. More than 100 names, or one that is too long, are `400 CAP_EXCEEDED`. An
+  empty name, `include=pod` without `ids`, and `after` with another order or with an `offset` are
+  `400 INVALID_INPUT`; the last was `INVALID_QUERY`. In the OpenAPI document of `/api/v2`, the schemas `Agent` and
+  `PageOfAgentResponse` are now `AgentRow` and `AgentsPage`, so a generated client sees new type
+  names.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-10471

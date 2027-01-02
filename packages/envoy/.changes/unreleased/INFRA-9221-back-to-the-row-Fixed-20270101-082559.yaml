@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In Dispatch's Inbox and on an issue's Threads tab, Back from a document that `o` or a link
+  opened puts the row the reader left where it stood in the window, with the focus on it, so
+  `j` goes on to the next row. If that row went away meanwhile, the nearest row takes its place.
+time: 2027-01-01T08:25:59Z
+custom:
+  Issue: INFRA-9221

@@ -29,9 +29,13 @@ func ColumnSources(migrations []Migration, columns []TableColumn) (map[TableColu
 			listed[column.Table] = append(listed[column.Table], column.Column)
 		}
 	}
+	newest, ok := NewestBaseline(migrations)
+	readsNewest := ok && slices.ContainsFunc(newest.Baseline.Covers, func(c Covered) bool {
+		return !slices.ContainsFunc(migrations, func(m Migration) bool { return m.Version == c.Version })
+	})
 	sources := map[TableColumn][]ColumnSource{}
 	for _, migration := range migrations {
-		if migration.Baseline != nil {
+		if migration.Baseline != nil && !(readsNewest && migration.Version == newest.Version) {
 			continue
 		}
 		places, err := filePlaces(migration, listed)
@@ -73,7 +77,7 @@ func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace,
 		if !ok {
 			return nil, fmt.Errorf("migration %s line %d: the parser's tree of a statement that names a listed table does not fit the statement's text", migration.Name, line)
 		}
-		reader := placeReader{listed: listed, from: from, size: to - from, start: start}
+		reader := placeReader{listed: listed, from: from, size: to - from, start: start, frozen: migration.Baseline != nil}
 		for _, statement := range statements {
 			walk(statement.ProtoReflect(), reader.visit)
 		}
@@ -94,7 +98,7 @@ func statementSpans(text string) [][2]int {
 			spans = append(spans, [2]int{from, token.start})
 			from = token.end
 		}
-	}, nil)
+	})
 	return append(spans, [2]int{from, len(text)})
 }
 
@@ -120,6 +124,7 @@ func namesListedTable(lower string, listed map[string][]string) bool {
 type placeReader struct {
 	listed            map[string][]string
 	from, size, start int
+	frozen            bool
 	places            []columnPlace
 	unplaced          string
 }
@@ -128,7 +133,7 @@ func (r *placeReader) visit(m protoreflect.Message) {
 	switch n := m.Interface().(type) {
 	case *pg_query.InsertStmt:
 		table, columns := r.columnsOf(n.GetRelation())
-		if len(columns) == 0 {
+		if r.frozen || len(columns) == 0 {
 			return
 		}
 		selected := n.GetSelectStmt().GetSelectStmt()

@@ -1,0 +1,13 @@
+{
+  "type": "controller.feed",
+  "payload": {
+    "project": "ACME",
+    "write": {
+      "event_type": "issue.closed",
+      "event_id": 1003,
+      "actor": { "kind": "user", "id": "alice", "proven": true }
+    },
+    "changes": [{ "kind": "closed", "issue": "ACME-1", "title": "Example renderer" }],
+    "text": "Closed ACME-1: Example renderer"
+  }
+}

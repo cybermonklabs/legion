@@ -1,9 +1,9 @@
 # Legion's event store reader: Redpanda Connect 4.123.0. It reads the bus through the two
 # JetStream durables the listener and the CI lane declare, bound to them as they are (it creates
-# and changes no stream and no durable), and inserts each message into events.bus_in, whose view
-# writes it into events.bus with the store's own clock (REFERENCE.md). It acknowledges a message
-# only once the insert, with every view under it, has returned, so the bus delivers again what a
-# failed or unanswered insert did not store.
+# and changes no stream and no durable), and inserts each message, but a copy for one session
+# (pipeline, below), into events.bus_in, whose view writes it into events.bus with the store's own
+# clock (REFERENCE.md). It acknowledges a message only once the insert, with every view under it,
+# has returned, so the bus delivers again what a failed or unanswered insert did not store.
 #
 # It reads these environment variables; each is required, and only the HTTP address has a default:
 #   LEGION_READER_NATS_URLS             the NATS servers, comma-separated (nats://host:4222,...)
@@ -48,8 +48,13 @@ input:
         processors:
           - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
 
-# One insert at a time, of at most 100 messages or 100 ms of them, into events.bus_in. The table
-# is a Null table the role legion_bus_writer may insert into and select from, not events.bus:
+pipeline:
+  processors:
+    - mapping: 'root = if @nats_subject.has_prefix("notifications.dispatch.agent.") || @nats_subject.has_prefix("notifications.github._._.merge_state.") { deleted() }'
+
+# One insert at a time, of at most 500 messages, 8 MiB (byte_size and one message of at most 1 MiB)
+# or 5 s of them, into events.bus_in. The table is a Null table the role legion_bus_writer may
+# insert into and select from, not events.bus:
 # sql_insert's clickhouse driver selects the columns from its table, LIMIT 0, when it connects
 # (connect v4.123.0 internal/impl/sql/output_sql_insert.go lines 218-219, util.go lines 164-166),
 # and a login that may not read the table never connects.
@@ -70,8 +75,9 @@ output:
     args_mapping: 'root = [ @legion_stream, @nats_subject, content().string() ]'
     max_in_flight: 1
     batching:
-      count: 100
-      period: 100ms
+      count: 500
+      byte_size: 7340032
+      period: 5s
 
 logger:
   level: INFO

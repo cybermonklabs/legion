@@ -156,7 +156,7 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 	if err != nil {
 		return nil, 0, nil, nil, err
 	}
-	body, status, header, response, err := c.client.readRESTResponse(ctx, http.MethodGet, target, token.token,
+	body, status, header, response, err := c.client.readRESTResponse(Unconditional(ctx), http.MethodGet, target, token.token,
 		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
 	if err == nil {
 		c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
@@ -279,7 +279,7 @@ func (c *CancelClient) mint(ctx context.Context, owner, repo string, set cancelT
 		return cancelToken{}, fmt.Errorf("installation %d: %w", id, ErrNoContentsRead)
 	}
 	name := owner + "/" + repo
-	minted, err := client.mintScoped(ctx, id, jwt, name, map[string]any{"repositories": [1]string{repo}}, set.permissions(), scopedRepository{FullName: name})
+	minted, err := client.mintScoped(ctx, id, jwt, name, scopedMintBody{Repositories: []string{repo}}, set.permissions(), scopedRepository{FullName: name})
 	if err != nil {
 		return cancelToken{}, err
 	}

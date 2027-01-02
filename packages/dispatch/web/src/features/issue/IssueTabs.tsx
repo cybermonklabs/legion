@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
 
 import { Tabs } from "../../components/Tabs";
-import { buildIssuePath, type IssueTab } from "../refs/page-routes";
+import { useThreadsWaiting } from "../issue-threads/waiting";
+import type { IssueTab } from "../refs/page-routes";
 import { issueTabs } from "./issue-tab-list";
 
 export function IssueTabs({
@@ -10,15 +10,17 @@ export function IssueTabs({
   artifactCount,
   issueKey,
   onBeforeTabChange,
-  toolbar,
+  onSelect,
+  threads = false,
 }: {
   activeTab: IssueTab;
   artifactCount: number;
   issueKey: string;
-  onBeforeTabChange: (current: IssueTab) => void;
-  toolbar?: ReactNode;
+  onBeforeTabChange: () => void;
+  onSelect: (tab: IssueTab) => void;
+  threads?: boolean;
 }): ReactNode {
-  const navigate = useNavigate();
+  const waiting = useThreadsWaiting(issueKey, threads);
 
   return (
     <div data-testid="issue-tabs">
@@ -28,9 +30,9 @@ export function IssueTabs({
         compact
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
-        onSelect={(tab) => navigate(buildIssuePath({ key: issueKey, kind: tab }))}
-        tabs={issueTabs(artifactCount)}
-        trailing={toolbar}
+        onSelect={onSelect}
+        subject={issueKey}
+        tabs={issueTabs(artifactCount, threads, waiting)}
       />
     </div>
   );

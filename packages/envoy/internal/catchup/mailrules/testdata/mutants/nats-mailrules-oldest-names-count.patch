@@ -1,0 +1,14 @@
+# nats-mailrules-oldest-names-count: beyond 1,000 names the newest replaced sessions are left out in place of the oldest.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheNewest1000NamesCount
+--- a/packages/envoy/internal/catchup/mailrules/names.go
++++ b/packages/envoy/internal/catchup/mailrules/names.go
+@@ -147,7 +147,7 @@
+ 			add(Name{Session: session, Since: newest})
+ 		}
+ 	}
+-	slices.SortStableFunc(next.Sessions, func(a, b Name) int { return cmp.Compare(b.Since, a.Since) })
++	slices.SortStableFunc(next.Sessions, func(a, b Name) int { return cmp.Compare(a.Since, b.Since) })
+ 	var out []string
+ 	room := NamesMax - len(stated)
+ 	kept := next.Sessions[:0]

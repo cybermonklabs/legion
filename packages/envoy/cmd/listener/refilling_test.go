@@ -22,8 +22,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -54,7 +56,7 @@ func assertListRefilling(t *testing.T, response *http.Response) {
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", body, err)
 	}
-	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling"}
+	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": listenerwire.CodeRefilling}
 	if !reflect.DeepEqual(answer, want) {
 		t.Fatalf("body %s, want %v", body, want)
 	}
@@ -135,7 +137,7 @@ func watcherGuard(t *testing.T, owner any) sync.Locker {
 		lock = "openMu"
 	case *session.SessionRegistry:
 		lock = "mu"
-	case *store.Registry:
+	case *store.Registry, *cistore.Store:
 		return noLock{}
 	default:
 		t.Fatalf("replaceWatcher does not know which lock guards the watcher of a %T", owner)
@@ -152,6 +154,7 @@ func (noLock) Unlock() {}
 func unwrappedKV(kv jetstream.KeyValue) jetstream.KeyValue { return kv }
 
 type listRig struct {
+	ctx          context.Context
 	server       *testnats.Server
 	relay        *subjectStallRelay
 	client       *bus.Client
@@ -166,6 +169,7 @@ type listRig struct {
 type listRigOptions struct {
 	release    map[string]<-chan struct{}
 	hookCaches func([]listenerCache) []listenerCache
+	receiving  string
 	stallRelay bool
 }
 
@@ -177,9 +181,15 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		relay = startSubjectStallRelay(t, uri)
 		uri = relay.relayed
 	}
-	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect()}
+	wait := untilGiveUp(t)
+	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect(),
+		bus.WithRequestWait(wait), bus.WithBucketReadTimeout(wait), startGuardAtGiveUp(t)}
 	if options.stallRelay {
 		connectOptions = append(connectOptions, bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	}
+	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(wait)}
+	if options.stallRelay {
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(0)))
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {
@@ -188,19 +198,18 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	openOptions := []store.OpenOption{store.WithReplicas(1)}
-	if options.stallRelay {
-		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0)))
-	}
 	registry, err := store.Open(ctx, client.Conn, openOptions...)
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	t.Cleanup(registry.StopWatch)
+	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(wait))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	rig := &listRig{
+		ctx:          ctx,
 		server:       server,
 		relay:        relay,
 		client:       client,
@@ -220,16 +229,12 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 			wrap = func(kv jetstream.KeyValue) jetstream.KeyValue { return heldScanKV{KeyValue: kv, release: release} }
 		}
 		watcherName := map[string]string{"interest": "interest registry", "session": "session registry"}[name]
-		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now)}
+		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now), kvwatch.WithRequestWait(wait)}
 		if options.stallRelay {
-			watcherOptions = append(watcherOptions, kvwatch.WithStreamProbeInterval(0))
+			watcherOptions = append(watcherOptions, kvwatchtest.WithoutStreamProbe())
 		}
 		replaceWatcher(t, owner, "watcher", watcherName, wrap, watcherOptions...)
 	}
-	t.Cleanup(func() {
-		registry.StopWatch()
-		sessions.StopWatch()
-	})
 	rig.caches = listenerCaches(registry, sessions, nil, nil)
 	hookCaches := rig.caches
 	if options.hookCaches != nil {
@@ -248,18 +253,28 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	var served atomic.Pointer[listenerDeps]
 	registerListGauges(met, &served)
 	gate := newStartingGate("v1", logger)
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: rig.caches, streamName: bus.Stream})
+	if options.receiving != "" {
+		receiving := startReceiverRigOnHeldLeaseClock(t, uri, options.receiving, "pod-a", func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), productionLeaseConfig())
+		receiving.awaitState(t, receiveActive, 10*time.Second)
+		deps.receiver = receiving.receiver
+	}
 	openV1Routes(gate, deps, &served, "test-machine", logger, time.Now())
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())
 	mux.Handle("/v1/", gate)
+	if deps.receiver != nil {
+		var published atomic.Pointer[listenerDeps]
+		published.Store(deps)
+		mux.Handle("/healthz", healthzHandler(&published, nil, nil, nil))
+	}
 	rig.handler = mux
 	return rig
 }
 
 func (rig *listRig) get(path string) *http.Response {
 	recorder := httptest.NewRecorder()
-	rig.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	rig.handler.ServeHTTP(recorder, httptest.NewRequestWithContext(rig.ctx, http.MethodGet, path, nil))
 	return recorder.Result()
 }
 
@@ -622,7 +637,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		testwait.Receive(t, "the reconnect hook to run its Rewatch", failed)
 		var probeErr error
 		testwait.Until(t, "the self-health probe to report a copy that needs a read", func() (string, bool) {
-			probeErr = checkSelfHealth(rig.caches, nil, nil)
+			probeErr = checkSelfHealth(rig.caches, nil, nil, nil)
 			return fmt.Sprint(probeErr), errors.Is(probeErr, errCacheNeedsRead)
 		})
 		for _, c := range rig.caches {
@@ -636,14 +651,136 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		rig.assertBothListsRefilling(t)
 
 		monitorUntilRecovered(t, "the copies the reconnect left unread",
-			func() error { return checkSelfHealth(rig.caches, nil, nil) },
+			func() error { return checkSelfHealth(rig.caches, nil, nil, nil) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
 			func() error {
-				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil, nil)
+				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, nil)
 			},
 		)
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")
 		rig.assertLists(t, ids)
 	})
+}
+
+func closeRecords(t *testing.T, known *session.KnownSessions) (serve func()) {
+	t.Helper()
+	release := make(chan struct{})
+	complete := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(complete)
+	replaceWatcher(t, known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
+		return heldScanKV{KeyValue: kv, release: release}
+	})
+	if known.Opened() {
+		t.Fatal("UNKNOWN: the known-session store serves before its first read has completed")
+	}
+	return func() {
+		t.Helper()
+		complete()
+		testwait.Eventually(t, "the known-session store to serve again", known.Opened)
+	}
+}
+
+func copyThatTurns(t *testing.T, known *session.KnownSessions) (turn func(first, then bool)) {
+	t.Helper()
+	const pastBound = time.Second
+	copyClock := &listenerClock{now: time.Now()}
+	var servesFirst, servesThen, looked atomic.Bool
+	replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(func() time.Time {
+		now := copyClock.Now()
+		serves := &servesFirst
+		if looked.Swap(true) {
+			serves = &servesThen
+		}
+		if serves.Load() {
+			return now.Add(-pastBound)
+		}
+		return now
+	}))
+	testwait.Eventually(t, "the known-session copy's first read", known.Opened)
+	known.Disconnected()
+	copyClock.Advance(staleBound + pastBound)
+	if known.Opened() {
+		t.Fatal("control: the known-session copy is served past its stale bound, so nothing refills")
+	}
+	return func(first, then bool) {
+		servesFirst.Store(first)
+		servesThen.Store(then)
+		looked.Store(false)
+	}
+}
+
+func recordsWithNoBucket(t *testing.T, url string) *session.KnownSessions {
+	t.Helper()
+	missing, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, url), session.WithKnownSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(missing.StopWatch)
+	if !missing.BucketMissing() {
+		t.Fatal("UNKNOWN: the store did not find its bucket missing")
+	}
+	return missing
+}
+
+func TestAHiddenSessionAnswersAsAnUnknownOneWhileTheCopyOfTheRecordsTurns(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "PRIV's session's registration")
+	rig.makePrivate(t, "PRIV")
+	turn := copyThatTurns(t, rig.deps.known)
+	token := rig.namedToken(privIntruder, "INFRA")
+	for _, copyOf := range []struct {
+		name        string
+		first, then bool
+	}{
+		{"serves no more after the first look", true, false},
+		{"serves again after the first look", false, true},
+	} {
+		for what, path := range map[string]string{
+			"the list": "/v1/sessions?include=unresponsive&ids=%s",
+			"the read": "/v1/registry/%s?include=unresponsive",
+		} {
+			answer := func(sessionID string) string {
+				turn(copyOf.first, copyOf.then)
+				got := rig.call(t, http.MethodGet, token, fmt.Sprintf(path, sessionID), "")
+				return fmt.Sprintf("%d %s", got.Code, strings.ReplaceAll(got.Body.String(), sessionID, "<id>"))
+			}
+			if hidden, unknown := answer(privOwner), answer("ses_no_such_session"); hidden != unknown {
+				t.Errorf("%s of a hidden session answers %s, and of an unknown one %s, where the copy %s: want one answer", what, hidden, unknown, copyOf.name)
+			}
+		}
+	}
+}
+
+func TestAListWhileTheRecordsRefillTellsNothingOfAHiddenSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "PRIV's session's registration")
+	rig.makePrivate(t, "PRIV")
+	serve := closeRecords(t, rig.deps.known)
+	token := rig.namedToken(privIntruder, "INFRA")
+	const list = "/v1/sessions?include=unresponsive"
+	questions := map[string]string{
+		"the list with an unknown session":           list + "&ids=ses_no_such_session",
+		"the list with a hidden session, registered": list + "&ids=" + privOwner,
+		"the whole list":                             list,
+	}
+	for what, path := range questions {
+		answer := rig.call(t, http.MethodGet, token, path, "")
+		t.Logf("%s answers %d %s", what, answer.Code, answer.Body.String())
+		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), `"code":"`+listenerwire.CodeRefilling+`"`) {
+			t.Errorf("%s answers %d %s while the records refill, want 503 refilling as for every other", what, answer.Code, answer.Body.String())
+		}
+	}
+	shown := listed(t, rig.callDispatch(t, http.MethodGet, list+"&ids="+privOwner, ""))
+	if _, found := shown[privOwner]; !found {
+		t.Errorf("Dispatch's list answers %v while the records refill, want the registered session, which needs none of them", shown)
+	}
+	serve()
+	for what, path := range questions {
+		if answer := listed(t, rig.call(t, http.MethodGet, token, path, "")); len(answer) != 0 {
+			t.Errorf("%s answers %v once the copy is refilled, want no session", what, answer)
+		}
+	}
 }

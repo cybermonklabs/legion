@@ -1,0 +1,14 @@
+# nats-verify-session-export-threshold-shorter-only: catchup-live-export refuses a session export with a shorter response threshold alone, so a longer one passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/session-export-longer-threshold
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1050,7 +1050,7 @@
+ 			}
+ 		}
+ 		for _, e := range a.ServiceExports {
+-			if natsgrant.SubjectsOverlap(e.Subject, bus.CatchupSessionSubjects) && e.Response.Threshold != natslayout.CatchupSessionResponseThreshold {
++			if natsgrant.SubjectsOverlap(e.Subject, bus.CatchupSessionSubjects) && e.Response.Threshold < natslayout.CatchupSessionResponseThreshold {
+ 				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "the session export's response threshold is %s, not %s", e.Response.Threshold, natslayout.CatchupSessionResponseThreshold)
+ 			}
+ 		}

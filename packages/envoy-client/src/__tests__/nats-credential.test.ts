@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import type { NatsConnection, Status } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { connect, Events, type NatsConnection } from "nats";
 import {
   awaitReady,
   checkoutBinaries,
@@ -38,7 +39,11 @@ setDefaultTimeout(HANG_GUARD_MS);
 const { podEnvironment, stubBroker, tempDir } = natsBrokerStandIns("nats-credential");
 
 function verifiedProof(sig: string): {
-  readonly header: { readonly typ: string; readonly alg: string; readonly jwk: JsonWebKey };
+  readonly header: {
+    readonly typ: string;
+    readonly alg: string;
+    readonly jwk: JsonWebKey;
+  };
   readonly claims: Record<string, unknown>;
 } {
   const [header = "", claims = "", signature = ""] = Buffer.from(sig, "base64url")
@@ -55,11 +60,13 @@ function verifiedProof(sig: string): {
   return read;
 }
 
+const configFile = () => path.join(tempDir(), "envoy.json");
+
 async function resolved(
   env: EnvoyEnvironment,
-  file?: unknown
+  file?: unknown,
+  config = configFile()
 ): Promise<NatsCredential | { readonly off: string }> {
-  const config = path.join(tempDir(), "envoy.json");
   if (file !== undefined) writeFileSync(config, JSON.stringify(file));
   const settings = await envoySettings(
     env,
@@ -74,16 +81,29 @@ async function resolved(
 
 describe("which credential a session connects to NATS with", () => {
   test("a broker route, no seed and no NATS_AUTH resolves to none", async () => {
-    expect(await resolved(podEnvironment("http://broker.test"))).toEqual({ kind: "none" });
-    expect(await resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "" })).toEqual({
+    expect(await resolved(podEnvironment("http://broker.test"))).toEqual({
+      kind: "none",
+    });
+    expect(
+      await resolved({
+        ...podEnvironment("http://broker.test"),
+        NATS_AUTH: "",
+      })
+    ).toEqual({
       kind: "none",
     });
   });
 
   test("a seed and no NATS_AUTH resolves to the seed, as it does today", async () => {
     expect(
-      await resolved({ ...podEnvironment("http://broker.test"), NATS_NKEY_SEED: "SUSEED" })
-    ).toEqual({ kind: "seed", seed: { value: "SUSEED", source: "NATS_NKEY_SEED" } });
+      await resolved({
+        ...podEnvironment("http://broker.test"),
+        NATS_NKEY_SEED: "SUSEED",
+      })
+    ).toEqual({
+      kind: "seed",
+      seed: { value: "SUSEED", source: "NATS_NKEY_SEED" },
+    });
   });
 
   test("NATS_AUTH=broker with a broker route resolves to the session's broker token", async () => {
@@ -96,22 +116,39 @@ describe("which credential a session connects to NATS with", () => {
 
   test("envoy.natsAuth broker resolves to it too, and NATS_AUTH overrides it", async () => {
     const env = podEnvironment("http://broker.test");
-    const file = { envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" } };
+    const file = {
+      envoy: {
+        natsUrls: ["nats://nats.internal.example:4222"],
+        natsAuth: "broker",
+      },
+    };
     const fromFile = await resolved(env, file);
     expect("kind" in fromFile && fromFile.kind).toBe("broker");
-    expect(await resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({ kind: "none" });
+    expect(await resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({
+      kind: "none",
+    });
   });
 
   // If this test fails because it is brittle, delete it.
   test("a hub with no auth service is refused naming the setting that chose the broker token", async () => {
     const env = podEnvironment("http://broker.test");
-    const fromFile = await resolved(env, {
-      envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" },
-    });
+    const config = configFile();
+    const fromFile = await resolved(
+      env,
+      {
+        envoy: {
+          natsUrls: ["nats://nats.internal.example:4222"],
+          natsAuth: "broker",
+        },
+      },
+      config
+    );
     if (!("kind" in fromFile) || fromFile.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromFile.broker.authenticator(undefined)).toThrow(
-      /^envoy\.natsAuth in \/.+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
+      new Error(
+        `envoy.natsAuth in ${config} is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub`
+      )
     );
     const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
     if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
@@ -124,10 +161,10 @@ describe("which credential a session connects to NATS with", () => {
   test("envoy.natsAuth broker goes only to the servers written beside it", async () => {
     const env = podEnvironment("http://broker.test");
     for (const natsUrls of [["nats://nats.elsewhere.example:4222"], undefined]) {
-      const fromFile = await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } });
-      expect("off" in fromFile && fromFile.off).toMatch(
-        /^ENVOY_NATS_URL names other servers than \/.+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
-      );
+      const config = configFile();
+      expect(await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } }, config)).toEqual({
+        off: `ENVOY_NATS_URL names other servers than ${config}'s envoy.natsUrls; set NATS_AUTH=broker for them`,
+      });
     }
     const fromVariable = await resolved(
       { ...env, NATS_AUTH: "broker" },
@@ -137,7 +174,12 @@ describe("which credential a session connects to NATS with", () => {
   });
 
   test("NATS_AUTH=none resolves to none", async () => {
-    expect(await resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "none" })).toEqual({
+    expect(
+      await resolved({
+        ...podEnvironment("http://broker.test"),
+        NATS_AUTH: "none",
+      })
+    ).toEqual({
       kind: "none",
     });
   });
@@ -197,15 +239,18 @@ describe("which credential a session connects to NATS with", () => {
     expect(await resolved({ ...env, NATS_AUTH: "SUAPASTEDSEED" })).toEqual({
       off: "NATS_AUTH is neither broker nor none",
     });
-    const fromFile = await resolved(env, { envoy: { natsAuth: "Broker" } });
-    expect("off" in fromFile && fromFile.off).toMatch(
-      /^envoy\.natsAuth in \/.+\/envoy\.json is neither broker nor none$/
-    );
+    const config = configFile();
+    expect(await resolved(env, { envoy: { natsAuth: "Broker" } }, config)).toEqual({
+      off: `envoy.natsAuth in ${config} is neither broker nor none`,
+    });
   });
 
   test("a caller that opens no NATS connection resolves no credential", async () => {
-    const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
+    const env = {
+      ...podEnvironment("http://broker.test"),
+      NATS_AUTH: "broker",
+    };
+    const config = await readEnvoyConfig(configFile(), env, {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, { nats: false });
@@ -215,8 +260,11 @@ describe("which credential a session connects to NATS with", () => {
   });
 
   test("NATS_AUTH=broker for a caller that names no session resolves inbound off naming it", async () => {
-    const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
+    const env = {
+      ...podEnvironment("http://broker.test"),
+      NATS_AUTH: "broker",
+    };
+    const config = await readEnvoyConfig(configFile(), env, {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, {});
@@ -251,7 +299,10 @@ describe("the broker token's authenticator", () => {
     expect(credential.authenticator("nonce-0")).toBeUndefined();
     await credential.ready();
     const answered = Date.now();
-    const auth = credential.authenticator("nonce-1") as { auth_token: string; sig: string };
+    const auth = credential.authenticator("nonce-1") as {
+      auth_token: string;
+      sig: string;
+    };
     expect(Object.keys(auth).sort()).toEqual(["auth_token", "sig"]);
     const [minted] = broker.state.minted;
     expect(auth.auth_token).toBe(minted?.value ?? "no token minted");
@@ -259,14 +310,19 @@ describe("the broker token's authenticator", () => {
     const proof = verifiedProof(auth.sig);
     expect(proof.header.typ).toBe("dpop+jwt");
     expect(proof.header.alg).toBe("ES256");
-    expect(proof.claims.nonce).toBe("nonce-1");
-    expect(proof.claims.htm).toBe("CONNECT");
-    expect(proof.claims.htu).toBe("nats:connect");
-    expect(proof.claims.ath).toBe(createHash("sha256").update(auth.auth_token).digest("base64url"));
+    expect(proof.claims["nonce"]).toBe("nonce-1");
+    expect(proof.claims["htm"]).toBe("CONNECT");
+    expect(proof.claims["htu"]).toBe("nats:connect");
+    expect(proof.claims["ath"]).toBe(
+      createHash("sha256").update(auth.auth_token).digest("base64url")
+    );
     expect(await thumbprintOf(proof.header.jwk)).toBe(minted?.jkt ?? "no key");
-    const again = credential.authenticator("nonce-2") as { auth_token: string; sig: string };
+    const again = credential.authenticator("nonce-2") as {
+      auth_token: string;
+      sig: string;
+    };
     expect(again.auth_token).toBe(auth.auth_token);
-    expect(verifiedProof(again.sig).claims.nonce).toBe("nonce-2");
+    expect(verifiedProof(again.sig).claims["nonce"]).toBe("nonce-2");
     for (const nonce of [undefined, ""]) {
       expect(() => credential.authenticator(nonce)).toThrow(
         "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
@@ -288,11 +344,14 @@ describe("one token per session for HTTP and NATS", () => {
     );
     const credential = brokerNatsCredential(env, "ses_shared");
     await credential.ready();
-    const auth = credential.authenticator("nonce-1") as { auth_token: string; sig: string };
+    const auth = credential.authenticator("nonce-1") as {
+      auth_token: string;
+      sig: string;
+    };
     expect(broker.state.minted).toHaveLength(1);
-    expect(headers.Authorization).toBe(`DPoP ${auth.auth_token}`);
+    expect(headers["Authorization"]).toBe(`DPoP ${auth.auth_token}`);
     const httpKey = JSON.parse(
-      Buffer.from((headers.DPoP ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
+      Buffer.from((headers["DPoP"] ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
     ) as { readonly jwk: JsonWebKey };
     expect(await thumbprintOf(verifiedProof(auth.sig).header.jwk)).toBe(
       await thumbprintOf(httpKey.jwk)
@@ -412,6 +471,10 @@ async function closeWithin(connection: NatsConnection | undefined): Promise<void
   );
 }
 
+function statusNote(status: Status): string {
+  return status.type === "error" ? `${status.type} ${status.error.name}` : status.type;
+}
+
 describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
@@ -433,7 +496,8 @@ describe.skipIf(!envoyStackEnabled)(
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
         const trace: string[] = [];
         const note = (what: string) => trace.push(`${Date.now() - started} ms: ${what}`);
-        const broker = stubBroker(3);
+        const outage = Promise.withResolvers<void>();
+        const broker = stubBroker(3, outage.promise);
         const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
         note("the hub is up");
         let connection: NatsConnection | undefined;
@@ -468,19 +532,29 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           opened.subscribe("notifications.envoy.deliver.ses_e2e");
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
           const warnings: string[] = [];
-          stopKeeping = keepNatsCredential(opened, credential, (text) => {
-            note(`keeper: ${text}`);
-            warnings.push(text);
-          });
+          const logged: string[] = [];
+          stopKeeping = keepNatsCredential(
+            opened,
+            credential,
+            (text) => {
+              note(`keeper: ${text}`);
+              warnings.push(text);
+            },
+            (text) => {
+              note(`keeper-log: ${text}`);
+              logged.push(text);
+            }
+          );
 
           note("the broker goes away");
+          const initialTrades = broker.state.trades;
           broker.state.down = true;
           const reconnectMs = RETRY_FIRST_WAIT_MS + BROKER_REDIAL_CAP_MS + BROKER_REDIAL_POLL_MS;
           const until = async (holds: () => boolean, by: number) => {
@@ -497,17 +571,21 @@ describe.skipIf(!envoyStackEnabled)(
                 hub.logs(),
               ].join("\n")
             );
-          const refusedBy = rowDeadline - reconnectMs - TRADE_DEADLINE_MS;
+          const refusedBy = Math.min(rowDeadline - reconnectMs, Date.now() + TRADE_DEADLINE_MS);
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
-          const warnedBy = rowDeadline - reconnectMs;
-          if (!(await until(() => warnings.length > 0, warnedBy)))
-            throw failed(`the keeper had not warned by ${into(warnedBy)}`);
-          for (const one of broker.state.minted) {
-            expect(warnings.join("\n")).not.toContain(one.value);
-          }
+          expect(broker.state.failuresSent).toBe(0);
+          expect(broker.state.trades - initialTrades).toBe(1);
+          outage.resolve();
+          const tradedWhileDown = () =>
+            logged.some((line) => line.includes("could not be renewed"));
+          if (!(await until(tradedWhileDown, rowDeadline - reconnectMs)))
+            throw failed(
+              `the keeper had not logged a failed broker trade by ${into(rowDeadline - reconnectMs)}`
+            );
 
+          expect(broker.state.failuresSent).toBe(1);
           note("the broker is back");
           const back = Date.now();
           broker.state.seconds = 900;
@@ -518,7 +596,32 @@ describe.skipIf(!envoyStackEnabled)(
           expect(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")
           ).toBeGreaterThanOrEqual(0);
+          const allRenewalFailures = logged.filter((line) => line.includes("it is tried again"));
+          expect(allRenewalFailures.length).toBeGreaterThanOrEqual(1);
+          expect(allRenewalFailures.some((line) => line.includes("could not be renewed"))).toBe(
+            true
+          );
+          const allRecoveries = logged.filter((line) =>
+            line.includes("broker token renewal recovered after")
+          );
+          expect(allRecoveries).toHaveLength(1);
+          const failurePlural = allRenewalFailures.length === 1 ? "" : "s";
+          expect(allRecoveries[0]).toContain(
+            `broker token renewal recovered after ${allRenewalFailures.length} failure${failurePlural}`
+          );
+          const lastFailure = allRenewalFailures.at(-1);
+          const recovery = allRecoveries[0];
+          if (!lastFailure || !recovery) throw failed("missing renewal failure or recovery");
+          expect(logged.indexOf(recovery)).toBeGreaterThan(logged.lastIndexOf(lastFailure));
+          for (const one of broker.state.minted) {
+            expect(logged.join("\n")).not.toContain(one.value);
+          }
+          for (const one of broker.state.minted) {
+            expect(warnings.join("\n")).not.toContain(one.value);
+          }
+          expect(warnings).toEqual([]);
         } finally {
+          outage.resolve();
           stopKeeping();
           await closeWithin(connection);
           await hub.stop();
@@ -560,15 +663,24 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           const warnings: string[] = [];
-          stopKeeping = keepNatsCredential(opened, credential, (text) => {
-            note(`keeper: ${text}`);
-            warnings.push(text);
-          });
+          const logged: string[] = [];
+          stopKeeping = keepNatsCredential(
+            opened,
+            credential,
+            (text) => {
+              note(`keeper: ${text}`);
+              warnings.push(text);
+            },
+            (text) => {
+              note(`keeper-log: ${text}`);
+              logged.push(text);
+            }
+          );
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
 
           note("the broker revokes the token, and the connection redials");
@@ -589,11 +701,22 @@ describe.skipIf(!envoyStackEnabled)(
             );
           expect(hub.refusals()).toBeGreaterThanOrEqual(2);
           expect(broker.state.minted.length).toBe(2);
-          expect(warnings.join("\n")).toContain(
-            "refused the connection's live broker token (AUTHORIZATION_VIOLATION)"
+          const liveRefusals = logged.filter((line) =>
+            line.includes("refused the connection's live broker token (Authorization Violation)")
           );
-          for (const one of broker.state.minted)
+          expect(liveRefusals.length).toBeGreaterThanOrEqual(2);
+          const refusalPlural = liveRefusals.length === 1 ? "" : "s";
+          const serverRecoveries = logged.filter((line) =>
+            line.includes(`recovered after ${liveRefusals.length} server refusal${refusalPlural}`)
+          );
+          expect(serverRecoveries).toHaveLength(1);
+          for (const one of broker.state.minted) {
+            expect(logged.join("\n")).not.toContain(one.value);
+          }
+          for (const one of broker.state.minted) {
             expect(warnings.join("\n")).not.toContain(one.value);
+          }
+          expect(warnings).toEqual([]);
           expect(opened.isClosed()).toBe(false);
           expect(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")

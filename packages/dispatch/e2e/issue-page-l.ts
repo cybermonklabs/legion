@@ -10,9 +10,10 @@ import {
   getArtifact,
   recordCheckResult,
 } from "./api";
+import { untilRoutesSeeRequests } from "./held-press";
 import { marginShell } from "./issue-page";
 import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
-import { onScreen } from "./issue-page-i";
+import { focusedNodeId, onScreen } from "./issue-page-i";
 import { daemonOf } from "./issue-page-m";
 
 export function composer(page: Page): Locator {
@@ -46,6 +47,14 @@ export async function sendFromComposer(page: Page, text: string): Promise<void> 
   await expect(field).toHaveValue("");
 }
 
+export async function expectSentLanded(page: Page, id: string): Promise<void> {
+  await expect
+    .poll(() => focusedNodeId(page), {
+      message: `the page put no focus on ${id}, the row the reader just sent`,
+    })
+    .toBe(id);
+}
+
 export async function replyFromRow(page: Page, id: string, text: string): Promise<void> {
   const row = await focusRow(page, id);
   await rowAct(row, "reply").click();
@@ -59,6 +68,18 @@ export async function sendWithKeys(page: Page, id: string, words: string): Promi
   await expect(composerField(page), "r put no caret in the box").toBeFocused();
   await page.keyboard.type(words);
   await page.keyboard.press("Enter");
+}
+
+export async function holdPostAnswers(page: Page, pattern: string): Promise<() => void> {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.route(pattern, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const answer = await route.fetch();
+    await held;
+    await route.fulfill({ response: answer });
+  });
+  await untilRoutesSeeRequests(page);
+  return release;
 }
 
 export async function clearOfBox(row: Locator): Promise<boolean> {
@@ -101,8 +122,10 @@ export function placesHolding(page: Page, words: string): Promise<(string | null
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       if (!(node.textContent ?? "").includes(text)) continue;
-      const row = node.parentElement?.closest("[data-node-row]") ?? null;
-      places.push(row === null ? null : row.getAttribute("data-node-id"));
+      const place = node.parentElement?.closest("[data-node-row], [data-contents-entry]") ?? null;
+      places.push(
+        place?.getAttribute("data-contents-entry") ?? place?.getAttribute("data-node-id") ?? null
+      );
     }
     for (const field of document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
       "input, textarea"
@@ -330,7 +353,6 @@ export async function seedResultAfterAct(): Promise<ResultAfterActSeed> {
       commit: "a".repeat(40),
       negative_control: "Took the box off the foot and the run failed.",
       observed: "The box is at the foot.",
-      role: "tester",
       verdict: "pass",
     },
     { actor: recorderActor, as: "agent" }

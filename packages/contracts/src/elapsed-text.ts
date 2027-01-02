@@ -24,8 +24,8 @@ const COUNTED_UNITS: ReadonlyArray<{ below: number; ms: number; short: string; s
   [
     { below: HOUR_MS, ms: MINUTE_MS, short: "m", seconds: "min" },
     { below: 2 * DAY_MS, ms: HOUR_MS, short: "h", seconds: "h" },
-    { below: Number.POSITIVE_INFINITY, ms: DAY_MS, short: "d", seconds: "d" },
   ];
+const DAYS = { ms: DAY_MS, short: "d", seconds: "d" };
 
 const relativeFormatters = {
   long: new Map<string | undefined, Intl.RelativeTimeFormat>(),
@@ -59,7 +59,7 @@ export function ageText(elapsedMs: number, style: AgeStyle, locale?: string): st
 
   const elapsed = Math.max(0, elapsedMs);
   if (style === "seconds" && elapsed < MINUTE_MS) return `${Math.floor(elapsed / 1000)} s ago`;
-  const unit = COUNTED_UNITS.find(({ below }) => elapsed < below) ?? COUNTED_UNITS[2];
+  const unit = COUNTED_UNITS.find(({ below }) => elapsed < below) ?? DAYS;
   const count = Math.floor(elapsed / unit.ms);
   return style === "short" ? `${count}${unit.short}` : `${count} ${unit.seconds} ago`;
 }

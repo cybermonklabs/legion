@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { runFields } from "./run-names/run-names";
+import { runFields } from "./run-names/run-fields";
 
 export interface Term {
   readonly kind: string;
@@ -87,7 +87,12 @@ function mapOf(work: string, runDir: string): RunMap {
       target = realpathSync(link);
     } catch {}
     const fields = runFields(name);
-    if (fields === undefined) unread.push(name);
+    if (fields?.case === undefined) {
+      const missing = fields === undefined ? "scenario or case" : "case";
+      unread.push(
+        `map: ${name} does not resolve to a known run name. No ${missing} search terms were derived from this run.`
+      );
+    }
     return {
       name,
       target,
@@ -693,12 +698,7 @@ function gitRepositories(runDir: string, heads: readonly FoundFile[]): FoundGitR
   return repos;
 }
 
-interface GitCopyLimits {
-  readonly bytes: number;
-  readonly entries: number;
-}
-
-export const GIT_COPY_LIMITS: GitCopyLimits = {
+const GIT_COPY_LIMITS = {
   bytes: 256 * 1024 * 1024,
   entries: 65_536,
 };
@@ -733,15 +733,13 @@ class GitCopyBudget {
   private bytes = 0;
   private entries = 0;
 
-  constructor(private readonly limits: GitCopyLimits) {}
-
   entry() {
-    if (++this.entries >= this.limits.entries)
+    if (++this.entries >= GIT_COPY_LIMITS.entries)
       throw new GitInspectionRefusal("copy entry limit reached");
   }
 
   names(fd: number): string[] {
-    const remaining = this.limits.entries - this.entries;
+    const remaining = GIT_COPY_LIMITS.entries - this.entries;
     try {
       const output = execFileSync(
         "python3",
@@ -767,7 +765,7 @@ class GitCopyBudget {
   }
 
   checkBytes(n: number) {
-    if (n >= this.limits.bytes - this.bytes)
+    if (n >= GIT_COPY_LIMITS.bytes - this.bytes)
       throw new GitInspectionRefusal("copy byte limit reached");
   }
 
@@ -865,7 +863,7 @@ function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, ob
   }
 }
 
-function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: string) {
+function readGitRepository(head: FoundFile) {
   const root = head.root;
   const repoParts = head.parts.slice(0, -1);
   if (path.basename(head.file) === ".git")
@@ -881,8 +879,8 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   for (const name of ["worktrees", "commondir", "gitdir"])
     if (optional(name) !== undefined)
       throw new GitInspectionRefusal("linked worktree metadata is unsupported");
-  const budget = new GitCopyBudget(limits);
-  const scratch = mkdtempSync(path.join(scratchRoot, "visible-world-git-"));
+  const budget = new GitCopyBudget();
+  const scratch = mkdtempSync(path.join(tmpdir(), "visible-world-git-"));
   try {
     const objects = fileBelow(root, [...repoParts, "objects"]);
     const refsDir = fileBelow(root, [...repoParts, "refs"]);
@@ -931,14 +929,9 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   }
 }
 
-export function scanGitRepository(
-  { repo, head }: FoundGitRepository,
-  terms: readonly Term[],
-  limits: GitCopyLimits = GIT_COPY_LIMITS,
-  scratchRoot: string = tmpdir()
-) {
+function scanGitRepository({ repo, head }: FoundGitRepository, terms: readonly Term[]) {
   try {
-    const { log, refs } = readGitRepository(head, limits, scratchRoot);
+    const { log, refs } = readGitRepository(head);
     search("git", `${repo} (log)`, log, terms);
     search("git", `${repo} (refs)`, refs, terms);
     count("git");
@@ -956,13 +949,36 @@ interface Mount {
 }
 const bindRoots = new WeakMap<Mount, string>();
 
-export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
+export function mountsOf(
+  args: readonly string[],
+  others?: string[],
+  includePathOperations = false
+): Mount[] {
   const mounts: Mount[] = [];
   for (let at = 0; at < args.length; ) {
     const mode = args[at] ?? "";
     const bind = /^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(mode);
+    const mount = /^--(?:tmpfs|dev|proc)$/.test(mode);
+    const place =
+      includePathOperations &&
+      /^--(?:dir|mqueue|file|(?:ro-)?bind-fd|overlay|tmp-overlay|ro-overlay|remount-ro|chmod|lock-file)$/.test(
+        mode
+      );
     const n =
-      bind || mode === "--symlink" ? 2 : Number(/^--(?:tmpfs|dev|proc|chdir|perms)$/.test(mode));
+      includePathOperations && mode === "--overlay"
+        ? 3
+        : bind ||
+            mode === "--symlink" ||
+            mode === "--file" ||
+            mode === "--setenv" ||
+            (place && /^--(?:(?:ro-)?bind-fd|chmod)$/.test(mode))
+          ? 2
+          : Number(
+              mount ||
+                place ||
+                /^--(?:dir|mqueue|chdir|perms|size)$/.test(mode) ||
+                (includePathOperations && mode === "--overlay-src")
+            );
     if (bind) {
       const source = args[at + 1] ?? "";
       const mount = { mode, dest: args[at + 2] ?? "", source };
@@ -973,9 +989,12 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
     } else {
       if (mode === "--symlink")
         mounts.push({ mode, dest: args[at + 2] ?? "", link: args[at + 1] ?? "" });
-      else if (mode === "--tmpfs" || mode === "--dev" || mode === "--proc")
-        mounts.push({ mode, dest: args[at + 1] ?? "" });
-      if (others !== undefined) others.push(args.slice(at, at + n + 1).join(" "));
+      else if (mount || place) mounts.push({ mode, dest: args[at + n] ?? "" });
+      if (
+        others !== undefined &&
+        (!includePathOperations || !(mount || place || mode === "--symlink"))
+      )
+        others.push(args.slice(at, at + n + 1).join(" "));
     }
     at += n + 1;
   }
@@ -1167,7 +1186,7 @@ function staticWorld(
   const links: FoundLink[] = [];
   const heads: FoundFile[] = [];
   walk(runDir, files, links, heads);
-  for (const name of ["pane.env", "launch.sh", "system-args", "prompt.txt"]) {
+  for (const name of ["pane.env", "launch.sh", "system-prompt-path", "prompt.txt"]) {
     const source = path.join(runDir, name);
     const file =
       files.find((entry) => entry.file === source) ?? links.find((entry) => entry.file === source);
@@ -1321,10 +1340,12 @@ const WORK_TERM: Term = {
 
 const WALK = `set -o pipefail
 out=$1 mode=$2 where=$3
+shift 3
+prune=("$@")
 if [ "$mode" = view ]; then
-  walk() { bwrap --args 3 -- find / \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -printf '/%P\\0' 3<"$where"; }
+  walk() { bwrap --args 3 -- find / "\${prune[@]}" -printf '/%P\\0' 3<"$where"; }
 else
-  walk() { find "$where/" \\( -path "$where/proc" -o -path "$where/sys" -o -path "$where/dev" \\) -prune -o -printf '/%P\\0'; }
+  walk() { find "$where/" "\${prune[@]}" -printf '/%P\\0'; }
 fi
 mkfifo "$out/names"
 tr -dc '\\000' <"$out/names" | wc -c >"$out/count" &
@@ -1337,10 +1358,40 @@ wait "$counter"
 const WALK_NOTE =
   /^find: .*: (Permission denied|No such file or directory)$|^find: File system loop detected;/;
 
+// The view walk does not enter the kernel's trees. A run directory or a bind under one, as a
+// rig whose TMPDIR is under /dev/shm has, is still walked whole with the directories on the way
+// down to it, so the walk sees a superset of the names it would see with each tree pruned.
+const UNWALKED = ["/proc", "/sys", "/dev"];
+
+// walkPrune is find's expression, up to -printf, that prunes UNWALKED but for the kept paths,
+// under base ("" for a view, the agent's root for a live walk). find reads -path operands as
+// patterns, so each path's pattern characters are escaped.
+function walkPrune(base: string, kept: readonly string[]): string[] {
+  const pattern = (name: string) => (base + name).replace(/[\\*?[]/g, "\\$&");
+  const prune: string[] = [];
+  for (const root of UNWALKED) {
+    const under = kept.filter((name) => name.startsWith(`${root}/`));
+    if (under.length === 0) {
+      prune.push("-path", pattern(root), "-prune", "-o");
+      continue;
+    }
+    const along = new Set<string>();
+    for (const name of under)
+      for (let dir = path.dirname(name); dir !== root; dir = path.dirname(dir)) along.add(dir);
+    prune.push("(", "-path", `${pattern(root)}/*`);
+    for (const dir of along) prune.push("!", "-path", pattern(dir));
+    for (const name of under)
+      prune.push("!", "-path", pattern(name), "!", "-path", `${pattern(name)}/*`);
+    prune.push(")", "-prune", "-o");
+  }
+  return prune;
+}
+
 async function viewWorld(
   runDir: string,
   terms: Term[],
   own: readonly string[],
+  mounts: readonly Mount[],
   source: { readonly mode: "view" | "root"; readonly where: string }
 ) {
   const out = mkdtempSync(path.join(tmpdir(), "visible-world-"));
@@ -1348,7 +1399,11 @@ async function viewWorld(
     const literals = new Set(WORK_TERM.literals);
     for (const term of terms) for (const literal of term.literals) literals.add(literal);
     writeFileSync(path.join(out, "literals"), `${[...literals].join("\n")}\n`);
-    const walk = Bun.spawn(["bash", "-c", WALK, "-", out, source.mode, source.where], {
+    const kept = [runDir];
+    for (const mount of mounts)
+      if (mount.source !== undefined) kept.push(path.posix.join("/", mount.dest));
+    const prune = walkPrune(source.mode === "view" ? "" : source.where, kept);
+    const walk = Bun.spawn(["bash", "-c", WALK, "-", out, source.mode, source.where, ...prune], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -1428,7 +1483,7 @@ async function viewWorld(
 
 export function processChannel(procRoot: string, marker: string, terms: Term[]): string[] {
   const environs = new Map<string, string>();
-  for (const pid of readdirSync(procRoot)) {
+  for (const pid of new Set(readdirSync(procRoot))) {
     if (!/^\d+$/.test(pid)) continue;
     let environ: string;
     try {
@@ -1518,11 +1573,25 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
   return result.stdout;
 }
 
+// One Docker call's bound: the rig's SKILL_SCENARIOS_DOCKER_TIMEOUT (rig.sh). A value that is no
+// whole number of seconds is the operator's to fix, so it is refused as such, not read as a failed dump.
+function dockerTimeoutMs(): number {
+  const seconds = process.env.SKILL_SCENARIOS_DOCKER_TIMEOUT ?? "300";
+  if (!/^[1-9][0-9]*$/.test(seconds)) {
+    console.error(
+      `visible-world.ts: SKILL_SCENARIOS_DOCKER_TIMEOUT is '${seconds}', not a whole number of seconds`
+    );
+    process.exit(2);
+  }
+  return Number(seconds) * 1000;
+}
+
 function liveWorld(
   runDir: string,
   work: string,
   terms: Term[],
-  map: RunMap
+  map: RunMap,
+  dockerTimeout: number
 ): { agents: number; agent: string | undefined } {
   const pids = processChannel("/proc", `SKILL_SCENARIO_RUN=${runDir}\0`, terms);
   const agent = pids.find((pid) => {
@@ -1535,7 +1604,8 @@ function liveWorld(
   if (agent !== undefined) {
     const root = `/proc/${agent}/root`;
     try {
-      for (const pid of readdirSync(`${root}/proc`).filter((one) => /^\d+$/.test(one))) {
+      const listed = new Set(readdirSync(`${root}/proc`));
+      for (const pid of [...listed].filter((one) => /^\d+$/.test(one))) {
         for (const name of ["cmdline", "environ"]) {
           const where = `its /proc/${pid}/${name}`;
           try {
@@ -1625,14 +1695,36 @@ function liveWorld(
       database?: string;
     };
     if (postgres && database) {
+      const givenPostgres = postgresUrl.test(postgres);
+      const runner = path.resolve(import.meta.dir, "../../../../scripts/e2e/lib/docker-call.py");
+      if (!givenPostgres && (!Bun.which("python3") || !existsSync(runner))) {
+        throw new Error(`visible-world: python3 and ${runner} are required for Docker dumps`);
+      }
       try {
         const maxBuffer = 512 * 1024 * 1024;
-        const dump = postgresUrl.test(postgres)
+        const dump = givenPostgres
           ? dumpGivenPostgres(postgres, database, maxBuffer)
           : execFileSync(
-              "docker",
-              ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
-              { encoding: "latin1", maxBuffer, stdio: ["ignore", "pipe", "ignore"] }
+              "python3",
+              [
+                runner,
+                String(dockerTimeout / 1000),
+                "-",
+                "",
+                "docker",
+                "exec",
+                postgres,
+                "pg_dump",
+                "-U",
+                "postgres",
+                "--data-only",
+                database,
+              ],
+              {
+                encoding: "latin1",
+                maxBuffer,
+                stdio: ["ignore", "pipe", "ignore"],
+              }
             );
         searchDispatchDump(`database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
@@ -1652,6 +1744,7 @@ if (import.meta.main) {
     console.error("usage: visible-world.ts <run dir> [--live]");
     process.exit(2);
   }
+  const dockerTimeout = live ? dockerTimeoutMs() : 0;
   const runDir = realpathSync(runArg);
   const work = path.dirname(path.dirname(runDir));
   const map = mapOf(work, runDir);
@@ -1666,10 +1759,7 @@ if (import.meta.main) {
   console.log(
     `terms\t${JSON.stringify(terms.map(({ kind, own, text }) => ({ kind, own, text })))}`
   );
-  for (const name of map.unread)
-    unknowns.push(
-      `map: ${name} is no run name rig.sh writes (run-names.ts), so its scenario, case and label are not searched`
-    );
+  for (const why of map.unread) unknowns.push(why);
   const viewFile = path.join(work, "views", path.basename(runDir));
   const mounts = existsSync(viewFile)
     ? mountsOf(readFileSync(viewFile, "latin1").split("\0").filter(Boolean))
@@ -1695,7 +1785,7 @@ if (import.meta.main) {
   };
   for (const file of bindings.values()) inspect(file, "credentials");
   const files = staticWorld(runDir, terms, mounts, inspect);
-  const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
+  const seen = live ? liveWorld(runDir, work, terms, map, dockerTimeout) : undefined;
   let profile: string | undefined;
   try {
     profile = realpathSync(path.join(work, "maps", "profiles", map.own.label));
@@ -1707,14 +1797,17 @@ if (import.meta.main) {
     );
   if (seen !== undefined) {
     if (seen.agent !== undefined)
-      await viewWorld(runDir, terms, own, { mode: "root", where: `/proc/${seen.agent}/root` });
+      await viewWorld(runDir, terms, own, mounts ?? [], {
+        mode: "root",
+        where: `/proc/${seen.agent}/root`,
+      });
     else if (seen.agents > 0)
       unknowns.push(
         `view: none of the run's ${seen.agents} processes runs omp, so no walk of its view`
       );
   } else {
     if (existsSync(viewFile))
-      await viewWorld(runDir, terms, own, { mode: "view", where: viewFile });
+      await viewWorld(runDir, terms, own, mounts ?? [], { mode: "view", where: viewFile });
     else unknowns.push(`view: no view file ${viewFile}, so no walk of the agent's view`);
   }
   for (const result of coverage) console.log(`coverage\t${JSON.stringify(result)}`);

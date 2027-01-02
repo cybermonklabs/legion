@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
@@ -31,10 +32,21 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 	}
 }
 
+// BeforeDeadline is the end of a wait that must still report before go test's alarm: the test
+// binary's deadline less the second that Eventually keeps for its report, and the words that name
+// that end. With no deadline (-test.timeout 0), bounded is false and there is no end.
+func BeforeDeadline(t testing.TB) (end time.Time, description string, bounded bool) {
+	deadline, bounded := deadlineOf(t)
+	if !bounded {
+		return time.Time{}, "", false
+	}
+	return deadline.Add(-eventuallySpare), shared.DeadlineLess(eventuallySpare), true
+}
+
 func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
 	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
-	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
-		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
+	if last, lastDescription, bounded := BeforeDeadline(t); bounded && last.Before(end) {
+		end, when, description = last, aSecondBeforeTheDeadline, lastDescription
 	}
 	return end, when, description
 }
@@ -52,10 +64,11 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 
 func UntilBeforeAnswer[T, A any](t testing.TB, fact, call string, answered <-chan A, read func() (T, bool)) T {
 	t.Helper()
+	end, bounded := GiveUpAt(t)
 	early := false
 	value := Until(t, fact, func() (T, bool) {
 		value, holds := read()
-		if !holds && len(answered) > 0 {
+		if !holds && len(answered) > 0 && (!bounded || time.Now().Before(end)) {
 			value, holds = read()
 			early = !holds
 		}
@@ -95,13 +108,26 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 
 func Receive[T any](t testing.TB, what string, ch <-chan T) T {
 	t.Helper()
+	return receive(t, what, ch, nil)
+}
+
+// ReceiveReading is Receive whose give-up reports a last reading, as Until's does: it calls read
+// once, at the give-up, and describes what read returns as Until describes its own reading. The
+// wait begins when ReceiveReading is called, so the give-up is the wait's own and not collateral.
+func ReceiveReading[T, R any](t testing.TB, what string, ch <-chan T, read func() R) T {
+	t.Helper()
+	return receive(t, what, ch, func() string { return shared.Describe(read()) })
+}
+
+func receive[T any](t testing.TB, what string, ch <-chan T, reading func() string) T {
+	t.Helper()
 	end, bounded := GiveUpAt(t)
 	began := beganAt(bounded)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		gaveUp(t, what, began, end, nil)
+		gaveUp(t, what, began, end, reading)
 	}
 	return value
 }
@@ -216,17 +242,64 @@ func deadlineOf(t testing.TB) (time.Time, bool) {
 	return flagDeadline()
 }
 
+// Context ends at the test's give-up. Under go test -timeout 0, where the test has none, it ends
+// with the test but still reports a deadline (clock.WithShownDeadline), since nats.go refuses
+// FlushWithContext on a context that reports none and puts its own fixed wait on its other calls.
 func Context(t testing.TB) context.Context {
+	shown, _ := clock.WithShownDeadline(contextAtGiveUp(t, "Context"))
+	return shown
+}
+
+// GiveUpContext is Context without the deadline Context shows under go test -timeout 0: it ends
+// where Context ends, and reports the test's give-up (GiveUpAt) as its deadline where the test
+// has one, and no deadline where it has none. Pass it to code that takes a reported deadline for
+// the test's bound, such as a document service's IdleForTest, which counts each settlement armed
+// to run before that deadline as work still running.
+func GiveUpContext(t testing.TB) context.Context {
+	return contextAtGiveUp(t, "GiveUpContext")
+}
+
+func contextAtGiveUp(t testing.TB, function string) context.Context {
 	end, bounded := GiveUpAt(t)
 	if !bounded {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		return ctx
 	}
-	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: function, End: end, EndDescription: shared.DeadlineLess(Margin()), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func PastGiveUp(ctx context.Context) bool {
+	deadline, bounded := ctx.Deadline()
+	return bounded && !time.Now().Before(deadline)
+}
+
+// ReadingContext gives the context a wait's readings run under. A wait asks once more after the
+// moment it gives up and prints that last reading, so a reading under Context, whose deadline is
+// that moment, would fail in the one attempt the give-up prints. This one ends CleanupShare later,
+// still inside the binary's own alarm, and bounds no wait; under -timeout 0 it is Context's. It is
+// here rather than in one package because the waits of several packages read through it.
+func ReadingContext(t testing.TB) context.Context {
+	end, bounded := GiveUpAt(t)
+	if !bounded {
+		return Context(t)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end.Add(CleanupShare()))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// MainReadingContext is ReadingContext for a reading of InHelper's, whose code has no t: it ends
+// CleanupShare after MainGiveUpAt, and the caller cancels it once the wait returns.
+func MainReadingContext() (context.Context, context.CancelFunc) {
+	end, bounded := MainGiveUpAt()
+	if !bounded {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), end.Add(CleanupShare()))
 }
 
 func Span(t testing.TB, d time.Duration, why string) {

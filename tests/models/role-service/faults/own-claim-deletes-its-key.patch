@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -310,7 +310,7 @@
+   /// repeats the release, and does not claim. A claim deletes a key only if it names another session.
+   action claim(s: str, hard: bool, silent: bool, over: bool): bool =
+     val says = claimAnswer(s, hard, silent, over)
+-    val todo = CLAIM_WRITES.select(w => if (w == LEASE) says == "granted" else now.key.session == other(s))
++    val todo = CLAIM_WRITES.select(w => if (w == LEASE) says == "granted" else now.key != NO_KEY)
+     val act = {
+       of: s, number: if (says == "granted") nextEpoch else now.lease.epoch, mark: now.key.mark, todo: todo,
+       late: not(hard) and now.owner == other(s) and now.suspended.get(other(s)).kept, end: NO_END, twin: false,

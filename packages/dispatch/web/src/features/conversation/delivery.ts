@@ -5,9 +5,13 @@ import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
+  failedSendText,
+  HIDDEN_DELIVERY_CAUSE,
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
+import type { AgentStateRow, CommentDelivery } from "../../api/types";
+import { exactTimeLabel } from "../../components/list/age";
 import type { AgentPart } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 
@@ -33,6 +37,33 @@ export function deliveryModesOf(capabilities: readonly string[]): MessageDeliver
     if (mode !== undefined && !modes.includes(mode)) modes.push(mode);
   }
   return modes;
+}
+
+export type JudgedRow = Pick<AgentStateRow, "capabilities" | "from_record"> & {
+  readonly state?: string;
+};
+
+export function deliveryCapabilities(row: JudgedRow): readonly string[] {
+  const listed = row.capabilities ?? [];
+  const recorded = row.from_record === true || row.state === "stopped";
+  return recorded && listed.length === 0 ? DELIVERY_CAPABILITIES : listed;
+}
+
+export function capabilitiesForTarget(
+  target: string | null | undefined,
+  agents: readonly (JudgedRow & Pick<AgentStateRow, "roles" | "session_id">)[] | undefined
+): readonly string[] | undefined {
+  if (target === null || target === undefined || agents === undefined) return undefined;
+  if (target.startsWith("session:")) {
+    const held = agents.find((agent) => `session:${agent.session_id}` === target);
+    return held === undefined ? undefined : deliveryCapabilities(held);
+  }
+  if (target.startsWith("role:")) {
+    const role = target.slice("role:".length);
+    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
+    return held === undefined ? undefined : deliveryCapabilities(held);
+  }
+  return undefined;
 }
 
 export const TITLES_JOINER = " and ";
@@ -101,6 +132,15 @@ export interface DeliveryOutcome {
   readonly createdAt: string;
   readonly duplicate?: boolean;
   readonly answeredWithError?: boolean;
+  readonly neverTried?: boolean;
+  readonly takenLater?: boolean;
+}
+
+export function failedSendWords(
+  reason: string,
+  attempt: Parameters<typeof failedSendText>[1]
+): string {
+  return failedSendText(reason, attempt, (at) => exactTimeLabel(new Date(at)));
 }
 
 export function rowAnsweredWithError(row: {
@@ -108,6 +148,64 @@ export function rowAnsweredWithError(row: {
   readonly envelope_id: string | null;
 }): boolean {
   return row.state === "failed" && row.envelope_id !== null;
+}
+
+interface TargetAttempt {
+  readonly attempt: number;
+  readonly state: string;
+  readonly target?: string;
+}
+
+export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): boolean {
+  return rows.some(
+    (later) =>
+      later.target === row.target &&
+      later.attempt > row.attempt &&
+      (later.state === "sent" || later.state === "queued")
+  );
+}
+
+interface MentionAttemptRow {
+  readonly attempt: number;
+  readonly state: string;
+  readonly target: string;
+}
+
+export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state"> & {
+  readonly answeredWithError: boolean;
+  readonly delivery: MessageDeliveryMode;
+  readonly state: DeliveryOutcome["state"];
+};
+
+export function commentDeliveries(
+  deliveries: readonly CommentDelivery[]
+): CommentDeliveryAttempt[] {
+  return deliveries.map((row) => ({
+    ...row,
+    answeredWithError: rowAnsweredWithError(row),
+    delivery: deliveryMode(row.delivery) ?? "steer",
+    state: deliveryOutcomeState(row.state),
+  }));
+}
+
+export function failedMentions<Row extends MentionAttemptRow>(rows: readonly Row[]): Row[] {
+  const newest = new Map<string, Row>();
+  for (const row of rows) {
+    const held = newest.get(row.target);
+    if (held === undefined || row.attempt > held.attempt) newest.set(row.target, row);
+  }
+  return [...newest.values()].filter((row) => row.state === "failed");
+}
+
+export function withAnswer<Row extends MentionAttemptRow>(
+  rows: readonly Row[],
+  answer: Row
+): Row[] {
+  const sameTarget = rows.filter((row) => row.target === answer.target);
+  if (sameTarget.some((row) => row.attempt > answer.attempt)) return [...rows];
+  const held = sameTarget.find((row) => row.attempt === answer.attempt);
+  if (held === undefined) return [...rows, answer];
+  return held.state === "pending" ? rows.map((row) => (row === held ? answer : row)) : [...rows];
 }
 
 const unlessRestarted = "unless the session restarted since it was sent";
@@ -122,6 +220,7 @@ export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()):
     attempt.state === "failed" &&
     attempt.duplicate !== true &&
     attempt.answeredWithError !== true &&
+    attempt.takenLater !== true &&
     insideDuplicateWindow(attempt.createdAt, now)
   );
 }
@@ -130,7 +229,7 @@ export function resendable(deleted: PostDeletion | null | undefined): boolean {
   return deleted === null || deleted === undefined;
 }
 
-export const duplicateText = `Delivered by an earlier attempt, so not delivered again ${unlessRestarted}`;
+export const duplicateText = `Already sent by an earlier attempt, so not sent again ${unlessRestarted}`;
 
 export const endedByDeleteText = "Ended by the post's delete";
 
@@ -139,6 +238,61 @@ export const queuedWait = `is stopped; it gets the message if it runs again with
 export function queuedParts(session: AgentPart): AgentPart[] {
   return ["Queued: ", session, ` ${queuedWait}`];
 }
+
+export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
+  return [
+    "Accepted by ",
+    session,
+    ` (${MODE_LABELS[mode]}), not yet confirmed in its conversation`,
+  ];
+}
+
+const acceptedTurn = "Accepted as a turn of the live conversation";
+
+export const acceptedTurnText = `${acceptedTurn}, not yet confirmed in it.`;
+
+export const answeredTurnText = `${acceptedTurn}.`;
+
+const runsTwice = "Sending it again may run it twice.";
+
+export const unknownReadFact = "Dispatch does not know whether the agent read this message.";
+
+export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
+
+export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
+
+export function answeredErrorText(error: string | null | undefined): string {
+  return `The session answered: ${error ?? "the attempt failed"}`;
+}
+
+export const withdrawnText = "A stop withdrew this message before it ran.";
+
+export function takenFailureText(attempt: {
+  readonly acceptedAs?: string | null;
+  readonly answeredWithError?: boolean;
+  readonly error?: string | null;
+}): string | undefined {
+  if (attempt.answeredWithError === true) return answeredErrorText(attempt.error);
+  if (attempt.acceptedAs !== "user_turn") return undefined;
+  return `${acceptedTurn}. The attempt failed${attempt.error == null ? "." : `: ${attempt.error}`}`;
+}
+
+export function acceptedAttemptFailure(row: {
+  readonly accepted_as?: string | null;
+  readonly envelope_id: string | null;
+  readonly error: string | null;
+  readonly state: string;
+  readonly withdrawn_at?: string | null;
+}): string | undefined {
+  if (row.state !== "failed" || row.withdrawn_at != null) return undefined;
+  return takenFailureText({
+    acceptedAs: row.accepted_as,
+    answeredWithError: rowAnsweredWithError(row),
+    error: row.error,
+  });
+}
+
+export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
 
 export const keptForRoleWait =
   "the role's next session gets it if one takes the role within one hour";
@@ -159,10 +313,15 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
 }
 
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
-  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
-    return `${safe}.`;
+  const possiblyDelivered =
+    cause === HIDDEN_DELIVERY_CAUSE || (cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause));
+  if (surface === "mention") {
+    return possiblyDelivered
+      ? "Retry sends it again, so the session can get it twice."
+      : "Retry sends it again.";
   }
+  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
+  if (!possiblyDelivered) return `${safe}.`;
   return `${safe}; sending in a different mode delivers it again.`;
 }
 
@@ -178,6 +337,7 @@ export function failureGuidance(
   surface: "card" | "mention",
   now: number = Date.now()
 ): string | undefined {
+  if (attempt.neverTried === true || attempt.takenLater === true) return undefined;
   if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);
   if (attempt.answeredWithError === true) return answeredWithErrorGuidance(surface);
   return undefined;

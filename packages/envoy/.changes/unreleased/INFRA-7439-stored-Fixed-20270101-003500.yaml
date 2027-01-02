@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In Dispatch, an agent's edit that changes nothing, on a document stored with a comment's mark on two places, answers with the token that the next edit is compared with. Before, that next edit was refused once.
+  A delete of a table row or column under a token is taken where the row holds a copy with a comment's mark and the document is at its limit of stored items. Before, it was refused with "table anchors changed during validation".
+time: 2027-01-01T00:35:00Z
+custom:
+    Issue: INFRA-7439

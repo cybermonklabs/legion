@@ -1,0 +1,4 @@
+kind: Fixed
+body: >-
+  Project lists show only projects the caller can read. The v2 total counts only those projects, including on an empty page.
+time: 2026-12-30T13:18:25Z

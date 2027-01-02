@@ -45,10 +45,14 @@ import {
   selectJoinedWords,
   selectWords,
   TESTER,
+  tapWords,
   tester,
 } from "./ask-card";
+import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { drawer } from "./inbox-drawer";
+import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -64,11 +68,15 @@ function popover(page: Page): Locator {
   return page.locator("[data-define-popover]");
 }
 
+function stillDefining(page: Page): Locator {
+  return popover(page).getByRole("status", { exact: true, name: `Defining “${WORDS}”…` });
+}
+
 async function define(page: Page, surface: Surface, hand: Hand): Promise<string> {
   const defined = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/definitions"
+      new URL(response.url()).pathname === "/api/v2/definitions"
   );
   if (surface === "decision block") {
     await selectTextIn(page, hand.question, WORDS);
@@ -116,7 +124,8 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   const reread = await page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/api/v1/definitions/${id}`
+      new URL(response.url()).pathname === `/api/v2/definitions/${id}` &&
+      response.request().headers().accept !== "text/event-stream"
   );
   expect(
     await reread.json(),
@@ -168,6 +177,37 @@ for (const surface of SURFACES) {
     }
   });
 }
+
+// SLOW(>=2s): a seed, a page, the drawer and a definition.
+test("Define of words in the Inbox drawer stands over the drawer, takes a press, and closes alone on Escape @webkit @firefox", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("inbox row");
+  const { link } = await definingBlockLink(seeded);
+  await setModelRules([defineRule(WORDS, MEANING, [link])]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "inbox row", seeded);
+    await define(page, "inbox row", hand);
+    const cited = popover(page).getByRole("link");
+    await expect(cited).toBeVisible();
+
+    await popover(page).getByText(MEANING).click();
+    await cited.click({ trial: true });
+    await expect(popover(page)).toHaveCount(1);
+    await expect(drawer(page)).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await expect(drawer(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(drawer(page)).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): the picture needs a real popover with only part of its meaning.
 test("Define draws the model's draft before its citations", async ({ browser }, testInfo) => {
@@ -230,7 +270,7 @@ test("Define answers beside words of a rewritten question's original wording, wh
     const defined = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/v1/definitions"
+        new URL(response.url()).pathname === "/api/v2/definitions"
     );
     await hand.grab();
     await selectWords(hand.question, ORIGINAL_WORDS);
@@ -251,7 +291,9 @@ test("an unresponsive asking session gets no side question, and an answer past t
   const seeded: Seeded = await seedSurface("reading pane");
   await setLiveSessions([TESTER]);
   const { link } = await definingBlockLink(seeded);
-  await setModelRules([defineRule(WORDS, MEANING, [link])]);
+  const rule = defineRule(WORDS, MEANING, [link]);
+  const meaningFirst = { ...rule.reply, pauseAfter: rule.reply.text?.indexOf(',"words"') };
+  await setModelRules([{ ...rule, once: true, reply: meaningFirst }, rule]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -260,6 +302,9 @@ test("an unresponsive asking session gets no side question, and an answer past t
     await setSessionState(TESTER.session_id, "unresponsive");
     await define(page, "reading pane", hand);
     await expect(popover(page)).toContainText(MEANING);
+    await expect(stillDefining(page)).toHaveCount(1);
+    expect(await releaseModelCalls()).toBe(1);
+    await expect(stillDefining(page)).toHaveCount(0);
     await expect(popover(page).locator("[data-define-agent]")).toHaveCount(0);
     expect(await sideQuestions()).toHaveLength(0);
     await page.keyboard.press("Escape");
@@ -380,7 +425,7 @@ test("a definition is its reader's alone, and its words are her words", async ({
     const defined = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/v1/definitions"
+        new URL(response.url()).pathname === "/api/v2/definitions"
     );
     await selectWords(view.locator('[role="textbox"]'), "cold start");
     await page.keyboard.press("d");
@@ -414,7 +459,7 @@ function nextDefinition(page: Page) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/definitions"
+      new URL(response.url()).pathname === "/api/v2/definitions"
   );
 }
 
@@ -453,7 +498,7 @@ test.describe("blank Define replies", () => {
       let saved: Definition | undefined;
       await expect
         .poll(async () => {
-          const read = await alice.request.get(`/api/v1/definitions/${posted.id}`);
+          const read = await alice.request.get(`/api/v2/definitions/${posted.id}`);
           if (!read.ok()) return read.status();
           saved = (await read.json()) as Definition;
           return saved.state;
@@ -535,7 +580,7 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
     page.on("request", (request) => {
       if (
         request.method() === "POST" &&
-        new URL(request.url()).pathname === "/api/v1/definitions"
+        new URL(request.url()).pathname === "/api/v2/definitions"
       ) {
         posted.push(request.postDataJSON());
       }
@@ -569,6 +614,130 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
     expect(response.status(), await response.text()).toBe(201);
     await expect(popover(page)).toContainText(MEANING);
     expect(posted).toEqual([{ ask_id: seeded.askId, words: [WORDS] }]);
+  } finally {
+    await alice.close();
+  }
+});
+
+function overTheEdge(page: Page): Promise<string[]> {
+  return page.locator("[data-selection-bar]").evaluate((bar) => {
+    const box = bar.getBoundingClientRect();
+    const over: string[] = [];
+    const check = (name: string, part: DOMRect, left: number, right: number) => {
+      if (part.left >= left && part.right <= right) return;
+      const [from, to, least, most] = [part.left, part.right, left, right].map((x) => x.toFixed(1));
+      over.push(`${name}: ${from}-${to} in ${least}-${most}`);
+    };
+    check("the bar", box, 0, window.innerWidth);
+    const walker = document.createTreeWalker(bar, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const line of range.getClientRects()) {
+        check(node.textContent ?? "", line, box.left, box.right);
+      }
+    }
+    return over;
+  });
+}
+
+for (const pointer of ["mouse", "touch"] as const) {
+  // SLOW(>=2s): a seed and a page.
+  test(`a narrow window with a default font of 32 px holds the whole bar over words selected by ${pointer}`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(browser, "alice", {
+      hasTouch: pointer === "touch",
+      viewport: { height: 900, width: 280 },
+    });
+    try {
+      const page = await alice.newPage();
+      await setDefaultFont(page, 32);
+      const hand = await openSurface(page, "reading pane", seeded, "phone");
+      if (pointer === "touch") await tapWords(hand.question, WORDS);
+      await selectWords(hand.question, WORDS);
+      await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+      expect(await overTheEdge(page)).toEqual([]);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+function pressesOutsideTheBar(page: Page): Promise<string[]> {
+  return page.locator("[data-selection-bar]").evaluate((bar) => {
+    const { bottom, height, left, right, top } = bar.getBoundingClientRect();
+    const corner = height / 2;
+    const outside: string[] = [];
+    for (let x = left - 12.5; x < right + 13; x += 1) {
+      for (let y = top - 12.5; y < bottom + 13; y += 1) {
+        const across = Math.max(left + corner - x, x - right + corner, 0);
+        if (Math.hypot(across, y - top - corner) <= corner) continue;
+        const action = document.elementFromPoint(x, y)?.closest("[data-selection-action]");
+        if (action) outside.push(`${action.textContent} at ${x - left}, ${y - top}`);
+      }
+    }
+    return outside;
+  });
+}
+
+// SLOW(>=2s): a seed and a page.
+besideTouchTest(
+  "beside a touch screen each button of the bar over words selected by mouse takes a press over 44 px of height, none outside the bar, and has its fill under the mouse",
+  async ({ baseURL, besideTouch }) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(besideTouch, "alice", {
+      baseURL,
+      viewport: { height: 900, width: 1440 },
+    });
+    try {
+      const page = await alice.newPage();
+      const hand = await openSurface(page, "reading pane", seeded);
+      await selectWords(hand.question, WORDS);
+      await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+      const read = [];
+      for (const button of await barActions(page).all()) {
+        read.push({ ...(await onHover(button)), pressed: await pressedOf44(button) });
+      }
+      const whole = { fills: true, pressed: 44, title: null };
+      expect(read).toEqual([whole, whole]);
+      expect(await pressesOutsideTheBar(page)).toEqual([]);
+    } finally {
+      await alice.close();
+    }
+  }
+);
+
+// SLOW(>=2s): a seed and a page.
+test("the bar over words selected by mouse stays on one row above them when the window gets narrower", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await selectWords(hand.question, WORDS);
+    await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
+    const stands = async () => ({
+      ...(await page.locator("[data-selection-bar]").evaluate((bar) => {
+        const { bottom, height } = bar.getBoundingClientRect();
+        const line = window.getSelection()?.getRangeAt(0).getClientRects()[0];
+        return { height, overTheWords: Math.round((line?.top ?? Number.NaN) - bottom) };
+      })),
+      overTheEdge: await overTheEdge(page),
+    });
+    const before = await stands();
+    expect(before).toMatchObject({ overTheEdge: [], overTheWords: 4 });
+    const box = await page.locator("[data-selection-bar]").boundingBox();
+    if (box === null) throw new Error("the bar is not drawn");
+    const width = Math.floor(box.x + box.width / 2);
+    await page.setViewportSize({ height: 900, width });
+    await expect.poll(stands, { message: `the bar in a window of ${width} px` }).toEqual(before);
   } finally {
     await alice.close();
   }

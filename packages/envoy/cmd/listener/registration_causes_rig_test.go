@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -7,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,19 +131,35 @@ func (h *causeHook) call(sessionID string) {
 type causeHooks struct {
 	afterStoredRowRead, afterFilterUpdate, beforeRepairPlan, afterRepairPlan causeHook
 	beforeConsumerDelete, beforeDeleteRepair, afterDeleteRepairFence         causeHook
-	beforeNextPull                                                           causeHook
+	beforeNextPull, beforeRelayPass, afterRunDropped                         causeHook
 }
 
 type causeRigConfig struct {
-	clientOptions  []bus.ConnectOption
-	storeOptions   []store.OpenOption
-	sessionOptions []session.SessionRegistryOption
-	knownOptions   []session.KnownSessionsOption
-	clientURL      string
-	interestURL    string
-	deliveryURL    string
-	relayClock     *clocktest.Fake
-	grantNow       func() time.Time
+	clientOptions   []bus.ConnectOption
+	storeOptions    []store.OpenOption
+	sessionOptions  []session.SessionRegistryOption
+	knownOptions    []session.KnownSessionsOption
+	clientURL       string
+	interestURL     string
+	deliveryURL     string
+	deliveryOptions []bus.ConnectOption
+	relayClock      *clocktest.Fake
+	grantNow        func() time.Time
+}
+
+const causePullExpires = time.Hour
+
+func shortenCausePull(payload []byte) ([]byte, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, err
+	}
+	if string(request["expires"]) != strconv.FormatInt(int64(causePullExpires), 10) || string(request["idle_heartbeat"]) != "15000000000" {
+		return nil, fmt.Errorf("a cause rig's pull expiry and heartbeat = %s and %s, want %s and 15 s", request["expires"], request["idle_heartbeat"], causePullExpires)
+	}
+	request["expires"] = json.RawMessage("2000000000")
+	request["idle_heartbeat"] = json.RawMessage("500000000")
+	return json.Marshal(request)
 }
 
 type causeRig struct {
@@ -221,7 +240,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
 	}
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, nil)
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, append([]bus.ConnectOption{bus.WithPullExpires(causePullExpires)}, cfg.deliveryOptions...))
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
@@ -243,11 +262,13 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	known := openKnownSessionsOn(t, client.Conn, time.Now, cfg.knownOptions...)
 	consumers.deps.known = known
 	relay := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
+	relay.relays.beforeOwnershipDrain = func() { hooks.beforeRelayPass.call("") }
+	relay.relays.beforeGapSettle = func(sessionID string, _ relayCancelReason, _ uint64) { hooks.afterRunDropped.call(sessionID) }
 	if cfg.relayClock != nil {
 		relay.relays.clock = cfg.relayClock
 	}
 	if owns {
-		relay.relays.setOwned(true)
+		relay.relays.setOwned(endlessTerm())
 	}
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }
@@ -302,6 +323,8 @@ type causeCase struct {
 	a        *causeRig
 	wire     *causeWire
 	lastFrom int
+	heldPull func()
+	heldLoop func()
 }
 
 func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
@@ -321,6 +344,22 @@ func (c *causeCase) second(t *testing.T, cfg causeRigConfig) *causeRig {
 	b := newCauseRig(t, c.url, false, cfg)
 	wireSessionRewrites(t, b)
 	return b
+}
+
+func (c *causeCase) trustClock() *clocktest.Fake {
+	moment := clocktest.New(time.Now())
+	delivery := c.a.deps.consumers
+	delivery.clock = clocktest.WithNow(delivery.clock, moment.Now)
+	return moment
+}
+
+func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
+	t.Helper()
+	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
+	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
+	next.relays.setOwned(endlessTerm())
+	c.wire.awaitPull(t, s.consumer, from)
+	c.a = next
 }
 
 func (c *causeCase) register(t *testing.T, s *causeSession, what string, want causeWant) subscribeAnswer {
@@ -411,8 +450,37 @@ func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause strin
 func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession, cause string) {
 	t.Helper()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
+	c.resumeRelayLoop()
 	c.wire.awaitPull(t, s.consumer, c.lastFrom)
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
+}
+
+func (c *causeCase) holdRelayLoop(t *testing.T) {
+	t.Helper()
+	reached, held, bound := make(chan struct{}, 1), make(chan struct{}), testwait.Context(t)
+	c.a.hooks.beforeRelayPass.set(func(string) {
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
+		select {
+		case <-held:
+		case <-bound.Done():
+		}
+	})
+	c.heldLoop = sync.OnceFunc(func() {
+		c.a.hooks.beforeRelayPass.set(nil)
+		close(held)
+	})
+	t.Cleanup(c.heldLoop)
+	c.a.relays.enqueue("ses_cause_loop_wake_"+id.New(), relayCheck, 0, relayConsumerFloor{})
+	testwait.Receive(t, "A's relay loop to hold before its next pass", reached)
+}
+
+func (c *causeCase) resumeRelayLoop() {
+	if c.heldLoop != nil {
+		c.heldLoop()
+	}
 }
 
 func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release func()) {
@@ -432,6 +500,7 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 		}
 	})
 	release = func() { released.Do(func() { close(held) }) }
+	c.heldPull = release
 	t.Cleanup(func() {
 		c.a.hooks.beforeNextPull.set(nil)
 		release()
@@ -442,6 +511,31 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 		return err == nil && info.NumWaiting == 0
 	})
 	return release
+}
+
+type heldPullCase struct {
+	*causeCase
+	pulls *testnats.UnansweredRelay
+	held  atomic.Bool
+}
+
+func newHeldPullCase(t *testing.T, s *causeSession, wireSubjects ...string) *heldPullCase {
+	t.Helper()
+	c, url := &heldPullCase{}, testnats.URL(t)
+	c.pulls = testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(s.consumer), func(payload []byte) ([]byte, error) {
+		if c.held.Load() {
+			return payload, nil
+		}
+		return shortenCausePull(payload)
+	})
+	c.causeCase = newCauseCaseOn(t, url, causeRigConfig{deliveryURL: c.pulls.URL()}, wireSubjects...)
+	return c
+}
+
+func (c *heldPullCase) holdBetweenPulls(t *testing.T, s *causeSession) {
+	t.Helper()
+	c.causeCase.holdBetweenPulls(t, s)
+	c.held.Store(true)
 }
 
 func (c *causeCase) awaitCachedRow(t *testing.T, s *causeSession, what string, holds func(topics []string) bool) {
@@ -468,11 +562,16 @@ func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line strin
 
 func (c *causeCase) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
-	conn := testnats.Connect(t, c.url)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	js, err := c.connect(t).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
 	return js
+}
+
+func (c *causeCase) connect(t *testing.T) *natsgo.Conn {
+	t.Helper()
+	conn := testnats.Connect(t, c.url)
+	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
+	return conn
 }

@@ -11,12 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"golang.org/x/oauth2"
 )
-
-type metadataTestTransport func(*http.Request) (*http.Response, error)
-
-func (f metadataTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestMetadataImpersonatesOnlyItsConfiguredAccount(t *testing.T) {
 	t.Parallel()
@@ -37,7 +34,7 @@ func TestMetadataImpersonatesOnlyItsConfiguredAccount(t *testing.T) {
 				IdentityProvider: testIdentityProvider, ServiceAccount: account, tokenFile: file}, nil,
 				func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) })
 			var exchanges, mints int
-			s.ctx = context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{Transport: metadataTestTransport(func(r *http.Request) (*http.Response, error) {
+			s.ctx = context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Host {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -7,8 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -181,22 +181,6 @@ func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 	}
 }
 
-func documentOf(t *testing.T, markdown string) *crdt.Doc {
-	t.Helper()
-	tree, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse the document: %v", err)
-	}
-	doc := newDocumentCopy()
-	fragment := doc.GetXmlFragment(fragmentName)
-	doc.Transact(func(txn *crdt.Transaction) {
-		if err := pmdoc.Update(txn, fragment, tree); err != nil {
-			t.Errorf("write the document: %v", err)
-		}
-	})
-	return doc
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing.T) {
 	t.Parallel()
@@ -235,5 +219,27 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 	window.until = 3
 	if closed := storedClasses("room", window, []*queuedClass{class(3, instance, true, inflight, nil)}); closed[0] != (storedClass{changed: true, credit: inflight}) {
 		t.Errorf("a class past the window is stored as %+v, want the class its observer recorded", closed[0])
+	}
+}
+
+func TestACommittedForkJudgesItsWriteOnlyOnceItsShadowHasMeasuredNothing(t *testing.T) {
+	t.Parallel()
+	if shadow := (*roomShadow)(nil); !shadow.unsharedFork() {
+		t.Error("a write with no shadow cannot judge its own fork")
+	}
+	for _, measured := range []bool{false, true} {
+		base := documentOf(t, "First.\n")
+		shadow := &roomShadow{doc: base.Clone(documentCopyOptions(maxUpdateItems)...), installed: true}
+		_, added := peerEdit(t, base, appendBlocks(t, "Second.\n"))
+		if shadow.unsharedFork() {
+			t.Error("the write judges a fork on which its room can still measure an update")
+		}
+		if measured {
+			shadow.measure("room", &queuedClass{documentUpdateClass: documentUpdateClass{update: added}}, nil)
+		}
+		shadow.release()
+		if unshared := shadow.unsharedFork(); unshared == measured {
+			t.Errorf("after its release, the fork is the write's own: %t; its shadow measured an update on it: %t", unshared, measured)
+		}
 	}
 }

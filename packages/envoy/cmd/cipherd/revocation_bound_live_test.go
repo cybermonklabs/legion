@@ -526,11 +526,12 @@ func anyCall([]byte) bool { return true }
 //
 // Controls, each failing the verifier's and the renewer's rows on an admission past 10 s: count
 // validity from the answer's arrival, in ciphertoken's known and the renewer's renew alike; or let
-// the shared cap, oauthwire.MaxValidFor, and the producer's fixture cap, ciphertest's validForCap,
-// be 12 s. The broker binary is built by its own go build, so a control reaches it through
-// GOFLAGS=-overlay.
+// the shared cap, oauthwire.MaxValidFor, the most that a reader accepts, oauthwire.MaxAcceptedValidFor,
+// and the producer's fixture cap, ciphertest's validForCap, all be 12 s. The broker binary is built by
+// its own go build, so a control reaches it through GOFLAGS=-overlay.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past: each holder's last admission of its revoked credential within ten seconds of wall-clock time from the revocation's send.
 func TestARevocationStopsEveryHolderWithinTenSeconds(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (each holder's last admission of its revoked credential within ten seconds of wall-clock time from the revocation's send).
 	r := startHoldersRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup

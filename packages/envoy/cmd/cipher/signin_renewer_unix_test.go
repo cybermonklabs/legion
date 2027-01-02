@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,13 +130,16 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 			clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 			start := clock.now()
 			var mu sync.Mutex
-			expires, trades, refusals := start.Add(life), 0, 0
+			expires, leaseEnds, trades, refusals := start.Add(life), start.Add(lease), 0, 0
 			mux := http.NewServeMux()
 			mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
-				lapsed := !clock.now().Before(expires)
+				now := clock.now()
+				lapsed := !now.Before(expires) || !now.Before(leaseEnds)
 				if lapsed {
 					refusals++
+				} else {
+					leaseEnds = now.Add(lease)
 				}
 				mu.Unlock()
 				if lapsed {
@@ -185,7 +189,7 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 	}
 }
 
-func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
+func TestARenewerStopsWhenALaterLoginReplacesItsSignIn(t *testing.T) {
 	t.Parallel()
 	const lease = 15 * time.Minute
 	clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
@@ -226,6 +230,7 @@ func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	renewer.renewal.lineage = first.Binding().Lineage
 	tradesFor := map[string]int{}
 	renewer.trade = func(_ context.Context, record cipherclient.SignInRecord, _ *ecdsa.PrivateKey) (time.Time, error) {
 		mu.Lock()
@@ -240,19 +245,184 @@ func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
 	if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), start, start); err != nil {
 		t.Fatal(err)
 	}
-	if code := runSignInRenewer(context.Background(), renewer); code != 0 {
-		t.Fatalf("run = %d, want 0 once the grant has ended (log %q)", code, log.String())
+	if code := runSignInRenewer(context.Background(), renewer); code != 1 || !strings.Contains(log.String(), errRenewerSelectionChanged.Error()) {
+		t.Fatalf("run = %d, want the selected-sign-in refusal after the record changed", code)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if renewals["enrollment-2"] == 0 {
-		t.Fatalf("the renewer never renewed the new sign-in's enrollment (renewals %v, log %q)", renewals, log.String())
+	if renewals["enrollment-2"] != 0 {
+		t.Fatalf("the old renewer contacted the broker using the replacement enrollment %d times", renewals["enrollment-2"])
+	}
+	if renewals["enrollment-1"] != 3 {
+		t.Fatalf("the renewer renewed the first sign-in's enrollment %d times; want 3, none after the record named the new sign-in's (log %q)", renewals["enrollment-1"], log.String())
 	}
 	if tradesFor["enrollment-1"] != 1 {
 		t.Fatalf("the first sign-in was traded %d times; want once, the try that found no sign-in client (log %q)", tradesFor["enrollment-1"], log.String())
 	}
-	if tradesFor["enrollment-2"] == 0 {
-		t.Fatalf("the new sign-in was never traded: what the renewer learnt of the old box key was carried to the new one (log %q)", log.String())
+	if tradesFor["enrollment-2"] != 0 {
+		t.Fatalf("the old renewer traded the replacement sign-in %d times", tradesFor["enrollment-2"])
+	}
+}
+
+//nolint:paralleltest // the fixture changes the sign-in store and renewer launcher for the process.
+func TestAnOlderRenewersRefusalLeavesAnotherOwnersPendingRequest(t *testing.T) {
+	const requestID = "shared-request"
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		for _, otherBroker := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/other-broker=%t", status, otherBroker), func(t *testing.T) {
+				clk := &renewerClock{t: t, at: time.Now().Add(time.Hour)}
+				inFlight, reply := make(chan string, 1), make(chan struct{})
+				releaseReply := sync.OnceFunc(func() { close(reply) })
+				defer releaseReply()
+				handler := func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/v1/enrollments/enrollment-1/renew":
+						if proofEID(r) != "enrollment-1" {
+							t.Error("the old renewer did not sign with its original enrollment")
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
+						renewsFor(clk, time.Minute)(w, r)
+					case "/v1/requests/" + requestID:
+						if proofEID(r) == "enrollment-2" {
+							writeJSON(w, map[string]string{"state": "pending"})
+							return
+						}
+						inFlight <- proofEID(r)
+						<-reply
+						w.WriteHeader(status)
+						fmt.Fprint(w, `{"error":"fixture request is unknown to this identity"}`)
+					case "/v1/enrollments/self":
+						writeJSON(w, map[string]any{"grants": []any{}})
+					default:
+						http.NotFound(w, r)
+					}
+				}
+				first, _ := unitRenewer(t, clk, http.HandlerFunc(handler))
+				t.Setenv(cipherclient.SignInDirVar, first.store.Dir)
+				record, err := first.store.Choose("")
+				if err != nil {
+					t.Fatal(err)
+				}
+				first.renewal = renewalFor(first.store, record, first.broker.baseURL)
+				holdLock(t, first)
+				t.Cleanup(first.release)
+				launch := launchRenewer
+				launchRenewer = func(keptSignIn) error { return nil }
+				defer func() { launchRenewer = launch }()
+				if err := first.renewal.notePending(requestID); err != nil {
+					t.Fatal(err)
+				}
+				second := *first
+				ctx := testwait.Context(t)
+				done := make(chan int, 1)
+				go func() { done <- runSignInRenewer(ctx, first) }()
+				if id := testwait.Receive(t, "the first broker's held request lookup", inFlight); id != "enrollment-1" {
+					t.Fatalf("first broker received proof for %q, want enrollment-1", id)
+				}
+
+				if otherBroker {
+					broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path != "/v1/requests/"+requestID || proofEID(r) != "enrollment-1" {
+							t.Errorf("second broker received an unexpected request")
+							http.NotFound(w, r)
+							return
+						}
+						writeJSON(w, map[string]string{"state": "pending"})
+					}))
+					t.Cleanup(broker.Close)
+					second.broker = newClient(cipheraddr.New(broker.URL))
+				} else {
+					replacement := record
+					replacement.EnrollmentID = "enrollment-2"
+					replacement.RefreshToken = "different-fixture-login"
+					if err := first.store.Write(replacement); err != nil {
+						t.Fatal(err)
+					}
+				}
+				current, err := first.store.Choose("")
+				if err != nil {
+					t.Fatal(err)
+				}
+				second.renewal = renewalFor(second.store, current, second.broker.baseURL)
+				if err := second.renewal.notePending(requestID); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Contains(second.state().pending, requestID) {
+					t.Fatal("the second command did not record the pending request before the refusal")
+				}
+				releaseReply()
+				wantCode := 1
+				if otherBroker {
+					wantCode = 0
+				}
+				if code := testwait.Receive(t, "the first renewer to handle the refusal", done); code != wantCode {
+					t.Fatalf("old renewer exited %d after the refusal, want %d", code, wantCode)
+				}
+				if slices.Contains(first.state().pending, requestID) {
+					t.Fatal("first renewer did not remove its own refused request")
+				}
+				kept, err := second.store.Choose(current.Person)
+				if err != nil || kept.Binding() != current.Binding() {
+					t.Fatal("the sign-in changed after the old renewer's refusal")
+				}
+				key, err := kept.Key()
+				if err != nil {
+					t.Fatal(err)
+				}
+				signer := &fileSigner{key: key, enrollmentID: kept.EnrollmentID}
+				if got := second.need(context.Background(), signer, second.state(), time.Minute); got != stillNeeded {
+					t.Fatalf("the second renewer lost its pending request after the first broker answered %d", status)
+				}
+			})
+		}
+	}
+}
+
+func TestADetachedRenewerRefusesALoginReplacedBeforeItsFirstSelection(t *testing.T) {
+	// Not parallel: it changes which sign-in and broker the command sees.
+	var called atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called.Store(true)
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"code":"ENROLLMENT_NOT_LIVE","error":"terminal fixture refusal"}`)
+	}))
+	t.Cleanup(server.Close)
+	const person = "ada@example.com"
+	t.Setenv(cipherclient.SignInDirVar, t.TempDir())
+	t.Setenv(cipherclient.PersonVar, person)
+	t.Setenv(brokerURLVar, server.URL)
+	t.Setenv(renewerStageVar, "")
+	store := cipherclient.SignIns(homeGetenv)
+	write := func(id string) {
+		t.Helper()
+		record := cipherclient.SignInRecord{
+			Person: person, EnrollmentID: id, RefreshToken: "synthetic-refresh-" + id,
+			BoxKey: string(writeSessionFiles(t, t.TempDir(), id)),
+		}
+		if err := store.Write(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("original")
+	prior, err := store.Choose(person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := renewalFor(store, prior, cipheraddr.New(server.URL))
+	if err := r.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if release, _, err := tryRenewerLock(r.path(renewalLockFile), true); err != nil {
+		t.Fatal(err)
+	} else {
+		release()
+	}
+	t.Setenv(renewerLineageVar, r.lineage)
+	write("replacement")
+	var stderr strings.Builder
+	if code := cmdRenewSignIn(&stderr); code != 1 || !strings.Contains(stderr.String(), errRenewerSelectionChanged.Error()) || called.Load() {
+		t.Fatalf("renew --sign-in exited %d, contacted the broker %v, want refusal before the call", code, called.Load())
 	}
 }
 
@@ -409,6 +579,76 @@ func TestARenewerStopsByWhatTheBrokerSaysOnceUseIsOld(t *testing.T) {
 			}
 			if !strings.Contains(log.String(), row.wantStop) {
 				t.Fatalf("the log %q; want %q", log.String(), row.wantStop)
+			}
+		})
+	}
+}
+
+func TestARenewerStopsAfterRecentUseDespiteALateRenewalStamp(t *testing.T) {
+	t.Parallel()
+	const lease = 6 * time.Second
+	for _, row := range []struct {
+		name       string
+		stampDelay time.Duration
+		wantExpiry time.Duration
+	}{
+		{name: "no delay", wantExpiry: 11 * time.Second},
+		{name: "a late stamp", stampDelay: 3500 * time.Millisecond, wantExpiry: 14500 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 1, 0, time.UTC)}
+			used := clock.now().Add(-time.Second)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			var mu sync.Mutex
+			expires, renewals := used.Add(lease), 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				at := clock.now()
+				if !at.Before(used.Add(lease)) {
+					t.Errorf("renewal decided at %s, %s after the last use; want none once the %s lease of use is old", at, at.Sub(used), lease)
+					cancel()
+				}
+				renewals++
+				if renewals == 3 {
+					clock.mu.Lock()
+					clock.at = clock.at.Add(row.stampDelay)
+					clock.mu.Unlock()
+				}
+				if !clock.now().Before(expires) {
+					t.Errorf("renewal stamped at %s after the prior lease ended at %s; want a still-live enrollment", clock.now(), expires)
+					cancel()
+					notLive(w, r)
+					return
+				}
+				expires = clock.now().Add(lease)
+				writeJSON(w, map[string]any{"lease_expires_at": expires})
+			})
+			mux.HandleFunc("GET /v1/enrollments/self", func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				writeJSON(w, map[string]any{"enrollment_id": "enrollment-1", "kind": "session", "lease_expires_at": expires, "grants": []map[string]any{}})
+			})
+			renewer, log := unitRenewer(t, clock, mux)
+			renewer.bounds = clocktest.New(clock.now())
+			renewer.broker.http.Timeout = 0
+			holdLock(t, renewer)
+			if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), used, used); err != nil {
+				t.Fatal(err)
+			}
+			if code := runSignInRenewer(ctx, renewer); code != 0 {
+				t.Fatalf("run = %d, want 0 (log %q)", code, log.String())
+			}
+			mu.Lock()
+			gotExpiry, gotRenewals := expires, renewals
+			mu.Unlock()
+			if want := used.Add(row.wantExpiry); !gotExpiry.Equal(want) || gotRenewals != 3 {
+				t.Fatalf("%d renewals left the lease ending %s; want three renewals for recent use and a final expiry of %s (log %q)", gotRenewals, gotExpiry, want, log.String())
+			}
+			if !strings.Contains(log.String(), "stopped: nothing has used it") {
+				t.Fatalf("the log %q; want the idle stop", log.String())
 			}
 		})
 	}
@@ -730,6 +970,7 @@ func TestRenewerEnvironmentKeepsOnlyWhatItReads(t *testing.T) {
 	got := renewerEnv([]string{
 		"HOME=/home/ada",
 		"AGENT_SECRETS_URL=https://broker.example",
+		renewerLineageVar + "=fixture-lineage",
 		"HTTPS_PROXY=http://proxy.example:3128",
 		"GOOGLE_APPLICATION_CREDENTIALS=/etc/agent-secrets/credentials.json",
 		"GCE_METADATA_HOST=metadata.example",
@@ -740,6 +981,7 @@ func TestRenewerEnvironmentKeepsOnlyWhatItReads(t *testing.T) {
 	want := []string{
 		"HOME=/home/ada",
 		"AGENT_SECRETS_URL=https://broker.example",
+		renewerLineageVar + "=fixture-lineage",
 		"HTTPS_PROXY=http://proxy.example:3128",
 		"GOOGLE_APPLICATION_CREDENTIALS=/etc/agent-secrets/credentials.json",
 		"GCE_METADATA_HOST=metadata.example",
@@ -820,5 +1062,77 @@ func TestTheProcessThatMovesTheRenewerToRootMakesItsPathsAbsolute(t *testing.T) 
 	}
 	if renewer.Dir != "/" || slices.ContainsFunc(renewer.Env, func(entry string) bool { return strings.HasPrefix(entry, renewerStageVar+"=") }) {
 		t.Fatalf("the renewer runs in %q with %q; want / and no stage marker", renewer.Dir, renewer.Env)
+	}
+}
+
+func TestABoundGrantKeepsItsBrokerWhenTheRenewerStarts(t *testing.T) {
+	t.Parallel()
+	rig := newChainRig(t, chainBinary(t), nil)
+	config := filepath.Join(rig.home, ".config", "agent-secrets", "config")
+	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const person, enrollment = "ada@example.com", "fixture-enrollment"
+	store := cipherclient.SignIns(rig.getenv)
+	record := cipherclient.SignInRecord{
+		Person: person, EnrollmentID: enrollment, RefreshToken: "fixture-refresh-token",
+		BoxKey: string(writeSessionFiles(t, t.TempDir(), enrollment)),
+	}
+	if err := store.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	type signedRequest struct{ broker, enrollment string }
+	renewed := make(chan signedRequest, 2)
+	granted := make(chan string, 1)
+	var swapOnUse atomic.Bool
+	server := func(name string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case name == "original" && r.Method == http.MethodGet && r.URL.Path == "/v1/enrollments/self":
+				if swapOnUse.CompareAndSwap(true, false) {
+					if err := os.Rename(config+".replacement", config); err != nil {
+						t.Errorf("replace the settings before the renewer starts: %v", err)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+				}
+				fmt.Fprint(w, `{}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/enrollments/"+enrollment+"/renew":
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(w, `{"code":"ENROLLMENT_NOT_LIVE","error":"this enrollment is not live"}`)
+				renewed <- signedRequest{name, proofEID(r)}
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/requests":
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"the fixture denied the request"}`)
+				granted <- name
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":"the fixture has no such endpoint"}`)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	a, b := server("original"), server("replacement")
+	for path, address := range map[string]string{config: a.URL, config + ".replacement": b.URL} {
+		if err := os.WriteFile(path, []byte(brokerURLVar+"="+address+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	binding, _ := rig.requireBindingReport(a.URL, "sign-in", enrollment)
+	swapOnUse.Store(true)
+	if code, stdout, _ := rig.run("TEST_KEY", "--identity-binding", binding, "--", "true"); code == 0 || stdout != "" {
+		t.Fatalf("the refused grant exited %d and wrote %d bytes", code, len(stdout))
+	}
+	if moved, err := os.ReadFile(config); err != nil || string(moved) != brokerURLVar+"="+b.URL+"\n" {
+		t.Fatalf("the original broker did not trigger the settings swap: %v", err)
+	}
+	if broker := testwait.Receive(t, "grant request", granted); broker != "original" {
+		t.Errorf("grant was sent to %s, want original", broker)
+	}
+	if request := testwait.Receive(t, "signed detached renewal", renewed); request != (signedRequest{"original", enrollment}) {
+		t.Errorf("detached renewal = %+v, want the original broker and the selected enrollment", request)
 	}
 }

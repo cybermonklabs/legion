@@ -1,18 +1,20 @@
-import { type ReactNode, useContext, useState } from "react";
+import { actorActText } from "@legion/contracts/actor-label";
+import { type ComponentProps, type ReactNode, type Ref, useContext, useState } from "react";
 
-import type { Ask, AskResolution, AskUrgency } from "../../api/types";
+import type { Ask, AskRead, AskResolution, AskUrgency, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
   BLOCK_PILL_CLASS,
   hasUrgencyNotch,
   UrgencyBlockPill,
   UrgencyNotch,
+  UrgencyWord,
 } from "../../components/list/urgency";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
-import { badgeLow, pageLabelChip } from "../../theme/classes";
+import { badgeLow, pageKindTag, pageLabelChip, textPrimaryOnSurface } from "../../theme/classes";
 import {
   badgeBlocking,
   pageQuietText,
@@ -20,49 +22,32 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
+import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { askResolutionBadge } from "../refs/actor";
+import { askResolutionBadge, askResolutionReason } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+import { askTextSource } from "../refs/text-references";
 import { AskAnchorHeader } from "./AskAnchorLink";
-import { AskAgent } from "./ask-agent";
-import { ASK_LINE_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
-import { type AskPalette, authored, ownPart, ownWords, type TextMarks } from "./ask-text";
+import type { AskAsker } from "./AskAsker";
+import { AskAgent, AskResolutionActor } from "./ask-agent";
+import { ASK_APPROVAL_WORDS, ASK_LINE_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
+import {
+  type AskPalette,
+  type AskTextRenderer,
+  authored,
+  ownPart,
+  ownWords,
+  type TextMarks,
+} from "./ask-text";
 import { useCardLineFit } from "./card-line-fit";
-
-export type AskHeaderPlace = "answered" | "block" | "card" | "resolved";
 
 export interface AskHeaderBlock {
   readonly malformed: boolean;
   readonly state: string;
   readonly urgency: AskUrgency;
 }
-
-export interface AskHeaderProps {
-  agentNames?: AgentNames;
-  ask?: Ask;
-  badge?: ReactNode;
-  block?: AskHeaderBlock;
-  carded?: boolean;
-  children?: ReactNode;
-  control?: (name: ReactNode) => ReactNode;
-  inBlock?: boolean;
-  labelTone?: string;
-  leading?: ReactNode;
-  lineTone?: string;
-  marks?: TextMarks;
-  owner?: DocumentOwner;
-  palette?: AskPalette;
-  place: AskHeaderPlace;
-  trailing?: ReactNode;
-}
-
-const ON_PAGE = {
-  quiet: pageQuietText,
-  state: pageLabelChip,
-} as const;
 
 export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
@@ -74,28 +59,33 @@ interface AskHeaderAsker {
   readonly title: string;
 }
 
-export function AskHeader(props: AskHeaderProps): ReactNode {
-  const { ask, carded = false } = props;
-  return ask !== undefined && !carded && (ask.author.kind === "session" || ask.author.id !== "") ? (
-    <NamedAskHeader {...props} ask={ask} />
-  ) : (
-    <DrawnAskHeader {...props} asker={undefined} />
-  );
+export interface AskProvenance {
+  readonly asker: AskHeaderAsker | undefined;
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly copied: ReturnType<typeof itemRoute>;
 }
 
-function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
-  const agentText = useAgentText(props.ask.author);
-  const { author } = props.ask;
+export function useAskProvenance(
+  ask: Ask | undefined,
+  owner: DocumentOwner | undefined
+): AskProvenance {
+  const author =
+    ask === undefined || (ask.author.kind !== "session" && ask.author.id === "")
+      ? undefined
+      : ask.author;
+  const agentText = useAgentText(author);
+  if (ask === undefined) return { asker: undefined, attributes: {}, copied: undefined };
+  const copied = itemRoute("ask", ask, owner);
+  const attributes: Record<string, string> = { "data-ask-at": ask.created_at };
+  if (copied !== undefined) attributes["data-ask-copy"] = buildDispatchReference(copied);
+  if (author === undefined) return { asker: undefined, attributes, copied };
   const label = agentText.author(author);
-  return (
-    <DrawnAskHeader
-      {...props}
-      asker={{
-        label,
-        title: author.kind === "session" ? `${label} · ${author.id}` : label,
-      }}
-    />
-  );
+  attributes["data-ask-asker"] = label;
+  return {
+    asker: { label, title: author.kind === "session" ? `${label} · ${author.id}` : label },
+    attributes,
+    copied,
+  };
 }
 
 export function askStateLabel(state: string, resolution: AskResolution | undefined): string {
@@ -113,122 +103,100 @@ export function askStateLabel(state: string, resolution: AskResolution | undefin
   }
 }
 
-interface AskHeaderFacts {
-  readonly askedAt: ReactNode;
-  readonly attributes: Record<string, string>;
-  readonly copy: (className: string, failureIn: Element | null) => ReactNode;
-  readonly notch: ReactNode;
-  readonly provenance: boolean;
-  readonly stateLabel: {
-    readonly attributes: Record<string, string>;
-    readonly words: string;
-  } | null;
-  readonly urgencyPill: ReactNode;
-}
+const LABEL_LOOK = {
+  line: "inline-flex min-h-5 shrink-0 items-center px-1",
+  pill: "inline-block px-2 py-1",
+} as const;
 
-function askHeaderFacts(
-  { ask, block, carded = false, inBlock = false, marks, owner }: AskHeaderProps,
-  asker: AskHeaderAsker | undefined
-): AskHeaderFacts {
-  const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
-  const urgency = block?.urgency ?? ask?.urgency;
-  const state = block?.state ?? ask?.state;
-  const provenance = ask !== undefined && !carded;
-  const copied = provenance ? reference : undefined;
-
-  const attributes: Record<string, string> = { "data-ask-header": "" };
-  if (urgency !== undefined) attributes["data-ask-urgency"] = urgency;
-  if (state !== undefined) attributes["data-ask-state"] = state;
-  if (provenance && ask !== undefined) attributes["data-ask-at"] = ask.created_at;
-  if (asker !== undefined) attributes["data-ask-asker"] = asker.label;
-  if (copied !== undefined) attributes["data-ask-copy"] = buildDispatchReference(copied);
-
-  const urgencyPill =
-    block === undefined ? null : block.malformed ? (
-      <span className={`${BLOCK_PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
-        {ASK_LINE_WORDS.malformed}
-      </span>
-    ) : (
-      <UrgencyBlockPill urgency={block.urgency} />
-    );
-  const notch = ask === undefined ? null : <UrgencyNotch ask={ask} inBlock={inBlock} />;
-  const resolution = block === undefined ? ask?.resolution : undefined;
-  const labelAttributes: Record<string, string> = { "data-ask-state-label": "" };
-  if (state === "resolved" && resolution !== undefined) {
-    labelAttributes["data-testid"] = "ask-resolution-badge";
-  }
-  const stateLabel =
-    state === undefined || carded || block?.malformed === true
-      ? null
-      : {
-          attributes: { ...labelAttributes, ...marks?.pageChrome },
-          words: askStateLabel(state, resolution),
-        };
-
-  return {
-    askedAt: ask === undefined ? null : <Timestamp at={ask.created_at} />,
-    attributes,
-    copy: (className, failureIn) =>
-      copied === undefined ? null : (
-        <CopyRefButton
-          className={className}
-          copiedMark={true}
-          failureIn={failureIn}
-          route={copied}
-        />
-      ),
-    notch,
-    provenance,
-    stateLabel,
-    urgencyPill,
-  };
-}
-
-type PlaceProps = AskHeaderProps & {
-  asker: AskHeaderAsker | undefined;
-  facts: AskHeaderFacts;
-  tooltips: boolean;
-};
-
-function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefined }): ReactNode {
-  const tooltips = useTooltips();
-  const facts = askHeaderFacts(props, props.asker);
-  if (props.place === "block") {
-    return <BlockAskHeader {...props} facts={facts} tooltips={tooltips} />;
-  }
-  if (props.place === "card") {
-    return <CardAskHeader {...props} facts={facts} tooltips={tooltips} />;
-  }
-  return <RecordAskHeader {...props} facts={facts} tooltips={tooltips} />;
-}
-
-function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
-  const author = ask?.author;
-  const { copy, failureLine } = useCopyControl(
-    facts,
-    "@max-ask-block-line:self-start",
-    "basis-full order-last"
+export function AskStateLabel({
+  look,
+  marks,
+  palette,
+  resolution,
+  state,
+}: {
+  look: keyof typeof LABEL_LOOK;
+  marks?: TextMarks;
+  palette: AskPalette;
+  resolution: AskResolution | undefined;
+  state: string;
+}): ReactNode {
+  return (
+    <span
+      className={`rounded-full text-xs font-medium ${LABEL_LOOK[look]} ${palette === "page" ? pageLabelChip : `${badgeLow.bg} ${badgeLow.text}`}`}
+      data-ask-state-label=""
+      data-testid={
+        state === "resolved" && resolution !== undefined ? "ask-resolution-badge" : undefined
+      }
+      {...marks?.pageChrome}
+    >
+      {askStateLabel(state, resolution)}
+    </span>
   );
+}
+
+export function CopyFailureLine({
+  className,
+  ref,
+}: {
+  className: string;
+  ref: Ref<HTMLDivElement>;
+}): ReactNode {
+  return (
+    <div
+      className={`text-xs whitespace-normal [overflow-wrap:anywhere] empty:hidden ${className}`}
+      data-ask-copy-failure=""
+      ref={ref}
+    />
+  );
+}
+
+export function BlockAskHeader({
+  ask,
+  block,
+  carded,
+  children,
+  owner,
+}: {
+  ask: Ask | undefined;
+  block: AskHeaderBlock;
+  carded: boolean;
+  children: ReactNode;
+  owner: DocumentOwner | undefined;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const asked = carded ? undefined : ask;
+  const { asker, attributes, copied } = useAskProvenance(asked, owner);
+  const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
   return (
     <header
       className={`@container mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm ${textMutedOnSurfaceMuted}`}
-      {...facts.attributes}
+      data-ask-header=""
+      data-ask-state={block.state}
+      data-ask-urgency={block.urgency}
+      {...attributes}
     >
       <span className="flex min-w-0 items-center gap-x-2 whitespace-nowrap @max-ask-block-line:contents">
         <span className="flex min-w-0 items-baseline gap-x-2 @max-ask-block-line:contents">
           <span className="flex shrink-0 items-baseline gap-x-2 @max-ask-block-line:flex-1 @max-ask-block-line:flex-wrap @max-ask-block-line:gap-y-1 @max-ask-block-line:self-center">
-            {facts.urgencyPill}
-            {leading}
-            {facts.stateLabel === null ? null : (
-              <span
-                className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
-                {...facts.stateLabel.attributes}
-              >
-                {facts.stateLabel.words}
+            {block.malformed ? (
+              <span className={`${BLOCK_PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
+                {ASK_LINE_WORDS.malformed}
               </span>
+            ) : (
+              <UrgencyBlockPill urgency={block.urgency} />
+            )}
+            <strong className={textPrimaryOnSurface}>{ASK_LINE_WORDS.decision}</strong>
+            {carded || block.malformed ? null : (
+              <AskStateLabel
+                look="pill"
+                palette={tooltips ? "main" : "page"}
+                resolution={undefined}
+                state={block.state}
+              />
             )}
           </span>
-          {!facts.provenance || author === undefined ? null : (
+          {asked === undefined ? null : (
             <span
               className="flex min-w-0 items-baseline gap-x-2 @max-ask-block-line:order-1 @max-ask-block-line:basis-full"
               data-dispatch-ask-asked=""
@@ -239,42 +207,42 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
                 <>
                   <TruncatedText className="min-w-0" title={asker.title}>
                     {`${ASK_LINE_WORDS.asked_by} `}
-                    <AgentName actor={author} inline />
+                    <AgentName actor={asked.author} inline />
                   </TruncatedText>
                   <Dot />
                 </>
               )}
-              <span className="shrink-0">{facts.askedAt}</span>
+              <span className="shrink-0">
+                <Timestamp at={asked.created_at} />
+              </span>
             </span>
           )}
         </span>
-        {copy}
+        {copied === undefined ? null : (
+          <CopyRefButton
+            className="@max-ask-block-line:self-start"
+            copiedMark
+            failureIn={failureIn}
+            route={copied}
+          />
+        )}
       </span>
-      {trailing}
-      {failureLine}
+      {children}
+      {copied === undefined ? null : (
+        <CopyFailureLine className="order-last basis-full" ref={setFailureIn} />
+      )}
     </header>
   );
 }
 
-const FAILURE_LINE = "text-xs whitespace-normal [overflow-wrap:anywhere] empty:hidden";
-
-function useCopyControl(
-  facts: AskHeaderFacts,
-  className: string,
-  place: string
-): { copy: ReactNode; failureLine: ReactNode } {
-  const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
-  const copy = facts.copy(className, failureIn);
-  return {
-    copy,
-    failureLine:
-      copy === null ? null : (
-        <div className={`${FAILURE_LINE} ${place}`} data-ask-copy-failure="" ref={setFailureIn} />
-      ),
-  };
+export interface AskLead {
+  readonly approval: boolean;
+  readonly urgency: AskUrgency | undefined;
 }
 
 const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
+
+const LEFT_CLIP = `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none]`;
 
 const SEPARATOR = "-ml-2 mr-1 w-1 shrink-0 text-center";
 
@@ -319,10 +287,7 @@ const LED = {
     NARROW_LABEL,
     "@min-[32rem]/ask-body:absolute @min-[32rem]/ask-body:top-0 @min-[32rem]/ask-body:right-0 @min-[32rem]/ask-body:min-h-0"
   ),
-  left: linePart(
-    "contents",
-    `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] @min-[32rem]/ask-body:flow-root`
-  ),
+  left: linePart("contents", `${LEFT_CLIP} @min-[32rem]/ask-body:flow-root`),
   room: linePart("hidden", "@min-[32rem]/ask-body:flex"),
 } as const satisfies Record<string, LinePart>;
 
@@ -335,29 +300,73 @@ const UNLED = {
   labelDot: linePart("hidden", "@min-[32rem]/ask-body:contents"),
   left: linePart(
     LED.left[0],
-    `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] @min-[32rem]/ask-body:flex @min-[32rem]/ask-body:min-w-0 @min-[32rem]/ask-body:flex-wrap @min-[32rem]/ask-body:items-start @min-[32rem]/ask-body:gap-x-3`
+    `${LEFT_CLIP} @min-[32rem]/ask-body:flex @min-[32rem]/ask-body:min-w-0 @min-[32rem]/ask-body:flex-wrap @min-[32rem]/ask-body:items-start @min-[32rem]/ask-body:gap-x-3`
   ),
 } as const satisfies Record<string, LinePart>;
 
-function CardAskHeader({
-  agentNames = "live",
-  ask,
-  asker,
-  badge,
-  children,
-  control,
-  facts,
-  leading,
-  marks,
-  tooltips,
-}: PlaceProps): ReactNode {
-  const agentText = useAgentText(ask?.author);
-  const firstScreen = useTurnFirstScreen();
-  const author = ask?.author;
-  const session = author?.kind === "session" ? author : undefined;
+function LeadWords({ lead, marks }: { lead: AskLead; marks: TextMarks | undefined }): ReactNode {
   const dot = ownPart(marks, <Dot />);
-  const leads = leading !== null && leading !== undefined;
-  const fit = useCardLineFit({ badged: badge != null, led: leads, whole: !tooltips });
+  return (
+    <>
+      {lead.approval ? (
+        <>
+          <span className="shrink-0 font-semibold" {...marks?.pageChrome}>
+            {ASK_APPROVAL_WORDS.requested}
+          </span>
+          {dot}
+        </>
+      ) : null}
+      {lead.urgency === undefined ? null : (
+        <>
+          <UrgencyWord urgency={lead.urgency} {...marks?.pageChrome} />
+          {dot}
+        </>
+      )}
+      <span className={`shrink-0 font-semibold ${pageKindTag.question}`} {...marks?.pageChrome}>
+        {ASK_LINE_WORDS.kind}
+      </span>
+    </>
+  );
+}
+
+export function CardAskHeader({
+  Asker,
+  agentNames,
+  ask,
+  children,
+  lead,
+  marks,
+  owner,
+  rewrite,
+  thread,
+}: {
+  Asker: typeof AskAsker;
+  agentNames: AgentNames;
+  ask: Ask;
+  children?: ReactNode;
+  lead?: AskLead;
+  marks?: TextMarks;
+  owner: DocumentOwner | undefined;
+  rewrite?: ComponentProps<typeof RewriteBadge>;
+  thread: AskRead | undefined;
+}): ReactNode {
+  const tooltips = useTooltips();
+  const agentText = useAgentText(ask.author);
+  const firstScreen = useTurnFirstScreen();
+  const { asker, attributes, copied } = useAskProvenance(ask, owner);
+  const [askerOpen, setAskerOpen] = useState(false);
+  const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
+  const { author } = ask;
+  const session = author.kind === "session" ? author : undefined;
+  const dot = ownPart(marks, <Dot />);
+  const badge =
+    rewrite === undefined ? null : (
+      <span className={`${BADGE_BOX} empty:hidden`}>
+        <RewriteBadge {...rewrite} />
+      </span>
+    );
+  const leads = lead !== undefined;
+  const fit = useCardLineFit({ badged: rewrite !== undefined, led: leads, whole: !tooltips });
   const lines = leads ? LED : UNLED;
   const slot = fit.stacked ? 0 : 1;
   const askerPart = `max-w-max ${lines.asker[slot]}`;
@@ -374,6 +383,11 @@ function CardAskHeader({
       {name}
     </span>
   );
+  const control = (name: ReactNode) => (
+    <Asker ask={ask} onOpenChange={setAskerOpen} open={askerOpen} thread={thread}>
+      {askerName(name)}
+    </Asker>
+  );
   const sessionParts =
     "[&>[data-agent-name]>button]:min-w-min [&>[data-agent-name]>a]:shrink-0 [&>[data-agent-name]>[data-agent-attribution]]:min-w-3 [&>[data-agent-name]>[data-agent-attribution]]:line-clamp-1 [&>[data-agent-name]>[data-agent-attribution]]:whitespace-pre-wrap";
   const sessionName = (name: ReactNode) =>
@@ -385,217 +399,291 @@ function CardAskHeader({
       name
     );
   const named =
-    author === undefined
-      ? null
-      : asker === undefined || control === undefined
-        ? askerName(
-            asker === undefined ? (
-              ownWords(marks, ASK_LINE_WORDS.asked)
-            ) : (
-              <AskAgent actor={author} agentNames={agentNames} marks={marks} />
-            ),
-            askerPart
+    asker === undefined
+      ? askerName(ownWords(marks, ASK_LINE_WORDS.asked), askerPart)
+      : session !== undefined && agentNames === "live"
+        ? sessionName(
+            <AgentName
+              actor={session}
+              className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
+              kind="control"
+            >
+              {control}
+            </AgentName>
           )
-        : session !== undefined && agentNames === "live"
-          ? sessionName(
-              <AgentName
-                actor={session}
-                className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-                control={(name) => control(askerName(name))}
-                kind="control"
-              />
-            )
-          : sessionName(
-              control(
-                askerName(
-                  session !== undefined ? (
-                    authored(marks, agentText.label(session))
-                  ) : (
-                    <AskAgent actor={author} agentNames={agentNames} marks={marks} />
-                  )
-                )
+        : sessionName(
+            control(
+              session !== undefined ? (
+                authored(marks, agentText.label(session))
+              ) : (
+                <AskAgent actor={author} agentNames={agentNames} marks={marks} />
               )
-            );
-  const label = facts.stateLabel;
-  const labelled = label !== null || facts.provenance;
-  const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1 basis-full");
+            )
+          );
   return (
-    <div className="flex flex-wrap" data-ask-card-row="" {...facts.attributes}>
-      {}
+    <div
+      className="flex flex-wrap"
+      data-ask-card-row=""
+      data-ask-header=""
+      data-ask-state={ask.state}
+      data-ask-urgency={ask.urgency}
+      {...attributes}
+    >
       <div
-        className={`min-w-0 text-xs leading-(--copy-box) ${lines.end[slot]} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
+        className={`min-w-0 text-xs leading-(--copy-box) ${lines.end[slot]} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : pageQuietText}`}
         data-ask-card-end=""
         data-quote-skip=""
         ref={fit.parts.end}
       >
         <span className={lines.left[slot]}>
-          {leads && labelled ? (
-            <span
-              aria-hidden="true"
-              className={`invisible float-right ml-1 h-(--copy-box) items-center gap-x-1 ${LED.room[slot]}`}
-              ref={fit.parts.room}
-            >
-              {label === null ? null : (
-                <>
-                  <span className="before:content-['·']" />
-                  <span
-                    className="px-1 font-medium before:content-[attr(data-label)]"
-                    data-label={label.words}
-                  />
-                </>
-              )}
-              {copy === null ? null : <span className="w-(--copy-box)" />}
-            </span>
-          ) : null}
-          {leads ? (
-            <span
-              className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${LED.kind[slot]}`}
-              ref={fit.parts.kind}
-            >
-              {leading}
-            </span>
-          ) : null}
-          {!facts.provenance || ask === undefined ? null : (
-            <span
-              className={`flex min-w-0 items-start ${lines.asked[slot]} ${tooltips ? lines.askedTips[slot] : ""}`}
-              data-ask-card-asked=""
-              ref={fit.parts.asked}
-            >
-              {leads ? <span className={`${SEPARATOR} ${LED.hidden[slot]}`}>{dot}</span> : null}
-              {}
+          {lead === undefined ? null : (
+            <>
               <span
-                className={`flex min-w-0 grow gap-x-3 ${tooltips ? "items-center" : "items-start"} ${fit.split ? "flex-wrap" : ""} ${CLIPPED_START}`}
-                ref={fit.parts.line}
+                aria-hidden="true"
+                className={`invisible float-right ml-1 h-(--copy-box) items-center gap-x-1 ${LED.room[slot]}`}
+                ref={fit.parts.room}
               >
-                {named}
-                {}
+                <span className="before:content-['·']" />
                 <span
-                  className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${fit.split ? "basis-full" : ""}`}
-                >
-                  <span className={`${SEPARATOR} ${fit.split ? "hidden" : ""}`}>{dot}</span>
-                  {}
-                  {tooltips ? (
-                    <Timestamp
-                      at={ask.created_at}
-                      className="shrink-0"
-                      elementTiming={firstScreen.elementtiming}
-                      shortUnder="ask-body"
-                    />
-                  ) : (
-                    <Timestamp
-                      at={ask.created_at}
-                      className={LINE_WORDS}
-                      elementTiming={firstScreen.elementtiming}
-                    />
-                  )}
-                  {badge == null ? null : tooltips ? (
-                    <span className={`${BADGE_BOX} empty:hidden`}>{badge}</span>
-                  ) : (
-                    <span className={BADGE_ROOM}>
-                      <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} />
-                      <span className={`${BADGE_BOX} empty:hidden`}>{badge}</span>
-                    </span>
-                  )}
-                </span>
+                  className="px-1 font-medium before:content-[attr(data-label)]"
+                  data-label={askStateLabel(ask.state, ask.resolution)}
+                />
+                {copied === undefined ? null : <span className="w-(--copy-box)" />}
               </span>
-            </span>
+              <span
+                className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${LED.kind[slot]}`}
+                ref={fit.parts.kind}
+              >
+                <LeadWords lead={lead} marks={marks} />
+              </span>
+            </>
           )}
-        </span>
-        {!labelled ? null : (
           <span
-            className={`flex shrink-0 items-center gap-x-1 ${lines.label[slot]}`}
-            ref={fit.parts.label}
+            className={`flex min-w-0 items-start ${lines.asked[slot]} ${tooltips ? lines.askedTips[slot] : ""}`}
+            data-ask-card-asked=""
+            ref={fit.parts.asked}
           >
-            {label === null ? null : (
-              <>
-                {leads ? (
-                  dot
+            {leads ? <span className={`${SEPARATOR} ${LED.hidden[slot]}`}>{dot}</span> : null}
+            <span
+              className={`flex min-w-0 grow gap-x-3 ${tooltips ? "items-center" : "items-start"} ${fit.split ? "flex-wrap" : ""} ${CLIPPED_START}`}
+              ref={fit.parts.line}
+            >
+              {named}
+              <span
+                className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${fit.split ? "basis-full" : ""}`}
+              >
+                <span className={`${SEPARATOR} ${fit.split ? "hidden" : ""}`}>{dot}</span>
+                <Timestamp
+                  at={ask.created_at}
+                  className={tooltips ? "shrink-0" : LINE_WORDS}
+                  elementTiming={firstScreen.elementtiming}
+                  shortUnder={tooltips ? "ask-body" : undefined}
+                />
+                {badge === null || tooltips ? (
+                  badge
                 ) : (
-                  <span className={UNLED.labelDot[slot]} ref={fit.parts.dot}>
-                    {dot}
+                  <span className={BADGE_ROOM}>
+                    <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} />
+                    {badge}
                   </span>
                 )}
-                <span
-                  className={`inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
-                  {...label.attributes}
-                >
-                  {label.words}
-                </span>
-              </>
-            )}
-            {copy}
+              </span>
+            </span>
           </span>
-        )}
-        {!facts.provenance || ask === undefined || badge == null ? null : (
+        </span>
+        <span
+          className={`flex shrink-0 items-center gap-x-1 ${lines.label[slot]}`}
+          ref={fit.parts.label}
+        >
+          {leads ? (
+            dot
+          ) : (
+            <span className={UNLED.labelDot[slot]} ref={fit.parts.dot}>
+              {dot}
+            </span>
+          )}
+          <AskStateLabel
+            look="line"
+            marks={marks}
+            palette={tooltips ? "main" : "page"}
+            resolution={ask.resolution}
+            state={ask.state}
+          />
+          {copied === undefined ? null : (
+            <CopyRefButton className="shrink-0" copiedMark failureIn={failureIn} route={copied} />
+          )}
+        </span>
+        {rewrite === undefined ? null : (
           <span aria-hidden="true" className={LINE_SIZES} ref={fit.parts.strip}>
             <span className={WIDE_GAP} ref={fit.parts.gap} />
             {tooltips ? <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} /> : null}
           </span>
         )}
       </div>
-      {failureLine}
+      {copied === undefined ? null : (
+        <CopyFailureLine className="mt-1 basis-full" ref={setFailureIn} />
+      )}
       {children}
     </div>
   );
 }
 
-export const RECORD_DOT = <span className="[-webkit-nbsp-mode:normal]">{"\u00a0·\u00a0"}</span>;
+export const RECORD_DOT = (
+  <span className="[-webkit-nbsp-mode:normal]" data-ask-record-dot="">
+    {"\u00a0·\u00a0"}
+  </span>
+);
 
-function RecordAskHeader({
-  agentNames = "live",
-  ask,
-  asker,
-  children,
-  facts,
-  inBlock = false,
-  labelTone = `${badgeLow.bg} ${badgeLow.text}`,
-  lineTone = textMutedOnSurface,
-  palette = "main",
-  place,
-  trailing,
-}: PlaceProps): ReactNode {
-  const author = ask?.author;
-  const firstScreen = useTurnFirstScreen();
-  const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
+function AnswerOutcome({ ask }: { ask: AskWithTrees }): ReactNode {
+  const { answer } = ask;
+  if (answer === null) return null;
   return (
-    <div {...facts.attributes}>
-      {facts.notch}
-      {ask === undefined ? null : (
-        <AskAnchorHeader
-          ask={ask}
-          inBlock={inBlock}
-          palette={palette}
-          tone={place === "answered" ? "success" : "surface"}
-        />
+    <>
+      {RECORD_DOT}
+      {`${ASK_RECORD_WORDS.answered_by} `}
+      <span
+        className="font-semibold"
+        data-ask-answer-at={answer.at}
+        data-ask-answer-result={ask.id}
+        {...{ elementtiming: "issue-answer-result" }}
+        key={`${ask.id}:${answer.at}`}
+      >
+        {actorActText(answer.user, answer.act)}
+      </span>{" "}
+      <Timestamp at={answer.at} />
+    </>
+  );
+}
+
+function ResolvedOutcome({
+  agentNames,
+  ask,
+  framed,
+  renderText,
+  resolution,
+}: {
+  agentNames: AgentNames;
+  ask: AskWithTrees;
+  framed: boolean;
+  renderText: AskTextRenderer;
+  resolution: NonNullable<AskWithTrees["resolution"]>;
+}): ReactNode {
+  const reason = askResolutionReason(resolution);
+  return (
+    <>
+      {RECORD_DOT}
+      <AskResolutionActor agentNames={agentNames} resolution={resolution} />
+      {framed ? (
+        <>
+          {" "}
+          <Timestamp at={resolution.at} />
+        </>
+      ) : null}
+      {reason === undefined ? null : (
+        <>
+          {" "}
+          -{" "}
+          {renderText({
+            markdown: reason,
+            source: askTextSource(ask),
+            surface: "resolved-ask",
+            tree: resolution.reason_tree,
+            variant: "inline",
+          })}
+        </>
+      )}
+    </>
+  );
+}
+
+export function RecordAskHeader({
+  agentNames,
+  ask,
+  children,
+  framed,
+  inBlock,
+  lineTone,
+  owner,
+  palette,
+  renderText,
+}: {
+  agentNames: AgentNames;
+  ask: AskWithTrees;
+  children: ReactNode;
+  framed: boolean;
+  inBlock: boolean;
+  lineTone: string;
+  owner: DocumentOwner | undefined;
+  palette: AskPalette;
+  renderText: AskTextRenderer;
+}): ReactNode {
+  const { asker, attributes, copied } = useAskProvenance(ask, owner);
+  const firstScreen = useTurnFirstScreen();
+  const [failureIn, setFailureIn] = useState<HTMLDivElement | null>(null);
+  const resolution = ask.state === "resolved" ? ask.resolution : undefined;
+  return (
+    <div
+      data-ask-header=""
+      data-ask-state={ask.state}
+      data-ask-urgency={ask.urgency}
+      {...attributes}
+    >
+      {framed ? null : (
+        <>
+          <UrgencyNotch ask={ask} inBlock={inBlock} />
+          <AskAnchorHeader
+            ask={ask}
+            inBlock={inBlock}
+            palette={palette}
+            tone={resolution === undefined ? "success" : "surface"}
+          />
+        </>
       )}
       {children}
-      <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
-          {facts.stateLabel === null ? null : (
-            <span
-              className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}
-              {...facts.stateLabel.attributes}
-            >
-              {facts.stateLabel.words}
-            </span>
+      {framed && resolution === undefined ? null : (
+        <div className={`mt-2 flex items-start gap-x-2 text-xs ${lineTone}`} data-ask-record-row="">
+          <span
+            className={`min-w-0 [&>[data-ask-state-label]]:mr-2 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
+            {...firstScreen}
+          >
+            {framed ? null : (
+              <>
+                <AskStateLabel
+                  look="pill"
+                  palette={palette}
+                  resolution={ask.resolution}
+                  state={ask.state}
+                />
+                {asker === undefined ? null : (
+                  <>
+                    <AskAgent actor={ask.author} agentNames={agentNames} inline />
+                    {RECORD_DOT}
+                  </>
+                )}
+                {`${ASK_RECORD_WORDS.asked} `}
+                <Timestamp at={ask.created_at} />
+              </>
+            )}
+            {resolution === undefined ? (
+              <AnswerOutcome ask={ask} />
+            ) : (
+              <ResolvedOutcome
+                agentNames={agentNames}
+                ask={ask}
+                framed={framed}
+                renderText={renderText}
+                resolution={resolution}
+              />
+            )}
+          </span>
+          {framed || copied === undefined ? null : (
+            <CopyRefButton className="shrink-0" copiedMark failureIn={failureIn} route={copied} />
           )}
-          {!facts.provenance || author === undefined ? null : (
-            <>
-              {asker === undefined ? null : (
-                <>
-                  <AskAgent actor={author} agentNames={agentNames} inline />
-                  {RECORD_DOT}
-                </>
-              )}
-              {`${ASK_RECORD_WORDS.asked} `}
-              {facts.askedAt}
-            </>
-          )}
-          {trailing}
-        </span>
-        {copy}
-      </div>
-      {failureLine}
+        </div>
+      )}
+      {framed || copied === undefined ? null : (
+        <CopyFailureLine className="mt-1" ref={setFailureIn} />
+      )}
     </div>
   );
 }

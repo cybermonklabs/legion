@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestSessionAnswersReadsWhatThePublisherRecorded publishes real events through the outbox's own
-// publish path (scan, which calls publish for each pending event) and reads the session's list back
-// with sessionanswers.List, the read GET /api/v1/agents/{session_id}/answers serves: S1 holds
-// exactly the person's events whose published_destinations the publisher gave the session's own
-// topic, and never an agent's event that reached it, nor a person's event that reached only a role.
 func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -36,12 +31,12 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode answer: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
+	if _, err := database.Pool.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, askID, encoded); err != nil {
 		t.Fatalf("answer ask: %v", err)
 	}
-	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: model.Ask{
+	answered := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice, Payload: answeredPayload(model.Ask{
 		ID: askID, IssueKey: new("T-1"), Question: "Which database backs the queue?", State: "answered", Answer: &answer,
-	}})
+	})})
 
 	// replyOnAsk writes a reply on the ask as author, and its comment.created event.
 	replyOnAsk := func(author model.Actor, body string) (string, model.Event) {
@@ -56,9 +51,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 		`, authorJSON, body, askID).Scan(&id); err != nil {
 			t.Fatalf("create reply: %v", err)
 		}
-		event := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: author, Payload: map[string]any{
-			"id": id, "ask_id": askID, "body": body,
-		}})
+		event := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: author, Payload: model.CommentEventPayload{Comment: model.Comment{ID: id, AskID: new(askID), Body: body}}})
 		return id, event
 	}
 	seedFollower(t, database, askID, helper.ID)
@@ -67,9 +60,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 
 	// A person's comment on the issue, which is routed to a role: its topic is no session's.
 	commentID := seedComment(t, database, "T-1", alice, "Reviewers, please look.", nil)
-	roleComment := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-		"id": commentID, "body": "Reviewers, please look.",
-	}})
+	roleComment := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Body: "Reviewers, please look."}}})
 
 	// One batch publishes every event of this owner (scanBatch, batchSize 100), sent through a
 	// window the publisher hold fences (holding, unfenced), and the issue's role route resolves to
@@ -81,7 +72,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	destinations := func(event model.Event) []string {
 		t.Helper()
 		var topics []string
-		if err := database.Pool.QueryRow(ctx, `select published_destinations from events where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select published_destinations from event_delivery where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
 			t.Fatalf("read event %d destinations: %v", event.ID, err)
 		}
 		return topics
@@ -92,7 +83,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 			t.Fatalf("%s reached %v, want the asker's own topic", name, topics)
 		}
 	}
-	if topics := destinations(roleComment); !slices.Contains(topics, contracts.RoleTopicPrefix+"reviewer") || slices.Contains(topics, askerTopic) {
+	if topics := destinations(roleComment); !slices.Contains(topics, roleTopic) || slices.Contains(topics, askerTopic) {
 		t.Fatalf("the routed comment reached %v, want the role's topic and not the asker's", topics)
 	}
 

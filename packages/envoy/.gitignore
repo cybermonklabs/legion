@@ -17,13 +17,16 @@ deploy/compose/nats/nats-*.conf
 /dev-proxy-stands
 /architecture-check
 /dev-oidc-issuer
-/dispatch-route-adopt
 /dispatch-seed
 /natsprobe
 /natstail
 /spec-check
+/cipher-fake
+/cipher-fake-e2e
+/.cipher-fake-e2e.lock
 /dispatch-e2e
 /.dispatch-e2e.lock
+/dispatchd-test
 /dev-oidc-issuer-e2e
 /.dev-oidc-issuer-e2e.lock
 /dispatch-e2e-go-tmp-umask

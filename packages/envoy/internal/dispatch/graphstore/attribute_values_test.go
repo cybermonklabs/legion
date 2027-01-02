@@ -25,8 +25,8 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		misspelledVisibility = "public"
 	)
 
-	if want := []string{"live", "gone", "proposed", "settled", "overtaken"}; !slices.Equal(NodeStates(), want) {
-		t.Fatalf("NodeStates() = %v, want %v", NodeStates(), want)
+	if want := []string{"live", "gone", "proposed", "settled", "overtaken"}; !slices.Equal(nodeStates[:], want) {
+		t.Fatalf("nodeStates = %v, want %v", nodeStates, want)
 	}
 
 	misstated := func(node Node) Node {
@@ -35,7 +35,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 	}
 	stateTuple := func(node Node, value string) Tuple {
 		return Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: AttributeState, ToKind: KindValue, ToID: value,
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: AttributeState, ToKind: KindValue, ToID: value,
 			At: at, Who: who, SourceEvent: NoEvent, Asserted: true,
 		}
 	}
@@ -94,13 +94,6 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			func(ctx context.Context, tx pgx.Tx, node Node) error {
 				return runArms(ctx, tx, []Node{node}, []Tuple{stateTuple(node, misspelledState)}, nil)
 			}},
-		{"WriteArms, a claim of a state it does not take", AttributeState, misspelledState,
-			func(ctx context.Context, tx pgx.Tx, node Node) error {
-				return runArms(ctx, tx, nil, nil, []Claim{{
-					FromKind: node.Kind, FromID: node.ID, Kind: AttributeState, ToKind: KindValue, ToID: misspelledState,
-					At: at, Who: who, SourceEvent: NoEvent,
-				}})
-			}},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			node := IssueNode("REFUSED-"+string(rune('A'+index)), "CORE", who, at)
@@ -114,7 +107,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("the transaction of the refused write does not commit, so the write sent a statement: %v", err)
 			}
-			requireNoNode(t, ctx, database, node.Kind, node.ID)
+			requireNoNode(t, ctx, database, node.Type.Kind(), node.ID)
 		})
 	}
 	var carrying int
@@ -135,16 +128,16 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		requireValueRefused(t, err, AttributeVisibility, misspelledVisibility)
 	})
 
-	for _, state := range NodeStates() {
+	for _, state := range nodeStates {
 		t.Run("a node written "+state, func(t *testing.T) {
 			node := IssueNode("STATE-"+state, "CORE", who, at)
 			node.State = state
 			writeNode(t, ctx, database, node)
-			held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID)
+			held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Type.Kind(), node.ID)
 			if err != nil || !found || held.State != state {
 				t.Errorf("the row of a node written %s reads %q (found %t, %v)", state, held.State, found, err)
 			}
-			logged, stated, err := CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+			logged, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeState)
 			if err != nil || !stated || logged != state {
 				t.Errorf("the log of a node written %s reads %q (stated %t, %v)", state, logged, stated, err)
 			}

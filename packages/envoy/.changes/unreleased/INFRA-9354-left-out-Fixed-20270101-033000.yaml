@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  **An agent is told when a long suggestion reaches it without its replacement text.** A comment that is
+  too large for one message arrives without its long parts, and the agent's Envoy plugin then reads its
+  text from Dispatch. The card said nothing of the other parts after that read. It now names them in
+  `left_out`, with the route that answers the whole comment.
+time: 2027-01-01T03:30:00Z
+custom:
+  Issue: INFRA-9354

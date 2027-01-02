@@ -1,0 +1,14 @@
+# nats-fanout-bucket-info-dropped: FANOUT imports no STREAM.INFO of any stream.
+# package: ./infra/core/
+# must fail: TestAFanoutAccountClientReadsItsBuckets
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -386,7 +386,7 @@
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 	}
+ 	for _, entry := range natsgrant.Fanout().Publish {
+-		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") {
++		if stream := calledStream(entry); stream != "" && !strings.HasPrefix(entry, jsAPI+"CONSUMER.") && !strings.HasPrefix(entry, jsAPI+"STREAM.INFO.") {
+ 			b.service(holder(stream), FanoutAccount, entry, Response{})
+ 		}
+ 	}

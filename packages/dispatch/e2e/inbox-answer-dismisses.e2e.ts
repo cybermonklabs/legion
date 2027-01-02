@@ -3,7 +3,7 @@
  *  their own reply, and lists a dismissed thread again, unread, after someone else writes. The
  *  page re-reads those writes and moves focus after its held Send completes. */
 import { inboxThreadRow } from "@legion/contracts";
-import type { InboxRow, MyRepliesResponse } from "../web/src/api/types";
+import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -39,8 +39,9 @@ import {
   sessionActor,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { inboxAnswerAsks, inboxRead } from "./pick-writes";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { isLiveSocket } from "./traffic";
@@ -61,7 +62,7 @@ function watchDismisses(page: Page): Request[] {
 async function inboxPage(
   context: BrowserContext,
   address = "/",
-  width = READING_PANE_WIDTH
+  width = SPLIT_WIDTH
 ): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width });
@@ -82,7 +83,7 @@ async function expectNotDismissed(context: BrowserContext, ids: readonly string[
   const dismissed = await context.newPage();
   try {
     const read = dismissed.waitForResponse((response) => isDismissedPage(response));
-    await dismissed.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await dismissed.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await dismissed.goto("/?show=dismissed");
     const response = await read;
     expect(response.ok()).toBe(true);
@@ -105,13 +106,7 @@ function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
     asking = true;
   }, read.reject);
   const listen = (request: Request) => {
-    const url = new URL(request.url());
-    if (
-      asking &&
-      request.method() === "GET" &&
-      url.pathname === "/api/v1/me/replies" &&
-      url.searchParams.get("state") === "inbox"
-    ) {
+    if (asking && request.method() === "GET" && inboxRead(new URL(request.url()))) {
       void request
         .response()
         .then((response) => response?.finished())
@@ -151,7 +146,7 @@ async function expectKeptRead(context: BrowserContext, page: Page, id: string, r
     unread: false,
     unread_count: 0,
   });
-  if (page.viewportSize()?.width === READING_PANE_WIDTH) {
+  if (page.viewportSize()?.width === SPLIT_WIDTH) {
     await expect(row(page, rowId)).toHaveAttribute("data-inbox-selected", "true");
     await expect(row(page, rowId).getByRole("img", { exact: true, name: "Unread" })).toHaveCount(0);
   } else {
@@ -162,7 +157,7 @@ async function expectKeptRead(context: BrowserContext, page: Page, id: string, r
 }
 
 async function expectHandedTo(page: Page, id: string) {
-  if (page.viewportSize()?.width === READING_PANE_WIDTH) {
+  if (page.viewportSize()?.width === SPLIT_WIDTH) {
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", id);
   } else {
     await expect(readingViewOf(page, id)).toBeVisible();
@@ -189,7 +184,7 @@ async function seedApprovalWithReaderThread(title: string): Promise<string> {
 }
 
 // SLOW(>=2s): an answer, an Approve and two replies sent from the pane or the reading view, then
-for (const width of [READING_PANE_WIDTH, 390] as const) {
+for (const width of [SPLIT_WIDTH, 390] as const) {
   test(`an answer or an Approve takes its thread out and selects the next row, and a reply keeps its thread, until somebody else writes, at ${width} px`, async ({
     browser,
   }) => {
@@ -279,7 +274,7 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
             `/api/v1/agents/${THREAD_SESSION.session_id}/messages`
       );
       const afterSend = inboxReadAfter(page, sent);
-      await pane.getByRole("textbox", { name: "Comment" }).fill("Tell me when it is warm.");
+      await pane.getByRole("textbox", { name: "Reply" }).fill("Tell me when it is warm.");
       await pane.getByRole("button", { name: "Send" }).click();
       expect((await sent).ok()).toBe(true);
       await afterSend;
@@ -288,8 +283,8 @@ for (const width of [READING_PANE_WIDTH, 390] as const) {
 
       expect(dismisses).toHaveLength(0);
 
-      if (width === READING_PANE_WIDTH) {
-        await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+      if (width === SPLIT_WIDTH) {
+        await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
         await frameAndTask(page);
       }
       await backToList(page);
@@ -394,13 +389,17 @@ async function expectTheColumnStop(
     "data-testid",
     "inbox-pane-scroller"
   );
-  const followsHead = await scroller.evaluate((stop) => {
-    const head = stop.closest('[data-testid="inbox-pane"]')?.querySelector(":scope > header");
+  const opensWithHead = await scroller.evaluate((stop) => {
+    const card = stop.closest("article[data-ask-card], article[data-inbox-thread-card]");
+    const head = stop.querySelector("[data-ask-card-head]");
+    const first = stop.querySelector("[data-inbox-pane-content]")?.firstElementChild;
     return (
-      head != null && (head.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      card?.closest('[data-testid="inbox-pane"]') != null &&
+      head != null &&
+      first?.contains(head) === true
     );
   });
-  expect(followsHead, "the focused pane scroller follows the pane head").toBe(true);
+  expect(opensWithHead, "the focused pane scroller opens with its card's head").toBe(true);
   await expect(selectedRow(page)).toHaveCount(1);
   const next = (await selectedRow(page).getAttribute("data-inbox-row")) ?? "";
   expect(next, "the row the Inbox selected next").not.toBe(left);
@@ -475,12 +474,12 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     const withoutAsk = page.waitForResponse(async (response) => {
       if (
         response.request().method() !== "GET" ||
-        new URL(response.url()).pathname !== "/api/v1/inbox" ||
+        !inboxRead(new URL(response.url())) ||
         !response.ok()
       ) {
         return false;
       }
-      return !((await response.json()) as InboxRow[]).some((row) => row.id === first);
+      return !inboxAnswerAsks(await response.json()).some((row) => row.id === first);
     });
     await page.keyboard.press("Enter");
     await expectHeldWithTheFocus(page, send, "the answer's Send");
@@ -530,6 +529,92 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await expect(row(page, replyRowId(thread))).toHaveAttribute("data-inbox-selected", "true");
     await expect(replySend).toBeFocused();
     await expect(pane).toContainText(pager);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("an answer's Send keeps the focus in the column's foot while the Inbox is read again, and the next question's stop is the only one to have it after", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const first = await seedAskWithReaderThread(issue.key, "Ship the canary today?");
+  const second = await seedAskWithReaderThread(issue.key, "Widen the canary tomorrow?");
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await inboxPage(alice, "/", FOCUS_WIDTH);
+    await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(2);
+    await page.mouse.move(0, 0);
+    await selectWithKeys(page, first);
+    const pane = inboxPane(page);
+    await pane.getByRole("radio", { name: "Ship" }).check();
+    const send = pane.getByRole("button", { exact: true, name: "Answer" });
+    await expect(send).toBeEnabled();
+
+    const answerPath = `/api/v1/asks/${first}/answer`;
+    const answer = await holdCommittedPost(page, answerPath);
+    const answeredRead = page.waitForResponse(
+      async (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === `/api/v1/asks/${first}` &&
+        response.ok() &&
+        ((await response.json()) as { ask: { state: string } }).ask.state === "answered"
+    );
+    await send.focus();
+    await send.evaluate((button) => {
+      const reached: string[] = [];
+      Reflect.set(window, "pressedSend", button);
+      Reflect.set(window, "focusReached", reached);
+      document.addEventListener("focusin", ({ target }) => {
+        const node = target as HTMLElement;
+        const card = node.closest("[data-ask-card]")?.getAttribute("data-ask-card");
+        reached.push(`${node.getAttribute("aria-label") ?? node.textContent} of ${card}`);
+      });
+    });
+    await page.keyboard.press("Enter");
+    expect(await answer.committed).toBe(true);
+    await answeredRead;
+
+    const readBack = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    await page.route(inboxRead, async (route) => {
+      asked.resolve();
+      await readBack.promise;
+      await route.continue();
+    });
+    const landed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === answerPath
+    );
+    answer.release();
+    await landed;
+    await asked.promise;
+    await frameAndTask(page);
+    await frameAndTask(page);
+    expect(
+      await page.evaluate(() => {
+        const button = Reflect.get(window, "pressedSend") as HTMLElement;
+        return {
+          drawn: button.isConnected,
+          focused: document.activeElement === button,
+          inFoot: button.closest("[data-held-foot]") !== null,
+          reached: Reflect.get(window, "focusReached"),
+        };
+      }),
+      `the pressed Send while the Inbox is read again; the focus is on ${await describeFocus(page)}`
+    ).toEqual({ drawn: true, focused: true, inFoot: true, reached: [] });
+
+    readBack.resolve();
+    await expect(row(page, first)).toHaveCount(0);
+    await expect(row(page, second)).toHaveAttribute("data-inbox-selected", "true");
+    await expect(paneScroller(page)).toBeFocused();
+    await frameAndTask(page);
+    expect(await page.evaluate(() => Reflect.get(window, "focusReached"))).toEqual([
+      `Question body of ${second}`,
+    ]);
   } finally {
     await alice.close();
   }

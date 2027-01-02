@@ -1,0 +1,13 @@
+{
+  "name": "incremental-bun",
+  "version": "0.1.0",
+  "description": "A plug-in of incremental-engine: keeps the results of `bun test` by test file, and runs only those again that a change can reach",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "incremental-bun-test": "bun-test-plugin.ts" },
+  "files": ["*.ts", "!*.test.ts"],
+  "engines": { "bun": ">=1.4.0" },
+  "scripts": { "test": "bun test", "typecheck": "tsc --noEmit" },
+  "dependencies": { "oxc-parser": "0.160.0" },
+  "devDependencies": { "@types/bun": "1.4.2", "typescript": "^5.3.0" }
+}

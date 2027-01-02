@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"regexp"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"github.com/pganalyze/pg_query_go/v6/parser"
 )
 
 func plpgsqlQueries(definition string) (queries, writes []string, err error) {
 	parseMu.Lock()
-	tree, err := pg_query.ParsePlPgSqlToJSON(definition)
+	tree, err := parser.ParsePlPgSqlToJSON(definition)
 	parseMu.Unlock()
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the body with PostgreSQL's PL/pgSQL parser: %w", err)

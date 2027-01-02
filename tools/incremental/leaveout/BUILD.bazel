@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "leaveout_lib",
+    srcs = ["leaveout.go"],
+    importpath = "github.com/sjawhar/legion/tools/incremental/leaveout",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "leaveout",
+    embed = [":leaveout_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "leaveout_test",
+    srcs = ["leaveout_test.go"],
+    embed = [":leaveout_lib"],
+)

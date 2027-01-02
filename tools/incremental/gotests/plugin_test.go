@@ -2,10 +2,13 @@ package main
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -724,6 +727,7 @@ func rare() string { return "rare" }
 
 func Other() string { return "other" }
 `
+	says := filepath.Join(t.TempDir(), "says.json")
 	h := newHost(t, map[string]string{
 		"go.mod": "module example.com/m\n\ngo 1.26\n",
 		"m.go":   source,
@@ -734,7 +738,15 @@ import "testing"
 func TestMaybe(t *testing.T) { t.Log(Maybe(true)) }
 func TestOther(t *testing.T) { t.Log(Other()) }
 `,
-	})
+	}, "-says="+says)
+	// written is what the last run wrote for a program.
+	written := func() (out map[string]said) {
+		data, err := os.ReadFile(says)
+		if err = errors.Join(err, json.Unmarshal(data, &out)); err != nil {
+			t.Error(err)
+		}
+		return out
+	}
 	git := func(args ...string) string {
 		out, err := exec.Command("git", append([]string{"-C", h.root, "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...).CombinedOutput()
 		if err != nil {
@@ -749,6 +761,11 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 	if strings.Contains(h.said, "did not run in") {
 		t.Errorf("nothing was kept, and it says something of a kept process")
 	}
+	first := git("rev-parse", "--short=12", "HEAD")
+	ran := map[string]said{"example.com/m TestMaybe": {Tests: []string{"TestMaybe"}, Commit: first}, "example.com/m TestOther": {Tests: []string{"TestOther"}, Commit: first}}
+	if got := written(); !reflect.DeepEqual(got, ran) {
+		t.Errorf("of two processes that ran it writes %+v, want %+v", got, ran)
+	}
 	h.write("m.go", strings.Replace(source, `"rare"`, `"seldom"`, 1))
 	want := "gotests: kept example.com/m TestMaybe from its run at " + git("rev-parse", "--short=12", "HEAD") + ", and since then this changed that its tests can reach and that did not run in it: example.com/m.rare\n"
 	for _, when := range []string{"after the edit", "with no edit more"} {
@@ -759,6 +776,11 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 		if !strings.Contains(h.said, "of 2 kept processes, 1 have changed code behind them") {
 			t.Errorf("%s it does not count them", when)
 		}
+		kept := maps.Clone(ran)
+		kept["example.com/m TestMaybe"] = said{Tests: []string{"TestMaybe"}, Commit: first, Gap: []string{"example.com/m.rare"}}
+		if got := written(); !reflect.DeepEqual(got, kept) {
+			t.Errorf("%s it writes %+v, want %+v", when, got, kept)
+		}
 	}
 	if err := os.RemoveAll(filepath.Join(h.args[1][len("-keep="):], "notes")); err != nil {
 		t.Fatal(err)
@@ -767,5 +789,10 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 	h.run()
 	if !strings.Contains(h.said, "of 2 kept processes, 0 have changed code behind them that did not run in them, and of 2 nobody here knows it") {
 		t.Error("without notes it does not say that nobody knows")
+	}
+	for unit, s := range written() {
+		if s.Unknown == "" || s.Commit != "" || len(s.Gap) > 0 {
+			t.Errorf("without notes it writes of %s %+v, and not that nobody knows", unit, s)
+		}
 	}
 }

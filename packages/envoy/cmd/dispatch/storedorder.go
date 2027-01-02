@@ -11,7 +11,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type artifactFlags []string
@@ -59,6 +61,10 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		return 1
 	}
 	defer database.Pool.Close()
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
+		fmt.Fprintf(out, "stored-order: install the block schema from the store: %v\n", err)
+		return 1
+	}
 	ids := []string(artifacts)
 	if len(ids) == 0 {
 		if ids, err = docs.StoredOrderDocuments(ctx, database.Pool); err != nil {
@@ -87,7 +93,7 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 		default:
 			clean++
 		}
-		if !report.Clean() && (report.Checked() || report.Refused != "" || len(artifacts) > 0) {
+		if !report.Clean() && (len(report.Mismatches) > 0 || report.Refused != "" || len(artifacts) > 0) {
 			exitCode = 1
 		}
 	}
@@ -109,6 +115,10 @@ func writeStoredOrderReport(out io.Writer, report docs.StoredOrderReport) {
 	if report.UpdatesAwaitingPredecessor > 0 {
 		fmt.Fprintf(out, " awaiting=%q", fmt.Sprintf("%d updates park structs no later update carries: an edit stored ahead of one it builds on that has not arrived, or a dependency never stored",
 			report.UpdatesAwaitingPredecessor))
+	}
+	if report.UpdatesWithSameText > 0 {
+		fmt.Fprintf(out, " same_text=%q", fmt.Sprintf("%d updates are stored as a change of content and leave the text as it was",
+			report.UpdatesWithSameText))
 	}
 	if report.Refused != "" {
 		fmt.Fprintf(out, " refused=%q", report.Refused)

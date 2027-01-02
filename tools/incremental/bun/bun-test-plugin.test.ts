@@ -1,0 +1,739 @@
+// The plug-in under the engine, on a small project: which test files run again after an edit, and what a run says of each.
+//
+//   INCREMENTAL_ENGINE=<incremental-engine> bun test ./bun-test-plugin.test.ts
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  constants,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+const engine = process.env.INCREMENTAL_ENGINE;
+if (!engine) throw new Error("INCREMENTAL_ENGINE has to name the program `incremental-engine`");
+
+const imports = 'import { expect, test } from "bun:test";\n';
+const PROJECT: Record<string, string> = {
+  "package.json": '{"name":"root","private":true}',
+  "app/package.json": '{"name":"app"}',
+  "app/tsconfig.json": '{"compilerOptions":{"strict":true,"paths":{"@/*":["./src/*"]}}}',
+  "app/bunfig.toml": '[test]\npreload = ["./test/setup.ts"]\n',
+  "lib/package.json": '{"name":"lib","exports":{".":"./src/index.ts"}}',
+  "lib/src/index.ts":
+    "export function used(x: number) { return helper(x) + 1; }\nfunction helper(x: number) { return x * 10; }\nexport function unused(x: number) { return x - 1; }\n",
+  "node_modules/pkg/package.json": '{"name":"pkg","main":"lib/index.js"}',
+  "node_modules/pkg/lib/index.js":
+    'const o = require("other"); module.exports = { twice: (x) => x * 2, o };',
+  "node_modules/other/package.json": '{"name":"other","main":"i.js"}',
+  "node_modules/other/i.js": "module.exports = 7;",
+  "app/src/a.ts":
+    'import { used } from "lib";\nimport { deep } from "./deep/deep";\nexport function a(x: number) { return used(x) + deep(); }\nexport function aOther() { return "other"; }\n',
+  "app/src/deep/deep.ts": "export const deep = () => 5; export const shallow = () => 6;\n",
+  "app/src/b.ts":
+    'import { spawnSync } from "node:child_process";\nimport { readFileSync } from "node:fs";\nimport data from "./data.json";\nexport const b = () => data.value + Number(readFileSync(`${import.meta.dir}/number.txt`, "utf8"));\nexport const program = () => String(spawnSync(`${import.meta.dir}/program.sh`).stdout);\n',
+  "app/src/data.json": '{"value": 3}',
+  "app/src/number.txt": "4\n",
+  "app/src/program.sh": "#!/bin/sh\necho said\n",
+  "app/test/setup.ts":
+    'import { afterAll } from "bun:test";\nimport { readFileSync } from "node:fs";\nafterAll(() => { readFileSync(`${import.meta.dir}/late.txt`, "utf8"); });\nexport const fromSetup = () => 1;\n',
+  "app/test/late.txt": "late\n",
+  "app/test/a.test.ts": `${imports}import { a } from "../src/a";\ntest("a", () => expect(a(2)).toBe(26));\n`,
+  "app/test/other.test.ts": `${imports}import { aOther } from "@/a";\ntest("other", () => expect(aOther()).toBe("other"));\n`,
+  "app/test/b.test.ts": `${imports}import { b } from "../src/b";\ntest("b", () => expect(b()).toBe(7));\n`,
+  "app/test/program.test.ts": `${imports}import { program } from "../src/b";\ntest("program", () => expect(program()).toBe("said\\n"));\n`,
+  "app/test/package.test.ts": `${imports}import { twice, o } from "pkg";\ntest("package", () => expect(twice(o)).toBe(14));\n`,
+  "app/test/list.test.ts": `${imports}import { readdirSync } from "node:fs";\ntest("list", () => expect(readdirSync(\`\${import.meta.dir}/../src\`)).not.toContain("bad.ts"));\n`,
+  "app/test/variable.test.ts": `${imports}test("variable", () => expect(process.env.SOME_VARIABLE).not.toBe("bad"));\n`,
+  "app/test/missing.test.ts": `${imports}test("missing", async () => { expect(await import("../src/deep/later").then(() => true, () => false)).toBe(false); });\n`,
+};
+const ALL = Object.keys(PROJECT)
+  .filter((path) => path.endsWith(".test.ts"))
+  .map((path) => path.slice("app/test/".length, -".test.ts".length))
+  .sort();
+
+class Project {
+  // Not below a directory that changes while this runs: Bun lists each one above the project.
+  readonly #above = mkdtempSync(join(tmpdir(), "bun-test-plugin-"));
+  readonly root = join(this.#above, "project");
+
+  /** Arguments for `bun test` beside the number of workers. */
+  flags: string[] = [];
+  /** A program and its arguments that start the engine. */
+  around: string[] = [];
+
+  constructor(
+    files: Record<string, string>,
+    readonly workers = 2
+  ) {
+    for (const dir of ["home", "scratch", "memory", "project/node_modules"])
+      mkdirSync(join(this.#above, dir), { recursive: true });
+    symlinkSync("../lib", join(this.root, "node_modules/lib"));
+    for (const [path, text] of Object.entries(files)) this.write(path, text);
+  }
+
+  write(path: string, text: string | null) {
+    const at = join(this.root, path);
+    if (text === null) {
+      rmSync(at, { force: true });
+      for (let dir = dirname(at); dir !== this.root && !readdirSync(dir).length; dir = dirname(dir))
+        rmdirSync(dir);
+      return;
+    }
+    mkdirSync(dirname(at), { recursive: true });
+    writeFileSync(at, text);
+    if (path.endsWith(".sh")) chmodSync(at, 0o755);
+  }
+
+  #engine(what: "run" | "status" | "check", variables: Record<string, string>) {
+    const at = (name: string) => join(this.#above, name);
+    const given = ["HOME", "TMPDIR"].flatMap((name) => ["--give", name, "--plain", name]);
+    for (const name of Object.keys(variables)) given.push("--give", name);
+    const plugin = [
+      "bun",
+      join(import.meta.dir, "bun-test-plugin.ts"),
+      "--in",
+      "app",
+      "--memory",
+      at("memory"),
+      "--",
+      `--parallel=${this.workers}`,
+      ...this.flags,
+    ];
+    const { stdout, stderr, exitCode } = Bun.spawnSync(
+      [
+        ...this.around,
+        engine!,
+        what,
+        "--store",
+        at("store"),
+        "--root",
+        this.root,
+        ...(what === "status" ? [] : ["--watch"]),
+        ...(what === "check" ? ["--rerun", "99"] : []),
+        "--accept",
+        "plug-in",
+        ...given,
+        "--",
+        ...plugin,
+      ],
+      { env: { PATH: process.env.PATH, HOME: at("home"), TMPDIR: at("scratch"), ...variables } }
+    );
+    const said = `${stdout}\n${stderr}`;
+    const named = (word: string) =>
+      [...said.matchAll(new RegExp(`^${word} +app/test/(\\S+)\\.test\\.ts:`, "gm"))]
+        .map(([, name]) => name!)
+        .sort();
+    return { said, exitCode, named };
+  }
+
+  /** Runs what has to run, and gives the names of those test files and of those that failed. */
+  run(variables: Record<string, string> = {}) {
+    const { said, exitCode, named } = this.#engine("run", variables);
+    const failed = named("failed");
+    return {
+      ran: [...named("ran"), ...failed].sort(),
+      failed,
+      kept: named("kept"),
+      said,
+      exitCode,
+    };
+  }
+
+  /** Runs each test file again whose result holds, and gives what the engine says of the differences. */
+  check() {
+    return this.#engine("check", {});
+  }
+
+  /** The test files whose results hold now, and all that the engine says. Runs nothing. */
+  status() {
+    const { said, named } = this.#engine("status", {});
+    return { holds: named("holds"), said };
+  }
+
+  /** The test files that fail where nothing is kept. */
+  failing(): string[] {
+    const { stderr } = Bun.spawnSync(["bun", "test"], {
+      cwd: join(this.root, "app"),
+      env: { PATH: process.env.PATH, HOME: join(this.#above, "home") },
+    });
+    const failed = new Set<string>();
+    let file = "";
+    // Below this line stand the same failures once more.
+    for (const line of stderr
+      .toString()
+      .split(/^\d+ tests? failed:$/m)[0]!
+      .split("\n")) {
+      file = /^test\/(\S+)\.test\.ts:$/.exec(line)?.[1] ?? file;
+      if (line.startsWith("(fail)") || line.startsWith("# Unhandled error")) failed.add(file);
+    }
+    return [...failed].sort();
+  }
+
+  /** The test file that took longest when it ran last. */
+  slowest(): string {
+    const { files }: { files: Record<string, number> } = JSON.parse(
+      readFileSync(join(this.#above, "memory/times.json"), "utf8")
+    );
+    return Object.keys(files)
+      .sort((a, b) => files[b]! - files[a]!)[0]!
+      .slice("test/".length, -".test.ts".length);
+  }
+
+  remove() {
+    rmSync(this.#above, { recursive: true, force: true });
+  }
+}
+
+/** An edit, the test files that it has to run, and those that it may run beside them: what a worker of Bun looked at before its first test
+ *  file counts for all that it ran. `fails` are those that then fail. */
+type Edit = { to: Record<string, string | null>; runs: string[]; may?: string[]; fails?: string[] };
+const changed = (path: string, from: string, to: string) => {
+  const before = PROJECT[path]!;
+  if (!before.includes(from)) throw new Error(`${path} has no ${from}`);
+  return { [path]: before.replace(from, to) };
+};
+const EDITS: Record<string, Edit> = {
+  "a comment in a module": {
+    to: changed("app/src/a.ts", "return used", "/* c */ return used"),
+    runs: [],
+  },
+  "a function that only one test file runs": {
+    to: changed("lib/src/index.ts", "x * 10", "x * 5 * 2"),
+    runs: ["a"],
+  },
+  "a function that only one test file runs, so that it fails": {
+    to: changed("lib/src/index.ts", "x * 10", "x * 11"),
+    runs: ["a"],
+    fails: ["a"],
+  },
+  "a function that nobody runs": { to: changed("lib/src/index.ts", "x - 1", "x - 2"), runs: [] },
+  "one more import in a module that two test files load, for a function that nobody runs": {
+    to: changed(
+      "app/src/a.ts",
+      "export function aOther",
+      'import { shallow } from "@/deep/deep";\nexport const more = () => shallow();\nexport function aOther'
+    ),
+    runs: [],
+  },
+  "another function of a module that two test files load": {
+    to: changed("app/src/a.ts", '"other"', '"othen"'),
+    runs: ["other"],
+    fails: ["other"],
+  },
+  "what a module does when it loads": {
+    to: changed("app/src/deep/deep.ts", "export", "globalThis.fromDeep = 1; export"),
+    runs: ["a", "other"],
+  },
+  "a JSON file that a module imports": {
+    to: { "app/src/data.json": '{"value": 4}' },
+    runs: ["b", "program"],
+    fails: ["b"],
+  },
+  "a file that a test reads": { to: { "app/src/number.txt": "5\n" }, runs: ["b"], fails: ["b"] },
+  "a program that a test starts": {
+    to: changed("app/src/program.sh", "said", "says"),
+    runs: ["program"],
+    fails: ["program"],
+  },
+  "a file that the preload's afterAll reads": { to: { "app/test/late.txt": "later\n" }, runs: ALL },
+  "what the preload's afterAll does": {
+    to: changed("app/test/setup.ts", '"utf8");', '"utf8").trim();'),
+    runs: ALL,
+  },
+  "what the preload does when it loads": {
+    to: changed("app/test/setup.ts", "export const", "globalThis.fromSetup = 1;\nexport const"),
+    runs: ALL,
+  },
+  "a module of a package": {
+    to: changed("node_modules/pkg/lib/index.js", "x * 2", "x * 3"),
+    runs: ["package"],
+    fails: ["package"],
+  },
+  "a module of a package that a package loads": {
+    to: { "node_modules/other/i.js": "module.exports = 8;" },
+    runs: ["package"],
+    fails: ["package"],
+  },
+  "where a package leads": {
+    to: {
+      "node_modules/pkg/package.json": '{"name":"pkg","main":"lib/new.js"}',
+      "node_modules/pkg/lib/new.js": "module.exports = { twice: () => 0, o: 0 };",
+    },
+    runs: ["package"],
+    fails: ["package"],
+  },
+  "a new file in a directory that a test lists": {
+    to: { "app/src/bad.ts": "export {};" },
+    runs: ["list"],
+    may: ALL,
+    fails: ["list"],
+  },
+  "a module that was missing": {
+    to: { "app/src/deep/later.ts": "export {};" },
+    runs: ["missing"],
+    may: ["a", "other"],
+    fails: ["missing"],
+  },
+  "a test file": {
+    to: changed("app/test/a.test.ts", "toBe(26)", "toBe(27)"),
+    runs: ["a"],
+    may: ALL,
+    fails: ["a"],
+  },
+  "a new test file": {
+    to: { "app/test/new.test.ts": `${imports}test("new", () => {});\n` },
+    runs: ["new"],
+    may: ALL,
+  },
+  "where `paths` of tsconfig.json leads": {
+    to: {
+      "app/tsconfig.json": '{"compilerOptions":{"strict":true,"paths":{"@/*":["./elsewhere/*"]}}}',
+      "app/elsewhere/a.ts": 'export const aOther = () => "elsewhere";',
+    },
+    runs: ["other"],
+    may: ALL,
+    fails: ["other"],
+  },
+  "the settings of `bun test`": { to: { "app/bunfig.toml": "[test]\n" }, runs: ALL },
+};
+
+describe("on a small project", () => {
+  let project: Project;
+  beforeAll(() => {
+    project = new Project(PROJECT);
+    const first = project.run();
+    expect(first, first.said).toMatchObject({ ran: ALL, failed: [], exitCode: 0 });
+  }, 60_000);
+  afterAll(() => project.remove());
+  const back = (to: Edit["to"]) => {
+    for (const path of Object.keys(to)) project.write(path, PROJECT[path] ?? null);
+  };
+
+  test("a second run keeps everything", () => {
+    expect(project.run()).toMatchObject({ ran: [], kept: ALL, exitCode: 0 });
+  }, 30_000);
+
+  test.each(Object.entries(EDITS))(
+    "%s",
+    (_, { to, runs, may = [], fails = [] }) => {
+      for (const [path, text] of Object.entries(to)) project.write(path, text);
+      try {
+        const { ran, failed, said, exitCode } = project.run();
+        expect(ran, said).toEqual(expect.arrayContaining(runs));
+        expect(
+          ran.filter((name) => !runs.includes(name) && !may.includes(name)),
+          said
+        ).toEqual([]);
+        expect(failed, said).toEqual(fails);
+        expect(exitCode === 0, said).toBe(fails.length === 0);
+      } finally {
+        back(to);
+      }
+      const again = project.run();
+      expect(again, `everything is as it was\n${again.said}`).toMatchObject({ ran: [], kept: ALL });
+    },
+    60_000
+  );
+
+  test("a variable that a test reads", () => {
+    expect(project.run({ SOME_VARIABLE: "bad" })).toMatchObject({ failed: ["variable"] });
+  }, 30_000);
+});
+
+test("the files have the preloads and the variables that `bun test` gives them", () => {
+  const says =
+    "JSON.stringify([process.env.PWD === process.cwd(), process.env.BUN_OPTIONS ?? null])";
+  const started = `Bun.spawnSync([process.execPath, "-e", 'console.log(${says})']).stdout.toString().trim()`;
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/bunfig.toml": '[test]\npreload = ["./test/setup.ts"]\n',
+    // What a preload makes and takes away is its test file's own, and not there at the next run.
+    "app/test/setup.ts": `import { afterAll } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+const made = mkdtempSync(\`\${tmpdir()}/setup-\`);
+Reflect.set(globalThis, "MADE", made);
+afterAll(() => rmSync(made, { recursive: true }));
+`,
+    "app/test/here.test.ts": `${imports}test("here", () => { expect(${says}).toBe("[true,null]"); expect(Reflect.get(globalThis, "MADE")).toContain("setup-"); });\n`,
+    "app/test/started.test.ts": `${imports}test("started", () => expect(${started}).toBe("[true,null]"));\n`,
+  });
+  try {
+    const first = project.run();
+    expect(first, first.said).toMatchObject({ ran: ["here", "started"], failed: [], exitCode: 0 });
+    const second = project.run();
+    expect(second, second.said).toMatchObject({ ran: [], kept: ["here", "started"], exitCode: 0 });
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
+const is = (what: string) => `export const is = "${what}";\n`;
+const expects = (what: string, from: string) =>
+  `${imports}import { is } from "${from}";\ntest("is", () => expect(is).toBe("${what}"));\n`;
+const TESTS: Record<string, string> = {
+  one: expects("ts", "../src/one"),
+  two: expects("tsx", "../src/two"),
+  three: expects("js", "../src/three"),
+  dir: expects("index.js", "../src/dir"),
+  folder: expects("folder", "../src/folder"),
+  alias: expects("alias", "@/alias"),
+  pkg: expects("pkg", "pkg"),
+  useful: expects("pkg", "../src/useful"),
+  both: expects("second", "~/both"),
+  tries: expects("missing", "../src/tries"),
+  later: `${imports}test("is", async () => expect(await import("../src/far/later").then(() => "there", () => "missing")).toBe("missing"));\n`,
+  list: `${imports}import { readdirSync } from "node:fs";\ntest("is", () => expect(readdirSync(\`\${import.meta.dir}/../src/far\`)).toEqual(["there.ts"]));\n`,
+  glob: `${imports}test("is", async () => expect(await Array.fromAsync(new Bun.Glob("*").scan(\`\${import.meta.dir}/../src/far\`))).toEqual(["there.ts"]));\n`,
+};
+describe("nothing is kept with what the plug-in does not know of Bun", () => {
+  const withProject = (
+    check: (project: Project, isKept: (variables?: Record<string, string>) => boolean) => void
+  ) => {
+    const project = new Project({
+      "package.json": "{}",
+      "app/test/one.test.ts": `${imports}test("is", () => expect(typeof LIMIT).toBe("undefined"));\n`,
+      "app/src/limit.ts": "export const limit = 1;\n",
+    });
+    try {
+      check(project, (variables = {}) => {
+        project.run(variables);
+        const { said, kept, ran } = project.run(variables);
+        expect([...kept, ...ran], said).toEqual(["one"]);
+        return kept.length === 1;
+      });
+    } finally {
+      project.remove();
+    }
+  };
+  test("a flag", () => {
+    withProject((project, isKept) => {
+      expect(isKept()).toBe(true);
+      project.flags = ["--timeout=60000", "--randomize", "--seed", "3"];
+      expect(isKept()).toBe(true);
+      for (const flags of [
+        ["--define=LIMIT:undefined"],
+        ["--define", "LIMIT:undefined"],
+        ["--coverage"],
+        ["--jsx-factory=h"],
+        ["--conditions=own"],
+      ]) {
+        project.flags = flags;
+        expect(isKept(), flags.join(" ")).toBe(false);
+      }
+    });
+  }, 120_000);
+  test("a setting or a variable", () => {
+    withProject((project, isKept) => {
+      for (const settings of [
+        'jsx = "react"\n',
+        '[define]\nLIMIT = "undefined"\n',
+        "[test]\ncoverage = true\n",
+      ]) {
+        project.write("app/bunfig.toml", settings);
+        expect(isKept(), settings).toBe(false);
+      }
+      project.write("app/bunfig.toml", "[test]\nrandomize = true\n");
+      expect(isKept()).toBe(true);
+      expect(isKept({ BUN_OPTIONS: "--define=LIMIT:undefined" })).toBe(false);
+    });
+  }, 120_000);
+});
+test("a test file runs each time where nobody can tell which modules it asks for", () => {
+  const project = new Project({
+    "package.json": "{}",
+    "app/src/one.ts": is("one"),
+    "node_modules/loader/index.js": "exports.load = (path) => require(path);",
+    "app/test/made.test.ts": `${imports}const name = "one";\ntest("is", async () => expect((await import(\`../src/\${name}\`)).is).toBe("one"));\n`,
+    "app/test/missing.test.ts": `${imports}const name = "two";\ntest("is", () => expect(() => require(\`../src/\${name}\`)).toThrow());\n`,
+    "app/test/through.test.ts": `${imports}import { load } from "loader";\ntest("is", () => expect(load(\`\${import.meta.dir}/../src/one.ts\`).is).toBe("one"));\n`,
+    "app/test/copy.test.ts": `${imports}test("is", async () => expect((await import("../src/one.ts?first")).is).toBe("one"));\n`,
+    "app/test/copied.test.ts": `${imports}import { load } from "loader";\nimport { is } from "../src/one";\ntest("is", () => expect(load(\`\${import.meta.dir}/../src/one.ts?first\`).is).toBe(is));\n`,
+    "app/test/plain.test.ts": `${imports}import { is } from "../src/one";\ntest("is", () => expect(is).toBe("one"));\n`,
+  });
+  try {
+    expect(project.run()).toMatchObject({
+      ran: ["copied", "copy", "made", "missing", "plain", "through"],
+      failed: [],
+    });
+    const again = project.run();
+    expect(again, again.said).toMatchObject({
+      ran: ["copied", "copy", "made", "missing", "through"],
+      kept: ["plain"],
+    });
+    expect(again.said).toContain("by a name that is made in the run");
+    expect(again.said).toContain("it loaded app/src/one.ts, and no import shows that");
+    expect(again.said).toContain("it loaded app/src/one.ts?first, and no import shows that");
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+/** Each test file twice. Bun keeps what it found for the first one in a process, so the recorder sees less for the second. */
+const twice = (names: string[]) => names.flatMap((name) => [name, `${name}2`]).sort();
+const WITH_PLACES: Record<string, string> = {
+  "package.json": "{}",
+  "app/package.json": '{"name":"app"}',
+  "app/tsconfig.json": '{"extends":"./base.json"}',
+  "app/base.json":
+    '{"compilerOptions":{"paths":{"@/*":["./src/*"],"~/*":["./src/first/*","./src/second/*"]}}}',
+  "app/src/one.ts": is("ts"),
+  "app/src/two.tsx": is("tsx"),
+  "app/src/three.js": is("js"),
+  "app/src/dir/index.js": is("index.js"),
+  "app/src/folder/index.ts": is("folder"),
+  "app/src/alias.ts": is("alias"),
+  "app/src/far/there.ts": is("there"),
+  "app/src/first/more.ts": is("more"),
+  "app/src/second/both.ts": is("second"),
+  "app/src/empty/more.ts": is("more"),
+  "app/src/tries.ts":
+    'export const is = await import("./empty").then(() => "there", () => "missing");\n',
+  "app/src/useful.ts": 'export { is } from "pkg";\n',
+  "node_modules/pkg/package.json": '{"name":"pkg","main":"i.js"}',
+  "node_modules/pkg/i.js": 'exports.is = "pkg";',
+  ...Object.fromEntries(
+    Object.entries(TESTS).flatMap(([name, text]) =>
+      twice([name]).map((one) => [`app/test/${one}.test.ts`, text])
+    )
+  ),
+};
+const FAR = { "app/src/far/alias.ts": is("far") };
+const SETTINGS = '{"compilerOptions":{"paths":{"@/*":["../src/far/*"]}}}';
+/** Files that come and go, and the test files that end otherwise then. */
+const COME_AND_GO: Record<string, { to: Edit["to"]; fails: string[] }> = {
+  "one.tsx beside one.ts": { to: { "app/src/one.tsx": is("tsx") }, fails: ["one"] },
+  "one.js beside one.ts": { to: { "app/src/one.js": is("js") }, fails: [] },
+  "two.ts beside two.tsx": { to: { "app/src/two.ts": is("ts") }, fails: [] },
+  "two.ts for two.tsx": {
+    to: { "app/src/two.tsx": null, "app/src/two.ts": is("ts") },
+    fails: ["two"],
+  },
+  "three.ts beside three.js": { to: { "app/src/three.ts": is("ts") }, fails: ["three"] },
+  "a file with no ending": { to: { "app/src/one": is("none") }, fails: ["one"] },
+  "index.ts beside index.js": { to: { "app/src/dir/index.ts": is("index.ts") }, fails: ["dir"] },
+  "a file with the name of a folder": {
+    to: { "app/src/folder.ts": is("file") },
+    fails: ["folder"],
+  },
+  "a folder with the name of a module": { to: { "app/src/one/index.ts": is("folder") }, fails: [] },
+  "package.json in a folder": {
+    to: { "app/src/dir/package.json": '{"main":"./other.js"}', "app/src/dir/other.js": is("main") },
+    fails: ["dir"],
+  },
+  "package.json on the way up that gives a package": {
+    to: { "app/src/package.json": '{"name":"pkg","exports":{".":"./one.ts"}}' },
+    fails: ["useful"],
+  },
+  "tsconfig.json on the way up": {
+    to: { "app/test/tsconfig.json": SETTINGS, ...FAR },
+    fails: ["alias", "both", "list", "glob"],
+  },
+  "jsconfig.json on the way up": {
+    to: { "app/test/jsconfig.json": SETTINGS, ...FAR },
+    fails: ["alias", "both", "list", "glob"],
+  },
+  "settings that others take over": {
+    to: {
+      "app/base.json":
+        '{"compilerOptions":{"paths":{"@/*":["./src/far/*"],"~/*":["./src/second/*"]}}}',
+      ...FAR,
+    },
+    fails: ["alias", "list", "glob"],
+  },
+  "a nearer package": {
+    to: { "app/node_modules/pkg/index.js": 'exports.is = "nearer";' },
+    fails: ["pkg", "useful"],
+  },
+  "a package beside the module that asks for it": {
+    to: { "app/src/node_modules/pkg/index.js": 'exports.is = "nearest";' },
+    fails: ["useful"],
+  },
+  "a module that was missing": {
+    to: { "app/src/far/later.ts": is("later") },
+    fails: ["later", "list", "glob"],
+  },
+  "a module at the first of two places": {
+    to: { "app/src/first/both.ts": is("first") },
+    fails: ["both"],
+  },
+  "a first index in a folder": { to: { "app/src/empty/index.ts": is("index") }, fails: ["tries"] },
+  "a file that nobody asks for": { to: { "app/src/spare.ts": is("spare") }, fails: [] },
+};
+
+describe("files that come and go", () => {
+  let project: Project;
+  beforeAll(() => {
+    project = new Project(WITH_PLACES, 1);
+    expect(project.run()).toMatchObject({ ran: twice(Object.keys(TESTS)), failed: [] });
+  }, 60_000);
+  afterAll(() => project.remove());
+
+  test.each(Object.entries(COME_AND_GO))(
+    "%s",
+    (_, { to, fails }) => {
+      for (const [path, text] of Object.entries(to)) project.write(path, text);
+      try {
+        const failing = project.failing();
+        expect(failing).toEqual(twice(fails));
+        const { holds, said } = project.status();
+        expect(
+          holds.filter((name) => failing.includes(name)),
+          said
+        ).toEqual([]);
+      } finally {
+        for (const path of Object.keys(to)) project.write(path, WITH_PLACES[path] ?? null);
+      }
+      const back = project.status();
+      expect(back.holds, `everything is as it was\n${back.said}`).toEqual(
+        twice(Object.keys(TESTS))
+      );
+    },
+    60_000
+  );
+});
+
+test.each([
+  [1, ["many", "more"]],
+  [2, ["many", "more"]],
+  [2, ["many"]],
+])("with --parallel=%d, the tests of %j stay shuffled and give the same result when they run again", (workers, files) => {
+  const tests = [..."abcdefgh"].map((name) => `test("${name}", () => expect(1).toBe(1));\n`);
+  const project = new Project(
+    {
+      "package.json": "{}",
+      "app/package.json": "{}",
+      "app/bunfig.toml": "[test]\nrandomize = true\n",
+      ...Object.fromEntries(
+        files.map((file) => [`app/test/${file}.test.ts`, `${imports}${tests.join("")}`])
+      ),
+    },
+    workers
+  );
+  try {
+    const { ran, said } = project.run();
+    expect(ran).toEqual(files);
+    for (const file of files) {
+      const [shown = ""] = said.split(`test/${file}.test.ts:\n`)[1]!.split("\n\n");
+      const order = [...shown.matchAll(/^\(pass\) (\w)/gm)].map(([, name]) => name).join("");
+      expect(order).toHaveLength(tests.length);
+      expect(order).not.toBe("abcdefgh");
+    }
+    const again = project.check();
+    expect(again.said).toContain(
+      `${files.length} units that hold ran again, and 0 gave something else`
+    );
+    expect(again.exitCode).toBe(0);
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
+test("the slowest file is the second of its worker and tests stay shuffled where the project shuffles both", () => {
+  const quick = Array.from({ length: 16 }, (_, i) => `quick${i}`);
+  const says = (name: string, wait: number) =>
+    `${imports}import "../src/all";\nconsole.log("loads ${name}", process.pid, Date.now());\nfor (const one of "abcdefgh") test(one, async () => { await Bun.sleep(${wait}); console.log("at ${name}", one); expect(1).toBe(1); });\n`;
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/bunfig.toml": "[test]\nrandomize = true\n",
+    "app/src/all.ts": "globalThis.all = 1;\nexport {};\n",
+    "app/test/slow.test.ts": says("slow", 300),
+    ...Object.fromEntries(quick.map((name) => [`app/test/${name}.test.ts`, says(name, 25)])), // so that the second worker is up before the first is through with all of them
+  });
+  try {
+    project.run();
+    // On a busy machine it can be a quick one, which waited for its worker.
+    const slowest = project.slowest();
+    project.write("app/src/all.ts", "globalThis.all = 2;\nexport {};\n");
+    const { ran, said } = project.run();
+    expect(ran).toHaveLength(17);
+    const at = [...said.matchAll(/^at (\S+) (\w)$/gm)].map(([, name, one]) => ({
+      name: name!,
+      one: one!,
+    }));
+    expect(at).toHaveLength(17 * 8);
+    // Bun shows what a file says when that file is through, so the lines are in another order than the starts.
+    const loads = [...said.matchAll(/^loads (\S+) (\d+) (\d+)$/gm)]
+      .map(([, name, worker, at]) => ({ name, worker, at: Number(at) }))
+      .sort((a, b) => a.at - b.at);
+    const order = (of: string) =>
+      at
+        .filter(({ name }) => name === of)
+        .map(({ one }) => one)
+        .join("");
+    expect(quick.filter((name) => order(name) !== "abcdefgh").length).toBeGreaterThan(8);
+    const { worker } = loads.find(({ name }) => name === slowest)!;
+    expect(
+      loads.filter((one) => one.worker === worker).findIndex(({ name }) => name === slowest),
+      said
+    ).toBe(1);
+  } finally {
+    project.remove();
+  }
+}, 90_000);
+
+test("the engine can still write to the pipe that the plug-in wrote to", () => {
+  const project = new Project(PROJECT);
+  // Where a pipe doesn't block, a full one refuses the engine's lines, and the engine ends there.
+  project.around = ["sh", "-c", '{ "$@" 2>&1; cat /proc/self/fdinfo/1; } | cat', "sh"];
+  const { said, ran } = project.run();
+  const [, flags] = /^flags:\s+(\d+)$/m.exec(said)!;
+  expect({ ran, isBlocking: !(Number.parseInt(flags!, 8) & constants.O_NONBLOCK) }).toEqual({
+    ran: ALL,
+    isBlocking: true,
+  });
+  project.remove();
+});
+
+test("the arguments of `bun test` stand after `--`, which Bun takes away where it is the first argument", () => {
+  const project = new Project(PROJECT);
+  const isRefused = (...given: string[]) =>
+    Bun.spawnSync(["bun", join(import.meta.dir, "bun-test-plugin.ts"), ...given], {
+      cwd: project.root,
+    })
+      .stderr.toString()
+      .startsWith("usage:");
+  expect({
+    first: isRefused("--", "app/test"),
+    later: isRefused("--in", "app", "--", "test"),
+    missing: isRefused("--in", "app", "test"),
+    misspelt: isRefused("--im", "app", "--", "test"),
+  }).toEqual({ first: false, later: false, missing: true, misspelt: true });
+  project.remove();
+});
+
+test("an error outside of every test fails its file, and no other", () => {
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/good.test.ts": `${imports}test("good", () => {});\n`,
+    "app/test/none.test.ts": "export {};\n",
+    "app/test/top.test.ts": `${imports}test("one", () => {});\nthrow new Error("top");\n`,
+    "app/test/late.test.ts":
+      'import { afterAll, test } from "bun:test";\ntest("one", () => {});\nafterAll(() => { throw new Error("late"); });\n',
+    "app/test/lost.test.ts": `${imports}import "./not-there";\ntest("one", () => {});\n`,
+    "app/test/leaves.test.ts": `${imports}test("one", () => process.exit(0));\n`,
+  });
+  try {
+    const bad = ["late", "leaves", "lost", "top"];
+    expect(project.run()).toMatchObject({
+      ran: ["good", ...bad, "none"].sort(),
+      failed: bad,
+      exitCode: 1,
+    });
+    expect(project.run()).toMatchObject({ kept: ["good", "none"], failed: bad, exitCode: 1 });
+    project.write("app/test/not-there.ts", "export {};\n");
+    expect(project.run()).toMatchObject({ failed: bad.filter((name) => name !== "lost") });
+  } finally {
+    project.remove();
+  }
+}, 60_000);

@@ -1,0 +1,14 @@
+# nats-stores-recovery-identity-exposed-before-loss: retained recovery metadata bypasses loss settlement.
+# package: ./internal/catchup/stores/
+# must fail: TestRecoveredReadsWithholdAllFactsUntilLossMatches
+--- a/packages/envoy/internal/catchup/stores/recovery.go
++++ b/packages/envoy/internal/catchup/stores/recovery.go
+@@ -49,7 +49,7 @@
+ 	if !before && !through {
+ 		return nil
+ 	}
+-	return s.confirmRecovery(ctx, info.ID, store)
++	return nil
+ }
+ 
+ func (s *Store) settledInfo(ctx context.Context, stream string) (bus.StreamInfo, error) {

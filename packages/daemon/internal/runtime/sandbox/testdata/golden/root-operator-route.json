@@ -65,10 +65,23 @@
                     "fieldPath": "metadata.uid"
                   }
                 }
+              },
+              {
+                "name": "LEGION_LAUNCHER_PROBE_ADDRESS",
+                "value": ":8170"
               }
             ],
             "image": "ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef",
             "name": "roles",
+            "readinessProbe": {
+              "failureThreshold": 30,
+              "httpGet": {
+                "path": "/readyz",
+                "port": 8170
+              },
+              "periodSeconds": 10,
+              "timeoutSeconds": 10
+            },
             "resources": {
               "limits": {
                 "cpu": "2",
@@ -345,10 +358,6 @@
                       {
                         "key": "github-renames",
                         "path": "architect/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "architect/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-architect-boot"
@@ -380,10 +389,6 @@
                       {
                         "key": "github-renames",
                         "path": "planner/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "planner/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-planner-boot"
@@ -415,10 +420,6 @@
                       {
                         "key": "github-renames",
                         "path": "implementer/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "implementer/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-implementer-boot"
@@ -450,10 +451,6 @@
                       {
                         "key": "github-renames",
                         "path": "tester/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "tester/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-tester-boot"
@@ -485,10 +482,6 @@
                       {
                         "key": "github-renames",
                         "path": "reviewer/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "reviewer/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-reviewer-boot"
@@ -520,10 +513,6 @@
                       {
                         "key": "github-renames",
                         "path": "merger/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "merger/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-merger-boot"

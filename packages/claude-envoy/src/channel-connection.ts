@@ -17,7 +17,8 @@ import {
   keepNatsCredential,
   type NatsCredential,
 } from "@legion/envoy-client/nats-credential"
-import { type ConnectionOptions, connect, type NatsConnection } from "nats"
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { ChannelConnection } from "./channel-topics"
 import type { SessionIdentity } from "./session-identity"
 
@@ -161,7 +162,7 @@ export async function dialChannelNats(
     if (broker === undefined) return { connection, stop: () => {} }
     return {
       connection,
-      stop: keepNatsCredential(connection, broker, warn),
+      stop: keepNatsCredential(connection, broker, warn, warn),
       followSession: () => followNatsCredential(connection, broker),
     }
   } finally {

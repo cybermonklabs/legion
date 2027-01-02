@@ -30,6 +30,8 @@ Unlike `hawk-token` there is nothing to mint and no login to lose to a relocked 
 every call is a plain, fast file read, `served` or `failed` (there is no `timeout` or `killed` here, since nothing is minted or waited on).
 It appends one tab-separated line per call to `<dest>/anthropic-key.calls`, and to the caller's `MODEL_GATEWAY_CALLS_FILE` when its environment names one, in exactly the record shape [`lib/model-gateway-unserved.sh`](./model-gateway-unserved.md#libmodel-gateway-unservedsh) reads
 — the installer's preflight (`--preflight`) is no agent's and is left out, the same rule `hawk-token`'s own key command follows.
+Before it writes the profile, the installer runs `<key-dir>/anthropic-key --preflight`, the file the profile runs, and refuses unless it prints a key.
+A `--key-dir` where that file cannot run, on a `noexec` mount for example, is refused there and not at a pane's first model call.
 The profile's `agent/models.yml` points the `anthropic` provider at `--base-url` with `apiKey` and `X-Api-Key` both `!exec <key-dir>/anthropic-key`, and its `agent/config.yml` pins every model role to `--model` and disables every other provider a pane could reach without the key file, the same shape [`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh) writes, `startup.setupWizard: false` included.
 
 The script creates the profile's two directories, `<dest>` and `<key-dir>`, and removes neither;

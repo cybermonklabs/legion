@@ -1,20 +1,22 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import { EnvoyApiError, type Interest, type SubscribeResult } from "@legion/envoy-client/transport"
-import { turn } from "@legion/test-fixtures/fake-clock"
+import {
+  EnvoyApiError,
+  EnvoyUnreachedError,
+  type Interest,
+  type SubscribeResult,
+} from "@legion/envoy-client/transport"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
   ChannelConnectionStatus,
   ChannelTopicSubscription,
 } from "../src/channel-topics"
-import {
-  type ChannelNotification,
-  type ChannelNotifier,
-  startChannelSession,
-} from "../src/envoy-channel-server"
+import { startChannelSession } from "../src/envoy-channel-server"
 import {
   pruneStaleSessionRoles,
   readPersistedRole,
@@ -25,12 +27,19 @@ import {
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
   type FakeClient,
-  testCapabilities,
+  sessionOptions,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { isolatePaneEnvironment } from "./pane-environment"
+
+isolatePaneEnvironment()
 
 const scratchState = useScratchState()
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 class IdleNats implements ChannelConnection {
   subscribe(): ChannelTopicSubscription {
@@ -63,12 +72,6 @@ class IdleNats implements ChannelConnection {
   closed(): Promise<Error | undefined> {
     return new Promise(() => undefined)
   }
-}
-
-const notifier: ChannelNotifier = {
-  notification(_notification: ChannelNotification): Promise<void> {
-    return Promise.resolve()
-  },
 }
 
 function interest(): Interest {
@@ -109,19 +112,15 @@ test("reasserts a restored role after a successful registration heartbeat loses 
     },
     getRole: async () => ({ role: "reviewer", holder: "ses_lost", last_seen: 1, state: "live" }),
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
 
   try {
     await reasserted.promise
@@ -160,19 +159,15 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
       return answer
     },
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
     regained.resolve()
@@ -180,7 +175,7 @@ test("runs the regain hook once a heartbeat's soft claim takes the held role bac
 
   try {
     await session.rememberRole("legion-claim")
-    await regained.promise
+    await settled("the regain hook after the reclaim", regained.promise)
     expect(regains).toEqual(["legion-claim reclaimed"])
   } finally {
     await session.shutdown()
@@ -214,19 +209,15 @@ test("the role read's 404 still means no live holder: the kept lane changed only
       })
     },
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
     regained.resolve()
@@ -234,7 +225,7 @@ test("the role read's 404 still means no live holder: the kept lane changed only
 
   try {
     await session.rememberRole("legion-claim")
-    await regained.promise
+    await settled("the regain hook after the role read's 404", regained.promise)
     expect(regains).toEqual(["legion-claim reclaimed"])
     expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))).toEqual({
       session_id: "ses_current",
@@ -266,19 +257,15 @@ test("a soft claim a different live session refuses removes the role record, whi
       state: "live" as const,
     }),
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
   const regains: string[] = []
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
@@ -286,7 +273,7 @@ test("a soft claim a different live session refuses removes the role record, whi
 
   try {
     await session.rememberRole("legion-claim")
-    await removed.promise
+    await settled("the soft claim another holder refuses reaching the listener", removed.promise)
     await waitFor(
       async () =>
         (await readPersistedRole(roleStateFile(stateDirectory, "ses_current"))) === undefined,
@@ -321,19 +308,15 @@ test("a refusal naming this session under another process keeps the record, asks
       client_instance_id: OTHER_INSTANCE,
     }),
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
   const regains: string[] = []
   const regained = Promise.withResolvers<void>()
   session.onRoleRegained(async (role, reason) => {
@@ -357,13 +340,71 @@ test("a refusal naming this session under another process keeps the record, asks
 
     staleClaimLive = false
 
-    await regained.promise
+    await settled("the later reclaim's regain hook", regained.promise)
     expect(regains).toEqual(["legion-claim reclaimed"])
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_current",
       role: "legion-claim",
       client_instance_id: INSTANCE,
     })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a role taken after an outage runs no regain hook, and a role held in one runs it once", async () => {
+  jest.useFakeTimers()
+  const stateDirectory = scratchState()
+  let isDown = true
+  let refusals = 0
+  let roleReads = 0
+  const client: FakeClient = {
+    subscribe: async () => {
+      if (!isDown) return registered()
+      refusals += 1
+      throw new EnvoyUnreachedError("connect ECONNREFUSED")
+    },
+    getInterest: async () => interest(),
+    unsubscribe: async () => undefined,
+    unregisterSession: async () => undefined,
+    setRole: async () => ({ claimed: true, interest: interest(), warnings: [] }),
+    getRole: async () => {
+      roleReads += 1
+      return { role: "reviewer", holder: "ses_current", last_seen: 1, state: "live" }
+    },
+  }
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 60_000,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
+  const regains: string[] = []
+  session.onRoleRegained(async (role, reason) => {
+    regains.push(`${role} ${reason}`)
+  })
+  const step = { each: () => jest.advanceTimersByTime(500) }
+  const twoHeartbeats = async (): Promise<void> => {
+    const before = roleReads
+    await turnsUntil("two heartbeats that read the role", () => roleReads >= before + 2, step)
+  }
+
+  try {
+    expect(refusals).toBeGreaterThan(0)
+    isDown = false
+    await session.rememberRole("reviewer")
+    await twoHeartbeats()
+    expect(regains).toEqual([])
+
+    isDown = true
+    const before = refusals
+    await turnsUntil("a heartbeat that the listener refuses", () => refusals > before, step)
+    isDown = false
+    await twoHeartbeats()
+    expect(regains).toEqual(["reviewer reregistered"])
   } finally {
     await session.shutdown()
   }
@@ -393,19 +434,15 @@ test("a lookup marked handed back makes the heartbeat claim the role again and k
       ...(handedBack ? { handed_back: true } : {}),
     }),
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
   const regains: string[] = []
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
@@ -453,19 +490,15 @@ test("the age sweep does not reach the record of a process still pressing its re
       client_instance_id: OTHER_INSTANCE,
     }),
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
 
   try {
     await session.rememberRole("legion-claim")
@@ -521,29 +554,25 @@ test("a role taken while a heartbeat's refused claim of the old role is still ou
           },
   }
   let newRoleWriteDone: Promise<void> | undefined
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-    writePersistedRole: (file, record) => {
-      const written = writePersistedRole(file, record)
-      if (record.role === NEW) newRoleWriteDone = written
-      return written
-    },
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+      writePersistedRole: (file, record) => {
+        const written = writePersistedRole(file, record)
+        if (record.role === NEW) newRoleWriteDone = written
+        return written
+      },
+    }),
+  )
   const roleFile = roleStateFile(stateDirectory, "ses_current")
 
   try {
     await session.rememberRole(OLD)
-    await oldClaimAsked.promise
+    await settled("the heartbeat's claim of the old role", oldClaimAsked.promise)
 
     const remembering = session.rememberRole(NEW)
     await turn()
@@ -590,19 +619,15 @@ test("a heartbeat body past its stop check when the shutdown begins makes no rol
       return { role, holder: "ses_lost", last_seen: 1, state: "live" as const }
     },
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 25,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 25,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
   const regains: string[] = []
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
@@ -610,7 +635,7 @@ test("a heartbeat body past its stop check when the shutdown begins makes no rol
 
   try {
     await session.rememberRole("legion-claim")
-    await readOut.promise
+    await settled("the heartbeat's role read on the wire before shutdown", readOut.promise)
 
     shutdownBegan = true
     const stopping = session.shutdown()

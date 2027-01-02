@@ -1,5 +1,5 @@
 {
-  "version": 23,
+  "version": 26,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -11,7 +11,13 @@
     { "name": "code_block" },
     { "name": "hr" },
     { "name": "hardbreak" },
-    { "name": "image" },
+    {
+      "name": "image",
+      "attribute_versions": {
+        "link": { "since": 26, "creatable_since": 26 },
+        "linkTitle": { "since": 26, "creatable_since": 26 }
+      }
+    },
     { "name": "html" },
     { "name": "table" },
     { "name": "table_header_row" },
@@ -119,32 +125,32 @@
           "kind": "enum",
           "choices": ["behavior", "structure", "property"],
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "under": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "supports": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "about": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "base": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "removes": {
           "kind": "bool",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         }
       },
       "since": 3,
@@ -163,14 +169,14 @@
           "kind": "block[]",
           "targets": ["plan_task"],
           "scope": "document",
-          "issue_tree_creatable_since": 24
+          "issue_tree_creatable_since": 27
         },
         "attests": {
           "kind": "block[]",
           "targets": ["plan_task"],
           "scope": "document",
           "since": 20,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "steps": {
           "kind": "string",
@@ -216,13 +222,33 @@
         "pull_request": {
           "kind": "string",
           "since": 20,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "workspace": {
           "kind": "enum",
           "choices": ["issue", "worktree", "pod"],
           "since": 22,
-          "creatable_since": 24
+          "creatable_since": 27
+        },
+        "role": {
+          "kind": "string",
+          "since": 25,
+          "creatable_since": 27
+        },
+        "agent": {
+          "kind": "string",
+          "since": 25,
+          "creatable_since": 27
+        },
+        "model": {
+          "kind": "string",
+          "since": 25,
+          "creatable_since": 27
+        },
+        "fixes_defect": {
+          "kind": "string",
+          "since": 24,
+          "creatable_since": 27
         }
       },
       "since": 3,
@@ -281,43 +307,43 @@
         "statement": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "procedure": {
           "kind": "enum",
           "choices": ["program", "query", "agent"],
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "runner": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "selector": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "job": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "time_limit": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "base": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "removes": {
           "kind": "bool",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         }
       },
       "since": 3,
@@ -414,37 +440,37 @@
         "name": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "kind": {
           "kind": "enum",
           "choices": ["interface"],
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "under": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "joins": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "base": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "removes": {
           "kind": "bool",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         }
       },
       "since": 23,
-      "creatable_since": 24
+      "creatable_since": 27
     },
     {
       "name": "conclusion",
@@ -454,22 +480,22 @@
         "statement": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "difference": {
           "kind": "enum",
           "choices": ["files_differ", "code_breaks", "check_wrong", "statement_wrong"],
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         },
         "no_statement": {
           "kind": "bool",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 27
         }
       },
       "since": 23,
-      "creatable_since": 24
+      "creatable_since": 27
     }
   ]
 }

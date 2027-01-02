@@ -87,7 +87,7 @@ func preparedCopyOffer(branch, name string) string {
 }
 
 func workingCopyCommand(branch string) string {
-	return "`legion working-copy --branch " + shellprefix.Word(branch)
+	return "`" + shellprefix.LegionProgram + " working-copy --branch " + shellprefix.Word(branch)
 }
 
 type copyOfferKind uint8
@@ -113,6 +113,7 @@ func pastCopyOffer(text, name string) (string, copyOfferKind) {
 		return rest, readInputsOffer
 	}
 	command := workingCopyCommand(claim.IssueBranch(name))
+	line = strings.Replace(line, "`legion ", "`"+shellprefix.LegionProgram+" ", 1)
 	switch {
 	case strings.HasPrefix(line, "Run "+command+" --from ") && strings.Contains(line, branchPrepareDescription):
 		return rest, branchPrepareOffer
@@ -552,6 +553,9 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		if len(inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
 			told.inputRefs = make(map[string]string, len(of.Needs))
 			for _, id := range of.Needs {
+				if stored.RequiresMergedNeed(task, id) {
+					continue
+				}
 				if need, ok := stored.TaskOf(id); ok {
 					told.inputRefs[id] = "refs/heads/" + need.BranchOf(issue.Key)
 				}

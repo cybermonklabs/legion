@@ -21,7 +21,7 @@ created_events as (
     select distinct on (e.payload ->> 'id')
            e.payload ->> 'id' as comment_id, e.id, e.seq, e.issue_key, e.artifact_id, e.project_key,
            e.created_at, e.published_at, e.published_destinations
-    from events e
+    from event_delivery e
     where e.type = 'comment.created'
       and e.payload ->> 'id' in (select id::text from window_comments)
     order by e.payload ->> 'id', e.id
@@ -81,9 +81,9 @@ state as (
     ) claim_event on true
 ),
 -- Every change to who follows an ask, read from the records that make one: the asker follows
--- from the ask's creation, a session follows from each reply it posts on the ask (both through
--- asks.PlanFollowAuthor, which appends no event), and ask.follower_added / ask.follower_removed
--- add and remove one.
+-- from the ask's creation (asks.Open), a session follows from each reply it posts on the ask
+-- (asks.FollowAuthor), neither of which appends an event of the follow, and ask.follower_added /
+-- ask.follower_removed add and remove one.
 follower_events as materialized (
     select f.payload ->> 'ask_id' as ask_id, f.payload ->> 'session_id' as session_id,
            f.created_at as at, f.id as event_id, f.type = 'ask.follower_added' as joined
@@ -140,15 +140,36 @@ owed as (
     join comment_mentions m on m.comment_id = b.id
     where m.target ~ '^(session|role):.+$'
 ),
-addressed as (
-    select distinct b.id as comment_id,
-           case
-               when d.subject like 'notifications.agent.%' then 'session:' || substr(d.subject, 21)
-               else 'role:' || substr(d.subject, 20)
-           end as target
+destinations as materialized (
+    select b.id as comment_id, d.subject,
+           case when starts_with(d.subject, 'notifications.agent.') then substr(d.subject, length('notifications.agent.') + 1)
+                when starts_with(d.subject, 'notifications.role.') then substr(d.subject, length('notifications.role.') + 1) end as name
     from base b
     cross join lateral unnest(b.destinations) as d(subject)
-    where d.subject like 'notifications.agent.%' or d.subject like 'notifications.role.%'
+),
+readings as (
+    select d.comment_id,
+           case
+               when starts_with(d.subject, 'notifications.agent.') then 'session:' || case
+                   when split_part(d.name, '.', -1) in ('', '*', '>') then null
+                   when strpos(d.name, '.') = 0 then d.name
+                   when d.name ~ '^([A-Z][A-Z0-9]{1,9}|_|\*)\.[^.]+$' then split_part(d.name, '.', -1)
+               end
+               when starts_with(d.subject, 'notifications.role.') then 'role:' || case
+                   when d.name = '' or strpos(d.name, '*') > 0 or strpos(d.name, '>') > 0 then null
+                   when strpos(d.name, '.') = 0 then d.name
+                   when d.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
+                        and (split_part(d.name, '.', 1) = '_'
+                             or split_part(d.name, '.', 2) ~ '^legion-[a-z][a-z0-9]{1,9}-.')
+                       then split_part(d.name, '.', 2)
+                   else d.name
+               end
+               when starts_with(d.subject, 'notifications.dispatch.agent.') then 'session:' || (case when d.subject ~ '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.[-/_=A-Za-z0-9]+$' and octet_length(split_part(d.subject, '.', -1)) <= 1905 then split_part(d.subject, '.', -1) end)
+           end as target
+    from destinations d
+),
+addressed as (
+    select distinct comment_id, target from readings where target is not null
 ),
 targets as (
     select o.comment_id, o.target, string_agg(distinct o.reason, ';' order by o.reason) as owed_reasons
@@ -177,8 +198,7 @@ select s.id::text as comment_id,
        coalesce(t.target, '') as target,
        coalesce(t.owed_reasons, '') as owed_reasons,
        case
-           when t.target like 'session:%' and 'notifications.agent.' || substr(t.target, 9) = any(s.destinations) then 'true'
-           when t.target like 'role:%' and 'notifications.role.' || substr(t.target, 6) = any(s.destinations) then 'true'
+           when exists (select 1 from addressed a where a.comment_id = s.id and a.target = t.target) then 'true'
            else 'false'
        end as addressed,
        coalesce(m.resolved_session_id, attempts.named_session_id, '') as mention_session_id,

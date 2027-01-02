@@ -1,75 +1,175 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
-import { ApiError, api, apiErrorMessage } from "../../api/client";
+import { Button, Switch } from "@legion/design/ui";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  ApiError,
+  apiErrorMessage,
+  projectAccessPersonRequest,
+  projectAccessRequest,
+  type WriteRequest,
+} from "../../api/client";
+import { useAnyPendingMutation } from "../../api/pending-writes";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
-import { heldField, heldPress } from "../../components/held-press";
+import { heldPress } from "../../components/held-press";
+import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
-  secondaryButtonCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote } from "../writes/keyed-write";
+import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
   | { kind: "visibility"; visibility: ProjectAccess["visibility"] }
   | { kind: "add-person" | "remove-person" | "transfer"; email: string };
 
-const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
-const wrap = "min-w-0 [overflow-wrap:anywhere]";
+interface RefusedChange {
+  readonly error: Error;
+  readonly input: AccessChange;
+}
 
-function EmailForm({
-  action,
-  email,
-  held,
-  label,
-  onChange,
-  onSubmit,
-}: {
-  action: string;
-  email: string;
-  held: boolean;
-  label: string;
-  onChange: (email: string) => void;
-  onSubmit: (email: string) => void;
-}): ReactNode {
+function accessRequest(project: string, input: AccessChange): WriteRequest<ProjectAccess> {
+  switch (input.kind) {
+    case "visibility":
+      return projectAccessRequest(project, { visibility: input.visibility });
+    case "transfer":
+      return projectAccessRequest(project, { owner: input.email });
+    case "add-person":
+    case "remove-person":
+      return projectAccessPersonRequest(project, input.email, input.kind === "add-person");
+  }
+}
+
+function accessChange(request: WriteRequest): AccessChange {
+  const email = request.path.split("/persons/")[1];
+  if (email !== undefined) {
+    return {
+      email: decodeURIComponent(email),
+      kind: request.method === "PUT" ? "add-person" : "remove-person",
+    };
+  }
+  const body = request.body as { owner: string } | { visibility: ProjectAccess["visibility"] };
+  return "owner" in body
+    ? { email: body.owner, kind: "transfer" }
+    : { kind: "visibility", visibility: body.visibility };
+}
+
+function accessChangeLabel(project: string, input: AccessChange): string {
+  switch (input.kind) {
+    case "visibility":
+      return `Make ${project} ${input.visibility}`;
+    case "transfer":
+      return `Transfer ${project} ownership to ${input.email}`;
+    case "add-person":
+      return `Add ${input.email} to ${project} access`;
+    case "remove-person":
+      return `Remove ${input.email} from ${project} access`;
+  }
+}
+
+function peopleAfter(people: readonly string[], input: AccessChange): readonly string[] {
+  if (input.kind !== "add-person" && input.kind !== "remove-person") return people;
+  const others = people.filter((person) => person !== input.email);
+  return input.kind === "add-person" ? [...others, input.email] : others;
+}
+
+function storeAccess(
+  client: QueryClient,
+  project: string,
+  answer: ProjectAccess | null,
+  input: AccessChange
+): Promise<void> {
+  const { queryKey } = projectAccessQuery(project);
+  if (input.kind !== "visibility") {
+    replaceQueryData<ProjectAccess>(client, queryKey, (cached) => {
+      if (answer !== null) return answer;
+      if (cached === undefined) return undefined;
+      return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
+    });
+  }
+  return client.invalidateQueries({ exact: true, queryKey });
+}
+
+const accessLine = "access:";
+const watchedClients = new WeakSet<QueryClient>();
+
+function watchUnawaitedLandings(client: QueryClient, writes: Writes): void {
+  if (watchedClients.has(client)) return;
+  watchedClients.add(client);
+  const refused = new Set<number>();
+  writes.onOutcome((outcome) => {
+    const { write } = outcome;
+    if (!write.target?.startsWith(accessLine)) return;
+    if (outcome.kind === "refused") {
+      refused.add(write.id);
+      return;
+    }
+    const pressedAgain = refused.delete(write.id);
+    if (outcome.kind !== "landed" || outcome.request === undefined) return;
+    if (!write.resumed && !pressedAgain) return;
+    const project = write.target.slice(accessLine.length);
+    const answer = outcome.answer as ProjectAccess | null;
+    void storeAccess(client, project, answer, accessChange(outcome.request));
+  });
+}
+
+function asWanted(record: ProjectAccess, input: AccessChange): boolean {
+  switch (input.kind) {
+    case "visibility":
+      return record.visibility === input.visibility;
+    case "transfer":
+      return record.owner === input.email;
+    case "add-person":
+    case "remove-person":
+      return (record.people ?? []).includes(input.email) === (input.kind === "add-person");
+  }
+}
+
+function envoyIsBehind({ error }: RefusedChange): boolean {
+  return error instanceof ApiError && error.code === "PRIVATE_LIST_BEHIND";
+}
+
+function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
+  if (envoyIsBehind(change)) return record.visibility === "private";
+  return !asWanted(record, change.input);
+}
+
+function refusalText(change: RefusedChange): string {
+  const { error } = change;
+  if (envoyIsBehind(change)) {
+    return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
+  }
+  if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
+    return "This project cannot be made private yet. It is still public.";
+  }
+  if (error instanceof ApiError && error.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT") {
+    return "Dispatch is still sending an approval for this person. Try again in a moment.";
+  }
   return (
-    <form
-      className="flex flex-wrap items-end gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const address = email.trim();
-        if (!held && address !== "") onSubmit(address);
-      }}
-    >
-      <label className={`grid min-w-0 flex-1 basis-48 gap-1 text-sm ${textSecondaryOnCanvas}`}>
-        {label}
-        <input
-          className={`min-h-11 w-full rounded-md px-3 py-2 md:min-h-9 ${inputClasses(false)}`}
-          {...heldField(held)}
-          onChange={(event) => onChange(event.target.value)}
-          required
-          type="email"
-          value={email}
-        />
-      </label>
-      <button aria-disabled={held || undefined} className={secondaryButtonCompact} type="submit">
-        {action}
-      </button>
-    </form>
+    doubtedNote(
+      error,
+      "the access change",
+      "saved",
+      "Making the change again is a new write, so check first that nobody has made a newer change."
+    ) ?? apiErrorMessage(error, "Could not change project access.")
   );
 }
+
+const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
+const wrap = "min-w-0 [overflow-wrap:anywhere]";
 
 export function ProjectAccessPanel({
   project,
@@ -79,6 +179,7 @@ export function ProjectAccessPanel({
   standalone?: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const writes = useWrites();
   const query = projectAccessQuery(project);
   const access = useQuery(query);
   useDocumentTitle(`${project} access · Dispatch`, standalone && access.isSuccess);
@@ -90,23 +191,21 @@ export function ProjectAccessPanel({
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
+  const [askingPublic, setAskingPublic] = useState(false);
   const [newOwner, setNewOwner] = useState<string>();
-  const [personEmail, setPersonEmail] = useState("");
-  const [ownerEmail, setOwnerEmail] = useState("");
+  const [openList, setOpenList] = useState<"people" | "owner">();
+  const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
+  const [refused, setRefused] = useState<readonly RefusedChange[]>([]);
+  const drawn = useDrawn(project);
+  const writeKey = ["project-access-write", project];
   const change = useKeyedWrite<ProjectAccess, AccessChange>({
-    inline: true,
-    label: () => `${project} access`,
-    method: (input) => (input.kind === "remove-person" ? "DELETE" : "PUT"),
-    write: (input, bounds) => {
-      switch (input.kind) {
-        case "visibility":
-          return api.putProjectAccess(project, { visibility: input.visibility }, bounds);
-        case "add-person":
-          return api.addProjectAccessPerson(project, input.email, bounds);
-        case "remove-person":
-          return api.removeProjectAccessPerson(project, input.email, bounds);
-        case "transfer":
-          return api.putProjectAccess(project, { owner: input.email }, bounds);
+    inline: () => drawn.current === project,
+    label: (input) => accessChangeLabel(project, input),
+    mutationKey: writeKey,
+    onError: (error, input) => {
+      setRefused((current) => [...current, { error, input }]);
+      if (envoyIsBehind({ error, input })) {
+        void queryClient.invalidateQueries({ exact: true, queryKey: query.queryKey });
       }
     },
     onSuccess: (record, input) => {
@@ -124,13 +223,29 @@ export function ProjectAccessPanel({
       ) {
         focusNoScroll(accessHeading.current);
       }
-      if (record !== null) replaceQueryData(queryClient, query.queryKey, () => record);
-      if (input.kind === "add-person") setPersonEmail("");
-      if (input.kind === "transfer") setOwnerEmail("");
+      const read = storeAccess(queryClient, project, record, input);
+      return input.kind === "visibility" ? read : undefined;
     },
+    request: (input) => accessRequest(project, input),
+    target: () => `access:${project}`,
   });
+  useLayoutEffect(() => watchUnawaitedLandings(queryClient, writes), [queryClient, writes]);
+  const waiting = useWriteSelection(
+    `access:${project}`,
+    [{ target: `access:${project}` }],
+    (rows) =>
+      rows
+        .filter(isLive)
+        .sort((first, second) => first.joined - second.joined)
+        .flatMap((row) => {
+          const request = writes.requestOf(row.id);
+          return request === undefined ? [] : [accessChange(request)];
+        })
+  );
+  const busy = useAnyPendingMutation({ exact: true, mutationKey: writeKey });
   const submit = (input: AccessChange) => {
-    if (canEdit && !change.isPending) change.mutate(input);
+    if (!busy) setRefused([]);
+    change.mutate(input);
   };
 
   if (access.error instanceof ApiError && access.error.code === "PROJECT_NOT_FOUND") {
@@ -139,8 +254,9 @@ export function ProjectAccessPanel({
   if (access.isError) {
     return (
       <QueryError
+        error={access.error}
         message={apiErrorMessage(access.error, "Could not load project access.")}
-        onRetry={() => void access.refetch()}
+        onRetry={() => access.refetch()}
         retrying={access.isFetching}
       />
     );
@@ -150,8 +266,11 @@ export function ProjectAccessPanel({
   }
   const record = access.data;
   const isPrivate = record.visibility === "private";
-  const refusal = change.error;
-  const unavailable = refusal instanceof ApiError && refusal.code === "PRIVATE_SWITCH_UNAVAILABLE";
+  const refusals = new Set(
+    refused
+      .filter((change) => stillHolds(record, change))
+      .map((change) => `${accessChangeLabel(project, change.input)}: ${refusalText(change)}`)
+  );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;
   const listedPeople = record.people ?? [];
@@ -161,6 +280,8 @@ export function ProjectAccessPanel({
     : restricted
       ? listedPeople.filter((email) => email === person || email === listedOwner)
       : listedPeople;
+  const ticked = waiting.reduce(peopleAfter, listedPeople);
+  const pickable = new Set([...ticked, ...pickedHere]);
   const showFullList = me.isSuccess && !restricted;
   const groups = record.groups ?? [];
   const notSignedIn = showFullList ? new Set(record.not_signed_in) : undefined;
@@ -191,48 +312,32 @@ export function ProjectAccessPanel({
         </p>
         <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
           {canEdit ? (
-            <button
-              aria-checked={isPrivate}
-              aria-label="Private project"
-              className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
-              {...heldPress(change.isPending, () =>
-                submit({
-                  kind: "visibility",
-                  visibility: isPrivate ? "public" : "private",
-                })
-              )}
-              role="switch"
-              type="button"
-            >
-              <span
-                aria-hidden
-                className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
-              >
-                <span
-                  className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
-                />
-              </span>
-            </button>
+            <Switch
+              checked={isPrivate}
+              label="Private project"
+              {...heldPress(busy, () => {
+                if (isPrivate) setAskingPublic(true);
+                else submit({ kind: "visibility", visibility: "private" });
+              })}
+            />
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
       </section>
       {me.isError ? (
         <QueryError
+          error={me.error}
           message="Could not check project access permissions."
-          onRetry={() => void me.refetch()}
+          onRetry={() => me.refetch()}
           retrying={me.isFetching}
         />
       ) : null}
-      {refusal === null ? null : (
-        <p className={`${wrap} text-sm ${dangerText}`} role="alert">
-          {unavailable
-            ? "Private projects are not available yet. This project is still public."
-            : refusal instanceof ApiError && refusal.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT"
-              ? "Dispatch is still sending an approval for this person. Try again in a moment."
-              : (stoppedNote(change, "the access change", "saved") ??
-                apiErrorMessage(refusal, "Could not change project access."))}
-        </p>
+      {refusals.size === 0 ? null : (
+        <div className={`${wrap} space-y-1 text-sm ${dangerText}`} role="alert">
+          {[...refusals].map((text) => (
+            <p key={text}>{text}</p>
+          ))}
+        </div>
       )}
       <section aria-labelledby="project-access-people" className="space-y-2">
         <h2 className={headingClass} id="project-access-people" ref={peopleHeading} tabIndex={-1}>
@@ -257,19 +362,17 @@ export function ProjectAccessPanel({
                   ) : null}
                 </div>
                 {canEdit ? (
-                  <button
+                  <Button
                     aria-label={`Remove ${email}`}
-                    className={secondaryButtonCompact}
-                    aria-disabled={change.isPending || undefined}
                     onClick={(event) => {
-                      if (change.isPending) return;
                       removing.current = event.currentTarget;
                       submit({ kind: "remove-person", email });
                     }}
-                    type="button"
+                    pending={busy}
+                    variant="secondary-compact"
                   >
                     Remove
-                  </button>
+                  </Button>
                 ) : null}
               </li>
             ))}
@@ -278,14 +381,29 @@ export function ProjectAccessPanel({
           <p className={`text-sm ${textSecondaryOnCanvas}`}>No people on the access list.</p>
         ) : null}
         {canEdit ? (
-          <EmailForm
-            action="Add person"
-            email={personEmail}
-            held={change.isPending}
-            label="Email to add"
-            onChange={setPersonEmail}
-            onSubmit={(email) => submit({ kind: "add-person", email })}
-          />
+          <PeoplePicker
+            clearable={false}
+            label="People on the access list"
+            onChange={(next) => {
+              const added = next.find((email) => !ticked.includes(email));
+              const email = added ?? ticked.find((person) => !next.includes(person));
+              if (email === undefined) return;
+              setPickedHere([...pickedHere, email]);
+              submit({ kind: added === undefined ? "remove-person" : "add-person", email });
+            }}
+            onOpenChange={(next) => {
+              setOpenList(next ? "people" : undefined);
+              setPickedHere([]);
+            }}
+            open={openList === "people"}
+            rows={(logins) => [...new Set([...logins, ...pickable])].sort()}
+            selected={ticked}
+            staysPut
+            typed={{ accepts: "address", label: (address) => `Add ${address}` }}
+            without={pickable.has(record.owner) ? undefined : record.owner}
+          >
+            Add people
+          </PeoplePicker>
         ) : null}
       </section>
       {showFullList && groups.length > 0 ? (
@@ -311,23 +429,33 @@ export function ProjectAccessPanel({
           <h2 className={headingClass} id="project-access-transfer">
             Transfer ownership
           </h2>
-          <EmailForm
-            action="Transfer ownership"
-            email={ownerEmail}
-            held={change.isPending}
-            label="New owner's email"
-            onChange={setOwnerEmail}
-            onSubmit={setNewOwner}
+          <PeoplePicker
+            ariaDisabled={busy}
+            label="Choose new owner"
+            mode="single"
+            onOpenChange={(next) => setOpenList(next && !busy ? "owner" : undefined)}
+            onPick={setNewOwner}
+            open={openList === "owner"}
+            without={record.owner}
           />
         </section>
       ) : null}
+      {askingPublic && canEdit ? (
+        <ConfirmDialog
+          confirmLabel="Make public"
+          focusFirst="cancel"
+          onCancel={() => setAskingPublic(false)}
+          onConfirm={() => {
+            submit({ kind: "visibility", visibility: "public" });
+            setAskingPublic(false);
+          }}
+          title={`Make ${project} public?`}
+        >
+          Everybody can then read it.
+        </ConfirmDialog>
+      ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
-          body={
-            <span className={wrap}>
-              Give ownership of {project} to {newOwner}?
-            </span>
-          }
           confirmLabel="Transfer ownership"
           onCancel={() => setNewOwner(undefined)}
           onConfirm={() => {
@@ -335,7 +463,9 @@ export function ProjectAccessPanel({
             setNewOwner(undefined);
           }}
           title="Transfer ownership?"
-        />
+        >
+          {`Give ownership of ${project} to ${newOwner}?`}
+        </ConfirmDialog>
       )}
     </div>
   );

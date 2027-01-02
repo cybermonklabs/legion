@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,6 +31,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if issue == nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the record holds no such issue", subject)
 	}
+	noteLoaded(ctx, *issue)
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return workflow.State{}, err
@@ -56,13 +58,18 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	assignments, err := c.store.AssignmentsFor(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return workflow.State{}, err
+	}
 	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
 	if err != nil {
 		return workflow.State{}, err
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
-		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
+		OwnerAlone: experiment.GroupOf(assignments[issue.Key]).OwnerAlone(),
+		MovedAt:    TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
 	if issue.ChildrenWaitedAt != nil {
@@ -79,6 +86,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
+	projectVerifying(s.Tasks, *issue)
 	verifyUnnamedSinks(*issue, lines, s.Tasks)
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
@@ -113,7 +121,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	s.Evidence = evidenceOf(attestations)
-	readCompared(stored, attestations, s.Tasks)
 	if s.Told, err = told(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
@@ -131,6 +138,10 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+		return workflow.State{}, err
+	}
+	s.DispatchOwnsWorkflow, err = record.HasTaskWorkflowImport(ctx, tx, c.store, issue.Project, issue.Key)
+	if err != nil {
 		return workflow.State{}, err
 	}
 	switch e.Kind {
@@ -234,6 +245,28 @@ func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workfl
 	return findings, rows.Err()
 }
 
+// CompletedStepSince reports whether the claim completed a run of a step of the issue that started at or after since.
+// The step's row does not say so once the step has started again with a new entry, which clears it. The event that ended
+// the step names the entry and not the run, so it says nothing where a run of that entry started before since: the
+// completion can be that run's. A run that was stopped after its report, before its step ended, has no such event.
+func CompletedStepSince(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, since time.Time) (bool, error) {
+	var completed bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_events e
+		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) ended(effect)
+		join retained_runs r on r.issue = e.subject and r.kind = $5
+			and ended.effect #> '{Workflow,Step}' @> jsonb_build_object('Task', r.task, 'Place', r.place, 'Claim', r.claim, 'Entry', r.entry)
+		where e.core = $1 and e.subject = $2 and r.claim = $3 and r.started_at >= $4
+		and not exists (select 1 from retained_runs b where (b.issue, b.generation, b.task, b.kind, b.place, b.claim, b.entry)
+			= (r.issue, r.generation, r.task, r.kind, r.place, r.claim, r.entry) and coalesce(b.started_at, '-infinity') < $4)
+		and e.at >= floor(extract(epoch from r.started_at) * 1000)
+		and ended.effect #>> '{Workflow,Kind}' = any($6) and ended.effect #>> '{Workflow,Step,Record}' <> '')`,
+		Name, issue, string(token), since, record.PlaceStep,
+		[]string{string(workflow.EffectEndStep), string(workflow.EffectReportStep)}).Scan(&completed); err != nil {
+		return false, fmt.Errorf("read whether %s completed a step of %s that started since %s: %w", token, issue, since.UTC().Format(time.RFC3339), err)
+	}
+	return completed, nil
+}
+
 func mergeContract(tasks []workflow.Task) error {
 	for _, t := range tasks {
 		if t.State == workflow.TaskPassed && workflow.Merges(t) {
@@ -294,6 +327,9 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	}
 	var found *workflow.Run
 	for i, run := range s.Runs {
+		if r.Role == workflow.Merger && r.Claim != "" && run.Claim == r.Claim && run.Role == r.Role && r.Entry > 0 && run.Entry == r.Entry {
+			return run.Task
+		}
 		if r.Claim != "" && run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
 			found = &s.Runs[i]
 		}
@@ -321,8 +357,18 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	var pr *record.PullRequest
 	if l.planned {
-		if pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID); err != nil {
+		var selected bool
+		if l.task.Place.Kind == record.PlaceMerge {
+			pr, selected, err = c.store.PullRequestRowOfLatestRun(ctx, tx, l.task.ID, l.task.Place)
+		}
+		if err == nil && !selected {
+			pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
+		}
+		if err != nil {
 			return workflow.Task{}, err
+		}
+		if pr != nil && c.flow.LeftBehind(&issue, pr) {
+			pr = nil
 		}
 	}
 	merged := pr != nil && pr.State == record.PullRequestMerged
@@ -336,9 +382,28 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
-		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	return t, nil
+}
+
+func projectVerifying(tasks []workflow.Task, issue record.Issue) {
+	if issue.OwnState != record.IssueVerifying {
+		return
+	}
+	chosen := -1
+	for i, t := range tasks {
+		if t.State != workflow.TaskVerifying {
+			continue
+		}
+		if chosen < 0 || t.PullRepo == issue.Merge.Repo && t.PullNumber == int64(issue.Merge.Number) {
+			chosen = i
+		}
+	}
+	for i := range tasks {
+		if i != chosen && tasks[i].State == workflow.TaskVerifying {
+			tasks[i].State = workflow.TaskDone
+		}
+	}
 }
 
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
@@ -398,30 +463,6 @@ func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
 	})
 	return evidence
-}
-
-func LoadedRead(joined map[string]string, task string) (inputs, compared []workflow.Input, known bool) {
-	inputs = inputsOf(joined)
-	if c, ok := record.ReadCompared(joined, task); ok {
-		return inputs, inputsOf(c), true
-	}
-	return inputs, nil, false
-}
-
-func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
-	for i := range tasks {
-		if tasks[i].ReadComparedKnown {
-			continue
-		}
-		row, ok := stored.TaskOf(tasks[i].ID)
-		if !ok {
-			continue
-		}
-		inputs, ready := stored.ReadInputs(row.Task, evidence)
-		if ready && row.JoinedInputs[record.ReadInputsKey(row.Task)] == record.ReadInputsDigest(inputs) {
-			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = inputsOf(inputs), true
-		}
-	}
 }
 
 var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
@@ -488,6 +529,9 @@ func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow
 }
 
 func receipts(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Report) ([]workflow.MergerReceipt, error) {
+	if r.Role != workflow.Merger {
+		return nil, nil
+	}
 	generation, entry, err := record.ReadMergerCompletion(ctx, tx, issue.Key, claim.Token(r.Claim), r.Commit)
 	if err != nil || generation == 0 {
 		return nil, err
@@ -681,7 +725,6 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
 		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
-	read.CleanReviewFrom, read.PendingReviewFrom = pr.ReviewForward()
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}
@@ -692,17 +735,6 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		read.ConflictRead = pr.ConflictRead.Head
 	}
 	return read
-}
-
-func forwardOf(read *record.ForwardRead) workflow.Forward {
-	if read == nil || read.Answer == nil {
-		return workflow.Forward{}
-	}
-	carries, decided := read.Answer.Carries()
-	if !decided {
-		return workflow.Forward{}
-	}
-	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {

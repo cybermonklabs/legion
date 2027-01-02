@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -108,6 +109,12 @@ func TestE3TranslateFieldCalls(t *testing.T) {
 			"PATCH", "/api/v2/issues/DSP-17", `{"needs_add":["DSP-8"]}`},
 		{"remove named blocker without replacing the list", "dispatch_issue_blocker_remove", `{"issue":"DSP-17","blocked_by":["DSP-8"]}`,
 			"PATCH", "/api/v2/issues/DSP-17", `{"needs_remove":["DSP-8"]}`},
+		{"add a blocker kept as needs", "dispatch_issue_blocker_add", `{"issue":"DSP-17","needs":["DSP-8"]}`,
+			"PATCH", "/api/v2/issues/DSP-17", `{"needs_add":["DSP-8"]}`},
+		{"remove a blocker kept as needs", "dispatch_issue_blocker_remove", `{"issue":"DSP-17","needs":["DSP-8"]}`,
+			"PATCH", "/api/v2/issues/DSP-17", `{"needs_remove":["DSP-8"]}`},
+		{"create an issue whose blockers are kept as needs", "dispatch_issue", `{"project":"DSP","title":"New parent","needs":["DSP-7"]}`,
+			"POST", "/api/v2/issues", `{"project":"DSP","title":"New parent","blocked_by":["DSP-7"]}`},
 		{"claim as the person", "dispatch_claim", `{"issue":"acme/worker#42"}`,
 			"PUT", "/api/v2/issues/DSP-17/claim", `{}`},
 		{"release as the person", "dispatch_claim", `{"issue":"acme/worker#42","release":true}`,
@@ -164,11 +171,66 @@ func e3ReadFixtures() map[e3ReadKey]any {
 
 func TestE3TranslateDoesNotBypassPersonLookup(t *testing.T) {
 	t.Parallel()
-	denied := errors.New("issue reference not visible to the person")
-	lookups := newE3Lookups(t, map[e3ReadKey]any{{"issue", e3IssueSlug}: denied})
-	calls, err := Translate(e3Context(t), lookups, e3Row("dispatch_claim", `{"issue":"acme/worker#42"}`))
-	if !errors.Is(err, denied) || len(calls) != 0 {
-		t.Fatalf("denied target yielded calls %+v and error %v; want lookup refusal and no call", calls, err)
+	refused := Refusal{Reason: "the target does not exist or is not available to this person"}
+	backend := errors.New("issue reference not visible to the person")
+	for _, tc := range []struct {
+		name, wantRead, wantChange string
+		cause                      error
+		safe, refusal              bool
+	}{
+		{
+			name:       "authored refusal",
+			cause:      refused,
+			wantRead:   `read issue "acme/worker#42": the target does not exist or is not available to this person`,
+			wantChange: `change 2 (dispatch_claim): read issue "acme/worker#42": the target does not exist or is not available to this person`,
+			safe:       true,
+			refusal:    true,
+		},
+		{
+			name:       "backend error",
+			cause:      backend,
+			wantRead:   `read issue "acme/worker#42": issue reference not visible to the person`,
+			wantChange: `change 2 (dispatch_claim): read issue "acme/worker#42": issue reference not visible to the person`,
+		},
+		{
+			name:       "upstream wrapper",
+			cause:      fmt.Errorf("credential-canary: %w", refused),
+			wantRead:   `read issue "acme/worker#42": credential-canary: the target does not exist or is not available to this person`,
+			wantChange: `change 2 (dispatch_claim): read issue "acme/worker#42": credential-canary: the target does not exist or is not available to this person`,
+			refusal:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lookups := newE3Lookups(t, map[e3ReadKey]any{{"issue", e3IssueSlug}: tc.cause})
+			calls, err := Translate(e3Context(t), lookups, e3Row("dispatch_claim", `{"issue":"acme/worker#42"}`))
+			if !errors.Is(err, tc.cause) || len(calls) != 0 {
+				t.Fatalf("denied target yielded calls %+v and error %v; want lookup refusal and no call", calls, err)
+			}
+			nested := changeError(2, "dispatch_claim", err)
+			if err.Error() != tc.wantRead || nested.Error() != tc.wantChange {
+				t.Fatalf("read/change errors = %q / %q; want %q / %q", err.Error(), nested.Error(), tc.wantRead, tc.wantChange)
+			}
+			if errors.Unwrap(err) != tc.cause || errors.Unwrap(nested) != err || !errors.Is(nested, tc.cause) {
+				t.Fatalf("read/change errors lost their causes: %v / %v", err, nested)
+			}
+			for _, checked := range []struct {
+				err  error
+				want string
+			}{{err, tc.wantRead}, {nested, tc.wantChange}} {
+				want := ""
+				if tc.safe {
+					want = checked.want
+				}
+				if text, safe := RefusalText(checked.err); text != want || safe != tc.safe {
+					t.Fatalf("RefusalText = (%q, %v); want (%q, %v)", text, safe, want, tc.safe)
+				}
+				var bare Refusal
+				if found := errors.As(checked.err, &bare); found != tc.refusal || (found && bare.Reason != "the target does not exist or is not available to this person") {
+					t.Fatalf("bare refusal = %+v; want found=%v with the authored reason", bare, tc.refusal)
+				}
+			}
+		})
 	}
 }
 
@@ -212,7 +274,7 @@ func TestE3SymbolicCreateDependencyStaysUnresolved(t *testing.T) {
 		{"issue", "DSP-2"}: model.Issue{Key: "DSP-2", Parent: new("DSP-9"), Status: "todo"},
 	})
 	row := plan.Rows[1]
-	shown, err := Observe(e3Context(t), lookups, row, nil)
+	shown, err := Observe(e3Context(t), lookups, row)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,5 +283,10 @@ func TestE3SymbolicCreateDependencyStaysUnresolved(t *testing.T) {
 	calls, err := Translate(e3Context(t), lookups, row)
 	if err == nil || len(calls) != 0 {
 		t.Fatalf("unresolved create dependency produced calls %+v or no refusal: %v", calls, err)
+	}
+	if _, err := ResolveCreates(row, map[int]string{}); err == nil {
+		t.Fatal("a row whose required create made no issue resolved")
+	} else if _, safe := RefusalText(err); !safe {
+		t.Fatalf("a row whose required create made no issue answered %v, want a Refusal of Dispatch's own words", err)
 	}
 }

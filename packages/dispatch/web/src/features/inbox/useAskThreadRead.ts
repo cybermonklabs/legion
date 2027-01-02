@@ -1,16 +1,16 @@
+import type { Ask, AskRead } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect } from "react";
-
-import { replaceQueryData } from "../../api/query-client";
-import type { Ask, AskRead } from "../../api/types";
-import { getAskThread as readAskThread } from "../ask-body/ask-writes";
-import { useReadsTogether } from "../refs/reference-reads-together";
-import { askQuery, readTogetherOptions } from "../refs/reference-target";
-import type { AskThreadQuery } from "./AskThread";
 import {
   clearPendingAskThreadInvalidation,
   hasPendingAskThreadInvalidation,
-} from "./ask-thread-freshness";
+} from "../../api/ask-thread-freshness";
+import { replaceQueryData } from "../../api/query-client";
+import { getAskThread as readAskThread } from "../ask-body/ask-writes";
+import { readTogetherOptions } from "../refs/reference-queries";
+import { useReadsTogether } from "../refs/reference-reads-together";
+import { askQuery } from "../refs/reference-target";
+import type { AskThreadQuery } from "./AskThread";
 
 interface UseAskThreadReadOptions {
   readonly ask: Pick<Ask, "id" | "issue_key">;
@@ -18,6 +18,7 @@ interface UseAskThreadReadOptions {
   readonly getAskThread: (id: string) => Promise<AskRead>;
   readonly initialThread?: AskRead;
   readonly initialThreadUpdatedAt?: number;
+  readonly listedThread?: AskRead;
 }
 
 export function useAskThreadRead({
@@ -26,6 +27,7 @@ export function useAskThreadRead({
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  listedThread,
 }: UseAskThreadReadOptions): AskThreadQuery {
   const queryClient = useQueryClient();
   const refreshInitialThread =
@@ -68,5 +70,26 @@ export function useAskThreadRead({
       clearPendingAskThreadInvalidation(queryClient, ask.id);
     }
   }, [ask.id, queryClient, refreshInitialThread, threadQuery.data]);
-  return threadQuery;
+  return listedThread === undefined || threadQuery.data !== undefined
+    ? threadQuery
+    : drawnFromList(threadQuery, listedThread);
+}
+
+function drawnFromList(query: AskThreadQuery, listed: AskRead): AskThreadQuery {
+  if (query.isError) {
+    return { ...query, data: listed, isLoadingError: false, isRefetchError: true };
+  }
+  return {
+    ...query,
+    data: listed,
+    error: null,
+    isError: false,
+    isLoading: false,
+    isLoadingError: false,
+    isPending: false,
+    isPlaceholderData: true,
+    isRefetchError: false,
+    isSuccess: true,
+    status: "success",
+  };
 }

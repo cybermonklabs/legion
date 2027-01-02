@@ -13,9 +13,18 @@ import { openAgents } from "./agents";
 import { recordClipboard } from "./clipboard";
 import { openBoard, openInbox, seedBoard, seedInbox } from "./keyboard";
 import { modKey } from "./keyboard-palette";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request: "GET //stub/api/v1/issues?open=true&project=CORE",
+  row: "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes",
+});
+
 const chordTest = stubbed(async () => ({ agents: "/agents", inbox: "/" }));
+
+chordTest.use({ abortsUnanswered });
 
 const inboxTest = stubbed(seedInbox);
 
@@ -87,6 +96,15 @@ inboxTest(
     await page.screenshot({
       path: testInfo.outputPath(`shortcut-help-${testInfo.project.name}.png`),
     });
+
+    const list = dialog.getByRole("region", { name: "Shortcut list" });
+    await list.getByText("Go to Inbox").click();
+    expect(
+      await dialog.evaluate((open) => open.contains(document.activeElement)),
+      "a press on a row took the focus out of the list"
+    ).toBe(true);
+    await page.keyboard.press("PageDown");
+    await expect.poll(() => list.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
 
     await filter.fill("go to agents");
     await expect(dialog.getByRole("listitem")).toHaveCount(1);
@@ -242,7 +260,7 @@ boardTest(
       "Writing",
     ]);
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
-    await expect(writing.getByRole("listitem")).toHaveCount(15);
+    await expect(writing.getByRole("listitem")).toHaveCount(16);
     await expect(writing.locator("kbd")).toHaveText([
       "Ctrl+Enter",
       "Enter",
@@ -251,6 +269,7 @@ boardTest(
       "/",
       "!",
       "@",
+      "Alt+↓",
       "#",
       "[[",
       "Enter",
@@ -264,8 +283,12 @@ boardTest(
       "Control+M",
       "Shift+Tab",
     ]);
-    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(15);
+    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(16);
     for (const [label, keys] of [
+      [
+        "With the cursor inside a saved date in an editable document, reopen the date picker",
+        ["Alt+↓"],
+      ],
       [
         "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
         ["Enter", "Shift+Enter"],
@@ -276,8 +299,8 @@ boardTest(
       ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
-      ["Leave a list to the next control", ["Control+M", "Tab"]],
-      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+      ["Leave the text to the next control", ["Control+M", "Tab"]],
+      ["Leave the text to the previous control", ["Control+M", "Shift+Tab"]],
     ] as const) {
       const row = writing.getByRole("listitem").filter({ hasText: label });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);
