@@ -36,11 +36,12 @@ func (m *checkedTokens) ListJobs(_ context.Context, _, token string) ([]BuildJob
 
 // TestEndedJobCleanupChecksTheJobsInTheJournalsOrderAfterTheLastOneChecked: each staging step checks
 // the listed Jobs of ended build runs in the journal's order, beginning with the first after the last
-// one that the step before checked, and after the newest again with the oldest. So a Job listed
-// while the steps ran waits for the older ones alone, and a Job that stays listed after each check,
-// as one whose delete keeps failing, is checked again only after every other. One Job is checked at
-// each step; each Job is an intent whose create got no answer, within the end grace, and a check
-// that lists the manager's Jobs of its run token leaves it listed only where the row says so.
+// one that the step before checked, in rounds: a round ends at the newest Job listed when it began,
+// and the next round begins with the oldest. So a Job listed while the steps ran waits for the older
+// ones alone, and a Job that stays listed after each check, as one whose delete keeps failing, is
+// checked again in the next round, also where a new Job is listed before each step. One Job is
+// checked at each step; each Job is an intent whose create got no answer, within the end grace, and a
+// check that lists the manager's Jobs of its run token leaves it listed only where the row says so.
 func TestEndedJobCleanupChecksTheJobsInTheJournalsOrderAfterTheLastOneChecked(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -51,6 +52,7 @@ func TestEndedJobCleanupChecksTheJobsInTheJournalsOrderAfterTheLastOneChecked(t 
 	}{
 		{name: "two_Jobs_listed_before_each_later_step", listed: 2, want: []string{"t1", "t2", "t3", "t4", "t5", "t6"}},
 		{name: "the_oldest_Job_stays_listed_after_each_check", stays: "t1", want: []string{"t1", "t2", "t3", "t1", "t1", "t1"}},
+		{name: "a_Job_listed_before_each_later_step_while_the_oldest_stays", stays: "t1", listed: 1, want: []string{"t1", "t2", "t3", "t1", "t4", "t5"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

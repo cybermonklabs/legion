@@ -482,8 +482,9 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 					if len(parts) != 0 || len(r.bkt.reads) != 0 {
 						t.Fatalf("the late plan started part Jobs %v or read objects %v", parts, r.bkt.reads)
 					}
-					if !slices.Equal(r.mgr.deletes, []string{name + "/" + uid}) {
-						t.Fatalf("manager deletes = %v, want a single delete of %s with UID %s", r.mgr.deletes, name, uid)
+					if len(r.mgr.deletes) != 0 || r.jobUID(plan) != uid || len(r.jr.kinds(BuildJobLost)) != 1 {
+						t.Fatalf("manager deletes %v, the plan's UID %q and losses %+v; want the plan's loss journaled and its completed Job %s left for the cleanup of ended runs",
+							r.mgr.deletes, r.jobUID(plan), r.jr.kinds(BuildJobLost), name)
 					}
 					return
 				}
