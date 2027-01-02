@@ -103,7 +103,6 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a path below a route", http.MethodGet, "/api/v1/events/log/x"},
 		{"the ended list of broadcasts", http.MethodGet, "/api/v1/broadcasts"},
 		{"the ended read of one broadcast", http.MethodGet, "/api/v1/broadcasts/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
-		{"one issue's Legion state, which /api/v2 answers", http.MethodGet, "/api/v1/issues/CORE-1/legion"},
 		{"an issue's attestations, which /api/v2 lists", http.MethodGet, "/api/v1/issues/CORE-1/attestations"},
 		{"a lens, which /api/v2 takes", http.MethodPost, "/api/v1/issues/CORE-1/lenses"},
 		{"a new priority, which /api/v2 takes", http.MethodPost, "/api/v1/priorities"},
@@ -117,7 +116,6 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
 		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 		{"the end of an ask's snooze", http.MethodDelete, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
-		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related"},
 		{"a broadcast's send", http.MethodPost, "/api/v1/broadcasts"},
 	} {
 		ended(request.what, request.method, request.path, "")
@@ -137,6 +135,12 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the list of people by login", http.MethodGet, "/api/v1/users", "GET /api/v2/users"},
 		{"lines of a file on GitHub", http.MethodGet, "/api/v1/repositories/acme/widgets/snippet", "GET /api/v2/snippets"},
 		{"the list of every project's architecture sources", http.MethodGet, "/api/v1/settings/architecture-sources", "GET /api/v2/projects/{key}/architecture-sources"},
+		{"the list of a person's sign-ins", http.MethodGet, "/api/v1/signins", "GET /api/v2/me/signins"},
+		{"the revoke of a sign-in", http.MethodPost, "/api/v1/signins/signin-1/revoke", "DELETE /api/v2/me/signins/{id}"},
+		{"the revoke of a machine login", http.MethodPost, "/api/v1/machine-logins/login-1/revoke", "DELETE /api/v2/machine-logins/{id}"},
+		{"how much of the corpus search covers", http.MethodGet, "/api/v1/search/coverage", "GET /api/v2/search-coverage"},
+		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related", "POST /api/v2/projects/{key}/related-searches"},
+		{"one issue's Legion state, which /api/v2 answers", http.MethodGet, "/api/v1/issues/CORE-1/legion", "GET /api/v2/issues/{key}?include=legion"},
 	} {
 		ended(request.what, request.method, request.path, request.use+" in its place. GET /api/v2 lists every route. ")
 	}

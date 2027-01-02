@@ -112,7 +112,7 @@ func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return stored, false
 	}
-	_, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	_, held := s.requireAgentToken(w, r, actor.ID)
 	return stored, held
 }
 
@@ -121,7 +121,7 @@ func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	reach, held := s.requireAgentToken(w, r, actor.ID)
 	if !held {
 		return
 	}
@@ -221,7 +221,7 @@ func (s *Server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	reach, held := s.requireAgentToken(w, r, actor.ID)
 	if !held {
 		return
 	}

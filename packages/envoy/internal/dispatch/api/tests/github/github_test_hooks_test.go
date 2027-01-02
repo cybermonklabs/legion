@@ -27,7 +27,7 @@ func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
 	}
 }
 
-func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing.T) {
+func TestBothGitHubSnippetRoutesKeepTheOriginalValidationTime(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
@@ -53,7 +53,7 @@ func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing
 	}
 }
 
-func TestGitHubSnippetBothVersionSchemasDeclareAuthorityHeaders(t *testing.T) {
+func TestBothGitHubSnippetRoutesDeclareTheAuthorityHeaders(t *testing.T) {
 	t.Parallel()
 	var document struct {
 		Paths map[string]map[string]struct {

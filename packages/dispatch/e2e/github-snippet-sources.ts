@@ -161,7 +161,7 @@ export async function snippetUpstreams(): Promise<DispatchProcess[]> {
   expect(response.status, "GET /_proxy/requests").toBe(200);
   const forwarded = (await response.json()) as { path: string; upstream: DispatchProcess }[];
   return forwarded
-    .filter((request) => /^\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet\?/.test(request.path))
+    .filter((request) => /^\/api\/v2\/repositories\/[^/]+\/[^/]+\/snippet\?/.test(request.path))
     .map((request) => request.upstream);
 }
 
@@ -252,7 +252,7 @@ export async function snippetAnswers(page: Page, repo?: string): Promise<Snippet
   const answers: SnippetAnswer[] = [];
   await page.route(
     (url) =>
-      /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname) &&
+      /\/api\/v2\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname) &&
       (repo === undefined || url.pathname.endsWith(`/repositories/${repo}/snippet`)),
     async (route) => {
       const request = route.request();
@@ -306,7 +306,7 @@ export async function watchSnippetAnswers(context: BrowserContext): Promise<void
   await context.addInitScript(() => {
     const answers = { handled: 0, received: 0, settled: 0, started: 0 };
     (window as unknown as { __snippetAnswers: typeof answers }).__snippetAnswers = answers;
-    const snippetRoute = /^\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/;
+    const snippetRoute = /^\/api\/v2\/repositories\/[^/]+\/[^/]+\/snippet$/;
     const readHeader = "x-e2e-snippet-read";
     const fetch = window.fetch;
     const watched = async (input: RequestInfo | URL, init?: RequestInit) => {

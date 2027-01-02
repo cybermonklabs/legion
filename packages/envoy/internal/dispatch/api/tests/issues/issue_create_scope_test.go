@@ -339,8 +339,8 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 		}
 		response := browser(t, attempt.method, attempt.route, body)
 		refusal := apitest.DecodeTokenAnswer[apitest.RefusalAnswer](t, response)
-		if response.Code != http.StatusBadRequest || refusal.Code != apicode.TokenScopesInput.V1Name() {
-			t.Errorf("%s %s: status %d, want %d %s", attempt.method, attempt.route, response.Code, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+		if response.Code != http.StatusBadRequest || refusal.Code != apicode.TokenScopesInput.Name() {
+			t.Errorf("%s %s: status %d, want %d %s", attempt.method, attempt.route, response.Code, http.StatusBadRequest, apicode.TokenScopesInput.Name())
 		}
 		apitest.RequireTokensUnchanged(t, handler, before)
 		if got := apitest.CountRows(t, database, "select count(*) from agent_tokens"); got != writers {

@@ -199,7 +199,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 					return token.Name == name
 				})
 				if row.status == http.StatusBadRequest {
-					if code, _ := testserver.RefusalOf(t, response); code != apicode.AgentTokenInput.V1Name() {
+					if code, _ := testserver.RefusalOf(t, response); code != apicode.AgentTokenInput.Name() {
 						t.Errorf("the refusal's code is %q, want AGENT_TOKEN_INPUT: %s", code, response.Body.String())
 					}
 					if minted {

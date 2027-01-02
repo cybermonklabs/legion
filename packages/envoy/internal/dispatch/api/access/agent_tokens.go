@@ -116,14 +116,14 @@ func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach ag
 	return held, nil
 }
 
-func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string, missing error) (agentTokenReach, bool) {
+func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string) (agentTokenReach, bool) {
 	reach, err := s.agentTokenReachOf(r)
 	held, id := false, r.PathValue("id")
 	if err == nil && uuid.Validate(id) == nil {
 		held, err = s.holdsAgentToken(r.Context(), id, owner, reach)
 	}
 	if err == nil && !held {
-		err = missing
+		err = missingAgentTokenV2(id)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

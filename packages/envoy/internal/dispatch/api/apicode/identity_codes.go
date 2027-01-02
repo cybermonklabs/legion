@@ -14,7 +14,7 @@ var (
 var (
 	AgentSecretsAccountTokenUnreadable = both("AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError, "Dispatch cannot read its own ServiceAccount token for the secrets broker.")
 	AgentSecretsUnavailable            = both("AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker is unreachable.")
-	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest, "An agent token names no name, or an expiry that is not after now or is more than 366 days after it.")
+	AgentTokenInput                    = v2Only("AGENT_TOKEN_INPUT", http.StatusBadRequest, "An agent token names no name, or an expiry that is not after now or is more than 366 days after it.")
 )
 
 var (
@@ -71,10 +71,9 @@ var (
 )
 
 var (
-	TokenIDInput     = both("TOKEN_ID_INPUT", http.StatusBadRequest, "The agent token id in the path is not a whole UUID.")
 	TokenExpired     = both("TOKEN_EXPIRED", http.StatusUnauthorized, "The personal agent token is past its expiry; its owner mints a new one in Settings.")
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized, "The personal agent token has been revoked.")
-	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: for example a change omits scopes, names read, or changes a read-only token, whose scopes never change; one is no scope this deployment knows; approve is named without person; or read is named beside a scope that writes.")
+	TokenScopesInput = v2Only("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: for example a change omits scopes, names read, or changes a read-only token, whose scopes never change; one is no scope this deployment knows; approve is named without person; or read is named beside a scope that writes.")
 )
 
 var (
@@ -111,9 +110,9 @@ var (
 )
 
 var (
-	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest, "A personal token's list of projects is longer than a token lists, names a project the minting credential does not see, or is given for a read-only token.")
+	TokenProjectsInput = v2Only("TOKEN_PROJECTS_INPUT", http.StatusBadRequest, "A personal token's list of projects is longer than a token lists, names a project the minting credential does not see, or is given for a read-only token.")
 
-	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, and a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold.")
+	ProjectsRequired = v2Only("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, and a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold.")
 )
 
 var (
