@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "join.go",
         "legionacp.go",
+        "shell.go",
     ],
     importpath = "github.com/sjawhar/envoy/legionacp",
     visibility = ["//visibility:public"],
@@ -14,6 +15,11 @@ go_library(
 go_test(
     name = "legionacp_test",
     size = "small",  # keep
-    srcs = ["stop_test.go"],
+    srcs = [
+        "shell_test.go",
+        "stop_test.go",
+    ],
+    data = ["//packages/contracts:fixtures/shell-command-reports.json"],  # keep
     embed = [":legionacp"],
+    deps = ["@com_github_stretchr_testify//require"],
 )

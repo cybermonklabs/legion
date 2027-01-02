@@ -956,6 +956,9 @@ func TestStoppedTurnIsNotOwed(t *testing.T) {
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeNotKnown)
+		if state := r.daemon.last(); !state.Stopped || state.Turn == "" {
+			t.Errorf("the daemon heard %+v, want the open turn as stopped", state)
+		}
 		r.crash()
 		wantReasons(t, r, launcherwire.EndReasonStopped)
 		r.launch()

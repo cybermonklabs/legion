@@ -37,7 +37,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		budgetEnds, _ := budget.Deadline()
 		var passErr error
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, session.TokenProjects{}, false, 0, nil, nil, &interestMutation{}, "", "", sessionAsked{})
+			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, session.TokenProjects{}, false, 0, false, nil, nil, &interestMutation{}, "", "", sessionAsked{})
 		})
 		testwait.Receive(t, "the registration's pass to return", returned)
 		if !errors.Is(passErr, bus.ErrRequestLostWithConnection) {
