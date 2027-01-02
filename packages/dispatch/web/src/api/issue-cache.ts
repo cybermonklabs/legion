@@ -6,6 +6,7 @@ import type {
   IssueDetails,
 } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
+import { replaceQueryData } from "./query-client";
 
 export function primarySpec(
   issue: Pick<IssueDetails, "artifacts" | "primary_artifact_id"> | undefined
@@ -38,11 +39,12 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
 }
 
 export function mergeIssue(queryClient: QueryClient, next: Issue): void {
-  for (const key of [
+  for (const queryKey of [
     ["issue", next.key],
     ["issue", next.key, "full"],
   ]) {
-    queryClient.setQueryData<IssueDetails>(key, (current) => {
+    if (queryClient.getQueryData(queryKey) === undefined) continue;
+    replaceQueryData<IssueDetails>(queryClient, queryKey, (current) => {
       if (current === undefined) return undefined;
       const reach =
         current.route === next.route

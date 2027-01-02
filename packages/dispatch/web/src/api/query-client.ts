@@ -19,6 +19,7 @@ import {
   type QueryState,
   type RefetchOptions,
   type RefetchQueryFilters,
+  type SetDataOptions,
   timeoutManager,
   type Updater,
   useQueryClient,
@@ -611,12 +612,13 @@ export function removeReaderReads(client: QueryClient): void {
 export function replaceQueryData<T>(
   client: QueryClient,
   queryKey: QueryKey,
-  updater: Updater<T | undefined, T | undefined>
+  updater: Updater<T | undefined, T | undefined>,
+  options?: SetDataOptions
 ): T | undefined {
   const replaced = client.getQueryCache().find({ exact: true, queryKey });
   const fetchStatus = replaced?.state.fetchStatus ?? "idle";
   keepingUnanswered(replaced, () => void client.cancelQueries({ exact: true, queryKey }));
-  const written = client.setQueryData<T>(queryKey, updater);
+  const written = client.setQueryData<T>(queryKey, updater, options);
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query !== undefined && heldAfterSearchTimeout(query)) {
     if (fetchStatus !== "idle" && query.isActive()) {

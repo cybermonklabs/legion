@@ -1167,6 +1167,45 @@ test("Close issue pressed while a title save is out is kept, goes once that save
   }
 });
 
+test("an issue closed on the page stays Done when a read of it from before the close arrives after it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const older = Promise.withResolvers<IssueDetails>();
+  const later = Promise.withResolvers<IssueDetails>();
+  const closed: IssueDetails = { ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" };
+  const patchIssue = answerIssuePatches().mockImplementation(async () => closed);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  const status = () => screen.getByRole("combobox", { name: /^Status / });
+  try {
+    const close = await screen.findByRole("button", { name: CONTROL_LABELS.close_issue });
+    const readBefore = jest.fn(() => older.promise);
+    const readAfter = jest.fn(() => later.promise);
+    api.getIssue = readBefore;
+    act(() => void queryClient.invalidateQueries({ queryKey: ["issue", "CORE-1"] }));
+    await waitFor(() => expect(readBefore).toHaveBeenCalled());
+    api.getIssue = readAfter;
+    await user.click(close);
+    await waitFor(() => expect(status()).toHaveTextContent(/^Done$/));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    await act(async () => {
+      older.resolve(issue);
+      await afterFrameAndTasks();
+    });
+    expect(status(), "after the older read").toHaveTextContent(/^Done$/);
+    await waitFor(() => expect(readAfter).toHaveBeenCalled());
+    await act(async () => {
+      later.resolve(closed);
+      await afterFrameAndTasks();
+    });
+    expect(status(), "after the read that holds the close").toHaveTextContent(/^Done$/);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
 test("the approval chip's keys press its own actions, and only while those take a press", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({

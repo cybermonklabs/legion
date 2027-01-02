@@ -244,6 +244,94 @@ test("Accept settles the proposal at its revision, leaves the focus on its row, 
   });
 });
 
+async function withAnOlderRead(
+  given: Server,
+  body: (
+    tree: Parameters<Parameters<typeof withTree>[1]>[0],
+    olderReadArrives: () => Promise<void>,
+    laterReadArrives: () => Promise<void>
+  ) => Promise<void>
+): Promise<void> {
+  await withTree(given, async (tree) => {
+    const older = Promise.withResolvers<void>();
+    const later = Promise.withResolvers<void>();
+    const before = given.page;
+    const arrives = async (read: PromiseWithResolvers<void>, page: ConversationPage) => {
+      const now = given.page;
+      given.page = page;
+      await act(async () => read.resolve());
+      await act(() => Bun.sleep(50));
+      given.page = now;
+    };
+    given.readAfter = older.promise;
+    await act(
+      async () => void tree.client.invalidateQueries({ queryKey: conversationTreeKey(KEY) })
+    );
+    await waitFor(() => expect(given.reads).toBe(2));
+    given.readAfter = later.promise;
+    await body(
+      tree,
+      () => arrives(older, before),
+      () => arrives(later, given.page)
+    );
+  });
+}
+
+for (const { act: name, id, press, state } of [
+  { act: "accepted", id: R1, press: TREE_WORDS.acts.accept, state: "settled" },
+  { act: "rejected", id: R1, press: TREE_WORDS.acts.reject, state: "rejected" },
+  { act: "reopened", id: R2, press: undefined, state: "proposed" },
+]) {
+  test(`a proposal that was ${name} stays so when a tree read from before the act arrives after it`, async () => {
+    const given = server();
+    await withAnOlderRead(given, async ({ row, user }, olderReadArrives, laterReadArrives) => {
+      if (press === undefined) {
+        await user.click(button(row(id), TREE_WORDS.menu.label));
+        await user.click(await screen.findByRole("menuitem", { name: /^Reopen/ }));
+      } else await user.click(button(row(id), press));
+      await waitFor(() => expect(given.sent).toHaveLength(1));
+      await waitFor(() => expect(stateOf(row(id))).toBe(state));
+      await olderReadArrives();
+      expect(stateOf(row(id)), "after the older read").toBe(state);
+      await laterReadArrives();
+      expect(stateOf(row(id)), "after the read that holds the act").toBe(state);
+    });
+  });
+}
+
+test("a proposal stays rejected when a tree read from before the press arrives before the answer", async () => {
+  const given = server();
+  const answer = Promise.withResolvers<void>();
+  given.answerAfter = answer.promise;
+  await withAnOlderRead(given, async ({ row, user }, olderReadArrives) => {
+    await user.click(button(row(R1), TREE_WORDS.acts.reject));
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(stateOf(row(R1))).toBe("rejected");
+    await olderReadArrives();
+    expect(stateOf(row(R1)), "before the answer").toBe("rejected");
+    await act(async () => answer.resolve());
+    await act(() => Bun.sleep(50));
+    expect(stateOf(row(R1)), "after the answer").toBe("rejected");
+  });
+});
+
+test("the act after a move goes out at the revision the move brought, also when a tree read from before the move arrives between them", async () => {
+  const given = server();
+  given.page = nodesUnderAnAnsweredQuestion();
+  await withAnOlderRead(given, async ({ row, user }, olderReadArrives) => {
+    const rule = row(`requirement/${HELD_RULE}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    await act(() => Bun.sleep(50));
+    await olderReadArrives();
+    await user.click(button(row(`requirement/${HELD_RULE}`), TREE_WORDS.acts.accept));
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]?.[0]).toMatchObject({ op: "settle", revision: "1010" });
+  });
+});
+
 test("Reopen in the menu of an accepted proposal sends one unsettle at its revision, the row waits again in its place, and Ctrl+Z accepts it again", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {

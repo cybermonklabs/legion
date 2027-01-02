@@ -607,6 +607,69 @@ test("a read of the state asked while the pin is out waits for its answer, and t
   }
 });
 
+function usePageIssue(read: () => Promise<IssueDetails>) {
+  const shown = useQuery({ initialData: issue, queryFn: read, queryKey: ["issue", issue.key] });
+  return { shown: shown.data, writes: useIssueHeaderWrites(shown.data, state) };
+}
+
+test.each([
+  {
+    name: "status",
+    change: { status: "done" } as const,
+    press: ({ requestStatus }: ReturnType<typeof useIssueHeaderWrites>) => requestStatus("done"),
+  },
+  {
+    name: "labels",
+    change: { labels: ["kept"] },
+    press: ({ labels }: ReturnType<typeof useIssueHeaderWrites>) =>
+      labels.mutate({ issueKey: issue.key, labels: ["kept"] }),
+  },
+  {
+    name: "title",
+    change: { title: "New title" },
+    press: ({ drafts }: ReturnType<typeof useIssueHeaderWrites>) => {
+      drafts.writeTitle("New title");
+      drafts.requestTitleSubmit();
+    },
+  },
+])(
+  "a read of the issue from before its $name was saved does not put the old one back",
+  async ({ change, press }) => {
+    const client = new DispatchQueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+      },
+    });
+    const wrapper = signedInWrapper(client);
+    const older = Promise.withResolvers<IssueDetails>();
+    const later = Promise.withResolvers<IssueDetails>();
+    const read = jest.fn(() => (read.mock.calls.length === 1 ? older.promise : later.promise));
+    const patchIssue = answerIssuePatches().mockImplementation(async () =>
+      narrowIssue({ ...issue, ...change })
+    );
+    const hook = renderHook(() => usePageIssue(read), { wrapper });
+    try {
+      act(() => void client.invalidateQueries({ queryKey: ["issue", issue.key] }));
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      act(() => press(hook.result.current.writes));
+      await waitFor(() => expect(hook.result.current.shown).toMatchObject(change));
+      await act(async () => {
+        older.resolve(issue);
+        await settle();
+      });
+      expect(hook.result.current.shown, "after the older read").toMatchObject(change);
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      await act(async () => later.resolve({ ...issue, ...change, last_seq: 300 }));
+      await waitFor(() => expect(hook.result.current.shown.last_seq).toBe(300));
+      expect(hook.result.current.shown).toMatchObject(change);
+    } finally {
+      hook.unmount();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
 test("landIssueWrite merges an answer and reads the issue again when none came", () => {
   const land = (next: Issue | null) => {
     const client = new QueryClient();

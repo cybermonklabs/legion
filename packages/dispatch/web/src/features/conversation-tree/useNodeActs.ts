@@ -2,6 +2,7 @@ import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/r
 import { type RefObject, useCallback, useState } from "react";
 
 import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
@@ -102,8 +103,10 @@ export function patchRead(
   patches: ReadonlyMap<string, NodePatch>
 ): void {
   const queryKey = conversationTreeKey(issueKey);
-  const updatedAt = client.getQueryState(queryKey)?.dataUpdatedAt;
-  client.setQueryData<InfiniteData<ConversationPage, string | null>>(
+  const read = client.getQueryState(queryKey);
+  if (read?.data === undefined) return;
+  replaceQueryData<InfiniteData<ConversationPage, string | null>>(
+    client,
     queryKey,
     (data) =>
       data === undefined
@@ -115,7 +118,7 @@ export function patchRead(
               nodes: page.nodes.map((node) => patches.get(nodeAddress(node))?.(node) ?? node),
             })),
           },
-    { updatedAt }
+    { updatedAt: read.dataUpdatedAt }
   );
 }
 
@@ -214,6 +217,9 @@ export function useNodeActs({
   );
 
   const write = useKeyedWrite<PressAnswer, Press>({
+    holds: ({ act }: Press) => ({
+      keys: act === "reject" ? [conversationTreeKey(issueKey)] : [],
+    }),
     inline: true,
     issue: issueKey,
     label: (press: Press) => TREE_WORDS.writeLabel[press.act],

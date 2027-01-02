@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A change that a person makes on an issue no longer jumps back for a moment when an older read of
+  the page arrives after it. This holds for the status, the labels and the title, and for a proposal
+  in the conversation that is accepted, rejected, reopened or moved.
+time: 2027-01-02T14:30:00Z
+custom:
+    Issue: INFRA-7852
