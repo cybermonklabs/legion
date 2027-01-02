@@ -19,10 +19,12 @@ import (
 func headRow(repoFull, readVia string, payload pullRequestPayload, attributed headAttributionResult, checkedAt *time.Time) PullRequestHead {
 	var verifiedRepository string
 	var author string
+	var size pullSizeObservation
 	ownPull := strings.EqualFold(payload.Base.Repo.FullName, repoFull)
 	if ownPull {
 		verifiedRepository = headRepositoryOf(payload, repoFull)
 		author = payload.User.Login
+		size = payload.sizeObservation()
 	}
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
@@ -39,6 +41,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, true),
 		keptForID:  attributed.keptForID, creditableByID: attributed.creditableByID,
+		fileCounts: size.Counts, fileCountsReadAt: payload.fileCountsReadAt, pullCreatedAt: size.CreatedAt,
 	}
 }
 

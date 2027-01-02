@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,17 +25,58 @@ type PullRequestSight struct {
 	Held   bool
 }
 
-const (
-	gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
+const gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
 
-	pullRequestIssuesSQL = `
+var pullItemSuffixes = []string{"/pull/", "/issues/", ".git/pull/", ".git/issues/"}
+
+func pullHeadMentionsSQL(head string) string {
+	text := `coalesce(` + head + `.title, '') || ' ' || upper(coalesce(` + head + `.head_ref, ''))`
+	return `select named.key[1] from regexp_matches((` + text + `) collate "C",
+		'\m` + keyshape.IssueKeyShape + `\M', 'g') as named(key)`
+}
+
+func pullIssueLinksSQL(addresses string) string {
+	return `from issue_external_links link
+		where ` + gitHubItemOfLink + ` is not null
+			and ` + gitHubItemOfLink + ` = any((select ` + addresses + `)::text[])`
+}
+
+// PullHeadsHiddenSQL finds the heads whose stored issue, link, title or branch
+// names a hidden issue. It expects the caller's project_sight set and owner read.
+// The issue lookup uses the key's collation after the mention regex uses "C".
+func PullHeadsHiddenSQL(heads string) string {
+	return `
+		with addresses as materialized (
+			select h.repo, h.number, lower(h.repo) || suffix || h.number as item
+			from ` + heads + ` h cross join unnest(array[` + store.QuoteLiterals(pullItemSuffixes) + `]) suffix
+		), named as materialized (
+			select h.repo, h.number, h.issue_key from ` + heads + ` h where h.issue_key <> ''
+			union all
+			select a.repo, a.number, linked.issue_key from addresses a cross join lateral (
+				select link.issue_key from issue_external_links link
+				where ` + gitHubItemOfLink + ` is not null and ` + gitHubItemOfLink + ` = a.item offset 0
+			) linked
+			union all
+			select h.repo, h.number, mentioned.issue_key from ` + heads + ` h
+			cross join lateral (` + pullHeadMentionsSQL("h") + `) mentioned(issue_key)
+		), hidden_keys as materialized (
+			select keys.issue_key from (select distinct issue_key from named) keys
+			left join lateral (
+				select matched_issue.project_key from issues matched_issue
+				where matched_issue.key = keys.issue_key collate "default" offset 0
+			) held on true
+			join project_sight p on p.key = coalesce(held.project_key, substring(keys.issue_key from '^(.*)-[^-]*$'))
+			where not p.issue_visible
+		)
+		select distinct n.repo, n.number from named n join hidden_keys using (issue_key)`
+}
+
+var pullRequestIssuesSQL = `
 	with wanted as (select * from unnest($1::text[], $2::integer[]) as ref(repo, number))
-	select wanted.repo || '/pull/' || h.number, coalesce(h.issue_key, ''), h.title, upper(h.head_ref)
+	select wanted.repo || '/pull/' || h.number, coalesce(h.issue_key, ''), array(` + pullHeadMentionsSQL("h") + `)
 	from wanted join pull_request_heads h on lower(h.repo) = wanted.repo and h.number = wanted.number
 	union
-	select ` + gitHubItemOfLink + `, link.issue_key, '', '' from issue_external_links link
-	where ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
-)
+	select ` + gitHubItemOfLink + `, link.issue_key, '{}'::text[] ` + pullIssueLinksSQL("$3::text[]")
 
 // RepositoryPullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in
 // any letter case. A number that no row speaks of is not among them. It reads nothing, and answers none,
@@ -67,11 +109,11 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 	}
 	defer AuthTimeOf(ctx).Span()()
 	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
-	addresses := make([]string, 0, 4*len(pulls))
-	canonical := make(map[string]delivery.PullRequestKey, 4*len(pulls))
+	addresses := make([]string, 0, len(pullItemSuffixes)*len(pulls))
+	canonical := make(map[string]delivery.PullRequestKey, cap(addresses))
 	for i, pull := range pulls {
 		repos[i], numbers[i] = strings.ToLower(pull.Repo), pull.Number
-		for _, form := range []string{"/pull/", "/issues/", ".git/pull/", ".git/issues/"} {
+		for _, form := range pullItemSuffixes {
 			address := fmt.Sprintf("%s%s%d", repos[i], form, pull.Number)
 			addresses = append(addresses, address)
 			canonical[address] = delivery.PullRequestKey{Repo: repos[i], Number: pull.Number}
@@ -82,19 +124,19 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)
 	}
 	var (
-		address, holder, title, branch string
-		keys                           []string
-		held, named                    = map[delivery.PullRequestKey][]string{}, map[delivery.PullRequestKey][]string{}
+		address, holder string
+		mentions        []string
+		keys            []string
+		held, named     = map[delivery.PullRequestKey][]string{}, map[delivery.PullRequestKey][]string{}
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&address, &holder, &title, &branch}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&address, &holder, &mentions}, func() error {
 		key := canonical[address]
 		if holder != "" {
 			held[key] = append(held[key], holder)
 			keys = append(keys, holder)
 		}
-		texts := attributiontext.Keys(title, branch)
-		named[key] = append(named[key], texts...)
-		keys = append(keys, texts...)
+		named[key] = append(named[key], mentions...)
+		keys = append(keys, mentions...)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)

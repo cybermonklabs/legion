@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  With `include=timeline`, the issue form counts failed tests and reviews against the issue's own tasks.
+  It reports visible open pull requests that are large for their repository and first implement runs that are slow for their project.
+  The timeline returns completed facts and sets `signs_incomplete` if the optional read fails or runs out of time.
+time: 2027-01-01T23:07:15Z
+custom:
+  Issue: INFRA-10248

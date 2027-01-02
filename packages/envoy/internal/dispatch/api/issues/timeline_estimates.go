@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -113,7 +115,7 @@ const estimateClockSQL = `
 			offset 0
 		) k
 	)
-	select w.issue, w.task, s.kind, s.role, s.role_type, ''::text, s.started, s.ended
+	select w.issue, w.task, s.kind, s.role, s.role_type, ''::text, s.started, s.ended, ''::text, null::text
 	from wanted w cross join lateral (
 		select coalesce(n.attributes->>'kind', '') as kind, coalesce(n.attributes->>'role', '') as role,
 			coalesce(n.attributes->>'type', '') as role_type,
@@ -128,50 +130,63 @@ const estimateClockSQL = `
 	union all
 	select k.issue, k.task, launch.kind, coalesce(a.task->>'role', ''),
 		coalesce(nullif(a.task->'launch_role_types'->>(launch.launch::text), ''), a.task->>'type', ''),
-		a.task_key, a.started_at, coalesce(accepted.at, launch.ended_at)
+		a.task_key, a.started_at, launch.ended_at, k.id::text, r.id::text
 	from native k join workflow_task_attempts a on (a.issue_key, a.id) = (k.issue, k.id)
 	left join lateral (
 		select r.id, r.launch from workflow_run_reports r
 		where (r.issue_key, r.run_id) = (k.issue, k.id) and r.state in ('accepted', 'applied')
 		order by r.seq desc limit 1
 	) r on true
-	join lateral (
-		select l.kind, l.launch, l.session, l.ended_at from workflow_run_launches l
-		where (l.issue_key, l.run_id) = (k.issue, k.id) and (r.id is null or l.launch = r.launch)
-		order by l.launch desc limit 1
+	join lateral (` + core.FinishedTaskLaunchSQL + `
 	) launch on launch.session <> ''
-	left join lateral (
-		select min(e.created_at) as at from events e
-		where e.issue_key = k.issue and e.type = 'workflow.report.accepted' and e.payload->>'receipt' = r.id::text
-			and e.payload->>'run' = k.id::text
-	) accepted on r.id is not null
 	where not exists (
 		select from workflow_step_order o where o.id = k.id::text collate "C" and o.issue = k.issue
 			and ` + estimatePositionVisible + `
 	)`
+
+type estimateClockRow struct {
+	Issue, Task, Kind, Role, RoleType, NativeTaskKey string
+	Started, Ended                                   *time.Time
+	Run                                              string
+	Receipt                                          *string
+}
 
 func readEstimateClocks(ctx context.Context, q store.Queryer, project string, viewer model.Viewer, keys []estimateTask, asOf time.Time) (map[estimateTask]estimateTaskClocks, error) {
 	rows, err := q.Query(ctx, estimateClockSQL, keys, project, access.SeesEveryRow(viewer), viewer.Sees, asOf)
 	if err != nil {
 		return nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
 	}
-	defer rows.Close()
-	clocks := make(map[estimateTask]estimateTaskClocks, len(keys))
-	for rows.Next() {
-		var key estimateTask
-		var kind, role, roleType, nativeTaskKey string
-		var start, end *time.Time
-		if err := rows.Scan(&key.Issue, &key.Task, &kind, &role, &roleType, &nativeTaskKey, &start, &end); err != nil {
-			return nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
+	runs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[estimateClockRow])
+	if err != nil {
+		return nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
+	}
+	var receipts []core.WorkflowReportClockKey
+	for _, run := range runs {
+		if run.Receipt != nil {
+			receipts = append(receipts, core.WorkflowReportClockKey{Issue: run.Issue, Run: run.Run, Receipt: *run.Receipt})
 		}
+	}
+	accepted, err := core.ReadWorkflowReportAcceptanceTimes(ctx, q, receipts)
+	if err != nil {
+		return nil, fmt.Errorf("read visible estimate receipt times: %w", err)
+	}
+	clocks := make(map[estimateTask]estimateTaskClocks, len(keys))
+	for _, run := range runs {
+		start, end := run.Started, run.Ended
 		if start == nil || start.After(asOf) {
 			continue
 		}
-		retro := kind == workflowstore.StepKindRetro || workflowstore.IsGeneratedRetro(&workflowstore.TaskAttempt{TaskKey: nativeTaskKey})
-		phase := workflowstore.StepPhase(kind, role, roleType)
+		retro := run.Kind == workflowstore.StepKindRetro || workflowstore.IsGeneratedRetro(&workflowstore.TaskAttempt{TaskKey: run.NativeTaskKey})
+		phase := workflowstore.StepPhase(run.Kind, run.Role, run.RoleType)
 		if retro || phase == "" {
 			continue
 		}
+		if run.Receipt != nil {
+			if date, exists := accepted[*run.Receipt]; exists {
+				end = &date
+			}
+		}
+		key := estimateTask{Issue: run.Issue, Task: run.Task}
 		clock := clocks[key]
 		if clock.first.IsZero() || start.Before(clock.first) {
 			clock.first = *start
@@ -180,9 +195,6 @@ func readEstimateClocks(ctx context.Context, q store.Queryer, project string, vi
 			clock.ended = append(clock.ended, estimateInterval{start: *start, end: *end})
 		}
 		clocks[key] = clock
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
 	}
 	return clocks, nil
 }

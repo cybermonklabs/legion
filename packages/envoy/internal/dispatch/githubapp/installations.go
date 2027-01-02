@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -116,6 +118,29 @@ func (c *Client) Installed(ctx context.Context, owner, repo string) (bool, error
 	return true, nil
 }
 
+type missingInstallationScope struct{ app *Client }
+
+// TrackMissingInstallations records GitHub's installation 404s for this App in the returned context.
+func (c *Client) TrackMissingInstallations(ctx context.Context) context.Context {
+	return context.WithValue(ctx, missingInstallationScope{c}, &sync.Map{})
+}
+
+// SawMissingInstallation reports whether an installation lookup for repository returned 404 in this scope.
+func (c *Client) SawMissingInstallation(ctx context.Context, repository string) bool {
+	missing, ok := ctx.Value(missingInstallationScope{c}).(*sync.Map)
+	if !ok {
+		return false
+	}
+	_, found := missing.Load(strings.ToLower(repository))
+	return found
+}
+
+func (c *Client) noteMissingInstallation(ctx context.Context, owner, repo string) {
+	if missing, ok := ctx.Value(missingInstallationScope{c}).(*sync.Map); ok {
+		missing.Store(strings.ToLower(owner+"/"+repo), struct{}{})
+	}
+}
+
 func (c *Client) installation(ctx context.Context, owner, repo string) (Installation, error) {
 	if c == nil {
 		return Installation{}, ErrNoAppKey
@@ -130,6 +155,7 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 		return Installation{}, err
 	}
 	if status == http.StatusNotFound {
+		c.noteMissingInstallation(ctx, owner, repo)
 		return Installation{}, fmt.Errorf("%w on %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if err := checkStatus(status, body); err != nil {
@@ -151,10 +177,14 @@ func (c *Client) installationID(ctx context.Context, owner, repo string) (int64,
 	if c == nil || c.key == nil {
 		return 0, ErrNoAppKey
 	}
-	return readInstallation(ctx, c.repositories, owner+"/"+repo, func(ctx context.Context) (int64, error) {
+	id, err := readInstallation(ctx, c.repositories, owner+"/"+repo, func(ctx context.Context) (int64, error) {
 		installation, err := c.installation(ctx, owner, repo)
 		return installation.ID, err
 	})
+	if errors.Is(err, ErrNoInstallation) {
+		c.noteMissingInstallation(ctx, owner, repo)
+	}
+	return id, err
 }
 
 type installationPayload struct {
