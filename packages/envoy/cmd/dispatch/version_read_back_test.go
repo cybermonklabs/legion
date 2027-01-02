@@ -1113,6 +1113,7 @@ var lostVary = []string{
 	"GET /api/v1/artifacts/{id}/text",
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text",
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text",
+	"GET /api/v1/reference-reads",
 	"GET /api/v2/artifacts/{id}",
 	"GET /api/v2/issues/{key}/artifacts",
 	"GET /api/v2/projects/{key}/artifacts",
