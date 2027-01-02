@@ -777,6 +777,9 @@ func warmWriteRows() []warmWriteRow {
 			return func(t *testing.T) {
 				writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
 					parkOnTheWritesItems(t, ctx, room, peer, predict, onFragment(browse(ids[0])))
+					if _, err := room.service.joinRead(ctx, room.artifactID); err != nil {
+						return err
+					}
 					return agentEdit(ctx, room)
 				})
 			}

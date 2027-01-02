@@ -453,8 +453,8 @@ func TestAnEditWeighsTheDocumentAsItStandsUnderItsLock(t *testing.T) {
 			if err != nil || !outcome.Changed {
 				t.Fatalf("the edit answered %+v, %v", outcome, err)
 			}
-			if whole := len(read) > 0; whole != test.types {
-				t.Errorf("the edit read whole texts of %v bytes back, want one read: %t", read, test.types)
+			if whole := len(read) > 0; whole != (test.types || test.closes) {
+				t.Errorf("the edit read whole texts of %v bytes back, want one read: %t", read, test.types || test.closes)
 			}
 			excused := 0
 			if test.types {

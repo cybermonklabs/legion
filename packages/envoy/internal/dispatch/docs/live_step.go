@@ -55,6 +55,9 @@ func (s *Service) readOpen(edit *preloadedEdit, live *crdt.Doc) (open bool) {
 	})
 	edit.render(rendering, laid, nil)
 	if rendered := edit.rendered; rendered != nil {
+		if !rendered.Layout.Reading().Known() {
+			rendered.Layout = rendered.Layout.WithReading(pmdoc.ReadWhole(rendered.Tree, rendered.Markdown))
+		}
 		sum := pmdoc.TextSum(rendered.Markdown)
 		edit.text = summedText{markdown: rendered.Markdown, sha256: sum[:]}
 	}
@@ -87,15 +90,9 @@ func (e *preloadedEdit) render(room *roomRendering, laid *layoutRendering, befor
 	} else if rendered, err := renderedDocumentOf(e.read.schema, e.read.tree); err == nil {
 		e.rendered = rendered
 	}
-	rendered := e.rendered
-	if rendered == nil || rendered.Layout.Reading().Known() {
-		return
-	}
-	if before != nil && before.Schema == rendered.Schema {
+	if rendered := e.rendered; rendered != nil && before != nil && !rendered.Layout.Reading().Known() && before.Schema == rendered.Schema {
 		rendered.Layout = rendered.Layout.WithReading(before.ReadChanges(rendered, before.RunsTo(tree), nil))
-		return
 	}
-	rendered.Layout = rendered.Layout.WithReading(pmdoc.ReadWhole(tree, rendered.Markdown))
 }
 
 func (s *Service) openStep(ctx context.Context, write *liveWrite) (*liveStep, error) {
@@ -259,6 +256,7 @@ func (s *Service) writeInStep(ctx context.Context, op *liveOperation, edit *batc
 		step.vector = txn.StateVector()
 		step.blocks = step.blocks.With(fragment, current.Node(), edit.edited.Node())
 		op.read.noPendingDeletes = txn.PendingDeleteRanges() == 0
+		write.forkRead = op.read
 		check, err = insertedInStep(fragment, client, step.vector, edit.batch.writes)
 		return err
 	})
