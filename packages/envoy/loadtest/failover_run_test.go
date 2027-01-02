@@ -831,6 +831,19 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("the passed run's record: %s", record)
+	var timed struct {
+		Load struct {
+			Minutes []struct {
+				Reads *stat `json:"reads_ms"`
+			} `json:"minutes"`
+		} `json:"load"`
+	}
+	if err := json.Unmarshal(record, &timed); err != nil {
+		t.Fatal(err)
+	}
+	if minutes := timed.Load.Minutes; len(minutes) == 0 || minutes[0].Reads == nil || minutes[0].Reads.P95 <= 0 || !strings.Contains(report, "| Minute of the load | Requests |") {
+		t.Errorf("the record holds %+v, want the read times of each minute of the load in it and in the report", minutes)
+	}
 	for _, want := range []string{fmt.Sprintf(failoverIntakeWarning, failoverTestIntakeRule), "commit `" + failoverTestCommit + "`"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the report does not say %q:\n%s", want, report)
