@@ -112,6 +112,7 @@ func accessTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/groups", Internal: true, Status: http.StatusOK,
+			RefusesUndeclared: true, UndeclaredCode: apicode.GroupsBody,
 			SetupIsolated: func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest) {
 				front, err := rolefront.Enforce("access-dispatch-{role}@example.com", "wp-")
 				if err != nil {

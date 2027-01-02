@@ -1,7 +1,6 @@
 package access
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -48,7 +47,7 @@ type groupsAnswer struct {
 type groupsOutdated struct {
 	Code     string    `json:"code" enum:"GROUPS_OUTDATED"`
 	Error    string    `json:"error" description:"Why nothing was written, with both times."`
-	HeldAsOf time.Time `json:"held_as_of" description:"When Google Workspace was read for the set that Dispatch holds. A feed whose own as_of equals it reads the refusal as its own earlier write, already held."`
+	HeldAsOf time.Time `json:"held_as_of" description:"When Google Workspace was read for the set that Dispatch holds, to the microsecond: Dispatch keeps as_of so. A feed whose own as_of, cut to the microsecond, equals it reads the refusal as its own earlier write, already held."`
 }
 
 type namedGroup struct {
@@ -61,30 +60,14 @@ func (s *Server) putGroups(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGroupsBodyBytes))
-	asOf, raw, first := readGroupsBody(decoder)
-	trailing := io.EOF
-	if first == nil {
-		trailing = decoder.Decode(&json.RawMessage{})
-	}
-	if tooLarge := (*http.MaxBytesError)(nil); errors.As(first, &tooLarge) || errors.As(trailing, &tooLarge) {
+	asOf, named, err := readGroupsBody(http.MaxBytesReader(w, r.Body, maxGroupsBodyBytes))
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
 		core.WriteError(w, r, apicode.RequestTooLarge, fmt.Sprintf("request body exceeds %d bytes", maxGroupsBodyBytes))
 		return
 	}
-	var named []namedGroup
-	err := first
-	if err == nil && !errors.Is(trailing, io.EOF) {
-		err = errors.New("the body holds more than one JSON value")
-	}
-	if err == nil && (asOf.IsZero() || raw == nil) {
-		err = errors.New("as_of or groups is missing")
-	}
-	if err == nil {
-		named, err = namedGroups(raw)
-	}
 	if err != nil {
 		core.WriteError(w, r, apicode.GroupsBody, fmt.Sprintf(
-			`the body is one JSON object of at most %d bytes that gives each of its two keys once: {"as_of": the RFC 3339 time the set was read, "groups": {"<group address>": ["<member address>", ...], ...}}`, maxGroupsBodyBytes))
+			`%v. The body is one JSON object of at most %d bytes that gives each of its two keys once: {"as_of": the RFC 3339 time the set was read, "groups": {"<group address>": ["<member address>", ...], ...}}`, err, maxGroupsBodyBytes))
 		return
 	}
 	now := s.Clock().Now()
@@ -153,7 +136,8 @@ func workspaceSet(asOf time.Time, named []namedGroup, domain string) (access.Wor
 	return set, apicode.Code{}, ""
 }
 
-func readGroupsBody(decoder *json.Decoder) (asOf time.Time, groups json.RawMessage, err error) {
+func readGroupsBody(body io.Reader) (asOf time.Time, named []namedGroup, err error) {
+	decoder := json.NewDecoder(body)
 	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
 		return asOf, nil, cmp.Or(err, errors.New("the body is no JSON object"))
 	}
@@ -172,7 +156,7 @@ func readGroupsBody(decoder *json.Decoder) (asOf time.Time, groups json.RawMessa
 		case "as_of":
 			err = decoder.Decode(&asOf)
 		case "groups":
-			err = decoder.Decode(&groups)
+			named, err = namedGroups(decoder)
 		default:
 			err = fmt.Errorf("the body gives %q, which is neither as_of nor groups", key)
 		}
@@ -180,14 +164,21 @@ func readGroupsBody(decoder *json.Decoder) (asOf time.Time, groups json.RawMessa
 			return asOf, nil, err
 		}
 	}
-	_, err = decoder.Token()
-	return asOf, groups, err
+	if _, err := decoder.Token(); err != nil {
+		return asOf, nil, err
+	}
+	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+		return asOf, nil, cmp.Or(err, errors.New("the body holds more than one JSON value"))
+	}
+	if asOf.IsZero() || !seen["groups"] {
+		return asOf, nil, errors.New("as_of or groups is missing")
+	}
+	return asOf, named, nil
 }
 
-func namedGroups(raw json.RawMessage) ([]namedGroup, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+func namedGroups(decoder *json.Decoder) ([]namedGroup, error) {
 	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		return nil, errors.New("groups is no JSON object")
+		return nil, cmp.Or(err, errors.New("groups is no JSON object"))
 	}
 	var named []namedGroup
 	for decoder.More() {
@@ -202,8 +193,6 @@ func namedGroups(raw json.RawMessage) ([]namedGroup, error) {
 		}
 		named = append(named, namedGroup{name: name, members: members})
 	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	return named, nil
+	_, err := decoder.Token()
+	return named, err
 }

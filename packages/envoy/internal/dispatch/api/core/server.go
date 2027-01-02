@@ -726,13 +726,21 @@ var (
 // refusal of a workload principal reads.
 type serviceTokenClaims struct {
 	JTI           string          `json:"jti"`
-	Email         string          `json:"email"`
+	Email         json.RawMessage `json:"email"`
 	EmailVerified json.RawMessage `json:"email_verified"`
 	Kubernetes    struct {
 		Pod struct {
 			UID string `json:"uid"`
 		} `json:"pod"`
 	} `json:"kubernetes.io"`
+}
+
+func (c serviceTokenClaims) email() string {
+	var email string
+	if json.Unmarshal(c.Email, &email) != nil {
+		return ""
+	}
+	return email
 }
 
 func (c serviceTokenClaims) emailVerified() bool {

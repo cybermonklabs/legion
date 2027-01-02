@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,5 +28,35 @@ func TestPutGroupRefusesTheNameOfAWorkspaceGroup(t *testing.T) {
 	}
 	if members := r.stored("workspace.crew"); len(members) != 0 {
 		t.Fatalf("workspace.crew holds %v after the refused write, want nobody", members)
+	}
+}
+
+// TestDeleteGroupRefusesTheNameOfAWorkspaceGroup gives the feed's group a member and checks that
+// DeleteGroup refuses its name and keeps the member. A manually managed group can still be deleted.
+func TestDeleteGroupRefusesTheNameOfAWorkspaceGroup(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newWorkspaceRig(t)
+	read := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	if _, err := r.put(read, read, map[string][]string{workspaceReaders: {carol}}); err != nil {
+		t.Fatalf("put the workspace group: %v", err)
+	}
+	deleteGroup := func(name string) error {
+		return inTx(t, r.database, func(tx pgx.Tx) error {
+			_, err := DeleteGroup(ctx, tx, r.broker, name, model.Actor{Kind: "user", ID: olga})
+			return err
+		})
+	}
+	if err := deleteGroup(workspaceReaders); !errors.Is(err, ErrPrincipalInput) {
+		t.Fatalf("DeleteGroup of %s returned %v, want ErrPrincipalInput", workspaceReaders, err)
+	}
+	if members := r.stored(workspaceReaders); len(members) != 1 || members[0] != carol {
+		t.Fatalf("%s holds %v after the refused delete, want [%s]", workspaceReaders, members, carol)
+	}
+	if err := deleteGroup("crew"); err != nil {
+		t.Fatalf("delete the manual group crew: %v", err)
+	}
+	if _, err := ReadGroup(ctx, r.database.Pool, "crew"); !errors.Is(err, ErrGroupNotFound) {
+		t.Fatalf("ReadGroup of crew after deletion returned %v, want ErrGroupNotFound", err)
 	}
 }

@@ -239,20 +239,26 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	roleFrontSetting: func(t *testing.T) {
-		enforce := map[string]string{roleFrontSetting: " enforce ", roleGroupSetting: "access-dispatch-{role}@example.com", rolePrincipalPrefixSetting: "wp-"}
-		if boot := resolveWith(t, enforce); !boot.RoleFront.Enforced() {
-			t.Errorf("%s=enforce: the role front is not enforced", roleFrontSetting)
+		enforce := map[string]string{roleFrontSetting: " enforce ", roleGroupSetting: "access-dispatch-{role}@example.com", rolePrincipalPrefixSetting: "wp-", googleAudienceSetting: "dispatch-google"}
+		boot := resolveWith(t, enforce)
+		if !boot.RoleFront.Enforced() || !appContextOptions(boot, routes.AppContextOptions{}).RoleFront.Enforced() {
+			t.Errorf("%s=enforce: the role front is not enforced in the boot or in the server's options", roleFrontSetting)
 		}
 		for _, off := range []string{"", "off"} {
-			if boot := resolveWith(t, map[string]string{roleFrontSetting: off}); boot.RoleFront.Enforced() {
+			if boot := resolveWith(t, map[string]string{roleFrontSetting: off}); boot.RoleFront.Enforced() || appContextOptions(boot, routes.AppContextOptions{}).RoleFront.Enforced() {
 				t.Errorf("%s=%q: the role front is enforced, want off", roleFrontSetting, off)
 			}
 		}
 		refusedWith(t, map[string]string{roleFrontSetting: "Enforce", roleGroupSetting: enforce[roleGroupSetting], rolePrincipalPrefixSetting: "wp-"}, roleFrontSetting+" must be off or enforce")
+		refusedWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: enforce[roleGroupSetting], rolePrincipalPrefixSetting: "wp-"}, roleFrontSetting+" is enforce, and Dispatch verifies no service-account token")
+		if boot := resolveWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: enforce[roleGroupSetting], rolePrincipalPrefixSetting: "wp-",
+			"DISPATCH_OIDC_ISSUER": "https://cluster.example/id/CLUSTER", "DISPATCH_OIDC_AUDIENCE": "dispatch"}); !boot.RoleFront.Enforced() {
+			t.Errorf("%s=enforce with DISPATCH_OIDC_ISSUER alone: the role front is not enforced", roleFrontSetting)
+		}
 	},
 	roleGroupSetting: func(t *testing.T) {
 		const form = "access-dispatch-{role}@example.com"
-		if boot := resolveWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: " " + form + " ", rolePrincipalPrefixSetting: "wp-"}); boot.RoleFront.Group("admin") != "access-dispatch-admin@example.com" {
+		if boot := resolveWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: " " + form + " ", rolePrincipalPrefixSetting: "wp-", googleAudienceSetting: "dispatch-google"}); boot.RoleFront.Group("admin") != "access-dispatch-admin@example.com" {
 			t.Errorf("%s=%s: the admin role's group is %q, want access-dispatch-admin@example.com", roleGroupSetting, form, boot.RoleFront.Group("admin"))
 		}
 		if boot := resolveWith(t, map[string]string{roleGroupSetting: form}); boot.RoleFront.Enforced() || boot.RoleFront.Group("admin") != "access-dispatch-admin@example.com" {
@@ -260,9 +266,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{roleFrontSetting: "enforce", rolePrincipalPrefixSetting: "wp-"}, roleGroupSetting+" is required when "+roleFrontSetting+" is enforce")
 		refusedWith(t, map[string]string{roleGroupSetting: "access-dispatch-admin@example.com"}, roleGroupSetting+" must be one lowercase group address")
+		for _, unnamed := range []string{"access+{role}@example.com", strings.Repeat("a", 48) + "-{role}@example.com"} {
+			refusedWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: unnamed, rolePrincipalPrefixSetting: "wp-"}, roleGroupSetting+" gives the role admin a group")
+			if boot := resolveWith(t, map[string]string{roleGroupSetting: unnamed}); boot.RoleFront.Enforced() {
+				t.Errorf("%s=%s with the front off: enforced, want off and no refusal", roleGroupSetting, unnamed)
+			}
+		}
 	},
 	rolePrincipalPrefixSetting: func(t *testing.T) {
-		boot := resolveWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: "access-dispatch-{role}@example.com", rolePrincipalPrefixSetting: " wp- "})
+		boot := resolveWith(t, map[string]string{roleFrontSetting: "enforce", roleGroupSetting: "access-dispatch-{role}@example.com", rolePrincipalPrefixSetting: " wp- ", googleAudienceSetting: "dispatch-google"})
 		if name, ok := boot.RoleFront.WorkloadPrincipal("wp-cipher@project.iam.gserviceaccount.com"); !ok || name != "cipher" {
 			t.Errorf("%s=wp-: wp-cipher@project.iam.gserviceaccount.com reads as workload principal %q, %t, want cipher", rolePrincipalPrefixSetting, name, ok)
 		}

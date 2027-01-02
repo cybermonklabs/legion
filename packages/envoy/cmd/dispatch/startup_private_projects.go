@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const privateProjectsWait = 5 * time.Second
@@ -40,8 +41,8 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
 }
 
-func (state *startupState) restoreAdmins(ctx context.Context) []string {
-	admins, err := access.Admins(ctx, state.database.Pool, state.boot.RoleFront, state.boot.Admins, time.Now())
+func (state *startupState) restoreAdmins(ctx context.Context, q store.Queryer) []string {
+	admins, err := access.Admins(ctx, q, state.boot.RoleFront, state.boot.Admins, time.Now())
 	if err != nil {
 		if !errors.Is(err, access.ErrGroupSetStale) {
 			slog.Warn("dispatch: the private-projects writer reads no administrator this pass", "error", err)

@@ -18,7 +18,7 @@ Through a Cognito pool, remove the pool user for a reassigned address from `DISP
 The address's new holder has the same login, as the same pool user or as another, so before the new holder can sign in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`, with the address in lower case; on `UPDATE 0`, check its spelling.
 Then revoke the old holder's personal tokens, which outlive the sessions: `update agent_tokens set revoked_at = now() where owner = '<address>' and revoked_at is null`, and the same on `agent_read_tokens`.
 Run both again ten seconds later, because a process can accept an ended session from its cache for a few seconds (`IdentityCacheTTL`), and a token made in that time escapes the first run.
-In place of the token updates, a person whom `DISPATCH_ADMINS` names can revoke each token with [`DELETE /api/v2/tokens/{id}`](/legion/dispatch/server/credentials-and-scopes/), which also records who revoked it.
+In place of the token updates, an administrator (one whom `DISPATCH_ADMINS` names, or under `DISPATCH_ROLE_FRONT=enforce` a member of the role front's admin group) can revoke each token with [`DELETE /api/v2/tokens/{id}`](/legion/dispatch/server/credentials-and-scopes/), which also records who revoked it.
 The old holder's machine logins and `agent-secrets login` sign-ins stay too: the new holder revokes both once signed in ([End a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login), [End your sign-in on a machine](/legion/broker/guides/revoke-a-session/#end-your-sign-in-on-a-machine)).
 End the old holder's sessions on the broker's approval page with `envoy-broker end-sessions <address>` ([Ending a person's sessions](/legion/broker/operate/#ending-a-persons-sessions)).
 Give the new holder another pool user: the same one keeps the old holder's linked GitHub account.
@@ -60,6 +60,20 @@ IAP controls when its admission changes take effect for a new request, and a soc
 
 To dev sign-in (`DISPATCH_DEV_SIGNIN`), a request that reaches the process looking local (`ssh -L`, `socat`, a proxy that rewrites `Host` and adds nothing) is indistinguishable from one that is.
 Use a dedicated test database for dev sign-in, because tokens it mints and sign-outs it records affect every server that reads that database.
+
+## The role front
+
+`DISPATCH_ROLE_FRONT` says whether an Envoy and Open Policy Agent front in front of Dispatch decides which services may call it.
+Unset or `off`, Dispatch reads no `x-theorem-roles` header, and the service lists (`DISPATCH_ACCESS_ACCOUNTS`, `DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_SESSION_MOVE_CONSUMERS`, `DISPATCH_PRIVACY_STORES`) and `DISPATCH_ADMINS` decide, as before.
+Under `enforce`, a verified service-account token is admitted only with the roles the front put in `x-theorem-roles`: `access-read`, `repo-read`, `session-move` (which also covers the legacy move's watch) and `privacy-<store>` take the place of those lists.
+A request with no such header, or with two, is `401`.
+Dispatch refuses a token with no subject, and a Google ID token of a workload principal (`DISPATCH_ROLE_PRINCIPAL_PREFIX`) or of no verified email address, because a workload acts only through the front's mapping of its Kubernetes token.
+Set `DISPATCH_ROLE_GROUP` to the group address form (`access-dispatch-{role}@<domain>`) and, for Google ID tokens, `DISPATCH_OIDC_GOOGLE_AUDIENCE`; `enforce` refuses to start without any service-token issuer.
+
+Under `enforce`, the administrators are the members of the `admin` role's group, from the group set that the front's feed sends to `PUT /api/internal/groups` with the `group-set` role.
+Dispatch keeps each group of the set as `workspace.<local part>`.
+A set read from Google Workspace more than 15 minutes ago gives no member: the administrators' routes answer `503 GROUP_SET_STALE`, every other administrator check finds none, and Dispatch empties every `workspace.*` group until a fresh set arrives.
+The NetworkPolicy must admit only the front to Dispatch's API port, or a caller that reaches Dispatch directly can set the header itself; the Google Cloud component renders that policy from `roleFrontPods` ([Dispatch inputs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md)).
 
 ## The caller header
 

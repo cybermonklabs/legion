@@ -15,7 +15,7 @@ import (
 const workspaceGroupExpiryEvery = 30 * time.Second
 
 func (state *startupState) startWorkspaceGroupExpiry() {
-	if state.database == nil || state.database.Pool == nil {
+	if !state.boot.RoleFront.Enforced() {
 		return
 	}
 	state.runner.startJob(jobWorkspaceGroupExpiry, func() {

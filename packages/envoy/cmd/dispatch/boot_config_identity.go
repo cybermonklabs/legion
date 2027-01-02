@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -142,10 +143,25 @@ func googleIssuerRefusal(issuers []oidc.NamedIssuer) error {
 
 func collectBootRoleFront(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	front, err := rolefront.Load(env.get, roleFrontSetting, roleGroupSetting, rolePrincipalPrefixSetting)
-	var refused *rolefront.SettingError
-	if errors.As(err, &refused) {
-		problems.invalid(refused.Setting, err)
+	if err != nil {
+		setting := roleFrontSetting
+		if refused, ok := errors.AsType[*rolefront.SettingError](err); ok {
+			setting = refused.Setting
+		}
+		problems.invalid(setting, err)
 		return boot
+	}
+	if front.Enforced() {
+		if _, err := access.WorkspaceGroupName(front.Group(access.AdminRole), access.RoleGroupDomain(front)); err != nil {
+			problems.invalid(roleGroupSetting, fmt.Errorf("%s gives the role %s a group whose local part, after %s, makes no group name of at most 63 lowercase letters, digits, dots, underscores and dashes, so no group set can name the administrators: %w",
+				roleGroupSetting, access.AdminRole, access.WorkspaceGroupPrefix, access.ErrGroupAddressInput))
+			return boot
+		}
+		if len(boot.OIDCIssuers) == 0 && !problems.has("DISPATCH_OIDC_ISSUER") && !problems.has(googleAudienceSetting) {
+			problems.invalid(roleFrontSetting, errors.New(roleFrontSetting+" is enforce, and Dispatch verifies no service-account token, the only caller the role front's roles admit: "+
+				"set DISPATCH_OIDC_ISSUER and DISPATCH_OIDC_AUDIENCE, or "+googleAudienceSetting))
+			return boot
+		}
 	}
 	boot.RoleFront = front
 	return boot

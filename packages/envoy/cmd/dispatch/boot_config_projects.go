@@ -104,6 +104,12 @@ func sessionMoveLegacySettings(env settingValues, boot bootConfig, issuersJudged
 		problems.invalid(sessionMoveLegacyAccountSetting,
 			errors.New(sessionMoveLegacyAccountSetting+" must be one Kubernetes account: system:serviceaccount:<namespace>:<name>"))
 	}
+	if boot.RoleFront.Enforced() && len(watchEntries) == 0 {
+		if problems.has(sessionMoveLegacyAccountSetting) {
+			return core.SessionMoveLegacy{}
+		}
+		return core.SessionMoveLegacy{Account: account}
+	}
 	switch {
 	case len(watchEntries) == 0:
 		problems.add(sessionMoveLegacyWatchSetting, "required",
@@ -119,6 +125,14 @@ func sessionMoveLegacySettings(env settingValues, boot bootConfig, issuersJudged
 		problems.invalid(sessionMoveLegacyWatchSetting,
 			errors.New(sessionMoveLegacyWatchSetting+" must include a named issuer: <subject>=<issuer name>"))
 		return core.SessionMoveLegacy{}
+	}
+	if boot.RoleFront.Enforced() {
+		_, err := judgedServiceSubjects(sessionMoveLegacyWatchSetting, watchEntries, nil, false)
+		problems.invalid(sessionMoveLegacyWatchSetting, err)
+		if err != nil || problems.has(sessionMoveLegacyAccountSetting) {
+			return core.SessionMoveLegacy{}
+		}
+		return core.SessionMoveLegacy{Account: account}
 	}
 	if !issuersJudged {
 		problems.invalid(sessionMoveLegacyWatchSetting, serviceSubjectShapes(sessionMoveLegacyWatchSetting, watchEntries))

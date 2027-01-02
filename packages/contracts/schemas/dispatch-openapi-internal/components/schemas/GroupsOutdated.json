@@ -12,7 +12,7 @@
       "type": "string"
     },
     "held_as_of": {
-      "description": "When Google Workspace was read for the set that Dispatch holds. A feed whose own as_of equals it reads the refusal as its own earlier write, already held.",
+      "description": "When Google Workspace was read for the set that Dispatch holds, to the microsecond: Dispatch keeps as_of so. A feed whose own as_of, cut to the microsecond, equals it reads the refusal as its own earlier write, already held.",
       "format": "date-time",
       "type": "string"
     }

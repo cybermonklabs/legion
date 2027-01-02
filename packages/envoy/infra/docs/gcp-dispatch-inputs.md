@@ -154,22 +154,37 @@ NetworkPolicy admits on port 8766.
 
 ### Role front
 
-`roleFront`, `roleGroup` and `rolePrincipalPrefix`, plain strings unset by default, set
-`DISPATCH_ROLE_FRONT`, `DISPATCH_ROLE_GROUP` and `DISPATCH_ROLE_PRINCIPAL_PREFIX` on the app, each
-only when it is given, so a stack that gives none renders the app as before. The component checks
-the three as Dispatch does at startup, and names the input it refuses.
-`roleFrontPods`, a map of pod labels unset by default, selects the pods of the Envoy and Open Policy
-Agent front in front of Dispatch, in the namespace `roleFrontNamespace` names (a DNS label, by
-default the component's own `namespace`; it needs `roleFrontPods`). Given, the app's NetworkPolicy
-admits those pods on port 8766. With `roleFront: enforce`, Dispatch takes the roles of service
-accounts from the header `x-theorem-roles` that the front sets, so `roleFrontPods` is then required
-and the app's NetworkPolicy admits nothing else: the rules of `allowedNamespaces`,
-`loadBalancerSourceRanges` and the tailnet front door go, and no caller reaches the app past the
-front to send the header itself. Set `enforce` only once every entrance reaches Dispatch through the
-front (the app's Service selects the front's pods), and set it through this input, not a transform
-of the app's environment, which would leave the NetworkPolicy open. `clusterOnly` refuses the five
-inputs. The component on Amazon renders no role front setting, so Dispatch there keeps the front off.
-Each change of the three settings replaces the app's pods.
+`roleFront`, `roleGroup` and `rolePrincipalPrefix` set `DISPATCH_ROLE_FRONT`,
+`DISPATCH_ROLE_GROUP` and `DISPATCH_ROLE_PRINCIPAL_PREFIX` on the app when supplied.
+All three are unset by default. Changing them rolls the app's pods.
+With `roleFront: enforce`, the part before `@` in `roleGroup` after substituting `admin` for
+`{role}` must form a Dispatch group name when prefixed with `workspace.`.
+The full name must match `^[a-z0-9][a-z0-9._-]{0,62}$`.
+
+`roleFrontPods` selects the Envoy and Open Policy Agent front's pods on port 8766 by their labels.
+`roleFrontNamespace` defaults to the component's `namespace`.
+When supplied, it must be a DNS label and requires `roleFrontPods`.
+With the front off or unset, the app's NetworkPolicy adds these pods beside its other ingress
+rules, and a sandbox still requires `allowedNamespaces`.
+
+With `roleFront: enforce`, Dispatch uses the service account roles from the front's `x-theorem-roles`
+header. The app's NetworkPolicy admits only the `roleFrontPods` selector, which is required and
+supplies the sandbox's ingress on its own. The component rejects a selector that matches all of
+its specified labels on any workload this component renders in the selected namespace.
+The app Deployment depends on the NetworkPolicy.
+Switch to `enforce` through `roleFront` once every entrance routes through the front.
+The deployment's Service must select the front's pods at that point.
+`clusterOnly` rejects all five inputs. Dispatch on Amazon keeps the front off.
+
+Set `DISPATCH_OIDC_GOOGLE_AUDIENCE` in the deployment when Dispatch verifies Google ID tokens.
+If the deployment also verifies cluster tokens, set `oidcIssuer` to named entries such as
+`cluster=<issuer URL>` and set `oidcAudience` for the cluster tokens. Google uses the issuer name `google`.
+Changing a bare cluster issuer to a named one requires appending `=<issuer name>` to the
+deployment's bare entries in `DISPATCH_ACCESS_ACCOUNTS` and `DISPATCH_PROJECT_REPOSITORY_READERS`
+and to the subject in each `store/subject` entry of `DISPATCH_PRIVACY_STORES`.
+`DISPATCH_SESSION_MOVE_CONSUMERS` and `DISPATCH_SESSION_MOVE_LEGACY_WATCH` already require
+issuer names. Keep the watch entry identical to a consumer entry and keep
+`DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT` as a bare Kubernetes subject.
 
 ### NATS workload identity
 

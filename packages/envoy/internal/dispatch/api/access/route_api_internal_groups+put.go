@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// PUT /api/internal/groups takes the group set that the role front's feed read from Google
-// Workspace, for DISPATCH_ROLE_FRONT=enforce.
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/groups", Caller: routing.Caller{Kind: routing.CallerGroupSetter}, Versions: routing.OnlyInternal,

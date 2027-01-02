@@ -62,7 +62,9 @@ var _ = declareSettingGroup(settingGroup{
 				"`access-dispatch-{role}@example.com`: the role `admin` is then the group `access-dispatch-admin@example.com`. " +
 				"A group in `x-theorem-roles` that is not of this form gives no role, and `PUT /api/internal/groups` takes only " +
 				"groups of this address's domain. Startup refuses a value that is not one " +
-				"lowercase address with `{role}` once before the `@`."},
+				"lowercase address with `{role}` once before the `@`, and under `enforce` one whose `admin` group's local part " +
+				"does not make a group name `workspace.<local part>` of at most 63 lowercase letters, digits, dots, underscores " +
+				"and dashes."},
 		{Name: rolePrincipalPrefixSetting, Required: "when `DISPATCH_ROLE_FRONT` is `enforce`",
 			Description: "The start of the name of every workload principal, such as `wp-`: the disabled Google service accounts " +
 				"that the role front maps each workload's Kubernetes token to. Under `enforce`, Dispatch refuses a Google ID token " +

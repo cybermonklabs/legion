@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -51,18 +52,18 @@ func TestTheRestoreWriterHasNoAdministratorWhileTheGroupSetIsStale(t *testing.T)
 	listed := []string{"olga@example.com"}
 	off := &startupState{database: database, boot: bootConfig{Admins: listed}}
 	enforce := &startupState{database: database, boot: bootConfig{Admins: listed, RoleFront: front}}
-	if got := off.restoreAdmins(ctx); !slices.Equal(got, listed) {
+	if got := off.restoreAdmins(ctx, database.Pool); !slices.Equal(got, listed) {
 		t.Fatalf("off: the restore writer's administrators are %v, want DISPATCH_ADMINS %v", got, listed)
 	}
-	if got := enforce.restoreAdmins(ctx); got != nil {
+	if got := enforce.restoreAdmins(ctx, database.Pool); got != nil {
 		t.Fatalf("enforce with no group set: the restore writer's administrators are %v, want none", got)
 	}
 	putWorkspaceSet(t, database, time.Now().Add(-16*time.Minute), "carol@example.com")
-	if got := enforce.restoreAdmins(ctx); got != nil {
+	if got := enforce.restoreAdmins(ctx, database.Pool); got != nil {
 		t.Fatalf("enforce with a set read 16 minutes ago: the restore writer's administrators are %v, want none", got)
 	}
 	putWorkspaceSet(t, database, time.Now(), "carol@example.com")
-	if got := enforce.restoreAdmins(ctx); !slices.Equal(got, []string{"carol@example.com"}) {
+	if got := enforce.restoreAdmins(ctx, database.Pool); !slices.Equal(got, []string{"carol@example.com"}) {
 		t.Fatalf("enforce with a fresh set: the restore writer's administrators are %v, want the admin group, carol", got)
 	}
 }
@@ -70,6 +71,7 @@ func TestTheRestoreWriterHasNoAdministratorWhileTheGroupSetIsStale(t *testing.T)
 // TestTheExpiryEmptiesTheWorkspaceGroupsOfAnOldSetAndSaysSo: the expiry job leaves a set read 14
 // minutes ago alone, and empties every workspace group of a set read 16 minutes ago in one
 // transaction with one warning that names the count, the read time and the age.
+//
 //nolint:paralleltest // It reads the default logger, which logtest.SetDefault replaces.
 func TestTheExpiryEmptiesTheWorkspaceGroupsOfAnOldSetAndSaysSo(t *testing.T) {
 	ctx := context.Background()
@@ -95,5 +97,37 @@ func TestTheExpiryEmptiesTheWorkspaceGroupsOfAnOldSetAndSaysSo(t *testing.T) {
 	if got := members(); len(got) != 0 || strings.Count(line, "\n") != 1 || !strings.Contains(line, "groups=1") ||
 		!strings.Contains(line, "as_of="+read.UTC().Format(time.RFC3339)) || !strings.Contains(line, "age=16m0s") {
 		t.Fatalf("after the expiry at 16 minutes the admin group holds %v and the log reads %q; want none and one line naming 1 group, the read time and the age 16m0s", got, line)
+	}
+}
+
+// TestTheExpiryStartsOnlyUnderEnforce: with the role front unset or off, startup starts no expiry
+// of the workspace groups, so Dispatch neither reads nor writes the group store; under enforce it
+// starts the job in every process role. Control: the enforced startup records the job.
+func TestTheExpiryStartsOnlyUnderEnforce(t *testing.T) {
+	t.Parallel()
+	enforce, err := rolefront.Enforce("access-dispatch-{role}@example.com", "wp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := rolefront.Load(func(setting string) string {
+		return map[string]string{"MODE": "off", "GROUP": "access-dispatch-{role}@example.com", "PREFIX": "wp-"}[setting]
+	}, "MODE", "GROUP", "PREFIX")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	database := storetest.Open(t)
+	name := jobs[jobWorkspaceGroupExpiry].name
+	for _, row := range []struct {
+		mode  string
+		front rolefront.Front
+		want  bool
+	}{{"unset", rolefront.Front{}, false}, {"off", off, false}, {"enforce", enforce, true}} {
+		state := &startupState{ctx: ctx, database: database, broker: events.NewBroker(), boot: bootConfig{RoleFront: row.front}, runner: jobRunner{roles: roles.All}}
+		state.startWorkspaceGroupExpiry()
+		if got := slices.Contains(state.runner.started, name); got != row.want {
+			t.Errorf("front %s: startup started %q, want the %s job started %t", row.mode, state.runner.started, name, row.want)
+		}
 	}
 }

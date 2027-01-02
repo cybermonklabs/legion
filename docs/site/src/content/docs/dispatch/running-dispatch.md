@@ -2377,7 +2377,7 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
 5. For each project that changed its owner, run `envoy-dispatch project-owner <KEY> '<email>'` with the new owner, from the release that you start next.
    The command migrates the database as that release does, and a newer release drops the tables of fills that only an older one can finish.
    It needs no running Dispatch, and it records the change and the former owner's sessions itself.
-   It refuses an owner who has not signed in as far as the restored database knows: then give the project first to a full member on its list in the replaced database, or to an administrator (`DISPATCH_ADMINS`) where you know of none, and to its owner once they have signed in again.
+   It refuses an owner who has not signed in as far as the restored database knows: then give the project first to a full member on its list in the replaced database, or to an administrator (`DISPATCH_ADMINS`, or under `DISPATCH_ROLE_FRONT=enforce` the role front's admin group) where you know of none, and to its owner once they have signed in again.
 
 6. Run the query of step 1 on the restored database again, and check that nobody sees more than before the restore.
    Do not wait for a warning in Dispatch's log instead: it does not name each project that these steps missed.

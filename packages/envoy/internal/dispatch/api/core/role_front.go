@@ -10,6 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/rolefront"
 )
@@ -58,14 +61,17 @@ func (s *Server) frontRoles(r *http.Request, claims oidc.Claims, extra serviceTo
 		return rolefront.Roles{}, Errorf(apicode.OIDCTokenInvalid, "%s", noSubjectRefusal)
 	}
 	if oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer {
-		if _, workload := s.Deps.RoleFront.WorkloadPrincipal(extra.Email); workload || extra.Email == "" || !extra.emailVerified() {
+		email := fold.ASCII(extra.email())
+		if _, workload := s.Deps.RoleFront.WorkloadPrincipal(email); workload || !oidc.EmailShape.MatchString(email) || !extra.emailVerified() {
 			slog.Warn("dispatch: service-account token rejected", "reason", "workload-principal")
 			return rolefront.Roles{}, Errorf(apicode.OIDCTokenInvalid, "%s", workloadPrincipalRefusal)
 		}
 	}
 	roles, err := s.Deps.RoleFront.Roles(r.Header)
 	if err != nil {
-		return rolefront.Roles{}, Errorf(apicode.Unauthorized, "%s", err.Error())
+		refusal := Errorf(apicode.Unauthorized, "%s", err.Error())
+		refusal.Cause = err
+		return rolefront.Roles{}, refusal
 	}
 	return roles, nil
 }
@@ -84,7 +90,16 @@ func (s *Server) AdminsNow(ctx context.Context) ([]string, error) {
 // administrator power but the gate of the administrators' routes, which answers 503
 // GROUP_SET_STALE, fails closed so.
 func (s *Server) AdminsOrNone(ctx context.Context) []string {
-	admins, err := s.AdminsNow(ctx)
+	if !s.Deps.RoleFront.Enforced() {
+		return s.Deps.Admins
+	}
+	return s.AdminsOrNoneIn(ctx, s.Deps.Store.Pool)
+}
+
+// AdminsOrNoneIn is AdminsOrNone read through q, so that a check made while its caller holds a
+// transaction reads through that transaction and waits for no second connection.
+func (s *Server) AdminsOrNoneIn(ctx context.Context, q store.Queryer) []string {
+	admins, err := access.Admins(ctx, q, s.Deps.RoleFront, s.Deps.Admins, s.Clock().Now())
 	if err != nil {
 		if !errors.Is(err, access.ErrGroupSetStale) {
 			slog.Warn("dispatch: the administrators were not read; nobody administers for this request", "err", err)
@@ -97,13 +112,13 @@ func (s *Server) AdminsOrNone(ctx context.Context) []string {
 func (s *Server) gateAdmin(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, ownSignIn, ok := s.AdmittedCaller(w, r)
+		_, ownSignIn, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
 		viewer, read := ViewerFrom(r.Context())
-		if !read || !AdminReachesCaller(viewer, caller, ownSignIn, "", []string{viewer.Person}) {
-			s.RefuseCaller(w, r, rule)
+		if !read || !ownSignIn || viewer.Restricted || viewer.Person == "" {
+			s.refuseAdmin(w, r, rule)
 			return
 		}
 		admins, err := s.AdminsNow(r.Context())
@@ -114,10 +129,18 @@ func (s *Server) gateAdmin(route ApiRoute, next http.HandlerFunc) http.HandlerFu
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
 			return
-		case !AdminReachesCaller(viewer, caller, ownSignIn, "", admins):
-			s.RefuseCaller(w, r, rule)
+		case !Administers(viewer, admins):
+			s.refuseAdmin(w, r, rule)
 			return
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) refuseAdmin(w http.ResponseWriter, r *http.Request, rule routing.Caller) {
+	if !s.Deps.RoleFront.Enforced() {
+		s.RefuseCaller(w, r, rule)
+		return
+	}
+	WriteError(w, r, CallerRuleRefusalCode(rule), frontAdminRequiredText)
 }

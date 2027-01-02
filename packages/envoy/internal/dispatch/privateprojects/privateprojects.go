@@ -81,7 +81,7 @@ type Writer struct {
 	Bucket   *envoybus.PrivateProjects
 	DB       *store.Pool
 	Events   *events.Broker
-	Admins   func(context.Context) []string
+	Admins   func(context.Context, store.Queryer) []string
 	Wake     <-chan struct{}
 	Compared chan<- error
 	Logger   *slog.Logger
@@ -346,7 +346,7 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 			return fmt.Errorf("bound the waits for its locks: %w", err)
 		}
 		var err error
-		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.admins(ctx))
+		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.admins(ctx, tx))
 		if err == nil && restored.Did == access.PrivacyRestored {
 			w.logger().Warn("dispatch: restored a private project in the database", "project", project.Project, "found", found(restored.Found))
 		}
@@ -361,11 +361,11 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 	return restored.Did, err
 }
 
-func (w *Writer) admins(ctx context.Context) []string {
+func (w *Writer) admins(ctx context.Context, q store.Queryer) []string {
 	if w.Admins == nil {
 		return nil
 	}
-	return w.Admins(ctx)
+	return w.Admins(ctx, q)
 }
 
 func found(stood access.ProjectPrivacy) string {

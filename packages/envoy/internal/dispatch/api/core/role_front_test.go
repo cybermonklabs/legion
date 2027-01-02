@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -72,11 +73,13 @@ func refusalCode(err error) apicode.Code {
 
 // TestAGoogleTokenOfAWorkloadPrincipalIsRefusedUnderEnforce: under DISPATCH_ROLE_FRONT=enforce,
 // frontRoles refuses 401 OIDC_TOKEN_INVALID a token of Google's issuer whose email is a workload
-// principal (DISPATCH_ROLE_PRINCIPAL_PREFIX), empty, or not verified (email_verified absent or not
-// true), before it reads x-theorem-roles: Google ID tokens can omit the email. A Google token of
-// another service account with a verified email, and a cluster's projected token with no email or
-// one that has the prefix's shape, are read for their roles. A request without the header, or with
-// two, is 401 UNAUTHORIZED. Control: frontRoles without its Google check reads the workload
+// principal (DISPATCH_ROLE_PRINCIPAL_PREFIX), empty, of no address's shape (blank, spaced, no @), or
+// not verified (email_verified absent or not true), before it reads x-theorem-roles: Google ID
+// tokens can omit the email. A Google token of another service account with a verified email, and a
+// cluster's projected token with no email or one that has the prefix's shape, are read for their
+// roles. A request without the header, or with two, is 401 UNAUTHORIZED, and the refusal of two
+// carries the front's rolefront.ErrRepeated. An email claim that is no string decodes for every
+// token and reads as no email. Control: frontRoles without its Google check reads the workload
 // principal's roles.
 func TestAGoogleTokenOfAWorkloadPrincipalIsRefusedUnderEnforce(t *testing.T) {
 	t.Parallel()
@@ -96,11 +99,16 @@ func TestAGoogleTokenOfAWorkloadPrincipalIsRefusedUnderEnforce(t *testing.T) {
 		{"a Google token with no email", oidc.GoogleIssuer, `{"email_verified":true}`, withRole, apicode.OIDCTokenInvalid},
 		{"a Google token whose email is not verified", oidc.GoogleIssuer, `{"email":"` + frontGoogleMail + `","email_verified":false}`, withRole, apicode.OIDCTokenInvalid},
 		{"a Google token with no email_verified", oidc.GoogleIssuer, `{"email":"` + frontGoogleMail + `"}`, withRole, apicode.OIDCTokenInvalid},
+		{"a Google token whose email is no string", oidc.GoogleIssuer, `{"email":7,"email_verified":true}`, withRole, apicode.OIDCTokenInvalid},
+		{"a Google token whose email is blank", oidc.GoogleIssuer, `{"email":"  ","email_verified":true}`, withRole, apicode.OIDCTokenInvalid},
+		{"a Google token whose email has no @", oidc.GoogleIssuer, `{"email":"wp-cipher","email_verified":true}`, withRole, apicode.OIDCTokenInvalid},
+		{"a Google token whose email begins with a space", oidc.GoogleIssuer, `{"email":" wp-cipher@project.iam.gserviceaccount.com","email_verified":true}`, withRole, apicode.OIDCTokenInvalid},
 		{"a Google token whose email_verified is the string false", oidc.GoogleIssuer, `{"email":"` + frontGoogleMail + `","email_verified":"false"}`, withRole, apicode.OIDCTokenInvalid},
 		{"a Google token of another service account", oidc.GoogleIssuer, verified, withRole, apicode.Code{}},
 		{"a Google token whose email_verified is the string true", oidc.GoogleIssuer, `{"email":"` + frontGoogleMail + `","email_verified":"true"}`, withRole, apicode.Code{}},
 		{"a cluster's projected token", cluster, `{}`, withRole, apicode.Code{}},
 		{"a cluster token whose email has the prefix", cluster, `{"email":"wp-cipher@project.iam.gserviceaccount.com"}`, withRole, apicode.Code{}},
+		{"a cluster token whose email is no string", cluster, `{"email":{"address":"wp-cipher@project.iam.gserviceaccount.com"}}`, withRole, apicode.Code{}},
 		{"no x-theorem-roles header", cluster, `{}`, frontRequest(), apicode.Unauthorized},
 		{"a Google token with no x-theorem-roles header", oidc.GoogleIssuer, verified, frontRequest(), apicode.Unauthorized},
 	} {
@@ -117,8 +125,8 @@ func TestAGoogleTokenOfAWorkloadPrincipalIsRefusedUnderEnforce(t *testing.T) {
 	twice := frontRequest()
 	twice.Header.Add(rolefront.Header, roleGroup("access-read"))
 	twice.Header.Add(rolefront.Header, roleGroup("repo-read"))
-	if _, err := s.frontRoles(twice, oidc.Claims{Issuer: cluster, Subject: frontUnlisted}, serviceTokenClaims{}); refusalCode(err) != apicode.Unauthorized {
-		t.Fatalf("two x-theorem-roles headers answered %v, want 401 UNAUTHORIZED", err)
+	if _, err := s.frontRoles(twice, oidc.Claims{Issuer: cluster, Subject: frontUnlisted}, serviceTokenClaims{}); refusalCode(err) != apicode.Unauthorized || !errors.Is(err, rolefront.ErrRepeated) {
+		t.Fatalf("two x-theorem-roles headers answered %v, want 401 UNAUTHORIZED carrying rolefront.ErrRepeated", err)
 	}
 }
 

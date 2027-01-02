@@ -58,7 +58,7 @@ Repeated results reads can exhaust that budget and hold its other callers off Gi
 The undo is to end the poll, or to end the read-only token, by its kind.
 The person whose token, sign-in or login it is has to send each of the first three revokes, but an administrator can revoke any personal token:
 
-- Revoke a personal token with `DELETE /api/v2/tokens/{id}`: your own, or anyone's as a full member whom `DISPATCH_ADMINS` names.
+- Revoke a personal token with `DELETE /api/v2/tokens/{id}`: your own, or anyone's as a full member who administers this Dispatch: one whom `DISPATCH_ADMINS` names, or under `DISPATCH_ROLE_FRONT=enforce` a member of the role front's admin group in a group set read in the last 15 minutes.
   For anyone's, the credential lists no project and is no approve-only token.
   The token's owner then sees in Settings who revoked it and when.
   The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.

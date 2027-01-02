@@ -214,10 +214,10 @@ func (s *Server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 		return model.Actor{}, false
 	}
 	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
-	return by, s.mayChangeAccess(w, r, by, owner, err)
+	return by, s.mayChangeAccess(w, r, pool, by, owner, err)
 }
 
-func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error) bool {
+func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, q store.Queryer, by model.Actor, owner *string, err error) bool {
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return false
@@ -227,7 +227,7 @@ func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	if viewer.Restricted || !s.AdminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
+	if viewer.Restricted || !s.AdminReachesIn(r, q, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
 		core.WriteError(w, r, apicode.ProjectOwnerRequired,
 			"only the project's owner or an administrator of this Dispatch changes who may see it")
 		return false
@@ -249,7 +249,7 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return model.ProjectAccess{}, false
 	}
 	defer tx.Rollback(ctx)
-	if !s.mayChangeAccess(w, r, by, owner, err) {
+	if !s.mayChangeAccess(w, r, tx, by, owner, err) {
 		return model.ProjectAccess{}, false
 	}
 	answer, appended, err := write(ctx, tx, key)
