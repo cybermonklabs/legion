@@ -777,8 +777,12 @@ func (r *relayRun) restartedBefore(heard uint64) bool {
 	return at != 0 && at < heard
 }
 
-func registeredAgain(was, now session.SessionEntry) bool {
-	return now.AdmissionToken != was.AdmissionToken || now.RepositoryGap == was.RepositoryGap
+func (m *sessionRelays) registeredAgain(sessionID string, was, now session.SessionEntry) bool {
+	if now.AdmissionToken != was.AdmissionToken {
+		return true
+	}
+	_, held := m.delivery.rowsHeld.held(sessionID)
+	return now.RepositoryGap == was.RepositoryGap && (!held || now.UpdatedAt != was.UpdatedAt)
 }
 
 func (r *relayRun) dropWake() {
@@ -1303,7 +1307,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		if epochChanged {
 			event |= relayRestart
 		}
-		if epochChanged || revision != run.entryRevision && registeredAgain(run.entry, entry) {
+		if epochChanged || revision != run.entryRevision && m.registeredAgain(sessionID, run.entry, entry) {
 			event |= relayResume
 			notice.woke = max(notice.woke, m.delivery.mark())
 		}
