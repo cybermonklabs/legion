@@ -149,6 +149,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
 //   - A field with a closedset tag lists the values of its set, in version 1 only with the tag's
 //     option v1, and takes no null where the field is required.
+//   - An answer requires no member of a struct that it embeds by a pointer, since encoding/json leaves
+//     each of them out where the pointer is nil.
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
@@ -167,6 +169,7 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		}
 		followFields(schema, built, version)
 		schema.AdditionalProperties = nil
+		schema.Required = withoutNilStructs(schema.Required, built)
 		switch {
 		case requests[of]:
 			schema.Required = taggedRequired(built)
@@ -319,6 +322,22 @@ func listNull(schema *huma.Schema) {
 	if schema.Nullable && len(schema.Enum) > 0 && !slices.Contains(schema.Enum, nil) {
 		schema.Enum = append(slices.Clip(schema.Enum), nil)
 	}
+}
+
+func withoutNilStructs(required []string, t reflect.Type) []string {
+	for _, field := range reflect.VisibleFields(t) {
+		embedded := false
+		for depth := 1; depth < len(field.Index); depth++ {
+			embedded = embedded || t.FieldByIndex(field.Index[:depth]).Type.Kind() == reflect.Pointer
+		}
+		if !embedded {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		name = cmp.Or(name, field.Name)
+		required = slices.DeleteFunc(required, func(member string) bool { return member == name })
+	}
+	return required
 }
 
 func pointsToNumber(t reflect.Type) bool {

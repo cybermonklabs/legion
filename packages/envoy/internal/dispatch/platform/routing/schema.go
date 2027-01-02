@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -380,6 +381,43 @@ func MultipartSchema(writesContent bool) map[string]any {
 		"properties": properties,
 		"required":   []any{"file"},
 	}
+}
+
+// FormSchema is the form of an upload whose fields Huma reads, where body is the schema of the JSON that the
+// operation takes as well. Each member of body is a field. Text, a number and a boolean keep their schema,
+// and the field of any other member takes the member's JSON.
+func FormSchema(body map[string]any) map[string]any {
+	parts := MultipartSchema(false)["properties"].(map[string]any)
+	fields := map[string]any{"file": parts["file"], contracts.DispatchUploadSourceField: parts[contracts.DispatchUploadSourceField]}
+	members, _ := body["properties"].(map[string]any)
+	for name, member := range members {
+		stated, _ := member.(map[string]any)
+		fields[name] = formFieldSchema(stated)
+	}
+	form := map[string]any{"type": "object", "properties": fields}
+	if required, ok := body["required"]; ok {
+		form["required"] = required
+	}
+	return form
+}
+
+func formFieldSchema(member map[string]any) map[string]any {
+	isNull := func(value any) bool { return value == nil || value == "null" }
+	kinds, several := member["type"].([]any)
+	if !several {
+		kinds = []any{member["type"]}
+	}
+	kinds = slices.DeleteFunc(slices.Clone(kinds), isNull)
+	if len(kinds) == 1 && kinds[0] != "object" && kinds[0] != "array" {
+		field := maps.Clone(member)
+		field["type"] = kinds[0]
+		if values, listed := member["enum"].([]any); listed {
+			field["enum"] = slices.DeleteFunc(slices.Clone(values), isNull)
+		}
+		return field
+	}
+	text, _ := member["description"].(string)
+	return map[string]any{"type": "string", "description": strings.TrimSpace(text + " Send its JSON, as the JSON body holds it.")}
 }
 
 // RecipientAnswer adds the optional write field, recipients, to shared object components without
