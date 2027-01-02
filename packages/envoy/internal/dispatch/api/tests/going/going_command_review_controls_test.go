@@ -669,7 +669,7 @@ func TestAReversalWhoseSecondRowMeetsAnOpenWriteKeepsTheFirstReversed(t *testing
 	apitest.ExpectConflict(t)
 	w := testserver.NewCommandWitness(t)
 	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Charts")
-	moved := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Moved chart")
+	moved := w.FileIssue(t, "Moved chart")
 	below := w.NewChild(t, "A series of the moved chart", moved)
 	renamed := w.NewChild(t, "Second chart", parent)
 	path, client := w.Propose(t, "Place one chart and publish the other", agentwire.PlanChange{
