@@ -283,6 +283,9 @@ func (e *Endpoint) answerCall(c call, engine *roleservice.Engine, caller native.
 		e.logger.Error("role call cannot be read", "call", c.verb, "caller_kind", caller.Kind, "caller", caller.Identity, "error", err)
 		return e.written(c, func() ([]byte, error) { return c.unavailable(unreadableMs) })
 	}
+	if !engine.Stands() {
+		return e.written(c, func() ([]byte, error) { return c.unavailable(laterMs) })
+	}
 	return answer
 }
 

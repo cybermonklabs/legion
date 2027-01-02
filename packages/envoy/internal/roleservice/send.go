@@ -67,7 +67,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, Words: m.words, EventID: m.eventID, Public: public}
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, Words: m.words, EventID: m.eventID, Sent: sentOf(m.record, m.body), Public: public}
 	if in.Mailbox, err = e.mail.Identity(ctx, rolemailbox.Name(role.Mailbox())); err != nil {
 		return rolelease.SendAnswer{}, err
 	}
@@ -94,16 +94,35 @@ func (e *Engine) try(ctx context.Context, group Group, role rolelease.Role, m me
 	if err != nil {
 		return rolelease.SendAnswer{}, false, err
 	}
-	f, _, err := e.read(ctx, group, role)
+	lease, record, err := e.lease(ctx, role)
 	if err != nil {
 		return rolelease.SendAnswer{}, false, err
 	}
-	in.Facts, in.Recorded = f, recorded
-	decision, err := e.store(ctx, in, role, m)
+	box := rolemailbox.Name(role.Mailbox())
+	cutoff, err := e.mailCutoff(ctx, box, group)
+	if err != nil {
+		return rolelease.SendAnswer{}, false, err
+	}
+	seen, err := e.goesOn(ctx, rolelease.ActMessage, sight{role: role, group: group, cutoff: rolelease.Cutoff{Known: true, Number: cutoff.Number}})
+	if err != nil {
+		e.mailCutoffs.CompareAndDelete(box, cutoff)
+		return rolelease.SendAnswer{}, false, err
+	}
+	in.Facts, in.Recorded = e.factsOn(ctx, seen.group, lease, record), recorded
+	decision, err := e.store(ctx, in, role, m, cutoff)
+	if errors.Is(err, rolemailbox.ErrCutOff) {
+		e.mailCutoffs.CompareAndDelete(box, cutoff)
+		return rolelease.SendAnswer{}, false, nil
+	}
 	if err != nil {
 		return rolelease.SendAnswer{}, false, err
 	}
 	answer = decision.Answer
+	if !in.Found && answer.Result != rolelease.SendUnavailable {
+		if _, err := e.goesOnByLease(ctx, rolelease.ActAnswer, role, seen.group); err != nil {
+			return rolelease.SendAnswer{}, false, err
+		}
+	}
 	if decision.Record == nil {
 		heard := answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable
 		if recorded.EndedIn(in.Mailbox) && (heard || in.Found) {
@@ -117,7 +136,7 @@ func (e *Engine) try(ctx context.Context, group Group, role rolelease.Role, m me
 	return answer, landed, err
 }
 
-func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {
+func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message, read rolemailbox.Cutoff) (rolelease.SendDecision, error) {
 	decision, err := e.decide(ctx, in, role, m)
 	if err != nil || !decision.Store {
 		return decision, err
@@ -126,10 +145,13 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
-	there, err := e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id), meta, m.body)
-	if errors.Is(err, rolemailbox.ErrTooLarge) {
+	there, err := e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id), meta, m.body, read)
+	switch {
+	case errors.Is(err, rolemailbox.ErrTooLarge):
 		in.TooLarge = true
 		return e.decide(ctx, in, role, m)
+	case errors.Is(err, rolemailbox.ErrCutOff):
+		return rolelease.SendDecision{}, err
 	}
 	if there != nil {
 		finds(in, role, *there)
@@ -149,10 +171,21 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 }
 
 func finds(in *rolelease.SendInput, role rolelease.Role, there rolemailbox.Copy) {
-	in.Found, in.There = true, wordsOf(role, there.Body)
+	in.Found, in.There, in.Sent = true, wordsOf(role, there.Body), nil
 	if item, err := storedText(there.Body); err == nil {
 		in.ThereEventID = item.EventID
 	}
+	if record, err := copyRecord(there); err == nil {
+		in.Sent = sentOf(record, there.Body)
+	}
+}
+
+func sentOf(record rolelease.CopyRecord, body []byte) *rolelease.Sent {
+	item, err := storedText(body)
+	if err != nil || item.DedupeKey == "" {
+		return nil
+	}
+	return new(record.Sent(item.DedupeKey, item.SourceEventID))
 }
 
 func (e *Engine) finish(ctx context.Context, group Group, role rolelease.Role, m message) {
@@ -177,7 +210,7 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 }
 
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
-	f, _, err := e.read(ctx, group, role)
+	f, _, err := e.facts(ctx, group, role)
 	if err == nil {
 		err = e.nudge(ctx, f, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}})
 	}

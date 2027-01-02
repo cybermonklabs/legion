@@ -120,6 +120,13 @@ func (b *Bucket) Delete(_ context.Context, key string, read uint64) (bool, error
 	return true, nil
 }
 
+// Put writes over whatever is there.
+func (b *Bucket) Put(key string, value []byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.put(key, bytes.Clone(value))
+}
+
 func (b *Bucket) put(key string, value []byte) {
 	if b.records == nil {
 		b.records, b.written = map[string]roleservice.Record{}, map[string]time.Time{}
