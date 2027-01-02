@@ -229,7 +229,8 @@ func (w *workflowRuntime) checkRootArchitectStart(ctx context.Context, issue rec
 		return fmt.Errorf("read Dispatch placement before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
 	}
 	if !olderWire && (snapshot.Issue != row.Key || snapshot.Project != row.Project || snapshot.Revision != row.LastSeq ||
-		snapshot.Status != row.Status || snapshot.Labeled != row.HandedOver) {
+		snapshot.Status != row.Status || snapshot.Labeled != row.HandedOver ||
+		intake.ParentKey(row.Parent) != intake.ParentKey(issue.Parent)) {
 		return fmt.Errorf("the architect of %s waits for matching Dispatch eligibility and placement: %w", issue.Key, supervise.ErrLaunchWaits)
 	}
 	if row.HandedOver && row.Status != "" && !record.OutOfWorkflow(row.Status) &&
