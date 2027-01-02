@@ -358,6 +358,87 @@ func TestTaskWorkflowImportKeepsCompletedPlannerHandoff(t *testing.T) {
 	}
 }
 
+func TestTaskWorkflowImportBindsTheChildrenAParentWaitsOnBeforeItsHeldTasks(t *testing.T) {
+	t.Parallel()
+	const (
+		issue   = "LEGION-209"
+		id      = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		runID   = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		handoff = "7917c689-caa4-4f2b-bf86-3d6ace8dc7cf"
+		worker  = "legion-legion-legion-209-planner"
+		session = "original-planner-session"
+		body    = `{"schemaVersion":1,"phase":"plan","issue":"LEGION-209","summary":"original plan"}`
+	)
+	stage := store.TaskWorkflowImportStage{ID: id, Generation: 2, Tasks: json.RawMessage(`[
+		{"id":"planning","role":"planner","type":"planning","generation":2,"legacy_task":"default","legacy_place":1,"merges":false},
+		{"id":"default","role":"implementer","type":"implementation","generation":2,"legacy_task":"default","legacy_place":2,"needs":["planning"]}
+	]`)}
+	for _, tc := range []struct {
+		name, wait string
+		children   []string
+	}{
+		{name: "no wait"},
+		{name: "a wait on one child", wait: `,"children_wait_owner":"default","children_wait_children":["LEGION-210"]`, children: []string{"LEGION-210"}},
+		{name: "a wait on a child of this project and one of another, one named twice",
+			wait:     `,"children_wait_owner":"default","children_wait_children":["LEGION-210","OTHER-7","LEGION-210"]`,
+			children: []string{"LEGION-210", "OTHER-7"}},
+		{name: "a wait that holds the start of a task outside the plan", wait: `,"children_wait_owner":"other","children_wait_children":["LEGION-210"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"issue":{"repo":"acme/widgets"%s},
+				"plan_versions":[
+					{"generation":2,"source":"default","version":0,"given_at":"2025-12-31T23:59:59Z"},
+					{"generation":2,"source":"owner","version":2,"given_at":"2026-01-01T00:00:00.500Z","artifact_id":"dc71e194-aeb3-45ee-991c-29a9859e8cc2"}],
+				"runs":[{"task":"default","kind":"step","place":1,"role":"planner","starts":1,"entry":1,"generation":2,
+					"run":"ended","claim":%q,"plan_version":2,"started_at":"2026-01-01T00:00:00Z","record":{"id":%q,"type":"planning"}}],
+				"phases":[{"step_task":"default","step_place":1,"role":"planner","claim":%q,"entry":0,
+					"handoff_record":%q,"handoff_version":1,"handoff_report":%q,"handoff_session":%q,
+					"summary":"planned","completed_at":"2026-01-01T00:00:01Z"}]
+			}`, tc.wait, worker, runID, worker, handoff, body, session)), &source); err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, id, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := convertTaskWorkflow(issue, stage, id, source, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, _ := json.Marshal(imported)
+			second, _ := json.Marshal(again)
+			if !bytes.Equal(first, second) {
+				t.Fatalf("a second conversion of the same stage changed the import:\n%s\n%s", first, second)
+			}
+			if attempt := findImportAttempt(imported.Attempts, runID); attempt == nil || !attempt.Current || attempt.Task != "planning" {
+				t.Fatalf("the finished planner is not the current attempt of its task: %+v", imported.Attempts)
+			}
+			var children, bound []string
+			for _, task := range imported.Plan.Tasks {
+				if task.ChildIssue == "" {
+					continue
+				}
+				if task.Role != "implementer" || task.Needs == nil || len(task.Needs) != 0 || task.Merges == nil || *task.Merges ||
+					!strings.HasPrefix(task.ID, "converted-") {
+					t.Errorf("the task %+v binds %s in another form than a plan's child binding", task, task.ChildIssue)
+				}
+				children, bound = append(children, task.ChildIssue), append(bound, task.ID)
+			}
+			if !slices.Equal(children, tc.children) {
+				t.Fatalf("the import binds the children %v to tasks of %s, want %v: %+v", children, issue, tc.children, imported.Plan.Tasks)
+			}
+			planner, implementer := imported.Plan.Tasks[0], imported.Plan.Tasks[1]
+			if len(planner.Needs) != 0 || !slices.Equal(implementer.Needs, append([]string{"planning"}, bound...)) {
+				t.Fatalf("the planner needs %v and the implementer whose start the wait holds needs %v, want none and the planner with %v",
+					planner.Needs, implementer.Needs, bound)
+			}
+		})
+	}
+}
+
 func TestTaskWorkflowImportKeepsOnlyTheRecordedOwnerAloneAssignment(t *testing.T) {
 	t.Parallel()
 	const id = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"

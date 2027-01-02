@@ -302,8 +302,10 @@ func existingLegacyReport(ctx context.Context, client dispatch.RunReports, issue
 type legacyTaskWorkflow struct {
 	store.LegacyTaskSource
 	Issue struct {
-		Repo       string `json:"repo"`
-		GitHubRepo string `json:"github_repo"`
+		Repo                 string   `json:"repo"`
+		GitHubRepo           string   `json:"github_repo"`
+		ChildrenWaitOwner    string   `json:"children_wait_owner"`
+		ChildrenWaitChildren []string `json:"children_wait_children"`
 	} `json:"issue"`
 	PersonWait   *dispatch.TaskImportPersonWait `json:"person_wait"`
 	PlanVersions []struct {
@@ -549,10 +551,51 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		}
 	}
 	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selectedWork))
+	source.keepChildrenWait(stage.ID, generation, all, &input)
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil
 	}
 	return input, nil
+}
+
+func (s legacyTaskWorkflow) keepChildrenWait(id string, generation int64, all []legacyTaskDefinition, input *dispatch.TaskWorkflowImport) {
+	owner := s.Issue.ChildrenWaitOwner
+	if owner == "" || len(s.Issue.ChildrenWaitChildren) == 0 {
+		return
+	}
+	held := make(map[string]bool)
+	for _, task := range all {
+		if task.Generation == generation && task.LegacyTask == owner {
+			held[task.ID] = true
+		}
+	}
+	for _, closed := range slices.Concat(input.Stopped, input.CompletedWithoutCommit) {
+		delete(held, closed)
+	}
+	for _, attempt := range input.Attempts {
+		if attempt.Current {
+			delete(held, attempt.Task)
+		}
+	}
+	if len(held) == 0 {
+		return
+	}
+	var bound []string
+	for _, child := range s.Issue.ChildrenWaitChildren {
+		task := "converted-" + importUUID(id, "child/"+child)
+		if child == "" || slices.Contains(bound, task) {
+			continue
+		}
+		bound = append(bound, task)
+		input.Plan.Tasks = append(input.Plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: dispatch.WorkflowTask{
+			ID: task, Role: "implementer", Type: "implementation", Needs: []string{}, ChildIssue: child, Merges: new(false),
+		}})
+	}
+	for i := range input.Plan.Tasks {
+		if task := &input.Plan.Tasks[i]; held[task.ID] {
+			task.Needs = slices.Concat(task.Needs, bound)
+		}
+	}
 }
 
 func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {
