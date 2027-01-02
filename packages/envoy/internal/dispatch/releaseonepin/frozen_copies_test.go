@@ -89,6 +89,10 @@ func TestTheFrozenBaseCopiesNameThePin(t *testing.T) {
 	t.Parallel()
 	pin := pinnedCommit(t)
 	base := archivedBase(t, pin)
+	t.Run("the archived TypeScript readers", func(t *testing.T) {
+		t.Parallel()
+		requireArchivedReaders(t, base, pin)
+	})
 	for _, c := range frozenCopies(t) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

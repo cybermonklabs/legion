@@ -2,9 +2,13 @@ package releaseonepin
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -43,4 +47,39 @@ func archivedBase(t *testing.T, pin string) string {
 		rootRunfile = filepath.Join(runfiles, filepath.FromSlash(rootRunfile))
 	}
 	return filepath.Dir(rootRunfile)
+}
+
+func requireArchivedReaders(t *testing.T, base, pin string) {
+	t.Helper()
+	const digestFile = "testdata/archived-readers-sha256.txt"
+	pinned := readLocalFile(t, digestFile)
+	if !bytes.Contains(pinned, []byte("git archive "+pin+" ")) {
+		t.Fatalf("%s must hold the digest that its command gives for %s", digestFile, pin)
+	}
+	var paths []string
+	if err := filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(base, path)
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			paths = append(paths, filepath.ToSlash(name))
+		} else if filepath.ToSlash(name) == "packages/envoy" {
+			return filepath.SkipDir
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("list the archived readers: %v", err)
+	}
+	slices.Sort(paths)
+	digest := sha256.New()
+	for _, path := range paths {
+		fmt.Fprintf(digest, "%x  %s\n", sha256.Sum256(readBaseFile(t, base, path)), path)
+	}
+	if got := digest.Sum(nil); !bytes.HasSuffix(pinned, fmt.Appendf(nil, "\n%x\n", got)) {
+		t.Fatalf("the %d archived reader files and manifests (digest %x) are not the files of %s in %s", len(paths), got, pin, digestFile)
+	}
 }
