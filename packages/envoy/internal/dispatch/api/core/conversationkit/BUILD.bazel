@@ -10,6 +10,7 @@ go_library(
         "ask_rewrite_stream.go",
         "ask_uses.go",
         "asks.go",
+        "bridge_access_testhooks.go",
         "bridge_checks_testhooks.go",
         "bridge_conversations_testhooks.go",
         "bridge_delivery_testhooks.go",
