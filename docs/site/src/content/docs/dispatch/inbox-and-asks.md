@@ -73,8 +73,11 @@ In the reading column, in an item opened on a phone and in an issue's Threads ta
 between an item's replies and its box. It shows the number of replies, and while they are folded,
 who wrote the newest one, when, and its first words; press it to open or fold them. An item opens
 with its replies open when the item and the rest of the foot leave at least 35 % of the column's
-height free, and folded otherwise. Open replies take at most half of the column's height and
-scroll inside it. After you send a reply, they open at it.
+height free, and folded otherwise. When you open or fold them yourself, they stay that way for
+that item, also after you go to another item and come back, until you reload the page or sign
+out. Open replies take at most half of the column's height and scroll inside it. After you send a
+reply, they open at it, and the item comes back open. Under **Oldest first**, replies that arrive
+while you type in the box leave the open replies where they stand.
 
 The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.

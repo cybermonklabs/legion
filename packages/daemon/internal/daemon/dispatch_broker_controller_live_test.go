@@ -388,7 +388,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Fatalf("shared-file daemon touched the broker row: attempts=%d, lease=%q, read error=%v", attempts, lease, err)
 	}
 	for _, request := range r.proxy.since(t, mark) {
-		if request.Method == http.MethodPut && request.Route == path {
+		if request.Method == http.MethodPut && request.Route == "/api/internal/projects/"+rigP+"/controller" {
 			t.Fatalf("shared-file daemon sent a controller publication: %+v", request)
 		}
 	}

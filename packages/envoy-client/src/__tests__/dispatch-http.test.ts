@@ -13,7 +13,7 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
-import type { SessionAnswersV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MilestoneRead, SessionAnswersV2 } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -3984,6 +3984,15 @@ describe("milestone writes", () => {
     name: "First evaluation",
     order: Number.MAX_SAFE_INTEGER + 1,
     tasks: [] as string[],
+    issues: [],
+    issue_details: [],
+    ask_details: [],
+    omitted_issues: 0,
+    waits_for: { milestones: [], issues: [], asks: [], omitted_issues: 0, omitted_asks: 0 },
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
     missing_tasks: [],
     done_at: null,
     due_date: null,
@@ -3991,7 +4000,7 @@ describe("milestone writes", () => {
     due_date_set_at: null,
     updated_at: "2026-12-01T00:00:00Z",
     updated_by: actor,
-  };
+  } satisfies MilestoneRead;
 
   function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
     const requests: {
@@ -4469,13 +4478,14 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("but never where the POST reserves a session's move", async () => {
+  test.each([
+    ["POST", "/api/v2/session-moves"],
+    ["PUT", "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2"],
+  ] as const)("but never where %s %s reserves a session's move", async (method, path) => {
     const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
     onTestFinished(deadlines.restore);
     const dispatch = await heldDispatch();
-    const move = dispatch.client
-      .sendRoute("POST", "/api/v2/session-moves", "{}")
-      .catch((error: unknown) => error);
+    const move = dispatch.client.sendRoute(method, path, "{}").catch((error: unknown) => error);
     await dispatch.asked(1);
     expect(dispatch.armed()).toEqual([]);
     deadlines.end();

@@ -30,6 +30,25 @@ test("dispatch api answers 200 with its body, and its error code names the statu
   expect(dispatchApiAnswer(1, "", "connection refused").status).toBe(500);
 });
 
+test("dispatch api preserves a missing v2 ask as a 404", () => {
+  expect(
+    dispatchApiAnswer(1, "ASK_NOT_FOUND: no ask has that id\n", "dispatch: status: 404\n")
+  ).toMatchObject({ status: 404, body: { error: "ASK_NOT_FOUND: no ask has that id" } });
+});
+
+test("dispatch api preserves refusal of as_of when it prints the HTTP status separately", () => {
+  expect(
+    dispatchApiAnswer(
+      1,
+      "QUERY_KEY_UNKNOWN: this route does not declare as_of\n",
+      "dispatch: status: 400\n"
+    )
+  ).toMatchObject({
+    status: 400,
+    body: { error: "QUERY_KEY_UNKNOWN: this route does not declare as_of" },
+  });
+});
+
 test("dispatch api output that is not JSON is a failure, never a crash", () => {
   expect(dispatchApiAnswer(0, "<html>", "").status).toBe(500);
 });
