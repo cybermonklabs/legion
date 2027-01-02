@@ -206,7 +206,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 	e := d.envelope
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
-		if !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
+		if d.event.Type == "check_in.changed" || !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
 			m.close(d)
 			return
 		}
