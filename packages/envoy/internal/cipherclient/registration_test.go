@@ -114,7 +114,7 @@ const unregisteredLogLine = "the secrets broker has no registration for this pod
 
 func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 	t.Parallel()
-	const refusals = 7
+	const refusals = 11
 	landed, err, trades, waits, records := waitForRegistration(t, refusals)
 	if err != nil || landed == nil || landed.AccessToken != landedToken {
 		t.Fatalf("Run = %v and handed its caller %+v; want the pod's session %s traded once its registration landed, after %d refusals",
@@ -131,9 +131,9 @@ func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 			t.Errorf("trade %d sends projects %q: a pod's trade names none, its entry deciding its project", i, trade.Form.Get("projects"))
 		}
 	}
-	want := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute}
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute}
 	if !slices.Equal(waits, want) {
-		t.Errorf("the loop waited %v between the trades of the session %s, want %v: 15 s doubling to a cap of 5 minutes", waits, registeredSession, want)
+		t.Errorf("the loop waited %v between the trades of the session %s, want %v: 1 s doubling to 8 s, then 15 s doubling to a cap of 5 minutes", waits, registeredSession, want)
 	}
 	var spanned time.Duration
 	for _, wait := range waits {
@@ -149,7 +149,7 @@ func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 
 func TestAnUnregisteredSessionIsLoggedAgainEveryHalfHour(t *testing.T) {
 	t.Parallel()
-	const refusals = 17
+	const refusals = 21
 	landed, err, _, waits, records := waitForRegistration(t, refusals)
 	if err != nil || landed == nil {
 		t.Fatalf("Run = %v and handed its caller %+v; want the pod's session %s traded once its registration landed, after %d refusals",
