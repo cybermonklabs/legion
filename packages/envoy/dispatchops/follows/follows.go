@@ -96,6 +96,7 @@ var Put = routing.Declare(Operations, routing.Operation[PutInput, PutAnswer]{
 		Key:        "{node}",
 		TimeFields: []string{"since"},
 		Refusals: slices.Concat(commonRefusals, []apicode.Refusal{
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound},
 			{Condition: apicode.AskMissing, Code: apicode.AskNotFound},
@@ -111,7 +112,6 @@ var Put = routing.Declare(Operations, routing.Operation[PutInput, PutAnswer]{
 })
 
 var commonRefusals = []apicode.Refusal{
-	{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 	{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch},
 	{Condition: apicode.RefPrefixAmbiguous, Code: apicode.IDAmbiguous},
 	{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},

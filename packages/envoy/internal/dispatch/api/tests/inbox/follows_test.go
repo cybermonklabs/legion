@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type followListed struct {
@@ -299,6 +300,7 @@ func TestASpecsWriterLeavesAQuestionThatItFollowsWithNoLink(t *testing.T) {
 	f := newFollowsFixture(t)
 	f.Credit(t, map[string]any{"kind": "session", "id": apitest.AnswersOther})
 	ask := f.Ask(t, apitest.AnswersSession, "Which day do we cut the release?")
+	facts.LetRowsDiffer(t, f.Database.Pool)
 	apitest.SeedExec(t, f.Database, "a follow with no link", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask, apitest.AnswersOther)
 	putFollow(t, f, apitest.AnswersOther, ask, "ask", "stopped")
 	links, removed := followLinks(t, f, ask, apitest.AnswersOther)

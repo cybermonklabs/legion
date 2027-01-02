@@ -71,6 +71,7 @@ func TestFollowsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	})
 
 	storetest.HideFromRequests(t, rig.Database, "ask_followers", "true")
+	storetest.HideFromRequests(t, rig.Database, "graph_tuples", "kind = 'followed_by' and from_kind = 'ask'")
 	for _, query := range []string{"node=" + rig.public["ask"], "agent=" + followsSeenAgent} {
 		answer := read(apitest.ListedPerson, query)
 		apitest.RequireTaken(t, "the follows with each follow of a question hidden from the role of requests", answer, http.StatusOK)

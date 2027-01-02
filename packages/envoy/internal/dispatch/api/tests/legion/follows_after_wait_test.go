@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -27,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func questionFollowedBy(t *testing.T, f *testserver.SightFixture, issue string, agents ...string) string {
+func questionFollowedBy(t *testing.T, f *routedrives.SightFixture, issue string, agents ...string) string {
 	t.Helper()
 	question := testserver.OpenAskAs(t, f.Rig.Handler, issue, "session-asker", "Is the checklist ready?")
 	for _, agent := range agents {
@@ -98,7 +99,7 @@ func TestWhatAnAgentFollowsIsReadAgainAfterEachWait(t *testing.T) {
 				_, _ = io.WriteString(w, row)
 			}))
 			testcleanup.Add(t, listener.Close)
-			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader, Register: apptest.RegisterModules}), nil)
+			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader, Register: apptest.RegisterModules}), nil)
 			testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 			stays, leaves := questionFollowedBy(t, f, againOtherIssue, againUnplaced), questionFollowedBy(t, f, f.Seen.Issue, againUnplaced)
 			user := model.Actor{Kind: "user", ID: "alice"}
