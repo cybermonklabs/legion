@@ -5,6 +5,7 @@ Two servers of the release took the writes, and one of them ran the fill. The te
 | Release | Pace of the fill | Fill took | Writes | Refused | Over 3 s | Longest | Deadlocks |
 |---|---|---|---|---|---|---|---|
 | 103.0.0 | the default (duty 0.25, 2 MB/s) | 2 min 16 s | 26,472 | 0 | 0 | 0.71 s | 0 |
+| 103.0.0, people with old agreements of their own | the default | 2 min 3 s | 29,157 | 0 | 0 | 0.70 s | 0 |
 | 103.0.0 | full | 1 min 20 s | 14,538 | 0 | 0 | 1.14 s | 0 |
 | 103.0.0, a second time | full | 1 min 2 s | 15,061 | 0 | 0 | 0.63 s | 0 |
 | 102.7.0 | full | 58 s | 13,600 | 0 | 0 | 0.69 s | 0 |
@@ -14,8 +15,10 @@ After each run:
 
 - The agreements are the ones that the writes left, each with its person, text and time. The 100,000 that nobody touched are unchanged.
 - `decision_keeps` and the view `answer_agreements` agree with `agreements`.
-- No row of `agreements`, `decision_keeps`, `artifacts` or `asks` is without both a project and an owner. The second run on 103.0.0 found the same for `comments`, `events` and `document_blocks`.
+- No row of `agreements`, `decision_keeps`, `artifacts` or `asks` is without both a project and an owner. The second run on 103.0.0 at each pace found the same for `comments`, `events` and `document_blocks`.
 - Each step that `key_fills` names has ended, and the fill never stopped itself.
+
+**People can change their own old agreements while the fill runs.** In the run named so in the table, each of the 12 people already had agreements from before the fill. 2,381 times one of them agreed again or took back while that row had no keys yet, 314 of these times while the fill worked on `agreements`. None was refused, and each agreement stood as the writes left it.
 
 `graph_tuples` still has rows without keys, as planned: it is no step of this fill and gets its step with #17900.
 
@@ -23,7 +26,6 @@ After each run:
 
 **Not shown:**
 
-- **Taking back or renewing one's own old agreement before the fill has given it keys.** The old agreements belonged to people who did nothing during the run. A run for this follows, and its result comes here.
 - **A deadlock in a paused fill, if a document without keys does exist then.** The trigger on `artifacts` reads `started_at` and not the pause, so the code allows it. No run had such a document.
 - **Most steps with rows to fill.** Only 13 or 14 of the 170 steps had any on this database, and nobody wrote a comment, a message or a new question during the fill.
 - **The amount of data in production:** how long the fill takes there, and its load on the disk and the replica.
@@ -41,6 +43,7 @@ After each run:
 | Run | Id |
 |---|---|
 | 103.0.0, default pace | `20270102T041819Z-c85e7b260496-5288` |
+| 103.0.0, default pace, people with old agreements of their own | `20270102T050245Z-364a74c4d0ab-7759` |
 | 103.0.0, full pace | `20270102T041816Z-c85e7b260496-905b` |
 | 103.0.0, full pace, the second time | `20270102T043542Z-38edede88b6d-c821` |
 | 102.7.0, full pace | `20270102T041821Z-4afdfc57c565-bd77` |
