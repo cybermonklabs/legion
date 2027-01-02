@@ -531,7 +531,7 @@ func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatc
 }
 
 func (w *workflowRuntime) adoptOutsideTeamRun(ctx context.Context, team dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) (store.TaskTeam, error) {
-	if true || !ownPlanStands(team, w.dispatchProject, attempt.TeamRun) {
+	if false && !ownPlanStands(team, w.dispatchProject, attempt.TeamRun) {
 		return store.TaskTeam{}, nil
 	}
 	adopted, err := w.bootStore.AdoptTaskTeamRun(ctx, w.dispatchProject, attempt.TeamIssue, attempt.TeamRun)
