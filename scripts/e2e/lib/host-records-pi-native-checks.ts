@@ -289,11 +289,15 @@ export const piKeepsItsOrderAtACompaction = (path: "native" | "relay") => (scena
     keepsItsOrderAtACompaction(session, path, {
       begins,
       ended: async () => piEntries(await host.journal()).filter((entry) => entry.type === "compaction").map((entry) => Date.parse(entry.timestamp)),
-      handedOver: async (words) =>
-        piEntries(await host.journal()).flatMap((entry) => {
+      handedOver: async (words) => {
+        let newest = 0;
+        return piEntries(await host.journal()).flatMap((entry) => {
+          // The time of an entry is that of its hand-over. It enters the conversation no sooner than the newest entry before it.
+          newest = Math.max(newest, Date.parse(entry.timestamp) || 0);
           const found = entry.type === "custom_message" ? [...new Set(JSON.stringify(entry.content).match(words) ?? [])] : [];
-          return found.map((each) => ({ words: each, at: Date.parse(entry.timestamp), as: String(entry.details?.handOver ?? "none") }));
-        }),
+          return found.map((each) => ({ words: each, at: Date.parse(entry.timestamp), entered: newest, as: String(entry.details?.handOver ?? "none") }));
+        });
+      },
       read: (words) => door.requests(words).filter((request) => !asksForASummary(request)).map((request) => JSON.stringify(request.input.messages)),
       rests: async () => {
         const { streaming, settled, queued } = await host.state();
