@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
@@ -101,6 +102,13 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
+	rowHeld := requestkit.SightReadsPathRow(mounted.Sight)
+	if owner := routing.OwnerIn(r.Context()); owner != nil {
+		rowHeld = sightkit.FindsOwnerRow(owner.Of)
+		if !rowHeld && names == routing.KeptUnstated {
+			names = routing.KeptNoProject
+		}
+	}
 	ofResult := names == routing.KeptCheck || names == routing.KeptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
@@ -108,7 +116,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held):
 	case ofResult && (refused || names == routing.KeptDryRun):
 		err = s.refuseUnplacedCheck(r)
-	case requestkit.SightReadsPathRow(mounted.Sight) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
+	case rowHeld && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
 	default:
 		err = s.refuseKept(w, r, names, held)
 	}

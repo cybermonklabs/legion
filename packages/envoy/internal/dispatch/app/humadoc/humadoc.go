@@ -151,6 +151,7 @@ func (b *builder) register(document huma.API, operation Operation) error {
 	facts.Huma = registered
 	facts.Register(document, facts)
 	stated := routing.RegisteredOperation(document, registered)
+	facts.Policy.Owner.Describe(stated.Parameters)
 	if operation.Keyed {
 		stated.Parameters = append(stated.Parameters, routing.KeyedWriteParameters(facts.Policy.RequiresRequestKey)...)
 	}
@@ -271,7 +272,7 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			if err != nil {
 				return nil, err
 			}
-			content["application/json"] = map[string]any{"schema": schema}
+			content["application/json"] = map[string]any{"schema": facts.Policy.Owner.OneOf(schema)}
 		}
 		if body.Kind == routing.BodyUpload {
 			content["multipart/form-data"] = map[string]any{"schema": routing.MultipartSchema(body.WritesContent)}
