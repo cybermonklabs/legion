@@ -419,7 +419,7 @@ func (s *floodedStand) deliver(t *testing.T, kind, host string, n int) {
 
 func (s *floodedStand) fill(t *testing.T, kind string) {
 	t.Helper()
-	slots, waiting := cap(s.service.sessions.slots), s.service.settings.maxWaiting
+	slots, waiting := cap(s.service.sessions.slots), s.service.roomOf(kind).maxWaiting
 	s.deliver(t, kind, floodHost, slots)
 	testwait.Until(t, "every decision slot taken by the flood", func() (int64, bool) {
 		n := s.hanging.Load()
