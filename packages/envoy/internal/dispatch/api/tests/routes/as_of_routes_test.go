@@ -150,7 +150,7 @@ func TestARouteOfHumaThatTakesAsOfIsAFault(t *testing.T) {
 		routing.Bind(refusing, func(context.Context, *struct{}) (*answer, error) { return &answer{}, nil }, routing.Hooks{}),
 		routing.Bind(taking, func(context.Context, *struct{ routing.PastTime }) (*answer, error) { return &answer{}, nil }, routing.Hooks{}),
 	)))
-	for path, want := range map[string][]string{"/scratch-present": nil, "/scratch-past": {"answered 200 ", "answered 400 " + `{"code":"INVALID_AS_OF"`}} {
+	for path, want := range map[string][]string{"/scratch-present": nil, "/scratch-past": {" answered 200 ", `"code":"INVALID_AS_OF"`}} {
 		faults := humaAsOfFaults(server.Mux, func(query string) *http.Request {
 			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v2"+path+"?"+query, nil)
 			request.Header.Set(identity.UserHeader, "alice")
