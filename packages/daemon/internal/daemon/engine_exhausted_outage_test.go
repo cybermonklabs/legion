@@ -36,6 +36,12 @@ import (
 
 func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	t.Parallel()
+	const (
+		rootSession      = "ses-outage-root"
+		oldParentSession = "ses-outage-old-parent"
+		childSession     = "ses-outage-child"
+		workerSession    = "ses-outage-worker"
+	)
 	r := newArchitectFailureScenario(t)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -52,6 +58,7 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	r.cfg.AdmissionCap = 8
 	r.holdController("ses-outage-controller")
 	var holdChildNotice atomic.Bool
+	var releasedChildNotice atomic.Int64
 	initialClock := r.clock.Now()
 	noticeOpening := &outageNoticeOpening{issue: racingChild, reached: make(chan struct{}), release: make(chan struct{})}
 	releaseOpening := sync.OnceFunc(func() { close(noticeOpening.release) })
@@ -68,12 +75,13 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 				return false
 			}
 			var notice record.Notice
-			return holdChildNotice.Load() && json.Unmarshal(row.Payload, &notice) == nil && record.LaunchesFailing(notice)
+			return holdChildNotice.Load() && row.ID != releasedChildNotice.Load() &&
+				json.Unmarshal(row.Payload, &notice) == nil && record.LaunchesFailing(notice)
 		}
 	}
 	r.boot(tune)
 	rootToken := r.token(r.root, claim.RoleArchitect)
-	rootShim, rootRegistered := r.connect(r.launch(rootToken, 1), "ses-outage-root", api.DaemonAPIVersion())
+	rootShim, rootRegistered := r.connect(r.launch(rootToken, 1), rootSession, api.DaemonAPIVersion())
 	start := outagePrompt(rootShim)
 	rootShim.send(shimwire.Response{ID: start.ID, Command: shimwire.TypePrompt, Success: true})
 	serveOutageShim(rootShim)
@@ -87,13 +95,13 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 		return r.connect(r.launch(r.token(issue, claim.RoleArchitect), 1), session, api.DaemonAPIVersion())
 	}
 	oldToken := r.token(oldParent, claim.RoleArchitect)
-	oldShim, _ := childArchitect(oldParent, "ses-outage-old-parent")
+	oldShim, _ := childArchitect(oldParent, oldParentSession)
 	serveOutageShim(oldShim)
 	newToken := r.token(newParent, claim.RoleArchitect)
 	newShim, _ := childArchitect(newParent, "ses-outage-new-parent")
 	serveOutageShim(newShim)
 	childToken := r.token(child, claim.RoleArchitect)
-	childShim, childRegistered := childArchitect(child, "ses-outage-child")
+	childShim, childRegistered := childArchitect(child, childSession)
 	serveOutageShim(childShim)
 	unrelatedShim, _ := childArchitect(unrelated, "ses-outage-unrelated")
 	serveOutageShim(unrelatedShim)
@@ -120,7 +128,7 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	}, true); status != http.StatusCreated && status != http.StatusAccepted {
 		t.Fatalf("start the worker of %s = %d %s", newParent, status, body)
 	}
-	workerShim, workerRegistered := r.connect(r.launch(worker, 1), "ses-outage-worker", api.DaemonAPIVersion())
+	workerShim, workerRegistered := r.connect(r.launch(worker, 1), workerSession, api.DaemonAPIVersion())
 	serveOutageShim(workerShim)
 
 	for _, run := range []struct {
@@ -128,9 +136,9 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 		session    string
 		registered claim.RegisterResponse
 	}{
-		{worker, "ses-outage-worker", workerRegistered},
-		{childToken, "ses-outage-child", childRegistered},
-		{rootToken, "ses-outage-root", rootRegistered},
+		{worker, workerSession, workerRegistered},
+		{childToken, childSession, childRegistered},
+		{rootToken, rootSession, rootRegistered},
 	} {
 		for sequence := uint64(1); sequence <= 6; sequence++ {
 			status, body := r.daemon.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
@@ -196,18 +204,17 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	}
 
 	waitArchitectScenario(t, "the child's first remedy to be durable before restart", func() bool {
-		return pendingOutageFailures(t, r, child) > 0 && pendingOutageFailures(t, r, r.root) > 0
+		return len(pendingOutageFailures(t, r, child)) > 0 && len(pendingOutageFailures(t, r, r.root)) > 0
 	})
+	firstChildNotice := pendingOutageFailures(t, r, child)[0]
 	r.restart(tune)
 	r.exit(oldToken)
-	const resumedParentSession = "ses-outage-old-parent"
 	advanceOutageLaunches(t, r, oldToken, 2)
-	restarted, _ := r.connect(r.launch(oldToken, 2), resumedParentSession, api.DaemonAPIVersion())
+	restarted, _ := r.connect(r.launch(oldToken, 2), oldParentSession, api.DaemonAPIVersion())
 	serveOutageShim(restarted)
-	holdChildNotice.Store(false)
+	releasedChildNotice.Store(firstChildNotice)
 	wantOutageRecipient(t, r, child, oldToken, 1)
 
-	holdChildNotice.Store(true)
 	for _, token := range []claim.Token{rootToken, childToken} {
 		advanceOutageLaunches(t, r, token, 7)
 	}
@@ -217,17 +224,18 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	for _, row := range []struct {
 		issue    string
 		role     claim.Role
+		session  string
 		attempts int
 	}{
-		{r.root, claim.RoleArchitect, 6},
-		{child, claim.RoleArchitect, 6},
-		{newParent, claim.RolePlanner, 2},
+		{r.root, claim.RoleArchitect, rootSession, 6},
+		{child, claim.RoleArchitect, childSession, 6},
+		{newParent, claim.RolePlanner, workerSession, 2},
 	} {
 		waitArchitectScenario(t, "Dispatch to publish the failed starts of "+row.issue, func() bool {
-			return len(outageFailures(t, r, row.issue, row.role)) >= row.attempts
+			return len(outageFailures(t, r, row.issue, row.role, row.session)) >= row.attempts
 		})
-		if failures := outageFailures(t, r, row.issue, row.role); slices.ContainsFunc(failures, func(f dispatch.RoleFailure) bool {
-			return f.Kind != "start_failed" || f.Cause != string(supervise.CauseLaunchRefused) || f.Detail != outage
+		if failures := outageFailures(t, r, row.issue, row.role, row.session); slices.ContainsFunc(failures, func(f dispatch.RoleFailure) bool {
+			return f.Cause != string(supervise.CauseLaunchRefused) || f.Detail != outage
 		}) {
 			t.Fatalf("Dispatch recorded failures %+v for %s, want the actual refused starts during the outage", failures, row.issue)
 		}
@@ -257,7 +265,7 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 		}
 	}
 
-	saved := outageFailures(t, r, r.root, claim.RoleArchitect)[0]
+	saved := outageFailures(t, r, r.root, claim.RoleArchitect, rootSession)[0]
 	predecessor := r.stored(rootToken).EndedWork
 	if !strings.Contains(predecessor.Cause, lostRoot) || !predecessor.TaskTurn {
 		t.Fatalf("the daemon's predecessor record %+v lacks the interruption of the root's first task", predecessor)
@@ -265,7 +273,7 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	nextRoot := len(r.runtime.launches(rootToken)) + 1
 	r.runtime.fail(rootToken, "")
 	advanceOutageLaunches(t, r, rootToken, nextRoot)
-	recovered, _ := r.connect(r.launch(rootToken, nextRoot), "ses-outage-recovered-root", api.DaemonAPIVersion())
+	recovered, _ := r.connect(r.launch(rootToken, nextRoot), rootSession, api.DaemonAPIVersion())
 	prompt := outagePrompt(recovered)
 	if prompt.DeliveryID != start.DeliveryID || !strings.Contains(prompt.Message, predecessor.Cause) {
 		t.Fatalf("the recovered root's actual input = %+v, want its original task %s with the recorded cause %q", prompt, start.DeliveryID, predecessor.Cause)
@@ -293,21 +301,22 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	}
 
 	waitArchitectScenario(t, "the next child remedy to be open before reparenting", func() bool {
-		return pendingOutageFailures(t, r, child) > 0
+		return len(pendingOutageFailures(t, r, child)) > 0
 	})
-	closeAsOldParent := outageCloseCaller(t, r, resumedParentSession)
+	closeAsOldParent := outageCloseCaller(t, r, oldParentSession)
 	atOldParent := scratchIssueOf(t, r.board.base, child)
 	if status, answer := closeAsOldParent(child, atOldParent.LastSeq-1); status != http.StatusConflict ||
 		!strings.Contains(string(answer), "CLOSE_REVISION_STALE") {
 		t.Fatalf("the current parent's close with a stale revision answered %d %s, want authorization followed by CLOSE_REVISION_STALE", status, answer)
 	}
 	oldDeliveries := outageNotices(r, "worker-died", child)
-	moveOutageChild(t, r, child, newParent)
-	readMovedOutageChild(t, r, queue, child, newParent)
+	move := moveOutageChild(t, r, child, newParent)
+	readMovedOutageChild(t, r, queue, move, newParent)
 	requireOutageParentCannotClose(t, r, closeAsOldParent, child, unrelated)
 	holdChildNotice.Store(false)
-	waitArchitectScenario(t, "the moved child's remedy to reach an architect", func() bool {
-		return len(outageNotices(r, "worker-died", child)) > len(oldDeliveries)
+	waitArchitectScenario(t, "the moved child's pending remedies to reach the current parent", func() bool {
+		return len(pendingOutageFailures(t, r, child)) == 0 &&
+			len(outageNotices(r, "worker-died", child)) > len(oldDeliveries)
 	})
 	for _, notice := range outageNotices(r, "worker-died", child)[len(oldDeliveries):] {
 		if notice.Topic != notify.RoleTopicPrefix+string(newToken) {
@@ -316,18 +325,18 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	}
 
 	holdChildNotice.Store(true)
-	advanceOutageLaunches(t, r, childToken, 10)
-	waitArchitectScenario(t, "one more remedy to wait while the child is still failing", func() bool {
-		return pendingOutageFailures(t, r, child) > 0
+	driveOutageRetries(t, r, childToken, "another failure remedy to wait before the child recovers", func() bool {
+		return len(pendingOutageFailures(t, r, child)) > 0
 	})
 	lastDelivery := len(outageNotices(r, "worker-died", child))
 	nextChild := len(r.runtime.launches(childToken)) + 1
 	r.runtime.fail(childToken, "")
 	advanceOutageLaunches(t, r, childToken, nextChild)
-	r.connect(r.launch(childToken, nextChild), "ses-outage-recovered-child", api.DaemonAPIVersion())
+	recoveredChild, _ := r.connect(r.launch(childToken, nextChild), childSession, api.DaemonAPIVersion())
+	serveOutageShim(recoveredChild)
 	holdChildNotice.Store(false)
 	waitArchitectScenario(t, "the child's recovery to retire its unused remedy", func() bool {
-		return pendingOutageFailures(t, r, child) == 0
+		return len(pendingOutageFailures(t, r, child)) == 0
 	})
 	if after := outageNotices(r, "worker-died", child); len(after) != lastDelivery {
 		t.Fatalf("the recovered child's invalidated failure delivered again: %+v", after[lastDelivery:])
@@ -335,17 +344,23 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 	holdChildNotice.Store(true)
 	r.runtime.fail(racingToken, outage)
 	r.exit(racingToken)
-	advanceOutageLaunches(t, r, racingToken, 4)
-	testwait.Receive(t, "the first repeated-failure notice to reach its actual insert", noticeOpening.reached)
-	if count := pendingOutageFailures(t, r, racingChild); count != 0 {
+	driveOutageRetries(t, r, racingToken, "the first repeated-failure notice to reach its actual insert", func() bool {
+		select {
+		case <-noticeOpening.reached:
+			return true
+		default:
+			return false
+		}
+	})
+	if count := len(pendingOutageFailures(t, r, racingChild)); count != 0 {
 		t.Fatalf("the first notice already opened before the move: %d rows", count)
 	}
-	moveOutageChild(t, r, racingChild, newParent)
+	racedMove := moveOutageChild(t, r, racingChild, newParent)
 	releaseOpening()
 	waitArchitectScenario(t, "the raced notice to commit after reparenting", func() bool {
-		return pendingOutageFailures(t, r, racingChild) == 1
+		return len(pendingOutageFailures(t, r, racingChild)) == 1
 	})
-	readMovedOutageChild(t, r, queue, racingChild, newParent)
+	readMovedOutageChild(t, r, queue, racedMove, newParent)
 	holdChildNotice.Store(false)
 	wantOutageRecipient(t, r, racingChild, newToken, 1)
 
@@ -366,8 +381,15 @@ func TestEngineFailureRecoveryThroughAnOutage(t *testing.T) {
 
 func advanceOutageLaunches(t *testing.T, r *architectFailureScenario, token claim.Token, want int) {
 	t.Helper()
-	waitArchitectScenario(t, "the launch attempt of "+string(token), func() bool {
-		if len(r.runtime.launches(token)) >= want {
+	driveOutageRetries(t, r, token, fmt.Sprintf("launch attempt %d of %s", want, token), func() bool {
+		return len(r.runtime.launches(token)) >= want
+	})
+}
+
+func driveOutageRetries(t *testing.T, r *architectFailureScenario, token claim.Token, until string, ready func() bool) {
+	t.Helper()
+	waitArchitectScenario(t, until, func() bool {
+		if ready() {
 			return true
 		}
 		machine, found := r.supervisor.Machine(token)
@@ -383,7 +405,7 @@ func advanceOutageLaunches(t *testing.T, r *architectFailureScenario, token clai
 		if found && machine.LaunchParkedAt(c.Generation) {
 			r.clock.fireNext()
 		}
-		return len(r.runtime.launches(token)) >= want
+		return ready()
 	})
 }
 
@@ -394,7 +416,7 @@ func outageNotices(r *architectFailureScenario, kind record.NoticeKind, issue st
 	})
 }
 
-func outageFailures(t *testing.T, r *architectFailureScenario, issue string, role claim.Role) []dispatch.RoleFailure {
+func outageFailures(t *testing.T, r *architectFailureScenario, issue string, role claim.Role, session string) []dispatch.RoleFailure {
 	t.Helper()
 	events, err := r.client.EventsAfter(t.Context(), issue, 0)
 	if err != nil {
@@ -413,21 +435,25 @@ func outageFailures(t *testing.T, r *architectFailureScenario, issue string, rol
 		if err := json.Unmarshal(event.Payload, &failure); err != nil {
 			t.Fatalf("decode the failure of %s at %d: %v", issue, event.Seq, err)
 		}
-		if failure.Role == string(role) && failure.Kind == "start_failed" {
+		if failure.Role == string(role) && failure.Session == session && failure.Kind == "start_failed" {
 			failures = append(failures, failure)
 		}
 	}
 	return failures
 }
 
-func pendingOutageFailures(t *testing.T, r *architectFailureScenario, issue string) int {
+func pendingOutageFailures(t *testing.T, r *architectFailureScenario, issue string) []int64 {
 	t.Helper()
-	var count int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where issue=$1 and kind=$2
-		and payload->'failure'->>'detail'=$3`, issue, record.OutboxKindNotice, record.ArchitectLaunchesFailing).Scan(&count); err != nil {
+	rows, err := r.pool.Query(t.Context(), `select id from outbox where issue=$1 and kind=$2
+		and payload->'failure'->>'detail'=$3 order by id`, issue, record.OutboxKindNotice, record.ArchitectLaunchesFailing)
+	if err != nil {
 		t.Fatalf("read the open failure remedies of %s: %v", issue, err)
 	}
-	return count
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the open failure remedy IDs of %s: %v", issue, err)
+	}
+	return ids
 }
 
 func wantOutageRecipient(t *testing.T, r *architectFailureScenario, issue string, recipient claim.Token, count int) {
@@ -536,21 +562,43 @@ func serveOutageShim(sh *shim) {
 	})
 }
 
-func moveOutageChild(t *testing.T, r *architectFailureScenario, child, parent string) {
+func moveOutageChild(t *testing.T, r *architectFailureScenario, child, parent string) intake.IssueHint {
 	t.Helper()
+	before := scratchIssueOf(t, r.board.base, child)
 	var moved scratchIssue
 	dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"parent": parent}, &moved, asPerson)
 	if moved.Parent == nil || *moved.Parent != parent {
 		t.Fatalf("Dispatch returned parent %v after the move, want %s", moved.Parent, parent)
 	}
+	for _, event := range scratchEventsOf(t, r.board.base, child) {
+		if event.Seq <= before.LastSeq || event.Type != "issue.updated" {
+			continue
+		}
+		var update struct {
+			Parent  string   `json:"parent"`
+			Changed []string `json:"changed"`
+		}
+		if err := json.Unmarshal(event.Payload, &update); err != nil {
+			t.Fatalf("read the parent move of %s at revision %d: %v", child, event.Seq, err)
+		}
+		if update.Parent == parent && slices.Contains(update.Changed, "parent") {
+			return intake.IssueHint{Issue: child, Revision: event.Seq, Event: event.ID, Kind: event.Type, ParentChanged: true}
+		}
+	}
+	t.Fatalf("the move of %s to %s has no Dispatch event after revision %d", child, parent, before.LastSeq)
+	return intake.IssueHint{}
 }
 
-func readMovedOutageChild(t *testing.T, r *architectFailureScenario, queue *taskIssueQueue, child, parent string) {
+func readMovedOutageChild(t *testing.T, r *architectFailureScenario, queue *taskIssueQueue, hint intake.IssueHint, parent string) {
 	t.Helper()
-	moved := scratchIssueOf(t, r.board.base, child)
-	if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: child, Revision: moved.LastSeq, ParentChanged: true, Reload: true}); err != nil {
+	child := hint.Issue
+	if err := queue.reconcile(t.Context(), hint); err != nil {
 		t.Fatalf("read %s from Dispatch after it moved to %s: %v", child, parent, err)
 	}
+	waitArchitectScenario(t, "the daemon to record the new parent of "+child, func() bool {
+		issue := readIssue(t, r.pool, child)
+		return issue != nil && issue.Parent != nil && *issue.Parent == parent
+	})
 }
 
 type outageNoticeOpening struct {
