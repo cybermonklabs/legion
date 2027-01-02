@@ -62,6 +62,7 @@ go_test(
         "acquisition_wait_test.go",
         "acquisition_wss_lifetime_test.go",
         "command_test.go",
+        "copies_test.go",
         "export_test.go",
         "grant_refusal_test.go",
         "grant_wait_test.go",
