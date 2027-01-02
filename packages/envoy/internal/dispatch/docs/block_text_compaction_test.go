@@ -485,12 +485,16 @@ func TestASlowlyFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *t
 	if _, err := holder.Exec(t.Context(), `lock table document_block_versions in access exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
+	var holding int
+	if err := holder.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holding); err != nil {
+		t.Fatal(err)
+	}
 	loop.c.Advance(8 * 24 * time.Hour)
 	storetest.WaitForLockWaiters(t, holder, 1)
 	loop.c.Advance(2 * time.Minute)
 	var cancelled bool
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(bool_and(pg_cancel_backend(pid)), false) from pg_stat_activity
-		where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, store.BackendPID(holder)).Scan(&cancelled); err != nil || !cancelled {
+		where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, holding).Scan(&cancelled); err != nil || !cancelled {
 		t.Fatalf("cancel the list that waits behind the lock: cancelled=%t, %v", cancelled, err)
 	}
 	whole := loop.until("the whole-table pass", func() bool { return isShortened(t, database, document, "block-0001") })

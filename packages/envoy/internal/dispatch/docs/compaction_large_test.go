@@ -34,7 +34,7 @@ func TestACompactionBesideALargeWaitingPartLeavesTheDocumentAsItIs(t *testing.T)
 	room := createDocument(t, database, "Earlier.")
 	p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
 	appendUpdates(t, p, room, f.base, f.predecessor)
-	if _, _, err := p.AppendGuardedUpdate(ctx, room, lettersBehindAMissingOne(73, maxUpdateItems-1)); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: lettersBehindAMissingOne(73, maxUpdateItems-1)}); err != nil {
 		t.Fatalf("store the part that waits: %v", err)
 	}
 	stored := storedRows(t, database, room)

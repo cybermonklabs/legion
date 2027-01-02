@@ -323,6 +323,10 @@ func TestBlockTextCompactionChecksAShortenedVersionBeforeItsCommit(t *testing.T)
 	if _, err := holder.Exec(ctx, `select from artifact_versions where artifact_id = $1 and number = 1 for update`, artifact); err != nil {
 		t.Fatal(err)
 	}
+	var holding int
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holding); err != nil {
+		t.Fatal(err)
+	}
 	limits := blockTextCompactionDefaults
 	limits.transaction = time.Minute
 	type answer struct {
@@ -337,7 +341,7 @@ func TestBlockTextCompactionChecksAShortenedVersionBeforeItsCommit(t *testing.T)
 	testwait.Until(t, "the batch to end beside the held version", func() (string, bool) {
 		var waits string
 		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(query, '; '), '') from pg_stat_activity
-			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, store.BackendPID(holder)).Scan(&waits); err != nil {
+			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, holding).Scan(&waits); err != nil {
 			t.Fatal(err)
 		}
 		if strings.HasPrefix(strings.ToLower(waits), "commit") {

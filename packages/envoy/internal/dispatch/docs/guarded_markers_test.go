@@ -587,7 +587,7 @@ func TestALandingTakesWhatItsEditRepeatsOutOfTheRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.base)
-	if _, _, err := p.AppendGuardedUpdate(ctx, room, resent); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: resent}); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor, f.update)
@@ -721,7 +721,7 @@ func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 			end := later[0].clock
-			if _, _, err := p.AppendGuardedUpdate(ctx, room, test.waiting(t, f)); err != nil {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: test.waiting(t, f)}); err != nil {
 				t.Fatalf("store the part that waits: %v", err)
 			}
 			if test.pruned {
@@ -794,7 +794,7 @@ func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
 	}
 	storeWaiting := func(rows int) {
 		for range rows {
-			if _, _, err := p.AppendGuardedUpdate(ctx, room, both); err != nil {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, BrowserUpdate{Update: both}); err != nil {
 				t.Fatalf("store the part that waits: %v", err)
 			}
 		}
