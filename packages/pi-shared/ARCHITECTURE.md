@@ -17,6 +17,8 @@ This file owns the interface between those two plugins and the rules both follow
   A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
   The task report sender saves the submission and its request key in the session's SQLite store so it can retry after a restart.
   A conflict refusal gets a fresh key for the next send, so Dispatch can make a new decision.
+  After a conflict refusal, a call with the same text asks under the new key, and a call with other text saves a new report, also when the refused report was since accepted under its new key.
+  Once a newer report is saved for the same task identity, no older report of it is sent again, in the send loop or after a restart.
   If Dispatch already holds different facts for the submission, the conflict ends the pending report.
   An input refusal, an in-flight key response, or a send whose outcome is unknown keeps the same key for replay.
   Startup replay includes an unanswered resend of a previously refused report.

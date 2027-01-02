@@ -228,6 +228,18 @@ function parseSavedReport(saved: string): z.output<typeof pendingSubmission> {
   }
 }
 
+function refusedForOtherInput(store: Database, submission: string, callerInput: string): boolean {
+  return (
+    store
+      .query(
+        `SELECT 1 FROM refused_request_keys
+          WHERE request_key = json_extract(CASE WHEN json_valid(?1) THEN ?1 END, '$.request_key')
+            AND COALESCE(json_extract(CASE WHEN json_valid(?1) THEN ?1 END, '$.caller_input'), '') <> ?2`
+      )
+      .get(submission, callerInput) !== null
+  );
+}
+
 function savedReportFor(
   store: Database,
   identity: string,
@@ -248,6 +260,7 @@ function savedReportFor(
     )
     .all(identity, callerInput);
   for (const report of reports) {
+    if (refusedForOtherInput(store, report.submission, callerInput)) continue;
     if (report.settled === 1) return report;
     const savedPull = parseSavedReport(report.submission).submission.pull_request;
     if (savedPull?.repository === pull?.repository && savedPull?.number === pull?.number) {
@@ -260,6 +273,18 @@ function savedReportFor(
     .get(identity);
   if (unknownInput !== null) throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
   return undefined;
+}
+
+function replacedByNewerReport(store: Database, { identity, submission }: SavedReport): boolean {
+  return (
+    store
+      .query(
+        `SELECT 1 FROM pending_reports WHERE identity = ?1 AND submission <> ?2
+         UNION ALL
+         SELECT 1 FROM settled_reports WHERE identity = ?1 AND submission <> ?2`
+      )
+      .get(identity, submission) !== null
+  );
 }
 
 export class TaskReportStore {
@@ -344,6 +369,14 @@ export class TaskReportStore {
           ON CONFLICT(identity) DO UPDATE SET submission = excluded.submission`,
           [pending.identity, pending.submission]
         );
+        store.run(
+          `UPDATE refused_request_keys SET awaiting_answer = 0
+           WHERE request_key IN (
+             SELECT json_extract(CASE WHEN json_valid(submission) THEN submission END, '$.request_key')
+               FROM refused_reports WHERE identity = ?
+           )`,
+          [pending.identity]
+        );
         return pending;
       });
       return keep.immediate();
@@ -409,6 +442,7 @@ export class TaskReportStore {
     let { signal } = options;
     let retryDelay = 1_000;
     let noticeInFlight: Promise<void> | undefined;
+    let tries = 0;
     const pause = async (): Promise<void> => {
       await (options.sleep?.(retryDelay, signal) ??
         wait(retryDelay, undefined, { signal, ref: agentWaits }));
@@ -425,7 +459,7 @@ export class TaskReportStore {
             ? REPORT_REPLACED
             : { receipt: undefined };
         }
-        sentKey = this.#startSend(report, savedKey, caller === "replay");
+        sentKey = this.#startSend(report, savedKey, caller === "replay", tries++ > 0);
         if (sentKey === undefined) return REPORT_REPLACED;
         receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, sentKey);
       } catch (error) {
@@ -595,12 +629,20 @@ export class TaskReportStore {
     }
   }
 
-  #startSend(report: SavedReport, savedKey: string, replay: boolean): string | undefined {
+  #startSend(
+    report: SavedReport,
+    savedKey: string,
+    replay: boolean,
+    again: boolean
+  ): string | undefined {
     const archivedReplay = replay && report.settled === 1;
     const sentKey = withStore(this.#file, (store) =>
       store
         .transaction(() => {
           if (report.settled === 0 && !isPending(store, report)) return undefined;
+          if (report.settled === 1 && again && replacedByNewerReport(store, report)) {
+            return undefined;
+          }
           const [renewed] = store
             .query<{ sent_key: string }, [string, number]>(
               `UPDATE refused_request_keys SET awaiting_answer = 1
