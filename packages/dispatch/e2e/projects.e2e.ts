@@ -1,6 +1,6 @@
 /** @stack real a new project's default assignee and owner are the server's own rows, and the list
  *  that the page and the sidebar draw is the server's */
-import { createProject } from "./api";
+import { createIssue, createProject } from "./api";
 import { barAction, pickFromList } from "./filters";
 import { expectClearPresses } from "./press-areas";
 import { expect, type Page, test } from "./test";
@@ -18,6 +18,28 @@ async function seed(): Promise<void> {
 
 const table = (page: Page) => page.getByRole("table", { name: "Projects table" });
 const names = (page: Page) => table(page).getByRole("link");
+const linesOf = (page: Page) =>
+  table(page)
+    .locator("[data-project-row]")
+    .evaluateAll((rows) =>
+      rows.map((row) => {
+        const words = (node: Element | null | undefined) => {
+          if (node == null) return undefined;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getBoundingClientRect();
+        };
+        const key = words(row.querySelector("td"));
+        const [name, facts] = [...(row.querySelector("a")?.children ?? [])].map(words);
+        if (key === undefined || name === undefined) return "no key or no name";
+        if (Math.abs(key.top - name.top) > 1)
+          return `the name starts ${name.top - key.top} px lower`;
+        if (facts === undefined) return "one line";
+        return facts.top >= name.bottom && Math.abs(facts.left - name.left) <= 1
+          ? "the facts under the name"
+          : "the facts beside the name";
+      })
+    );
 const sidebar = (page: Page) =>
   page
     .getByRole("navigation", { name: "Navigation" })
@@ -119,8 +141,8 @@ test("the heads Key and Name sort the projects, a word leaves the ones that hold
   await expect(page.getByRole("heading", { level: 1, name: "Accounting" })).toBeVisible();
 });
 
-// SLOW(>=2s): a project made through the dialog, then its access page.
-test("a project made on the page stands in the table and the sidebar, and its default assignee owns it", async ({
+// SLOW(>=2s): a project made through the dialog, then its access page and its first issue.
+test("a project made on the page stands in the table and the sidebar, its default assignee owns it, and it takes an issue at once", async ({
   browser,
 }) => {
   await seed();
@@ -147,6 +169,10 @@ test("a project made on the page stands in the table and the sidebar, and its de
     await expect(sidebar(page).getByRole("link", { name: "Data pipeline" })).toBeVisible();
     await page.goto("/projects/DATA/access");
     await expect(page.getByText("Owner: bob")).toBeVisible();
+    const issue = await createIssue({ project: "DATA", title: "Name the first table" });
+    expect(issue.key).toBe("DATA-1");
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page).toHaveTitle(`${issue.key} · ${issue.title} · Dispatch`);
   } finally {
     await alice.close();
     await bob.close();
@@ -155,7 +181,7 @@ test("a project made on the page stands in the table and the sidebar, and its de
 
 for (const width of [390, 820, 1280]) {
   // SLOW(>=2s): a sign-in of its own by touch, and each press area of three rows measured.
-  test(`by touch at ${width} px the name of a project takes a clear 44 px press`, async ({
+  test(`by touch at ${width} px the name of a project stands level with its key and takes a clear 44 px press`, async ({
     browser,
   }) => {
     await seed();
@@ -168,6 +194,9 @@ for (const width of [390, 820, 1280]) {
       await page.goto("/projects");
       await expect(names(page)).toHaveCount(3);
       await expectClearPresses(names(page), `at ${width} px`);
+      expect(await linesOf(page), "where the words of each row stand").toEqual(
+        PROJECTS.map(() => (width === 390 ? "the facts under the name" : "one line"))
+      );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
         "the page is no wider than the screen"

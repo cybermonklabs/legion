@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import type { AuthenticatedUser } from "@legion/contracts";
+import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -88,6 +89,7 @@ test("Create project sends the key in capitals, the name and the person who crea
   const { createProject, onClose, reread } = draw();
   expect(keyBox()).toHaveFocus();
   expect(keyBox()).toHaveAccessibleDescription("Each issue takes it: CORE-1, CORE-2.");
+  expect(nameBox().maxLength).toBe(PROJECT_NAME_MAX);
   await fill(user);
   await user.keyboard("{Enter}");
   await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
