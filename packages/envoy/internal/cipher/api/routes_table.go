@@ -93,8 +93,10 @@ const (
 	// relaysDecisions is reading what a person has to decide and relaying the decisions
 	// themselves — approvals, denials, dismissals of an expired request and both revocations by
 	// approver — and ending one of the broker's own access tokens (RFC 7009), which is that same
-	// authority over a credential someone holds. It is an approval credential over every
-	// person's secrets, so Dispatch's server alone holds it.
+	// authority over a credential someone holds. It also gets a session a token of the hub for a
+	// person whom the caller names (POST /v1/session-tokens), on the caller's word that the person
+	// gave that session an agent token. It is an approval credential over every person's secrets, so
+	// Dispatch's server alone holds it.
 	relaysDecisions
 	// readsGrantLog is reading every audit row of a closed period: the whole grant log, each row
 	// naming the session that asked, the person behind it, the service the broker verified, the
@@ -829,29 +831,33 @@ func routes() []apiRoute {
 		{http.MethodPost, "/v1/person-subjects/revoke", accountAuth(relaysDecisions, (*server).revokePersonSubject)},
 		// Take the losses of access that Dispatch tells the broker of, 1 to 500 in one request: a
 		// person lost a project, a full member became a limited one, a project turned private,
-		// which is everybody's loss of it, or an agent token was revoked. Each access token and each stored grant that a loss
-		// names ends at once, whoever may still hold it. A token that was asked for before the
-		// loss, and would have been stored after it, is refused temporarily_unavailable, and the
-		// copies of the broker that cut the hub's connections cut those of the ended tokens. A loss
-		// is known by its id, so one that is told again ends nothing. One that names a person or a
-		// project that the broker holds nothing of ends nothing either and is no refusal. 204 says
-		// yes to every loss of the request, and any other answer to none, so the caller tells all of
-		// them again. It works for at most 15 seconds (wire.LossesDeadline), less than the 20
-		// Dispatch waits.
+		// which is everybody's loss of it, or an agent token was revoked. Each access token and
+		// each stored grant that a loss names ends at once, whoever may still hold it. A token that
+		// was asked for before the loss, and would have been stored after it, is refused
+		// temporarily_unavailable, and the copies of the broker that cut the hub's connections cut
+		// those of the ended tokens. A loss is known by its id, so one that is told again ends
+		// nothing. One that names a person or a project that the broker holds nothing of ends
+		// nothing either and is no refusal. 204 says yes to every loss of the request, and any other
+		// answer to none, so the caller tells all of them again. It works for at most 15 seconds
+		// (wire.LossesDeadline), less than the 20 Dispatch waits.
 		{http.MethodPost, "/v1/access-losses", bounded(wire.LossesDeadline, accountAuth(relaysDecisions, (*server).tellLosses))},
 		// Give a session that runs on a machine of a person's own a token of the Envoy hub, as Dispatch
-		// asks for it once the session has shown Dispatch an agent token of that person. The broker takes
-		// the person, the projects and the agent token's id on Dispatch's word. The session's key it takes
-		// only from the session's own DPoP proof, which Dispatch passes on and which is good once: its htm
-		// and htu are those of the session's request to Dispatch, whose path names the session, and its ath
-		// is the hash of the agent token. Dispatch has to see each project for the person now, and a
-		// limited member has to name theirs. The name must be free for the person: a name that the
-		// configuration fixes, one of a pod or a pane, and one that somebody else holds or has enrolled is
-		// 409 SESSION_TAKEN. The session has to get its messages from the hub itself, else 409
+		// asks for it once the session has shown Dispatch an agent token of that person. The route is off,
+		// and answers each request 409 NATIVE_PATH_REQUIRED, until BROKER_AGENT_TOKEN_SESSIONS is true. The
+		// broker takes the person, the projects and the agent token's id on Dispatch's word. The session's
+		// key it takes only from the session's own DPoP proof, which Dispatch passes on and which is good
+		// once. The proof is for the session's request to Dispatch: its htm is POST, the path of its htu is
+		// /api/v2/agents/<session>/envoy-tokens and no other, and its ath is the hash of the agent token.
+		// Dispatch has to see each project for the person now, and a limited member has to name theirs. The
+		// name must be free for the person: a name that the configuration fixes, one of a pod or a pane,
+		// and one that anybody else holds or has enrolled is 409 SESSION_TAKEN. So is the person's own
+		// session while another key still holds a live token or a live enrollment of it: a session keeps its
+		// key, and renews with it. The session has to get its messages from the hub itself, else 409
 		// NATIVE_PATH_REQUIRED. The token is for the hub alone: introspection answers it not live to every
 		// other reader, and no route of the broker and no trade takes it. It is good for an hour at most,
-		// never longer than the agent token, and has no refresh token. A loss at /v1/access-losses that names the
-		// agent token ends it, and from then on this route refuses that agent token 403 AGENT_TOKEN_ENDED.
+		// never longer than the agent token, and has no refresh token. A loss at /v1/access-losses that
+		// names the agent token ends it, and from then on this route refuses that agent token 403
+		// AGENT_TOKEN_ENDED.
 		// It works for at most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits.
 		{http.MethodPost, "/v1/session-tokens", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).issueSessionToken))},
 		// Read the broker's grant log for one closed period, for a quarterly access review:

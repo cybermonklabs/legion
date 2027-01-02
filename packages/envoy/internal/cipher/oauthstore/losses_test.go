@@ -2,6 +2,7 @@ package oauthstore_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -50,7 +51,7 @@ func waitsForALock(t *testing.T, pool *pgxpool.Pool, what string, done <-chan er
 }
 
 func TestATokenInTheMakingEndsWithTheLoss(t *testing.T) {
-	const ada = "ada@example.com"
+	const ada, agentToken = "ada@example.com", "44444444-5555-4666-8777-888888888888"
 	for _, c := range []struct {
 		name   string
 		loss   wire.AccessLoss
@@ -58,6 +59,7 @@ func TestATokenInTheMakingEndsWithTheLoss(t *testing.T) {
 	}{
 		{"a person's, as a project turns private", wire.AccessLoss{Project: "ACME"}, oauthwire.Claims{Person: ada, Projects: []string{"ACME"}}},
 		{"a machine's, as the person it is held for is limited", wire.AccessLoss{Person: ada, Limited: true}, oauthwire.Claims{HeldFor: ada, Projects: []string{"ACME"}}},
+		{"an agent token's, as it is revoked", wire.AccessLoss{AgentToken: agentToken}, oauthwire.Claims{Person: ada, Projects: []string{"ACME"}, AgentToken: agentToken}},
 	} {
 		t.Run(c.name, func(t *testing.T) { endsInTheMaking(t, c.loss, c.claims) })
 	}
@@ -94,6 +96,36 @@ func endsInTheMaking(t *testing.T, loss wire.AccessLoss, claims oauthwire.Claims
 	}
 	if ends, err := s.UnwrittenEnds(ctx); active || err != nil || len(ends) != 1 || !slices.Equal(ends[0].Tokens, []string{"in-the-making"}) {
 		t.Errorf("the token whose trade the loss waited for is live: %t, and the tokens to cut are %v (%v); want it ended and named", active, ends, err)
+	}
+}
+
+// A token that is asked for while the end of its agent token is being written waits for it, and is refused.
+func TestNoTokenOvertakesTheEndOfItsAgentToken(t *testing.T) {
+	s, pool := newStore(t)
+	ctx, agentToken := pinIssuer(t, s, testwait.Context(t)), uuid.NewString()
+	ending, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ending.Rollback(ctx) }()
+	if err := accesscount.Raise(ctx, ending, []accesscount.Name{accesscount.AgentToken(agentToken)}); err != nil {
+		t.Fatal(err)
+	}
+	trade, err := s.BeginTX(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Rollback(trade) }()
+	held := make(chan error, 1)
+	go func() {
+		held <- s.HoldAccess(trade, oauthwire.Claims{Person: "ada@example.com", AgentToken: agentToken})
+	}()
+	storetest.AwaitLockWaiters(t, pool, ending, 1)
+	if err := ending.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the token's request to go on", held); !errors.Is(err, oauthstore.ErrAgentTokenEnded) {
+		t.Errorf("HoldAccess = %v, want %v", err, oauthstore.ErrAgentTokenEnded)
 	}
 }
 
@@ -191,10 +223,19 @@ func TestALossReadsNoExpiredToken(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
 	execute(t, tx, oauthstore.LossPlans)
-	for _, statement := range oauthstore.EndLostStatements() {
-		if handled := rowsHandled(t, tx, statement, []string{uuid.NewString()}, []string{""}, []string{"ACME"}); handled > 1000 {
+	ofAProject := []any{[]string{uuid.NewString()}, []string{""}, []string{"ACME"}}
+	ofAnAgentToken := []any{[]string{uuid.NewString()}, []string{uuid.NewString()}}
+	reads := func(statement string, args ...any) {
+		t.Helper()
+		if handled := rowsHandled(t, tx, statement, args...); handled > 1000 {
 			t.Errorf("beside 20000 expired tokens and 20 live ones a loss handled %.0f rows, want at most 1000: %s", handled, statement)
 		}
+	}
+	for _, statement := range oauthstore.EndGrantStatements() {
+		reads(statement, ofAProject...)
+	}
+	for _, statement := range oauthstore.EndTokenStatements() {
+		reads(statement, slices.Concat(ofAProject, ofAnAgentToken)...)
 	}
 }
 

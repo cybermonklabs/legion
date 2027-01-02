@@ -626,10 +626,10 @@ type SessionTokenRequest struct {
 	AgentTokenHash string `json:"agent_token_hash"`
 	// The session's DPoP proof (RFC 9449), signed with the key that the token is to be bound to.
 	Proof string `json:"proof"`
-	// The method of the session's request to Dispatch, which the proof's htm must be.
+	// The method of the session's request to Dispatch, which the proof's htm must be: POST.
 	ProofMethod string `json:"proof_method"`
-	// The address of the session's request to Dispatch, which the proof's htu must be. Its path names the
-	// session.
+	// The address of the session's request to Dispatch, which the proof's htu must be. Its path is
+	// /api/v2/agents/<session>/envoy-tokens, with the session's id escaped or as it is.
 	ProofURL string `json:"proof_url"`
 }
 
@@ -647,7 +647,8 @@ type SessionToken struct {
 	Path string `json:"envoy_path"`
 	// The place of the session's newest change of its path, 0 where it never changed.
 	PathPlace *int64 `json:"envoy_path_place,omitempty"`
-	// "another_list" where the session still holds connections with other rights, which it has to close first.
+	// Why the hub gives the session no mail with this token, such as "another_list" where the session still
+	// holds connections with other rights, which it has to close first.
 	PathProblem string `json:"envoy_path_problem,omitempty"`
 	// The parts in which those rights differ, joined by one space.
 	ListDiffers string `json:"envoy_list_differs,omitempty"`

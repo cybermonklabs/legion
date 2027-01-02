@@ -15,7 +15,12 @@ body: |-
   The route gives tokens only on a stack that offers the native path (`BROKER_NATS_SESSION_PROFILES` is `legacy,native`), whichever
   sessions the stack names for it.
 
-  Migrations 0093 and 0094 come with this release, so a broker that has run it cannot go back to an older one.
+  The route is off until `BROKER_AGENT_TOKEN_SESSIONS=true`, which needs `BROKER_PROJECT_ACCESS_URL`. Until then
+  it answers each request 409 `NATIVE_PATH_REQUIRED`. The operator's guide says what has to hold before you turn
+  it on. One key holds a session: while it has a live token or a live enrollment of the session, a request with
+  another key is refused 409 `SESSION_TAKEN`, also for the same person.
+
+  Migrations 0093, 0094 and 0095 come with this release, so a broker that has run it cannot go back to an older one.
 time: 2027-01-02T07:00:00Z
 custom:
     Issue: INFRA-3862

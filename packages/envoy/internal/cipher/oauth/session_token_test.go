@@ -1,6 +1,7 @@
 package oauth_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -15,11 +16,15 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,14 +44,17 @@ type outsideAgent struct {
 	agentToken string
 }
 
-func newOutsideAgent(t *testing.T) *outsideAgent {
+func newOutsideAgent(t *testing.T, changes ...func(*oauth.Config)) *outsideAgent {
 	t.Helper()
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person), otherProject: privateFor(otherPerson)}, person, otherPerson)
 	paths := &tablePaths{rules: sessionpath.Rules{Offer: sessionpath.Offered}}
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		d.configure(c)
 		paths.configure(c)
-		c.AccessLifetime = 2 * time.Hour
+		c.AccessLifetime, c.AgentTokenSessions = 2*time.Hour, true
+		for _, change := range changes {
+			change(c)
+		}
 	})
 	paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
 	d.keepsIn(f.fixture)
@@ -115,7 +123,7 @@ func (a *outsideAgent) atTheHub(t *testing.T, token string) oauthwire.Introspect
 
 // The token of an agent token's session is one that the hub reads as the session of the person with the
 // agent token's projects, on the native path and bound to the key of the session's proof. Every other
-// reader hears that it is not live. It lives for an hour at most, and no longer than the agent token.
+// reader hears that it is not live.
 func TestAnAgentTokensSessionGetsATokenOfTheHubAlone(t *testing.T) {
 	t.Parallel()
 	a, key := newOutsideAgent(t), newKey(t)
@@ -129,18 +137,88 @@ func TestAnAgentTokensSessionGetsATokenOfTheHubAlone(t *testing.T) {
 	if issued.TokenType != "DPoP" || issued.Path != "native" || issued.PathProblem != "" || string(issued.Authority) != rights {
 		t.Errorf("the answer is %+v with the rights %s, want the native path and the rights %s", issued, issued.Authority, rights)
 	}
-	if issued.ExpiresIn <= 0 || issued.ExpiresIn > 3600 {
-		t.Errorf("the token is good for %d seconds, want at most an hour", issued.ExpiresIn)
-	}
 	if other := a.introspectedAs(t, issued.AccessToken); other.Active {
 		t.Errorf("another reader reads the token as %+v, want it not live", other)
 	}
+}
 
-	asked := a.asks(t, key, outsideSession)
-	soon := time.Now().Add(10 * time.Minute)
-	asked.AgentTokenExpiresAt = &soon
-	if again := a.given(t, asked); again.ExpiresIn > 600 {
-		t.Errorf("for an agent token that ends in ten minutes the token is good for %d seconds", again.ExpiresIn)
+// The token ends at the first of three times: the agent token's end, the broker's own lifetime of a token,
+// and an hour.
+func TestASessionTokenEndsAtTheFirstOfThreeTimes(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ agentToken, broker, want time.Duration }{
+		"the agent token's end":              {10 * time.Minute, 2 * time.Hour, 10 * time.Minute},
+		"the broker's lifetime":              {50 * time.Minute, 20 * time.Minute, 20 * time.Minute},
+		"an hour":                            {90 * time.Minute, 2 * time.Hour, time.Hour},
+		"an hour, for one that does not end": {0, 2 * time.Hour, time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newOutsideAgent(t, func(c *oauth.Config) { c.AccessLifetime = row.broker })
+			asked := a.asks(t, newKey(t), outsideSession)
+			if row.agentToken > 0 {
+				end := time.Now().Add(row.agentToken)
+				asked.AgentTokenExpiresAt = &end
+			}
+			told := time.Duration(a.given(t, asked).ExpiresIn) * time.Second
+			var stored float64
+			if err := a.pool.QueryRow(t.Context(), `select extract(epoch from expires_at - now())::float8 from oauth_access_tokens`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			for what, good := range map[string]time.Duration{"the answer": told, "the stored token": time.Duration(stored * float64(time.Second))} {
+				if good > row.want || good < row.want-2*time.Minute {
+					t.Errorf("%s says that it is good for %s, want %s", what, good, row.want)
+				}
+			}
+		})
+	}
+}
+
+// A proof counts where its request is the session's own at the one address of the route. The session's id
+// elsewhere in an address, such as where the route has a word of its own, is no name of the session.
+func TestAProofNamesItsSessionInTheOnePlace(t *testing.T) {
+	t.Parallel()
+	a, key := newOutsideAgent(t), newKey(t)
+	const route = "https://dispatch.example/api/v2/agents/"
+	for _, row := range []struct {
+		name, session, method, address string
+		good                           bool
+	}{
+		{"the session's own request", outsideSession, "POST", route + outsideSession + "/envoy-tokens", true},
+		{"an id with an equals sign", "example=box", "POST", route + "example=box/envoy-tokens", true},
+		{"the same id escaped", "example=box", "POST", route + "example%3Dbox/envoy-tokens", true},
+		{"an id with a slash, escaped", "example/box", "POST", route + "example%2Fbox/envoy-tokens", true},
+		{"an id with a slash, as it is", "example/box", "POST", route + "example/box/envoy-tokens", false},
+		{"another session's request, for one named agents", "agents", "POST", urlOfSession(otherAgents), false},
+		{"another session's request, for one named envoy-tokens", "envoy-tokens", "POST", urlOfSession(otherAgents), false},
+		{"another session's request, for one named v2", "v2", "POST", urlOfSession(otherAgents), false},
+		{"an id escaped twice", "example=box", "POST", route + "example%253Dbox/envoy-tokens", false},
+		{"another route of the session", outsideSession, "POST", route + outsideSession + "/messages", false},
+		{"an address that goes on", outsideSession, "POST", route + outsideSession + "/envoy-tokens/more", false},
+		{"an address that begins before", outsideSession, "POST", "https://dispatch.example/x/api/v2/agents/" + outsideSession + "/envoy-tokens", false},
+		{"another method", outsideSession, "GET", route + outsideSession + "/envoy-tokens", false},
+	} {
+		asked := a.asks(t, key, row.session)
+		claims := proofClaims(row.session)
+		claims["htm"], claims["htu"] = row.method, row.address
+		asked.Proof, asked.ProofMethod, asked.ProofURL = proofWith(t, key, claims), row.method, row.address
+		issued, err := a.provider.IssueSessionToken(t.Context(), asked)
+		if row.good && err != nil || !row.good && (!errors.Is(err, oauth.ErrSessionProof) || issued.AccessToken != "") {
+			t.Errorf("%s: IssueSessionToken(%s) = %+v, %v, want it given: %t", row.name, row.session, issued, err, row.good)
+		}
+	}
+}
+
+// Off, the setting refuses every request in the words of a stack that has no native path, and the session
+// can send the same proof again.
+func TestWithoutItsSettingTheBrokerGivesNoSessionToken(t *testing.T) {
+	t.Parallel()
+	a := newOutsideAgent(t, func(c *oauth.Config) { c.AgentTokenSessions = false })
+	if issued, err := a.provider.IssueSessionToken(t.Context(), a.asks(t, newKey(t), outsideSession)); !errors.Is(err, oauth.ErrNoNativePath) || issued.AccessToken != "" {
+		t.Errorf("IssueSessionToken = %+v, %v, want the refusal %q", issued, err, oauth.ErrNoNativePath)
+	}
+	if proofs := a.idOf(t, `select count(*)::text from oauth_dpop_proofs`); proofs != "0" {
+		t.Errorf("the refusal spent %s proofs, want none", proofs)
 	}
 }
 
@@ -154,7 +232,8 @@ func TestALimitedMembersSessionCarriesThatWord(t *testing.T) {
 	}
 }
 
-// What the broker refuses, it refuses with nothing stored: no token, and no claim of the session's name.
+// What the broker refuses, it refuses with nothing stored: no token, no claim of the session's name, and no
+// word on the session's path, which says who holds the session and what its program can run.
 func TestASessionTokenIsRefusedWithNothingStored(t *testing.T) {
 	t.Parallel()
 	proving := func(change func(claims map[string]any)) func(*testing.T, *outsideAgent, *wire.SessionTokenRequest) {
@@ -214,19 +293,41 @@ func TestASessionTokenIsRefusedWithNothingStored(t *testing.T) {
 		"a pod's name": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
 			a.registers(t, account, "pod-uid-1", asked.Session)
 		}, oauth.ErrSessionTaken},
+		"a pod's name on the legacy path": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
+			a.registers(t, account, "pod-uid-1", asked.Session)
+			a.paths.connects(t, asked.Session, sessionpath.Legacy)
+		}, oauth.ErrSessionTaken},
 		"a pane's name": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
 			a.holds(t, `insert into pane_session_registrars (session_name, machine) values ($1, 'example-machine')`, asked.Session)
 		}, oauth.ErrSessionTaken},
 		"a name that another person enrolled": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
-			a.enrolled(t, asked.Session, otherPerson)
+			a.enrolled(t, enrollment{session: asked.Session, operator: otherPerson})
+		}, oauth.ErrSessionTaken},
+		"a name that a pod enrolled under the person's login": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
+			a.enrolled(t, enrollment{session: asked.Session, operator: person, carry: "account:" + account})
+		}, oauth.ErrSessionTaken},
+		"a name that nobody is known to have enrolled": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
+			a.enrolled(t, enrollment{session: asked.Session})
 		}, oauth.ErrSessionTaken},
 		"a name that another person holds": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
-			a.holds(t, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, 'person:`+otherPerson+`', now() + interval '1 hour')`, asked.Session)
+			a.heldBy(t, asked.Session, "person:"+otherPerson)
+		}, oauth.ErrSessionTaken},
+		"a name on the legacy path that a service holds": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
+			a.heldBy(t, asked.Session, "account:system:serviceaccount:example-ns:example-service")
+			a.paths.connects(t, asked.Session, sessionpath.Legacy)
+		}, oauth.ErrSessionTaken},
+		"a session on the native path that another key holds": {func(t *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
+			a.enrolled(t, enrollment{session: asked.Session, operator: person, live: true})
+			a.paths.connects(t, asked.Session, sessionpath.Native)
 		}, oauth.ErrSessionTaken},
 		"a project that the person does not see": {asking(func(r *wire.SessionTokenRequest) { r.Projects = []string{otherProject} }), projectaccess.ErrNotVisible},
 		"a limited member with no list": {func(_ *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
 			a.dispatch.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
 			asked.Projects = nil
+		}, projectaccess.ErrListRequired},
+		"a member of no Workspace with no list": {func(_ *testing.T, a *outsideAgent, asked *wire.SessionTokenRequest) {
+			a.dispatch.standIn.SetMemberKind(outsider, projectaccess.MemberNone)
+			asked.Person, asked.Projects = outsider, nil
 		}, projectaccess.ErrListRequired},
 		"Dispatch's refusal": {func(_ *testing.T, a *outsideAgent, _ *wire.SessionTokenRequest) { a.dispatch.refuseAccount() }, oauth.ErrAccessUnread},
 		"a stack that offers no native path": {func(_ *testing.T, a *outsideAgent, _ *wire.SessionTokenRequest) {
@@ -242,6 +343,8 @@ func TestASessionTokenIsRefusedWithNothingStored(t *testing.T) {
 			asked := a.asks(t, newKey(t), outsideSession)
 			row.prepare(t, a, &asked)
 			const holders = `select count(*)::text from oauth_session_bindings where session = $1 and principal = $2`
+			const paths = `select coalesce(string_agg(to_jsonb(p)::text, ' ' order by session), 'none') from session_paths p`
+			before := a.idOf(t, paths)
 			if issued, err := a.provider.IssueSessionToken(t.Context(), asked); !errors.Is(err, row.want) || issued.AccessToken != "" {
 				t.Errorf("IssueSessionToken = %+v, %v, want the refusal %q", issued, err, row.want)
 			}
@@ -250,6 +353,9 @@ func TestASessionTokenIsRefusedWithNothingStored(t *testing.T) {
 			}
 			if held := a.idOf(t, holders, asked.Session, "person:"+person); held != "0" {
 				t.Errorf("the name %q belongs to the person after the refusal", asked.Session)
+			}
+			if after := a.idOf(t, paths); after != before {
+				t.Errorf("the refusal changed the stored paths from %s to %s", before, after)
 			}
 		})
 	}
@@ -262,22 +368,175 @@ func (a *outsideAgent) holds(t *testing.T, statement string, args ...any) {
 	}
 }
 
-func (a *outsideAgent) enrolled(t *testing.T, session, by string) {
+func (a *outsideAgent) heldBy(t *testing.T, session, principal string) {
 	t.Helper()
-	launcher := uuid.NewString()
-	a.holds(t, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
-		values ($1, $2, 'example-host', $3, '{}'::jsonb, now() + interval '30 days')`, launcher, by, "thumbprint-of-"+launcher)
-	a.holds(t, `insert into enrollments (id, kind, runtime_id, operator, session_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at)
-		values ($1, 'session', 'example-runtime', $2, $3, 'example-thumbprint', $4, now() - interval '1 day', now())`, uuid.NewString(), by, session, launcher)
+	a.holds(t, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() + interval '1 hour')`, session, principal)
 }
 
-// A person's own enrollment of a session, and the name that they hold already, are no reason to refuse.
+type enrollment struct {
+	session, operator, carry, thumbprint string
+	live                                 bool
+}
+
+func (a *outsideAgent) enrolled(t *testing.T, e enrollment) {
+	t.Helper()
+	launcher, thumbprint := uuid.NewString(), cmp.Or(e.thumbprint, "example-thumbprint")
+	a.holds(t, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
+		values ($1, nullif($2, ''), case when $2 = '' then 'example-service' end, 'example-host', $3, '{}'::jsonb, now() + interval '30 days')`,
+		launcher, e.operator, "thumbprint-of-"+launcher)
+	a.holds(t, `insert into enrollments (id, kind, runtime_id, operator, session_id, carry_principal, thumbprint, launcher_credential_id, lease_expires_at, revoked_at)
+		values ($1, 'session', $8, nullif($2, ''), $3, nullif($4, ''), $5, $6, now() + interval '1 day', case when not $7 then now() end)`,
+		uuid.NewString(), e.operator, e.session, e.carry, thumbprint, launcher, e.live, "runtime-of-"+launcher)
+}
+
+// A person's own enrollments of a session, from before and after an enrollment recorded whose name it has,
+// the name that they hold already, and that of their own sign-in at Dispatch are no reason to refuse.
 func TestAPersonsOwnSessionNameIsTheirs(t *testing.T) {
 	t.Parallel()
-	a := newOutsideAgent(t)
-	a.enrolled(t, outsideSession, "Ada@Example.com")
-	a.given(t, a.asks(t, newKey(t), outsideSession))
-	a.given(t, a.asks(t, newKey(t), outsideSession))
+	a, key := newOutsideAgent(t), newKey(t)
+	a.enrolled(t, enrollment{session: outsideSession, operator: "Ada@Example.com"})
+	a.enrolled(t, enrollment{session: outsideSession, operator: person, carry: "person:" + person})
+	a.given(t, a.asks(t, key, outsideSession))
+	a.given(t, a.asks(t, key, outsideSession))
+
+	a.heldBy(t, otherAgents, "consented:"+person+":"+uuid.NewString())
+	a.given(t, a.asks(t, key, otherAgents))
+	if holder := a.idOf(t, `select principal from oauth_session_bindings where session = $1`, otherAgents); holder != "person:"+person {
+		t.Errorf("the name that the person's sign-in held belongs to %s now, want the person", holder)
+	}
+}
+
+// One key holds a session: another one, also of the same person, gets no token while a token or an
+// enrollment of the session is live. So nobody who has the agent token alone gets the mail of a session
+// that runs.
+func TestAnotherKeyGetsNoTokenOfALiveSession(t *testing.T) {
+	t.Parallel()
+	held, another := newKey(t), newKey(t)
+	for name, row := range map[string]struct {
+		holds func(*testing.T, *outsideAgent)
+		free  bool
+	}{
+		"a token": {func(t *testing.T, a *outsideAgent) { a.given(t, a.asks(t, held, outsideSession)) }, false},
+		"a token that has run out": {func(t *testing.T, a *outsideAgent) {
+			a.given(t, a.asks(t, held, outsideSession))
+			a.holds(t, `update oauth_access_tokens set expires_at = now() - interval '1 second'`)
+		}, true},
+		"a token whose agent token has ended": {func(t *testing.T, a *outsideAgent) {
+			a.given(t, a.asks(t, held, outsideSession))
+			a.loses(t, wire.AccessLoss{AgentToken: a.agentToken})
+			a.agentToken = uuid.NewString()
+		}, true},
+		"a narrowed token": {func(t *testing.T, a *outsideAgent) {
+			a.holds(t, `insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint)
+				values ('narrowed', 'narrowed', jsonb_build_object('session', jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('session', $1::text))), now() + interval '1 hour', $2)`,
+				outsideSession, thumbprint(t, held))
+		}, false},
+		"an enrollment": {func(t *testing.T, a *outsideAgent) {
+			a.enrolled(t, enrollment{session: outsideSession, operator: person, carry: "person:" + person, thumbprint: thumbprint(t, held), live: true})
+		}, false},
+		"an enrollment that has ended": {func(t *testing.T, a *outsideAgent) {
+			a.enrolled(t, enrollment{session: outsideSession, operator: person, carry: "person:" + person, thumbprint: thumbprint(t, held)})
+		}, true},
+		"an enrollment whose lease has run out": {func(t *testing.T, a *outsideAgent) {
+			a.enrolled(t, enrollment{session: outsideSession, operator: person, carry: "person:" + person, thumbprint: thumbprint(t, held), live: true})
+			a.holds(t, `update enrollments set lease_expires_at = now() - interval '1 day'`)
+		}, true},
+		"a token of another session": {func(t *testing.T, a *outsideAgent) { a.given(t, a.asks(t, held, otherAgents)) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newOutsideAgent(t)
+			row.holds(t, a)
+			const tokens = `select count(*)::text from oauth_access_tokens`
+			before := a.idOf(t, tokens)
+			issued, err := a.provider.IssueSessionToken(t.Context(), a.asks(t, another, outsideSession))
+			if row.free {
+				if err != nil {
+					t.Errorf("the other key's request = %v, want a token: nothing live holds the session", err)
+				}
+				return
+			}
+			if !errors.Is(err, oauth.ErrSessionTaken) || issued.AccessToken != "" {
+				t.Errorf("the other key's request = %+v, %v, want the refusal %q", issued, err, oauth.ErrSessionTaken)
+			}
+			if after := a.idOf(t, tokens); after != before {
+				t.Errorf("the broker holds %s tokens after the refusal, want %s as before", after, before)
+			}
+			a.given(t, a.asks(t, held, outsideSession))
+		})
+	}
+}
+
+// A name that somebody takes while Dispatch's answer is on its way to the broker gets no token.
+func TestANameThatIsTakenMeanwhileGetsNoToken(t *testing.T) {
+	t.Parallel()
+	for name, take := range map[string]func(context.Context, *outsideAgent) error{
+		"a pod's registration": func(ctx context.Context, a *outsideAgent) error {
+			_, err := a.provider.RegisterPodSession(ctx, registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, "pod-uid-1", outsideSession, "", 0)
+			return err
+		},
+		"a pane's registration": func(ctx context.Context, a *outsideAgent) error {
+			_, err := a.provider.RegisterPaneSession(ctx, kubernetes.Principal(daemonAccount), serviceends.Origin{}, outsideSession, "example-thumbprint", 1)
+			return err
+		},
+		"another person's claim": func(ctx context.Context, a *outsideAgent) error {
+			_, err := a.store.BindSession(ctx, outsideSession, "person:"+otherPerson, false, time.Now().Add(time.Hour))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, taken := newOutsideAgent(t, func(c *oauth.Config) { listsPaneRegistrars(c, daemonAccount) }), false
+			a.dispatch.standIn.WhileOnItsWay(project, func() {
+				taken = true
+				if err := take(context.WithoutCancel(t.Context()), a); err != nil {
+					t.Errorf("take the name while Dispatch's answer is on its way: %v", err)
+				}
+			})
+			issued, err := a.provider.IssueSessionToken(t.Context(), a.asks(t, newKey(t), outsideSession))
+			if !taken {
+				t.Fatal("the broker asked Dispatch nothing about the project")
+			}
+			if !errors.Is(err, oauth.ErrSessionTaken) || issued.AccessToken != "" {
+				t.Errorf("IssueSessionToken = %+v, %v, want the refusal %q", issued, err, oauth.ErrSessionTaken)
+			}
+			a.expectNoGoodToken(t, outsideSession)
+			if held := a.idOf(t, `select count(*)::text from oauth_session_bindings where principal = $1`, "person:"+person); held != "0" {
+				t.Error("the name belongs to the person after the refusal")
+			}
+		})
+	}
+}
+
+// A session's token and a registration of the same name take turns: the token waits for a registration that
+// has not committed yet, and then finds it.
+func TestASessionTokenWaitsForARegistrationOfItsName(t *testing.T) {
+	t.Parallel()
+	a, ctx := newOutsideAgent(t), testwait.Context(t)
+	registering, err := a.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = registering.Rollback(ctx) }()
+	if err := a.store.LockSessionName(oauthstore.WithTx(ctx, registering), outsideSession); err != nil {
+		t.Fatal(err)
+	}
+	asked, done := a.asks(t, newKey(t), outsideSession), make(chan error, 1)
+	go func() {
+		_, err := a.provider.IssueSessionToken(ctx, asked)
+		done <- err
+	}()
+	storetest.AwaitLockWaiters(t, a.pool, registering, 1)
+	if _, err := registering.Exec(ctx, `insert into pane_session_registrars (session_name, machine) values ($1, 'example-machine')`, outsideSession); err != nil {
+		t.Fatal(err)
+	}
+	if err := registering.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the token's request to end", done); !errors.Is(err, oauth.ErrSessionTaken) {
+		t.Errorf("IssueSessionToken = %v, want the refusal %q", err, oauth.ErrSessionTaken)
+	}
+	a.expectNoGoodToken(t, outsideSession)
 }
 
 // The end of an agent token ends the tokens that were given for it and no other, whichever session holds
@@ -299,10 +558,12 @@ func TestTheEndOfAnAgentTokenEndsItsSessionsTokens(t *testing.T) {
 	if !a.atTheHub(t, kept.AccessToken).Active {
 		t.Error("the token of another agent token ended with it")
 	}
-	asked := a.asks(t, newKey(t), outsideSession)
-	asked.AgentToken = ended
-	if issued, err := a.provider.IssueSessionToken(t.Context(), asked); !errors.Is(err, oauth.ErrAgentTokenOver) {
-		t.Errorf("after the end of the agent token IssueSessionToken = %+v, %v, want %q", issued, err, oauth.ErrAgentTokenOver)
+	for broker, provider := range map[string]*oauth.Provider{"the broker": a.provider, "a broker that starts after it": a.startedAgain(t)} {
+		asked := a.asks(t, newKey(t), outsideSession)
+		asked.AgentToken = ended
+		if issued, err := provider.IssueSessionToken(t.Context(), asked); !errors.Is(err, oauth.ErrAgentTokenOver) {
+			t.Errorf("after the end of the agent token %s answers %+v, %v, want %q", broker, issued, err, oauth.ErrAgentTokenOver)
+		}
 	}
 	if again := a.given(t, a.asks(t, newKey(t), outsideSession)); !a.atTheHub(t, again.AccessToken).Active {
 		t.Error("the session got no good token for another agent token")
@@ -313,6 +574,17 @@ func TestTheEndOfAnAgentTokenEndsItsSessionsTokens(t *testing.T) {
 	if a.atTheHub(t, kept.AccessToken).Active {
 		t.Error("the token is good after the loss of its project")
 	}
+}
+
+// startedAgain is a broker that starts on the database of a and remembers nothing of a's.
+func (a *outsideAgent) startedAgain(t *testing.T) *oauth.Provider {
+	t.Helper()
+	return newFixtureOn(t, a.dsn, func(c *oauth.Config) {
+		c.Exchange = a.config
+		a.dispatch.restarted(a.dispatch.standIn.URL, nil).configure(c)
+		a.paths.configure(c)
+		c.AgentTokenSessions = true
+	}).provider
 }
 
 // A loss that Dispatch tells while its own answer is on the way to the broker leaves no good token.

@@ -100,7 +100,7 @@ const ReplacesLimit = 16
 // session without a path then starts on Legacy, as if its program could not run Native, or nobody would
 // give it mail. It changes nothing for an actor. NativeAlone is a session that has no way to Legacy: where
 // it has no path, it starts on Native on each stack that offers it at all, whichever sessions and programs
-// the stack names.
+// the stack names. StoresNothing is a request whose token can still be refused: Tell notes nothing of it.
 type TokenRequest struct {
 	Session, Holder string
 	Programs        []Path
@@ -108,6 +108,7 @@ type TokenRequest struct {
 	Actor           bool
 	AwayFromHub     bool
 	NativeAlone     bool
+	StoresNothing   bool
 }
 
 // Login is one sign-in of a session at the hub, by what its token says. Refused is one that the hub turns

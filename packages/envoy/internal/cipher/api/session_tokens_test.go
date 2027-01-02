@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -26,6 +27,38 @@ import (
 )
 
 const sessionTokensURL = "https://dispatch.example/api/v2/agents/example-agent/envoy-tokens"
+
+// A token that POST /v1/session-tokens gave opens the hub and nothing else of the broker, like the token of
+// TestATokenThatOnlyTheHubReadsOpensNothingElse. The broker that gave it stands on the same database.
+func TestASessionTokenOpensNothingButTheHub(t *testing.T) {
+	t.Parallel()
+	ts, key := newTestServerWith(t, withoutRateLimits), newSigningKey(t)
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PRIV": {Visibility: "private", Listed: []string{heldAda}}},
+		map[string]string{heldAda: projectaccess.MemberFull})
+	access := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	access.Keep(ts.deps.Enroll.Store, nil, nil)
+	giving := ts.deps
+	withProvider(t, func(c *oauth.Config) {
+		c.AgentTokenSessions, c.Exchange.Projects, c.Exchange.Member = true, access, projectaccess.Members(access, nil)
+		c.Paths = oauth.PathSettings{
+			Hub: config.NATSAuthReader(),
+			Tell: func(context.Context, sessionpath.TokenRequest) (sessionpath.Told, error) {
+				return sessionpath.Told{Path: sessionpath.Native}, nil
+			},
+			ListDiffers: func(context.Context, string, sessionlist.List) ([]string, error) { return nil, nil },
+		}
+	})(&giving)
+	mux := http.NewServeMux()
+	api.Register(mux, giving)
+	broker := httptest.NewServer(mux)
+	t.Cleanup(broker.Close)
+	asked := askForSessionToken(t, key)
+	given := send(t, http.DefaultClient, request(t, http.MethodPost, broker.URL+"/v1/session-tokens", jsonBody(t, asked), map[string]string{"Authorization": "Bearer " + ts.uiToken}))
+	if given.status != http.StatusOK {
+		t.Fatalf("POST /v1/session-tokens = %d %s, want a token", given.status, given.body)
+	}
+	ts.requireOpensNothingButTheHub(t, decode[wire.SessionToken](t, given.body).AccessToken, asked.Session, key)
+}
 
 func askForSessionToken(t *testing.T, key *ecdsa.PrivateKey) wire.SessionTokenRequest {
 	t.Helper()
@@ -68,6 +101,7 @@ func TestTheSessionTokenRouteAnswersATokenOrItsReason(t *testing.T) {
 		access.Keep(d.Enroll.Store, nil, nil)
 		d.Hold = hold.New(hold.Config{Access: access, Now: clock.now})
 		withProvider(t, func(c *oauth.Config) {
+			c.AgentTokenSessions = true
 			c.Exchange.Projects, c.Exchange.Hold, c.Exchange.Member = access, d.Hold, projectaccess.Members(access, nil)
 			c.Paths = oauth.PathSettings{
 				Hub:         config.NATSAuthReader(),
@@ -97,6 +131,13 @@ func TestTheSessionTokenRouteAnswersATokenOrItsReason(t *testing.T) {
 		t.Errorf("Dispatch reads the token as %+v, want it not live", got)
 	}
 
+	path.Problem = sessionpath.ProgramTooOld
+	status, body = asks(t, askForSessionToken(t, key))
+	if got := decode[wire.SessionToken](t, body); status != http.StatusOK || got.PathProblem != string(sessionpath.ProgramTooOld) {
+		t.Errorf("where the path has a problem POST /v1/session-tokens = %d %s, want a token and the problem", status, body)
+	}
+	path.Problem = ""
+
 	for _, row := range []struct {
 		name   string
 		change func(*wire.SessionTokenRequest)
@@ -110,6 +151,7 @@ func TestTheSessionTokenRouteAnswersATokenOrItsReason(t *testing.T) {
 			r.AgentTokenExpiresAt = &ended
 		}, want: "403 AGENT_TOKEN_ENDED"},
 		{name: "another person's project", change: func(r *wire.SessionTokenRequest) { r.Projects = []string{"OTHER"} }, want: "403 PROJECT_NOT_VISIBLE"},
+		{name: "another key for the session", change: func(r *wire.SessionTokenRequest) { *r = askForSessionToken(t, newSigningKey(t)) }, want: "409 SESSION_TAKEN"},
 		{name: "another person for the session", change: func(r *wire.SessionTokenRequest) { r.Person, r.Projects = servedBob, []string{"OTHER"} }, want: "409 SESSION_TAKEN"},
 		{name: "a limited member with no list", change: func(r *wire.SessionTokenRequest) {
 			*r = askForSessionToken(t, key)

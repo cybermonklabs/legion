@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -37,11 +39,12 @@ var (
 	// too old, or that was used before.
 	ErrSessionProof = errors.New("the DPoP proof is not for this request, this session and this agent token, or is too old, or was used before; sign a new one")
 	// ErrSessionTaken is a session whose name belongs to somebody else, or to a pod or a pane, which get
-	// their tokens in another way.
-	ErrSessionTaken = errors.New("the session's name is not free for this person's agent token; use the session's own id")
+	// their tokens in another way, or one that another key holds.
+	ErrSessionTaken = errors.New("the session's name is not free for this person's agent token and this key; use the session's own id, and the key that it got its last token with")
 	// ErrAgentTokenOver is an agent token that has ended.
 	ErrAgentTokenOver = errors.New("the agent token has ended")
-	// ErrNoNativePath is a session that cannot get its messages from the hub itself.
+	// ErrNoNativePath is a session that cannot get its messages from the hub itself, and every session while
+	// Config.AgentTokenSessions is off.
 	ErrNoNativePath = errors.New("the session cannot get its messages from the hub: this stack does not offer that yet, or the session gets them from a listener")
 	// ErrAccessUnread is an answer of Dispatch's that is missing.
 	ErrAccessUnread = errors.New("Dispatch could not be asked what the person may see")
@@ -53,8 +56,12 @@ const sessionTokenLifetime = time.Hour
 
 // IssueSessionToken gives the session that asked names a token that the hub alone takes, bound to the key
 // of its proof. The token acts for the person with the projects of the agent token, ends with the agent
-// token, and is refused once Dispatch has told of the agent token's end (EndLost).
+// token, and is refused once Dispatch has told of the agent token's end (EndLost). It does not ask whether
+// the person's credentials are held: the caller does, before.
 func (p *Provider) IssueSessionToken(ctx context.Context, asked wire.SessionTokenRequest) (wire.SessionToken, error) {
+	if !p.agentTokenSessions {
+		return wire.SessionToken{}, ErrNoNativePath
+	}
 	claims, err := p.sessionTokenClaims(asked)
 	if err != nil {
 		return wire.SessionToken{}, err
@@ -76,6 +83,11 @@ func (p *Provider) IssueSessionToken(ctx context.Context, asked wire.SessionToke
 	if err != nil {
 		return wire.SessionToken{}, err
 	}
+	if err := p.reserveSessions(ctx); err != nil {
+		return wire.SessionToken{}, err
+	}
+	// The name is asked for twice. Here a taken one is answered as taken, whatever Dispatch or the path
+	// says. Only storeSessionToken, under the name's lock, decides that it is free.
 	if err := p.nameFree(ctx, claims); err != nil {
 		return wire.SessionToken{}, err
 	}
@@ -124,11 +136,26 @@ func (p *Provider) sessionTokenClaims(asked wire.SessionTokenRequest) (oauthwire
 	}, nil
 }
 
-// sessionKey answers the thumbprint of the key that signed the session's proof. The proof's address holds
-// the session's id, so that a proof for one session gets no token for another.
+// proofNames reports whether the request that a proof was signed for is the one with which session asks
+// Dispatch for its token: POST /api/v2/agents/<session>/envoy-tokens. Any looser rule would let a proof for
+// one session, or for another route, get the token of a session whose id stands elsewhere in the address.
+func proofNames(method, address, session string) bool {
+	at, err := url.Parse(address)
+	if err != nil || method != http.MethodPost {
+		return false
+	}
+	id, agents := strings.CutPrefix(at.EscapedPath(), "/api/v2/agents/")
+	id, tokens := strings.CutSuffix(id, "/envoy-tokens")
+	if !agents || !tokens || strings.Contains(id, "/") {
+		return false
+	}
+	named, err := url.PathUnescape(id)
+	return err == nil && named == session
+}
+
+// sessionKey answers the thumbprint of the key that signed the session's proof.
 func (p *Provider) sessionKey(ctx context.Context, asked wire.SessionTokenRequest) (string, error) {
-	at, err := url.Parse(asked.ProofURL)
-	if err != nil || !slices.Contains(strings.Split(at.Path, "/"), asked.Session) {
+	if !proofNames(asked.ProofMethod, asked.ProofURL, asked.Session) {
 		return "", ErrSessionProof
 	}
 	proof, err := p.holderProofs.ValidateDPoPProof(ctx, asked.ProofMethod, asked.ProofURL, asked.Proof, p.holderNonce)
@@ -141,28 +168,25 @@ func (p *Provider) sessionKey(ctx context.Context, asked wire.SessionTokenReques
 	return proof.Thumbprint, nil
 }
 
-// nameFree refuses a name that an entry of the configuration fixes, that a pod or a pane registered, or
-// that another person holds or has enrolled. The claim of the name asks for its holder again, in the
-// token's transaction.
+// nameFree refuses a name that an entry of the configuration fixes, that a pod or a pane registered, that
+// anybody but the person enrolled, or that anybody but the person and their own sign-in holds.
 func (p *Provider) nameFree(ctx context.Context, claims oauthwire.Claims) error {
 	if p.fixedSession(claims.Session) {
 		return ErrSessionTaken
 	}
-	if err := p.reserveSessions(ctx); err != nil {
-		return err
-	}
-	registered, err := p.store.NameRegistered(ctx, claims.Session, claims.Person)
+	principal := exchange.PersonPrincipal(claims.Person)
+	registered, err := p.store.NameRegistered(ctx, claims.Session, principal)
 	if err != nil {
 		return err
 	}
-	if registered {
+	held, err := p.store.LiveSessionHolder(ctx, claims.Session)
+	if err != nil {
+		return err
+	}
+	if registered || held.Holder != "" && held.Holder != principal && !oauthstore.SignInOfPerson(held.Holder, principal) {
 		return ErrSessionTaken
 	}
-	err = p.heldForAnotherPerson(ctx, claims.Session, claims.Person)
-	if _, held := errors.AsType[*oauthstore.PaneSessionHeldError](err); held {
-		return ErrSessionTaken
-	}
-	return err
+	return nil
 }
 
 // sessionRights asks Dispatch whether the person sees each project of claims, and what kind of member they
@@ -185,10 +209,17 @@ func (p *Provider) sessionRights(ctx context.Context, claims *oauthwire.Claims) 
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrAccessUnread, err)
 	}
+	// Dispatch sees an address outside its Workspace as no member, which ListAllowed does not take for a
+	// limited one.
+	if member == rights.MemberLimited && len(claims.Projects) == 0 {
+		return fmt.Errorf("%w: %s", projectaccess.ErrListRequired, claims.Person)
+	}
 	claims.Member = string(member)
 	return nil
 }
 
+// nativePath stores nothing of the session: who holds it and what its program can run is noted at its first
+// login (sessionpath.Store.Admit), since the token can still be refused.
 func (p *Provider) nativePath(ctx context.Context, claims oauthwire.Claims) (sessionpath.Told, []string, error) {
 	if p.paths.Tell == nil {
 		return sessionpath.Told{}, nil, ErrNoNativePath
@@ -197,7 +228,7 @@ func (p *Provider) nativePath(ctx context.Context, claims oauthwire.Claims) (ses
 	defer cancel()
 	holder := sessionpath.HolderOf(claims.Person, "")
 	told, err := p.paths.Tell(read, sessionpath.TokenRequest{
-		Session: claims.Session, Holder: holder, Programs: []sessionpath.Path{sessionpath.Native}, NativeAlone: true,
+		Session: claims.Session, Holder: holder, Programs: []sessionpath.Path{sessionpath.Native}, NativeAlone: true, StoresNothing: true,
 	})
 	switch {
 	case err != nil:
@@ -206,6 +237,8 @@ func (p *Provider) nativePath(ctx context.Context, claims oauthwire.Claims) (ses
 		return sessionpath.Told{}, nil, ErrSessionTokenLater
 	case told.Path != sessionpath.Native:
 		return sessionpath.Told{}, nil, ErrNoNativePath
+	case told.Problem != "":
+		return told, nil, nil
 	}
 	problem, differs, err := p.listProblem(read, claims.Session, sessionlist.List{Access: claims.ProjectScope, Projects: claims.Projects, Identity: holder})
 	if err != nil {
@@ -216,22 +249,13 @@ func (p *Provider) nativePath(ctx context.Context, claims oauthwire.Claims) (ses
 }
 
 func (p *Provider) storeSessionToken(ctx context.Context, claims oauthwire.Claims, key string, expires time.Time) (string, error) {
-	client, err := p.store.GetClient(ctx, oauthwire.ExchangeClientID)
-	if err != nil {
-		return "", err
-	}
 	principal := exchange.PersonPrincipal(claims.Person)
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username, session.Principal = claims.Session, principal, principal
 	session.Origin = oauthstore.Origin{Own: oauthstore.OwnAgentToken}
 	session.Decided = claims
 	session.SetClaims(claims)
-	session.SetDPoPJWKThumbprint(key)
-	session.SetExpiresAt(oauth2.AccessToken, expires)
-	request := oauth2.NewRequest()
-	request.Client, request.Session = client, session
-	request.RequestedAt = time.Now().UTC().Truncate(time.Second)
-	token, signature, err := p.strategy.GenerateAccessToken(ctx, request)
+	token, signature, request, err := p.boundToken(ctx, session, key, expires, nil)
 	if err != nil {
 		return "", err
 	}
@@ -249,6 +273,12 @@ func (p *Provider) storeSessionToken(ctx context.Context, claims oauthwire.Claim
 	case err != nil:
 		return "", err
 	}
+	if err := p.store.LockSessionName(tx, claims.Session); err != nil {
+		return "", err
+	}
+	if err := p.nameFree(tx, claims); err != nil {
+		return "", err
+	}
 	if err := p.store.CreateAccessTokenSession(tx, signature, request); err != nil {
 		return "", err
 	}
@@ -258,6 +288,14 @@ func (p *Provider) storeSessionToken(ctx context.Context, claims oauthwire.Claim
 	}
 	if err != nil {
 		return "", err
+	}
+	// After the claim, which waits for every other claim of the name, so that this sees their tokens.
+	another, err := p.store.AnotherKeyHolds(tx, claims.Session, key)
+	if err != nil {
+		return "", err
+	}
+	if another {
+		return "", ErrSessionTaken
 	}
 	if err := p.store.Commit(tx); err != nil {
 		return "", err

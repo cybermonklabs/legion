@@ -48,6 +48,10 @@ type Config struct {
 	Approve         *ApproveSettings
 	DispatchSignIn  bool
 
+	// AgentTokenSessions has IssueSessionToken give tokens (BROKER_AGENT_TOKEN_SESSIONS). Off, it refuses
+	// every request with ErrNoNativePath and spends no proof.
+	AgentTokenSessions bool
+
 	Paths PathSettings
 }
 
@@ -70,6 +74,8 @@ type Provider struct {
 	dispatchSignIn bool
 
 	paths PathSettings
+
+	agentTokenSessions bool
 
 	grantTypes        []string
 	subjectTokenTypes []string
@@ -217,6 +223,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
 		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 		paths:             c.Paths,
+
+		agentTokenSessions: c.AgentTokenSessions,
 	}
 	if store != nil {
 		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {

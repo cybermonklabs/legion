@@ -112,8 +112,7 @@ func LockTokensSQL(where string) string {
 // EndLost ends the stored grants and the tokens that each of losses names, hides the lost projects in
 // the kept answers, and stores the names of the tokens with the loss for the copies that cut
 // connections (UnwrittenEnds). A loss that was told before ends nothing again. One that names nobody and
-// nothing is left out: with an empty person it would read as everybody. That of an agent token goes its
-// own way for the same reason.
+// nothing is left out: with an empty person it would read as everybody.
 func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	losses = namedLosses(losses)
 	if len(losses) == 0 {
@@ -157,13 +156,13 @@ func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 	if len(limited) > 0 {
 		batch.Queue(limitMembers, limited, limitedAt)
 	}
-	for _, statement := range endLost {
+	for _, statement := range endGrants {
 		batch.Queue(statement, ids, persons, projects)
 	}
-	batch.Queue(hideLostProjects, persons, projects)
-	if len(agentTokens) > 0 {
-		batch.Queue(endForAgentTokens, revocations, agentTokens)
+	for _, statement := range endTokens {
+		batch.Queue(statement, ids, persons, projects, revocations, agentTokens)
 	}
+	batch.Queue(hideLostProjects, persons, projects)
 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 		return fmt.Errorf("end what a loss names: %w", err)
 	}
@@ -253,10 +252,10 @@ const lossOfEach = `live
 	join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project)
 		on loss.person = who.person collate "C" and loss.project = what.project`
 
-var endLost = []string{
-	deleteLostGrants("result_grants"), deleteLostGrants("approve_grants"),
-	endLostTokens("oauth_access_tokens"), endLostTokens("oauth_narrowed_access_tokens"),
-}
+var (
+	endGrants = []string{deleteLostGrants("result_grants"), deleteLostGrants("approve_grants")}
+	endTokens = []string{endLostTokens("oauth_access_tokens"), endLostTokens("oauth_narrowed_access_tokens")}
+)
 
 func deleteLostGrants(table string) string {
 	return `with live as (select id as held, lower((extra ->> 'person') collate "C") as person, extra ->> 'projects' as projects from ` + table + `),
@@ -268,26 +267,18 @@ func deleteLostGrants(table string) string {
 // expired one opens nothing, and its login at the hub has ended with it at the latest
 // (natscallout.loginEnd). The minute is for the hub's clock. A machine's token that is held for
 // somebody (oauthwire.Claims.HeldFor) ends as they are limited, and stays as they lose one project: a
-// machine has its projects by the operator's entry.
+// machine has its projects by the operator's entry. $4 and $5 are the losses of agent tokens and those
+// tokens: they are no rows of the first three, where they would name everybody.
 func endLostTokens(table string) string {
 	return `with live as materialized (
 			select signature, request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects,
-				lower((request #>> '{session,extra,held_for}') collate "C") as holder
+				lower((request #>> '{session,extra,held_for}') collate "C") as holder, request #>> '{session,extra,agent_token}' as agent_token
 			from ` + table + ` where expires_at > now() - interval '1 minute'),
 		fits as (select live.signature, live.request_id, loss.id from ` + lossOfEach + `
 			union all select live.signature, live.request_id, loss.id from live
-				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''),` + endFits(table)
-}
-
-// endForAgentTokens ends the tokens that Dispatch asked for, for the agent tokens that losses name. They
-// stand in this table alone.
-var endForAgentTokens = `with fits as (select t.signature, t.request_id, loss.id from oauth_access_tokens t
-			join unnest($1::uuid[], $2::text[]) as loss (id, agent_token) on t.request #>> '{session,extra,agent_token}' = loss.agent_token
-			where t.expires_at > now() - interval '1 minute'),` + endFits("oauth_access_tokens")
-
-// endFits ends the tokens of table that fits names, and stores their request ids with the loss.
-func endFits(table string) string {
-	return `
+				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''
+			union all select live.signature, live.request_id, loss.id from live
+				join unnest($4::uuid[], $5::text[]) as loss (id, agent_token) on loss.agent_token = live.agent_token),
 		named as materialized (select distinct on (signature) signature, request_id, id from fits order by signature),
 		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
 		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)

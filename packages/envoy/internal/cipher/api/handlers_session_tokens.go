@@ -21,7 +21,8 @@ type sessionTokenBody = wire.SessionTokenRequest
 type sessionTokenResponse = wire.SessionToken
 
 // issueSessionToken takes the person, the projects and the agent token on Dispatch's word, and the key of
-// the session only on the session's own proof.
+// the session only on the session's own proof. Whether the person's credentials are held is asked here, since
+// IssueSessionToken does not ask it.
 func (s *server) issueSessionToken(w http.ResponseWriter, r *http.Request, _ string) {
 	var body sessionTokenBody
 	if !readJSON(w, r, &body, "SESSION_TOKEN_INVALID") || s.refuseHeld(w, r, body.Person) {
@@ -32,7 +33,8 @@ func (s *server) issueSessionToken(w http.ResponseWriter, r *http.Request, _ str
 	switch {
 	case err == nil:
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, sessionTokenResponse(issued))
+		var given sessionTokenResponse = issued
+		writeJSON(w, http.StatusOK, given)
 	case errors.Is(err, oauth.ErrSessionTokenInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_TOKEN_INVALID", err.Error())
 	case errors.Is(err, oauth.ErrSessionProof):
