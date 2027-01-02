@@ -721,7 +721,7 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig, fake := newRelayRigUnownedOnFakeClock(t)
-			standby := standbyRegistrationRig(t, rig)
+			standby := newSessionConsumerRigOn(t, relayRigClient(t, rig.url), rig.url)
 			counted, _ := heldMetrics(t, rig.sessionConsumerRig)
 			rewrites := newSessionRewrites(rig.deps.sessions, clock.Real(), nil, rig.harness.config.logger)
 			rig.deps.consumers.rewrites = rewrites
