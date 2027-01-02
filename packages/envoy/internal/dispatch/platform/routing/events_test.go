@@ -53,7 +53,6 @@ func readDraft(ctx context.Context, in *readDraftInput) (*JSONOrEvents[draftedWo
 func eventsOperation() Operation[readDraftInput, JSONOrEvents[draftedWords]] {
 	return Operation[readDraftInput, JSONOrEvents[draftedWords]]{
 		Huma:    huma.Operation{Method: http.MethodGet, Path: "/issues/{issue}/draft"},
-		Policy:  Policy{Versions: OnlyV2},
 		Answers: AnswerForm{Opaque: "the draft, or its events", OpaqueContentTypes: []string{EventStreamType}},
 	}
 }
@@ -68,15 +67,16 @@ func requestAsSent(r *http.Request) *Request {
 func TestAReadAnswersJSONOrEventsByAccept(t *testing.T) {
 	bindings := []Binding{
 		Bind(eventsOperation(), readDraft, Hooks{}),
-		Bind(Operation[readDraftInput, draftedOutput]{Huma: huma.Operation{Method: http.MethodGet, Path: "/issues/{issue}/alone"}, Policy: Policy{Versions: OnlyV2}},
+		Bind(Operation[readDraftInput, draftedOutput]{Huma: huma.Operation{Method: http.MethodGet, Path: "/issues/{issue}/alone"}},
 			func(_ context.Context, in *readDraftInput) (*draftedOutput, error) {
 				read, err := draftOf(in.Issue)
 				return &draftedOutput{read}, err
 			}, Hooks{}),
 	}
-	for reader, handler := range map[string]http.Handler{"Huma": serveRead(t, false, bindings...), "the decoder": compose(t, nil, requestAsSent, bindings...)} {
+	handler := serveRead(t, false, bindings...)
+	for reader, root := range map[string]string{"Huma": "/api/v2/issues/", "the decoder": "/api/v1/issues/"} {
 		answer := func(path string, accept []string) (string, []string) {
-			request := httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+path, nil)
+			request := httptest.NewRequest(http.MethodGet, root+path, nil)
 			request.Header["Accept"] = accept
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, request)

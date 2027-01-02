@@ -117,7 +117,8 @@ type AddSwatchInput struct {
 
 type SwatchOutput struct{ Body Swatch }
 
-// AddSwatch is a typed upload, whose body is JSON or a multipart form with content or a file.
+// AddSwatch is a typed upload, whose body is JSON or a multipart form with content or a file. It states
+// its form by hand, which Huma would not check, so /api/v1 alone has it.
 var AddSwatch = routing.Declare(Operations, routing.Operation[AddSwatchInput, SwatchOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-swatches", Description: "Add a swatch, as text or as a file.",
@@ -134,7 +135,7 @@ var AddSwatch = routing.Declare(Operations, routing.Operation[AddSwatchInput, Sw
 			}},
 		}},
 	},
-	Policy: projectWrite,
+	Policy: decodedProjectWrite,
 })
 
 // NewDecal is the body of AddDecal. Its type alone describes it, for a form's fields as for JSON.
@@ -159,7 +160,7 @@ type AddDecalInput struct {
 
 type DecalOutput struct{ Body Decal }
 
-// AddDecal is a typed upload at an address that nothing served before, so Huma reads its fields.
+// AddDecal is a typed upload at /api/v2 alone.
 var AddDecal = routing.Declare(Operations, routing.Operation[AddDecalInput, DecalOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-decals", Description: "Add a decal, as text or as a file.",

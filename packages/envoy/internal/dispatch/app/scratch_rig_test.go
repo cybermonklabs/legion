@@ -52,6 +52,7 @@ func scratchRows(serve func(...apptest.Option) http.Handler) http.Handler {
 			if route.Ref != core.OperationRouteRef(form.Binding.Facts()) {
 				continue
 			}
+			route.HumaReads, route.PassedOver = false, nil
 			route.Handler = func(w http.ResponseWriter, r *http.Request) {
 				form.Row(background.Server, w, r.WithContext(routing.WithRequest(r.Context(), background.Request(r))))
 			}
@@ -186,6 +187,30 @@ func (forms scratchForms) answers(t *testing.T, why string, sent scratchRequest,
 	}
 	return row
 }
+
+type refusal struct {
+	status   int
+	starting string
+}
+
+// refuses sends a request whose input is refused. At /api/v1 the decoder reads it for the operation and for
+// its row, which answer alike. At /api/v2 Huma reads it for the operation, behind every layer and with codes
+// of its own, and its row is no measure for it.
+func (forms scratchForms) refuses(t *testing.T, why string, sent scratchRequest, decoder, huma refusal) {
+	t.Helper()
+	if !routing.UnderV2(sent.path) {
+		forms.answers(t, why, sent, decoder.status, decoder.starting)
+		return
+	}
+	operation := httptest.NewRecorder()
+	forms.operations.ServeHTTP(operation, forms.build(t, sent))
+	if operation.Code != huma.status || !startsAs(sent.path, huma.status, operation.Body.String(), huma.starting) {
+		t.Errorf("%s: the operation answered %d %s, want %d and a body that starts with %q", why, operation.Code, operation.Body, huma.status, huma.starting)
+	}
+}
+
+// invalidInput is Huma's refusal of an input that is not of its type.
+var invalidInput = refusal{http.StatusBadRequest, `{"code":"INVALID_INPUT",`}
 
 type signedIn struct{ person string }
 

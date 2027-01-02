@@ -67,9 +67,9 @@ type writtenInput[B any] struct {
 	Body B
 }
 
-func writing[B any](noun string) routing.Binding {
+func writing[B any](noun string, versions routing.Versions) routing.Binding {
 	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[writtenInput[B], testserver.PaintOutput]) {
-		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/"+noun, routing.OnlyV2
+		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/"+noun, versions
 	}), testserver.Paints, routing.Hooks{Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }})
 }
 
@@ -80,25 +80,25 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
 	server := served(t, rig.Deps(),
-		writing[paintNote]("notes").AtServedAddress(), writing[namedPaint]("named").AtServedAddress(), writing[layeredPaint]("layered").AtServedAddress(),
-		writing[paintNote]("new-notes"), writing[newlyNamedPaint]("new-named"))
+		writing[paintNote]("notes", 0), writing[namedPaint]("named", routing.OnlyV1), writing[layeredPaint]("layered", routing.OnlyV1),
+		writing[newlyNamedPaint]("new-named", routing.OnlyV2))
 	for _, sent := range []struct {
-		why, noun, body string
+		why, path, body string
 		status          int
 		holds           string
 	}{
-		{"a write into another session", "notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
-		{"a write into the caller's own session", "notes", `{"session":"` + apitest.BrokerTestSession + `"}`, http.StatusOK, ""},
-		{"a body that its own check refuses", "named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
-		{"a body that its own check admits", "named", `{"colour":"red"}`, http.StatusOK, ""},
-		{"a write into another session that Huma reads", "new-notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
-		{"a body that Huma reads and its own check refuses", "new-named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
-		{"a body that Huma reads and its own check admits", "new-named", `{"colour":"red"}`, http.StatusOK, ""},
-		{"a body that names an earlier fault than its decode", "layered", `{"layers":5,"coats":"two"}`, http.StatusBadRequest, "invalid JSON body: the layers: "},
-		{"a body that knows of no earlier fault", "layered", `{"layers":["red"],"coats":"two"}`, http.StatusBadRequest, "coats takes a whole number, not a string"},
+		{"a write into another session", "/api/v1/projects/BRK/notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
+		{"a write into the caller's own session", "/api/v1/projects/BRK/notes", `{"session":"` + apitest.BrokerTestSession + `"}`, http.StatusOK, ""},
+		{"a body that its own check refuses", "/api/v1/projects/BRK/named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
+		{"a body that its own check admits", "/api/v1/projects/BRK/named", `{"colour":"red"}`, http.StatusOK, ""},
+		{"a write into another session that Huma reads", "/api/v2/projects/BRK/notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
+		{"a body that Huma reads and its own check refuses", "/api/v2/projects/BRK/new-named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
+		{"a body that Huma reads and its own check admits", "/api/v2/projects/BRK/new-named", `{"colour":"red"}`, http.StatusOK, ""},
+		{"a body that names an earlier fault than its decode", "/api/v1/projects/BRK/layered", `{"layers":5,"coats":"two"}`, http.StatusBadRequest, "invalid JSON body: the layers: "},
+		{"a body that knows of no earlier fault", "/api/v1/projects/BRK/layered", `{"layers":["red"],"coats":"two"}`, http.StatusBadRequest, "coats takes a whole number, not a string"},
 	} {
 		response := httptest.NewRecorder()
-		server.ServeHTTP(response, rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+sent.noun, json.RawMessage(sent.body)))
+		server.ServeHTTP(response, rig.Request(t, http.MethodPost, sent.path, json.RawMessage(sent.body)))
 		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.holds) {
 			t.Errorf("%s, %s: answered %d %s, want %d holding %q", sent.why, sent.body, response.Code, response.Body.String(), sent.status, sent.holds)
 		}

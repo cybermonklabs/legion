@@ -5,6 +5,7 @@ package routes_test
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ func movedFrom(route core.ApiRoute) humaserve.StampedOperation {
 		Policy: route.Policy(),
 	}.Facts()
 	facts.Huma.Path = strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))
-	facts.Ref.Path, facts.ServedBefore = facts.Huma.Path, true
+	facts.Ref.Path = facts.Huma.Path
 	facts.Query, facts.Body, facts.Answers = route.Query, route.Body, api.AnswerSetOfForTest(route.Shape)
 	facts.Huma.DefaultStatus, facts.Body.WritesContent = facts.Answers.Status, route.WritesContent
 	return humaserve.StampedOperation{Version: route.Version, ApproveStates: route.ApproveStates, Facts: facts}
@@ -44,17 +45,18 @@ func humaPartOf(t *testing.T, version int, operations []humaserve.StampedOperati
 // TestAMovedOperationKeepsItsIDNamesAndExtensions states each /api/v2 row of the table as the module
 // operation it would be, with the stamps the table gave it, and holds it to the operation that the
 // table's emitter writes for the row: its ID, description, extensions, parameters, request body and
-// answers, each schema under the same name.
+// answers, each schema under the same name. Where Huma reads the operation, its parameters and the bounds
+// of its list come from the operation's input, which a row does not have, and it adds the codes of its own refusals.
 func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 	t.Parallel()
 	var operations []humaserve.StampedOperation
-	names := map[string]bool{}
+	readByHuma := map[string]bool{}
 	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)) {
 		if !route.Columns {
 			continue
 		}
 		operations = append(operations, movedFrom(route))
-		names[route.Method+" "+route.Pattern] = true
+		readByHuma[route.Method+" "+route.Pattern] = !route.Policy().Undecoded
 	}
 	if len(operations) == 0 {
 		t.Fatal("the table holds no /api/v2 row")
@@ -70,13 +72,23 @@ func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 	if err := json.Unmarshal(files[1].Bytes, &emitted); err != nil {
 		t.Fatal(err)
 	}
-	for name := range names {
+	for name, byHuma := range readByHuma {
 		method, path, _ := strings.Cut(name, " ")
 		row := emitted.Paths[path][strings.ToLower(method)]
 		var moved map[string]any
 		if err := json.Unmarshal(part.Paths[path][strings.ToLower(method)], &moved); err != nil {
 			t.Errorf("%s: the Huma part states %q: %v", name, part.Paths[path][strings.ToLower(method)], err)
 			continue
+		}
+		if byHuma {
+			for _, fromInput := range []string{"parameters", "x-list"} {
+				delete(row, fromInput)
+				delete(moved, fromInput)
+			}
+			codes := row["x-refusal-codes"].(map[string]any)
+			for _, code := range []string{"QUERY_KEY_UNKNOWN", "INVALID_INPUT", "CAP_EXCEEDED"} {
+				codes[code] = float64(http.StatusBadRequest)
+			}
 		}
 		for key := range row {
 			if !reflect.DeepEqual(moved[key], row[key]) {

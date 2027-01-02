@@ -32,8 +32,7 @@ import (
 // a place that humadoc lists. The emitter writes every other type in the published document, so
 // there only the pass's rules for null are held, over the members they touch.
 //
-// It leaves out an operation at an address that nothing served before, whose types no row ever stated, and
-// what a listed module's type states in a Schema or TransformSchema method: the whole
+// It leaves out what a listed module's type states in a Schema or TransformSchema method: the whole
 // schema of a type with one, and each member whose type has one. The emitter reads no such method,
 // so it cannot say which form is right. The comparison with the base's document holds them
 // (envoy-dispatch openapi --against).
@@ -73,9 +72,6 @@ func TestAListedModuleNeedsNoRow(t *testing.T) {
 		Policy: routing.Policy{Kind: routing.KindItem, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}},
 	})
 	operations := slices.Concat(scratchops.Operations.Operations(), loans.Operations())
-	for index, facts := range operations {
-		operations[index].ServedBefore = facts.Ref != scratchops.CreateTint.Ref()
-	}
 	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
@@ -90,7 +86,7 @@ func differencesFromEmitted(t *testing.T, table []core.ApiRoute, moved []routing
 	var routes []core.ApiRoute
 	taken := map[string]bool{}
 	for _, each := range moved {
-		if registered, served := each.Registration(2); served && each.ServedBefore {
+		if registered, served := each.Registration(2); served {
 			operation := humaserve.StampedOperation{Facts: each, Version: core.ApiV2}
 			facts, operations, routes = append(facts, each), append(operations, operation), append(routes, operation.Route())
 			taken[registered.Method+" "+registered.Path] = true
@@ -384,6 +380,8 @@ func TestAMemberThatItsTypeStatesIsHeldToTheBase(t *testing.T) {
 			continue
 		}
 		got, err := humadoc.Against(base, head, humadoc.Places())
+		// The parameters and the codes of the operation are its reader's.
+		got = slices.DeleteFunc(got, func(difference string) bool { return !strings.HasPrefix(difference, "the schema ") })
 		if err != nil || !slices.Equal(got, test.want) {
 			t.Errorf("a row moved with its stated members in %s differs from the base in\n%q, %v\nwant\n%q", test.why, got, err, test.want)
 		}

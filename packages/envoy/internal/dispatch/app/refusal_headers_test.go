@@ -39,7 +39,7 @@ func refusingModule(refusals map[string]error) app.Module {
 	return app.Module{Name: "refusing", Build: func(core.Deps) app.Built {
 		return app.Built{Operations: []routing.Binding{routing.Bind(read, func(_ context.Context, in *refusalInput) (*refusalOutput, error) {
 			return nil, refusals[in.Name]
-		}, routing.Hooks{}).AtServedAddress()}}
+		}, routing.Hooks{})}}
 	}}
 }
 

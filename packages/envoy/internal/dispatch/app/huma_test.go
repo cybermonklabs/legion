@@ -33,13 +33,7 @@ var scratchHooks = routing.Hooks{
 }
 
 func scratchModule() app.Module {
-	var served []string
-	for _, form := range scratchhandlers.Forms(scratchHooks) {
-		if ref := form.Binding.Facts().Ref; form.Row != nil {
-			served = append(served, ref.Method+" "+ref.Path)
-		}
-	}
-	return app.Module{Name: "scratch", Served: served, Build: func(core.Deps) app.Built {
+	return app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
 		return app.Built{Operations: scratchhandlers.Bindings(scratchHooks)}
 	}}
 }
@@ -131,19 +125,13 @@ func TestAnOperationOfBothVersionsIsServedAtBoth(t *testing.T) {
 	}
 }
 
-// TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst names two operations of both versions by
-// their /api/v1 addresses: each request there is refused as it was, and the same one at /api/v2 with the
-// codes of a new address, where the input's own bounds hold too.
+// TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst sends one request to both addresses of an
+// operation: /api/v1 refuses it with the codes that its callers know, and /api/v2 with those of Huma's
+// reader, where the input's own bounds hold too.
 func TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst(t *testing.T) {
 	t.Parallel()
 	const paints = "/projects/{key}/scratch-paints"
-	module := scratchModule()
-	for index, name := range module.Served {
-		if method, path, _ := strings.Cut(name, " "); path == paints {
-			module.Served[index] = method + " /api/v1" + path
-		}
-	}
-	server := apptest.New(t, apptest.WithModule(module))
+	server := apptest.New(t, apptest.WithModule(scratchModule()))
 	for _, sent := range []struct {
 		why, method, query, body string
 		first, second            int
@@ -193,11 +181,11 @@ func TestTheHumaAPIKeepsTheRules(t *testing.T) {
 			forms.answers(t, prefix+", a body of "+media, write(media, newPaint), http.StatusCreated, created)
 		}
 		forms.answers(t, prefix+", a body of no JSON type", write("text/plain", newPaint), http.StatusUnsupportedMediaType, `{"code":"JSON_CONTENT_TYPE",`)
-		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusBadRequest, `{"code":"INVALID_JSON",`)
+		forms.refuses(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), refusal{http.StatusBadRequest, `{"code":"INVALID_JSON",`}, invalidInput)
 		forms.answers(t, prefix+", a body past its bound", write("application/json", `{"name":"`+strings.Repeat("a", 32<<20)+`"}`), http.StatusRequestEntityTooLarge, `{"code":"`)
 	}
-	t.Run("the request of a new address", func(t *testing.T) { holdsTheRulesOfANewAddress(t, forms) })
-	t.Run("the upload of a new address", func(t *testing.T) { readsAFormAsItReadsJSON(t, forms) })
+	t.Run("a request that Huma reads", func(t *testing.T) { holdsTheRulesOfHuma(t, forms) })
+	t.Run("an upload that Huma reads", func(t *testing.T) { readsAFormAsItReadsJSON(t, forms) })
 	documents := []string{"GET /openapi.json", "GET /openapi.yaml", "GET /openapi-3.0.json", "GET /openapi-3.0.yaml", "GET /docs", "GET /schemas/{schema}"}
 	for _, mount := range forms.operations.(*routing.RecordingMux).Mounts {
 		if slices.Contains(documents, mount.Pattern) {
@@ -217,10 +205,10 @@ func (recorder *deadlineRecorder) SetReadDeadline(deadline time.Time) error {
 	return nil
 }
 
-// holdsTheRulesOfANewAddress sends requests to the scratch module's write at an address that nothing served
-// before it, which Huma reads behind every layer: the policy refuses first, each fault of the input has one
+// holdsTheRulesOfHuma sends requests to the scratch module's write of /api/v2 alone, which Huma reads behind
+// every layer: the policy refuses first, each fault of the input has one
 // of the three codes, and a request that Huma refused leaves its key free.
-func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
+func holdsTheRulesOfHuma(t *testing.T, forms scratchForms) {
 	const (
 		prefix  = "/api/v2"
 		tints   = "/projects/ACME/scratch-tints"
@@ -305,7 +293,7 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 	}
 }
 
-// readsAFormAsItReadsJSON sends uploads to the scratch module's write at an address that nothing served before.
+// readsAFormAsItReadsJSON sends uploads to the scratch module's write of /api/v2 alone.
 // Huma holds a form's fields to the type that it holds a JSON body to, each fault has the code of a
 // fault of the input, a refused upload leaves its key free, and the handler sees every field that was sent.
 func readsAFormAsItReadsJSON(t *testing.T, forms scratchForms) {

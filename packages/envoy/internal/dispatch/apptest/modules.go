@@ -12,18 +12,11 @@ import (
 
 // Serving is a module named name that serves bindings alone.
 func Serving(name string, bindings ...routing.Binding) app.Module {
-	served := make([]routing.Binding, len(bindings))
-	for index, binding := range bindings {
-		served[index] = binding
-		if versions := binding.Facts().Policy.Versions; versions != routing.OnlyV2 && versions != routing.OnlyInternal {
-			served[index] = binding.AtServedAddress()
-		}
-	}
-	return app.Module{Name: name, Build: func(core.Deps) app.Built { return app.Built{Operations: served} }}
+	return app.Module{Name: name, Build: func(core.Deps) app.Built { return app.Built{Operations: bindings} }}
 }
 
 // Replacing is the module list with bindings, operations of module scratch, in the place of rows,
-// rows of package api by their method and pattern: the server served the address of each binding before.
+// rows of package api by their method and pattern.
 func Replacing(bindings []routing.Binding, rows ...string) []app.Module {
 	modules := app.Modules()
 	whole := modules[0].Build
@@ -34,9 +27,5 @@ func Replacing(bindings []routing.Binding, rows ...string) []app.Module {
 		})
 		return built
 	}
-	served := make([]routing.Binding, len(bindings))
-	for index, binding := range bindings {
-		served[index] = binding.AtServedAddress()
-	}
-	return append(modules, Serving("scratch", served...))
+	return append(modules, Serving("scratch", bindings...))
 }

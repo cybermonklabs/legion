@@ -96,18 +96,10 @@ func testInputs(version int) Inputs {
 			WriteRecipients: reflect.TypeFor[recipients](),
 		},
 	}
-	for index, facts := range servedBefore(set) {
+	for index, facts := range set.Operations() {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: version, Extensions: map[string]any{"x-auth": "any"}, Responses: answers[index]})
 	}
 	return inputs
-}
-
-func servedBefore(set *routing.Set) []routing.OperationFacts {
-	operations := set.Operations()
-	for index := range operations {
-		operations[index].ServedBefore = true
-	}
-	return operations
 }
 
 const (
@@ -282,7 +274,7 @@ func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
 	})
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range servedBefore(set) {
+	for _, facts := range set.Operations() {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
 	}
 	var part Part
@@ -332,7 +324,7 @@ func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
 	inputs := testInputs(2)
 	inputs.Operations = nil
 	mediaTypes := []string{"application/json", "text/event-stream"}
-	for index, facts := range servedBefore(set) {
+	for index, facts := range set.Operations() {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{
 			{Status: http.StatusOK, Description: "The file.", ContentTypes: mediaTypes[index : index+1]},
 		}})
@@ -395,7 +387,7 @@ func TestTheHumaPartStatesAKeyedWrite(t *testing.T) {
 	}
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range servedBefore(set) {
+	for _, facts := range set.Operations() {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Keyed: facts.Policy.RequiresRequestKey, Responses: []routing.ResponseEntry{
 			{Status: http.StatusCreated, Bodies: []routing.StatusBody{{Body: note{}}}},
 			{Status: http.StatusConflict, Bodies: []routing.StatusBody{{Body: note{}}}, Plain: true, PlainAt: 1},
@@ -477,7 +469,7 @@ func TestTheHumaPartStatesRefusalsInTheProblemForm(t *testing.T) {
 	})
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range servedBefore(set) {
+	for _, facts := range set.Operations() {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Keyed: true, Form: refusalform.V2Problem, Responses: []routing.ResponseEntry{
 			{Status: http.StatusCreated, Bodies: []routing.StatusBody{{Body: note{}}}},
 			{Status: http.StatusConflict, Bodies: []routing.StatusBody{{Body: noteTip{}}}, Plain: true, PlainAt: 1},
@@ -578,7 +570,7 @@ func TestTheJoinedDocumentKeepsExplicitSchemasForEachRequestMediaType(t *testing
 	}
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range servedBefore(set) {
+	for _, facts := range set.Operations() {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
 	}
 	part, err := Build(2, inputs)

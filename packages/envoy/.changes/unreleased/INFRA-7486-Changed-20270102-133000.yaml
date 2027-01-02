@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's server reads the requests of `/api/v2/priorities` and `/api/v2/priorities/{id}` as it reads those of its newer operations. A `limit` or an `offset` that is refused now answers 400 `INVALID_INPUT` or `CAP_EXCEEDED`, where it answered `INVALID_LIMIT` or `INVALID_OFFSET`, and a body that is no JSON, or that holds a value of another type, answers 400 `INVALID_INPUT` where it answered `INVALID_JSON`. A title is still counted without the space around it, and every other refusal of a priority's title, id or rank stays as it was. `/api/v1` answers as before.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-7486

@@ -129,8 +129,8 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 				forms.answers(t, path+listed.query, scratchRead(path+listed.query, "alice"), http.StatusOK, `{"items":[`+listed.first)
 			}
 			forms.answers(t, path+", no matching paint", scratchRead(path+"?name=zinc", "alice"), http.StatusOK, `{"items":[],"total":0,"limit":2,"offset":0}`)
-			forms.answers(t, path+", a limit past its bound", scratchRead(path+"?limit=11", "alice"), http.StatusBadRequest, `{"code":"INVALID_LIMIT",`)
-			forms.answers(t, path+", an issue given twice", scratchRead(path+"?issue=A&issue=B", "alice"), http.StatusBadRequest, `{"code":"INVALID_QUERY",`)
+			forms.refuses(t, path+", a limit past its bound", scratchRead(path+"?limit=11", "alice"), refusal{http.StatusBadRequest, `{"code":"INVALID_LIMIT",`}, invalidInput)
+			forms.refuses(t, path+", an issue given twice", scratchRead(path+"?issue=A&issue=B", "alice"), refusal{http.StatusBadRequest, `{"code":"INVALID_QUERY",`}, invalidInput)
 		}
 		const path = "/api/v2/projects/ACME/scratch-paints"
 		tag := forms.same(t, "a tagged list", scratchRead(path, "alice")).Header().Get("ETag")
@@ -169,30 +169,28 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored := `"content":"` + base64.StdEncoding.EncodeToString(bytesOf) + `"`
-		for _, prefix := range []string{"/api/v1", "/api/v2"} {
-			path := prefix + "/projects/ACME/scratch-swatches"
-			upload := func(body string, headers ...string) scratchRequest {
-				return scratchRequest{method: http.MethodPost, path: path, person: "alice", body: body, headers: headers}
-			}
-			forms.answers(t, prefix+", as JSON", upload(`{"name":"dusk","content":"red"}`), http.StatusCreated,
-				`{"name":"dusk","file_name":"","content_type":"","content":"cmVk","by":"alice","write_recipients":{`)
-			forms.answers(t, prefix+", with no content", upload(`{"name":"dusk"}`), http.StatusBadRequest, `{"code":"INVALID_BODY",`)
-			keyed := []string{"Content-Type", parts.FormDataContentType(), "Idempotency-Key", "a-swatch" + strings.ReplaceAll(prefix, "/", "-")}
-			first := forms.answers(t, prefix+", as a file", upload(form.String(), keyed...), http.StatusCreated,
-				`{"name":"dusk","file_name":"dusk.png","content_type":"image/png",`+stored)
-			again := forms.answers(t, prefix+", the file again under its key", upload(form.String(), keyed...), http.StatusCreated, first.Body.String())
-			if again.Header().Get("Idempotency-Replayed") != "?1" {
-				t.Errorf("%s: the row's second answer under one key has the headers %v, want it replayed", prefix, again.Header())
-			}
+		const path = "/api/v1/projects/ACME/scratch-swatches"
+		upload := func(body string, headers ...string) scratchRequest {
+			return scratchRequest{method: http.MethodPost, path: path, person: "alice", body: body, headers: headers}
+		}
+		forms.answers(t, "as JSON", upload(`{"name":"dusk","content":"red"}`), http.StatusCreated,
+			`{"name":"dusk","file_name":"","content_type":"","content":"cmVk","by":"alice","write_recipients":{`)
+		forms.answers(t, "with no content", upload(`{"name":"dusk"}`), http.StatusBadRequest, `{"code":"INVALID_BODY",`)
+		keyed := []string{"Content-Type", parts.FormDataContentType(), "Idempotency-Key", "a-swatch"}
+		first := forms.answers(t, "as a file", upload(form.String(), keyed...), http.StatusCreated,
+			`{"name":"dusk","file_name":"dusk.png","content_type":"image/png",`+stored)
+		again := forms.answers(t, "the file again under its key", upload(form.String(), keyed...), http.StatusCreated, first.Body.String())
+		if again.Header().Get("Idempotency-Replayed") != "?1" {
+			t.Errorf("the row's second answer under one key has the headers %v, want it replayed", again.Header())
 		}
 
-		answer, err := apptest.Call(t.Context(), scratchops.AddSwatch, client, address, scratchops.AddSwatchInput{Project: "ACME", Body: scratchops.NewSwatch{Name: "dusk", Content: new("red")}})
-		if want := (scratchops.Swatch{Name: "dusk", Content: []byte("red"), By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) || answer.WriteRecipients == nil {
+		answer, err := apptest.Call(t.Context(), scratchops.AddDecal, client, address, scratchops.AddDecalInput{Project: "ACME", Body: scratchops.NewDecal{Name: "dusk", Content: new("red")}})
+		if want := (scratchops.Swatch{Name: "dusk", Content: []byte("red"), By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body.Swatch, want) || answer.WriteRecipients == nil {
 			t.Errorf("the called operation answered %+v with the recipients %s, %v, want %+v with its recipients", answer.Output, answer.WriteRecipients, err, want)
 		}
 		file := routing.UploadFile{Name: "dusk.png", ContentType: "image/png", Content: bytesOf}
-		answer, err = apptest.Call(t.Context(), scratchops.AddSwatch, client, address, scratchops.AddSwatchInput{Project: "ACME", Body: scratchops.NewSwatch{Name: "dusk"}, File: file})
-		if want := (scratchops.Swatch{Name: "dusk", FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
+		answer, err = apptest.Call(t.Context(), scratchops.AddDecal, client, address, scratchops.AddDecalInput{Project: "ACME", Body: scratchops.NewDecal{Name: "dusk"}, File: file})
+		if want := (scratchops.Swatch{Name: "dusk", FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body.Swatch, want) {
 			t.Errorf("the called operation answered the upload of a file with %+v, %v, want %+v", answer.Output, err, want)
 		}
 	})

@@ -372,10 +372,20 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	overTitle := atLimit + "a"
 	refuse("a create whose title is past the bound", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "longer-title", "title": overTitle}, "alice"))
-	refuse("a rename past the bound", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/long-title",
-		map[string]any{"title": overTitle}, "alice"))
+	for _, root := range []string{"/api/v1", "/api/v2"} {
+		refuse("a rename past the bound at "+root, apitest.DispatchRequest(t, handler, http.MethodPatch, root+"/priorities/long-title",
+			map[string]any{"title": overTitle}, "alice"))
+	}
 	if got := apitest.ReadTestPriority(t, handler, "long-title"); got.Title != atLimit {
 		t.Fatalf("the refused rename left a title of %d characters, want the %d it had", len(got.Title), contracts.IssueTitleMax)
+	}
+	renamed := strings.Repeat("r", contracts.IssueTitleMax)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/long-title",
+		map[string]any{"title": "  " + renamed + "  "}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("a rename at the bound with space around it: status=%d body=%.300q, want 200", response.Code, response.Body.String())
+	}
+	if got := apitest.ReadTestPriority(t, handler, "long-title"); got.Title != renamed {
+		t.Fatalf("the rename left a title of %d characters, want the %d it was sent without its spaces", len(got.Title), contracts.IssueTitleMax)
 	}
 
 	if atBound := strings.Repeat("b", issues.PriorityIDMaxForTest); apitest.CreateTestPriority(t, handler,

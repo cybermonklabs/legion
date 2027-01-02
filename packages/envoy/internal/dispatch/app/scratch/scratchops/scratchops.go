@@ -80,7 +80,7 @@ var CreatePaint = routing.Declare(Operations, routing.Operation[CreatePaintInput
 	Policy: projectWrite,
 })
 
-// CreateTint is a typed write at an address that nothing served before, so Huma reads its request.
+// CreateTint is a typed write at /api/v2 alone.
 var CreateTint = routing.Declare(Operations, routing.Operation[CreateTintInput, PaintOutput]{
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-tints", Description: "Add a tint to a project.",
@@ -89,10 +89,17 @@ var CreateTint = routing.Declare(Operations, routing.Operation[CreateTintInput, 
 	Policy: newProjectWrite,
 })
 
-// newProjectWrite is projectWrite at an address that nothing served before, which /api/v2 alone has.
+// newProjectWrite is projectWrite at /api/v2 alone.
 var newProjectWrite = func() routing.Policy {
 	policy := projectWrite
 	policy.Versions = routing.OnlyV2
+	return policy
+}()
+
+// decodedProjectWrite is projectWrite at /api/v1 alone, whose requests the server's decoder reads.
+var decodedProjectWrite = func() routing.Policy {
+	policy := projectWrite
+	policy.Versions = routing.OnlyV1
 	return policy
 }()
 
