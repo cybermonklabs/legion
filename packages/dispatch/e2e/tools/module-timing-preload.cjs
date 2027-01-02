@@ -333,7 +333,9 @@ function finishRunner() {
   observing("worker ledgers", collectLedgers);
   observing("timing directory cleanup", () => fs.rmSync(state.directory, { recursive: true }));
   observe("process-end", { counts, hooks, loads: firstLoads.size, gaps: [...gaps] });
+  const beforeWrite = Date.now();
   observing("output", writeBlock);
+  writeStderr(`multiprocess module timing flush ${beforeWrite} ${Date.now()}\n`);
 }
 function finishWorker() {
   const end = observing("process completion", () => ({

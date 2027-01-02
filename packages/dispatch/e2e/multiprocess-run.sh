@@ -34,6 +34,9 @@ case "${1:-}" in
     [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
     export DISPATCH_E2E_DASHBOARD_SHARD=1
     use_layout_archive
+    if [[ $2 == --shard=16/28 || $2 == --shard=22/28 ]]; then
+      export DISPATCH_E2E_MODULE_TIMING=1
+    fi
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;

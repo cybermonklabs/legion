@@ -2,6 +2,7 @@
  *  one Postgres, and each sees the other's text and cursor over its own live document socket within
  *  a second */
 import { baseUrl, createIssue, createProject } from "./api";
+import { documentFrame } from "./document-frames";
 import {
   connectedDot,
   countDocumentSockets,
@@ -110,6 +111,53 @@ async function watchConnection(page: Page): Promise<{ stop(): Promise<Connection
   };
 }
 
+async function traceSecondEdit(page: Page) {
+  const incoming: { at: number; payload: Buffer }[] = [];
+  const outgoing: { at: number; payload: Buffer }[] = [];
+  page.on("websocket", (socket) => {
+    if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
+    socket.on("framereceived", ({ payload }) => {
+      if (Buffer.isBuffer(payload)) incoming.push({ at: Date.now(), payload });
+    });
+    socket.on("framesent", ({ payload }) => {
+      if (Buffer.isBuffer(payload)) outgoing.push({ at: Date.now(), payload });
+    });
+  });
+  await page.addInitScript(() => {
+    const readings: { at: number; text: string | null; data?: string | null }[] = [];
+    Object.defineProperty(window, "__coeditDiagnostic", { value: readings });
+    const editor = () => document.querySelector('[role="textbox"][aria-label="Document editor"]');
+    document.addEventListener("input", (event) => {
+      if (event.target instanceof Node && editor()?.contains(event.target)) {
+        readings.push({ at: Date.now(), data: (event as InputEvent).data, text: editor()?.textContent ?? null });
+      }
+    });
+    let text: string | null = null;
+    new MutationObserver(() => {
+      const current = editor()?.textContent ?? null;
+      if (current !== text) {
+        text = current;
+        readings.push({ at: Date.now(), text });
+      }
+    }).observe(document, { characterData: true, childList: true, subtree: true });
+  });
+  return async (from: number) => {
+    const clocks = (messages: typeof incoming, direction: "page" | "server") =>
+      messages.flatMap(({ at, payload }, index) => {
+        if (at < from) return [];
+        const { clocks, deletes, status, sync } = documentFrame(payload, direction, index, 0);
+        return sync || status !== undefined ? [{ at, clocks, deletes, status, sync }] : [];
+      });
+    return {
+      dom: await page.evaluate((after) =>
+        Reflect.get(window, "__coeditDiagnostic").filter(({ at }: { at: number }) => at >= after),
+      from),
+      incoming: clocks(incoming, "server"),
+      outgoing: clocks(outgoing, "page"),
+    };
+  };
+}
+
 test("two people on two processes see each other's typing and cursor within a second, on one socket each that stays connected", async ({
   browser,
 }) => {
@@ -121,6 +169,7 @@ test("two people on two processes see each other's typing and cursor within a se
   try {
     const alicePage = await alice.newPage();
     const aliceSockets = countDocumentSockets(alicePage);
+    const aliceTrace = await traceSecondEdit(alicePage);
     await alicePage.goto(`/issues/${issue.key}/spec`);
     const aliceEditor = documentEditor(alicePage);
     await expect(aliceEditor).toContainText("Use SQLite");
@@ -129,6 +178,7 @@ test("two people on two processes see each other's typing and cursor within a se
 
     const bobPage = await bob.newPage();
     const bobSockets = countDocumentSockets(bobPage);
+    const bobTrace = await traceSecondEdit(bobPage);
     await bobPage.goto(`/issues/${issue.key}/spec`);
     const bobEditor = documentEditor(bobPage);
     await expect(bobEditor).toContainText("Use SQLite");
@@ -168,10 +218,13 @@ test("two people on two processes see each other's typing and cursor within a se
       .soft(cursorLabel(alicePage, "bob"), "alice's page on A shows bob's cursor within 1 s")
       .toBeVisible({ timeout: liveWithin });
 
+    const secondEditStarted = Date.now();
     await alicePage.keyboard.type(" Then Bob answers.");
+    const secondEditTyped = Date.now();
     await expect
       .soft(bobEditor, "bob's page on B shows alice's second edit within 1 s")
       .toContainText("Alice types on A. Then Bob answers.", { timeout: liveWithin });
+    const secondEditChecked = Date.now();
     await bobPage.keyboard.type(" everywhere");
     await expect
       .soft(aliceEditor, "alice's page on A shows bob's second edit within 1 s")
@@ -210,6 +263,13 @@ test("two people on two processes see each other's typing and cursor within a se
       .toEqual(opened);
     expect.soft(aliceSockets(), "document sockets alice's page opened, start to end").toBe(1);
     expect.soft(bobSockets(), "document sockets bob's page opened, start to end").toBe(1);
+    console.error("coedit second edit", JSON.stringify({
+      started: secondEditStarted,
+      typed: secondEditTyped,
+      checked: secondEditChecked,
+      alice: await aliceTrace(secondEditStarted),
+      bob: await bobTrace(secondEditStarted),
+    }));
   } finally {
     await bob.close();
     await alice.close();

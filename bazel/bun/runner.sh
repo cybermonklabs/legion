@@ -104,6 +104,15 @@ if [ "$git_index_ids" = true ] && [ -z "$git_index" ]; then
 fi
 shift
 
+browser_phase() {
+  case "${TEST_TARGET:-}" in
+    *:e2e_multiprocess_dashboard_16|*:e2e_multiprocess_dashboard_22)
+      printf 'multiprocess wrapper %s %s\n' "$EPOCHREALTIME" "$1" >&2
+      ;;
+  esac
+}
+browser_phase 'runner entered'
+
 supplied_tmpdir=${TMPDIR:-/tmp}
 tmp_root=$supplied_tmpdir
 while [[ $tmp_root == */ && $tmp_root != / ]]; do
@@ -115,6 +124,7 @@ if [[ $tmp_root != /* ]] || ! run_tmpdir=$(mktemp -d "${tmp_root%/}/bun-test.XXX
 fi
 remove_run_tmpdir() {
   local status=$? end=$((SECONDS + 3)) why left
+  browser_phase 'cleanup entered'
   until why=$(rm -rf -- "$run_tmpdir" 2>&1); do
     if ((SECONDS >= end)) || ! sleep 0.1; then
       left=$(ls -AmQw0 -- "$run_tmpdir/" 2>/dev/null) || left='an unreadable directory'
@@ -123,6 +133,7 @@ remove_run_tmpdir() {
       break
     fi
   done
+  browser_phase 'cleanup returned'
   exit "$status"
 }
 trap remove_run_tmpdir EXIT
@@ -192,6 +203,7 @@ else
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
+browser_phase 'runfiles staged'
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
@@ -238,6 +250,7 @@ if [ "$install" != - ]; then
     done < "$TEST_SRCDIR/$install"
   fi
 fi
+browser_phase 'dependencies staged'
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
@@ -312,12 +325,14 @@ if [ "$junit" = true ]; then
 fi
 
 trap '' TERM INT HUP
+browser_phase 'subcommand entered'
 status=0
 if [ "$junit" = true ]; then
   XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
+browser_phase "subcommand returned ($status)"
 trap - TERM INT HUP
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
