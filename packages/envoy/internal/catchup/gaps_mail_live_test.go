@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	pastTheMail   = 73 * time.Hour
+	mailKept      = 72 * time.Hour
+	pastTheMail   = mailKept + time.Hour
 	waitsForOther = 10 * time.Minute
 	betweenCalls  = 4 * time.Minute
 )
@@ -63,6 +64,7 @@ func (p *program) hearsOnceOf(lost uint64) stores.StoredGap {
 	at := slices.IndexFunc(gaps, func(gap stores.StoredGap) bool { return gap.LastLost == lost })
 	require.GreaterOrEqual(t, at, 0, "no gap names %d: %+v", lost, gaps)
 	require.Contains(t, p.told, gaps[at].ID, "a page has named the gap")
+	require.EqualValues(t, gaps[at].Since, p.told[gaps[at].ID].Since)
 	got := p.got[p.id]
 	p.hasSaved(p.hearsOfGaps(p.replicas...).Gaps, p.replicas...)
 	p.connects()
@@ -165,16 +167,22 @@ func aServerWithoutFilesLeadsTheMailboxes(t *testing.T) {
 }
 
 func copiesEndUnread(t *testing.T) {
+	t.Parallel()
 	for name, stand := range map[string]int{"all of them": 0, "all but the newest": 1} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 3)
+			h.declaresTheReader()
 			r := h.run(runsAs{old: h.box})
 			s.confirms(s.upTo(places[0]))
 			require.NoError(t, r.stop(t))
 			last := places[2-stand]
 			h.endsMailUpTo(last.Seq)
-			p := s.program(h.run(runsAs{old: h.box, ahead: 5 * 24 * time.Hour}))
-			require.True(t, p.hearsOnceOf(last.Seq).OpenStart, "the host knows better since when")
+			r = h.run(runsAs{duties: true, ahead: 5 * 24 * time.Hour})
+			p := s.program(r)
+			began := r.clock.Now().Truncate(time.Millisecond)
+			gap := p.hearsOnceOf(last.Seq)
+			require.True(t, gap.OpenStart, "the host knows better since when")
+			require.WithinRange(t, time.UnixMilli(gap.Since).Add(mailKept), began, r.clock.Now(), "what has ended was stored 72 hours ago or earlier")
 			require.Equal(t, seqsOf(places[3-stand:]), p.got[lossSession])
 		})
 	}
@@ -279,6 +287,7 @@ func copiesEndAfterTheGapBehindThemWasConfirmed(t *testing.T) {
 }
 
 func theMailboxesComeBackFromBelowThePlace(t *testing.T) {
+	t.Parallel()
 	const away = "ses_away"
 	const mailbox = native.FanoutLossStoreMailboxes
 	for _, way := range []struct {
@@ -414,6 +423,7 @@ func TestTheOldMailOfAReplacedSessionComesWithItsName(t *testing.T) {
 }
 
 func theRecordsComeBackFromBelowThePlace(t *testing.T) {
+	t.Parallel()
 	for name, named := range map[string]bool{"a receipt names it again": true, "no receipt names it": false} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 40)

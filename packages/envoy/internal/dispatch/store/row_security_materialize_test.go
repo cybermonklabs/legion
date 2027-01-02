@@ -47,6 +47,7 @@ func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
+	t.Parallel()
 	rendered := map[string]bool{}
 	matchRequestRules(t, rendered)
 	posts, err := RowSecurityDirectPostMigrations()
