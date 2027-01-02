@@ -122,10 +122,6 @@ _ADMISSION_GRANT = [
     "TestProductionOutsideTaskUsesExecutingAdmission",
 ]
 
-_POD_UPDATE_ORDERS = [
-    "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
-]
-
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another, and
 # two together do not fit one small test's 60 s on a busy runner. In a shard of daemon_test, such a
 # test can start after most of the shard's time is gone. So each has a part of its own.
@@ -157,7 +153,6 @@ PART_TESTS = (
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
-    + _POD_UPDATE_ORDERS
     + sorted(_ATTESTATION.values())
     + sorted(_MSGID_CLOSURE.values())
 )
@@ -543,23 +538,6 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
-    )
-
-    go_test_part(
-        name = "daemon_pod_update_orders_test",
-        size = "small",
-        timeout = "short",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_POD_UPDATE_ORDERS),
-        ],
-        deadline = 60,
-        images = [],
-        services = ["postgres"],
-        shared = True,
-        tags = ["x86_64"],
-        tools = ["jj"],
     )
 
     for name, test in _ATTESTATION.items():

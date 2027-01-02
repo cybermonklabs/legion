@@ -2474,12 +2474,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kind_deadline in lib/kind-cluster.sh runs the command its callers give after the limit, under timeout. Its callers give it curl, docker, kind and kubectl with fixed arguments; none of them is a shell.",
-        refused: [
-          'scripts/e2e/lib/kind-cluster.sh:91: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
         why: "The shared review's run takes a label and a command. Its callers in proof.sh's observe run git, python3 and cat on the fixture's own files.",
         refused: [
           'scripts/e2e/testdata/shared-review/proof.sh:26: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',

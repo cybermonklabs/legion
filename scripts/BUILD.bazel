@@ -431,7 +431,6 @@ _BROKER_PROOFS = {
             ":dispatch_broker_clients_bundle",
             "//:bazel_pins",
             "//packages/daemon/internal/daemon:rig_binary",
-            "//packages/daemon/internal/runtime/actors/actorstart:testdata/start-frames/omp-fresh.json",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_live_daemon_proof",
