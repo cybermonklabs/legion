@@ -45,7 +45,8 @@ function withFirstLineOpened(block: MarkdownNode): MarkdownNode {
   if (!["blockquote", "footnoteDefinition", "list", "listItem"].includes(block.type)) return block;
   const hides = block.type === "listItem" && hidesBlockBelowMarker(block);
   const [first, ...rest] = block.children?.slice(hides ? 1 : 0) ?? [];
-  return first === undefined ? block : { ...block, children: [withFirstLineOpened(first), ...rest] };
+  if (first === undefined) return block;
+  return { ...block, children: [withFirstLineOpened(first), ...rest] };
 }
 
 function isTypedBlockOrFootnote(block: MarkdownNode | undefined): block is MarkdownNode {
@@ -116,10 +117,16 @@ function writesBlankLine(container: MarkdownNode): boolean {
   return isTypedBlockOrFootnote(only) && writesBlankLine(only);
 }
 
-function writeBlankLineInTypedBlock(item: MarkdownNode): void {
-  let block = item.children?.at(0);
+function openingTypedBlock(item: MarkdownNode | undefined): MarkdownNode | undefined {
+  let block = item?.children?.at(0);
   while (block?.type === "footnoteDefinition") block = block.children?.at(0);
-  if (block?.type === "containerDirective") block.children?.push({ type: "html", value: "" });
+  return block?.type === "containerDirective" ? block : undefined;
+}
+
+const blankLine: MarkdownNode = { type: "html", value: "" };
+
+function isBlankLine(block: MarkdownNode | undefined): boolean {
+  return block?.type === blankLine.type && block.value === blankLine.value;
 }
 
 function writeItem(item: MarkdownNode): void {
@@ -130,7 +137,7 @@ function writeItem(item: MarkdownNode): void {
   if (isEmptyParagraph(opening) && (opensSublist || opensHeading)) item.checked = null;
   if (item.spread) {
     if (second?.type !== "paragraph") openOnMarkerLine(item);
-    if (!writesBlankLine(item)) writeBlankLineInTypedBlock(item);
+    if (!writesBlankLine(item)) openingTypedBlock(item)?.children?.push({ ...blankLine });
     return;
   }
   if (
@@ -157,6 +164,22 @@ export function writtenListItem(base: NodeSchema): NodeSchema {
   };
 }
 
+function lastInnermostList(list: MarkdownNode): MarkdownNode {
+  const last = list.children?.at(-1)?.children?.at(-1);
+  return last?.type === "list" ? lastInnermostList(last) : list;
+}
+
+function blankLineBelowSpacesItem(
+  container: MarkdownNode,
+  below: MarkdownNode,
+  written: readonly string[]
+): boolean {
+  if (container.type === "footnoteDefinition") {
+    return ["blockquote", "footnoteDefinition", "list"].includes(below.type);
+  }
+  return container.type === "containerDirective" && written.includes("footnoteDefinition");
+}
+
 const markersUpTo = new WeakMap<object, string>();
 
 const writeList: ListHandler = (list, parent, state, info) => {
@@ -175,6 +198,11 @@ const writeList: ListHandler = (list, parent, state, info) => {
     const usual = holdsRule || state.bulletLastUsed === "*" ? "-" : "*";
     bullet = [usual, "*", "-", "+"].find((sign) => sign !== taken && !readsAsRule(sign)) ?? usual;
   }
+  const below = parent?.children.at(index + 1) as MarkdownNode | undefined;
+  if (below && blankLineBelowSpacesItem(parent as MarkdownNode, below, state.stack)) {
+    const block = openingTypedBlock(lastInnermostList(list as MarkdownNode).children?.at(-1));
+    if (isBlankLine(block?.children?.at(-1))) block?.children?.pop();
+  }
   for (const [at, item] of list.children.entries()) {
     markersUpTo.set(item, (at === 0 ? markers : "") + bullet);
   }
@@ -189,7 +217,7 @@ const writeList: ListHandler = (list, parent, state, info) => {
 export const listHandlers = { list: writeList };
 
 const nonInterruptingBlockJoin: Join = (left, right, parent) => {
-  if (!("spread" in parent)) return;
+  if (!("spread" in parent) || parent.spread) return;
   if (leftOpen(left as MarkdownNode, parent as MarkdownNode) !== "words") return;
   if (!interruptsParagraph(right as MarkdownNode)) return 1;
 };
@@ -216,16 +244,13 @@ function keepsBlankLineBelow(
   container: MarkdownNode,
   written: readonly string[]
 ): boolean {
-  const item = list.children?.at(-1);
-  const last = item?.children?.at(-1);
-  if (last?.type === "list") return keepsBlankLineBelow(last, below, container, written);
-  const quoted = written.includes("blockquote");
-  if (container.type === "footnoteDefinition") {
-    const opensContainer = ["blockquote", "footnoteDefinition", "list"].includes(below.type);
-    return opensContainer ? item?.spread === true : quoted;
-  }
-  if (written.includes("footnoteDefinition")) return item?.spread === true;
-  return quoted && (list.spread === true || last?.type === "blockquote");
+  const innermost = lastInnermostList(list);
+  const item = innermost.children?.at(-1);
+  if (blankLineBelowSpacesItem(container, below, written)) return item?.spread === true;
+  if (!written.includes("blockquote")) return false;
+  const inFootnote = container.type === "footnoteDefinition";
+  const endsInQuote = item?.children?.at(-1)?.type === "blockquote";
+  return inFootnote || innermost.spread === true || endsInQuote;
 }
 
 const tightBlocksJoin: Join = (left, right, parent, state) => {
@@ -243,9 +268,7 @@ const tightBlocksJoin: Join = (left, right, parent, state) => {
 };
 
 const blankBeforeClosingFenceJoin: Join = (_left, right, parent) =>
-  (parent as MarkdownNode).type === "containerDirective" &&
-  right.type === "html" &&
-  right.value === ""
+  (parent as MarkdownNode).type === "containerDirective" && isBlankLine(right as MarkdownNode)
     ? 0
     : undefined;
 

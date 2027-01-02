@@ -252,6 +252,21 @@ readsBackAsWritten("an item whose only block is a typed block stays spaced", [
   ],
 ]);
 
+readsBackAsWritten("the blank line below its list spaces an item whose only block is a typed block", [
+  [
+    `[^n]: - :::callout${note}\n      b\n      :::\n\n    > c\n\na[^n]`,
+    `[^n]: * :::callout${note}\n      b\n      :::\n\n    > c\n\na[^n]\n`,
+  ],
+  [
+    `[^n]: - a\n      - :::callout${note}\n        b\n        :::\n\n    > c\n\na[^n]`,
+    `[^n]: * a\n      * :::callout${note}\n        b\n        :::\n\n    > c\n\na[^n]\n`,
+  ],
+  [
+    `[^n]: ::::callout{#d kind="note" title="T"}\n    - :::callout${note}\n      b\n      :::\n\n    c\n    ::::\n\na[^n]`,
+    `[^n]: ::::callout{#d kind="note" title="T"}\n    * :::callout${note}\n      b\n      :::\n\n    c\n    ::::\n\na[^n]\n`,
+  ],
+]);
+
 readsBackAsWritten("a typed block that holds a blank line gets no second one", [
   [
     `- a\n  - :::callout${note}\n    b\n\n    c\n    :::`,
