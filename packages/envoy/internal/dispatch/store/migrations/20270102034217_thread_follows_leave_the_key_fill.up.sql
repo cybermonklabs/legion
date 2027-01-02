@@ -1,4 +1,4 @@
--- 20270102034000_thread_follows_leave_the_key_fill.up.sql: the key fill walks no more, and no other table passes its keys on to: comment_thread_follows.
+-- 20270102034217_thread_follows_leave_the_key_fill.up.sql: the key fill walks no more, and no other table passes its keys on to: comment_thread_follows.
 -- A later release drops each of them. This file locks no table.
 --
 -- Their own triggers stay: a row that a server of the release before writes gets its keys with the write.

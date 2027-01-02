@@ -16,7 +16,7 @@ import (
 
 const (
 	threadFollows              = "comment_thread_follows"
-	threadFollowsLeavesVersion = 20270102034000
+	threadFollowsLeavesVersion = 20270102034217
 )
 
 func TestTheKeyFillAndAChangeOfACommentPassThreadFollowsBy(t *testing.T) {
