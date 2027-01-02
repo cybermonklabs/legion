@@ -76,6 +76,7 @@ const (
 	jobTaskProgressReconciliation
 	jobReferenceExcerptReconciliation
 	jobCompactionSweep
+	jobBlockTextCompaction
 	jobDisplayTreeFill
 	jobVersionPass
 	jobGraphCopy
@@ -183,6 +184,7 @@ var jobs = [...]struct {
 	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil, nil},
 	jobReferenceExcerptReconciliation: {"reference excerpt reconciliation", workerRole, []string{"reference excerpts"}, []string{docs.ReferenceExcerptLease}},
 	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
+	jobBlockTextCompaction:            {"block text compaction", workerRole, []string{"block text compaction"}, []string{docs.BlockTextCompactionLease}},
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
 	jobGraphCopy:                      {"graph copy", workerRole, nil, nil},
