@@ -36,8 +36,12 @@ func TestAnUnstartedLaunchWithASessionIsRetiredInDispatch(t *testing.T) {
 	}
 	client := p.importer.dispatch.(importingLaunchDispatch)
 	w := &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, dispatch: client}
-	if err := w.endUnstartedTaskLaunch(p.ctx, unstarted); err != nil {
+	retired, err := w.endUnstartedTaskLaunch(p.ctx, unstarted)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !retired {
+		t.Fatal("the daemon did not report the launch Dispatch retired")
 	}
 	if retires := client.ends[endSent{number: unstarted.Launch}]; retires != 1 {
 		t.Fatalf("the daemon asked Dispatch to retire the launch %d times, want once", retires)

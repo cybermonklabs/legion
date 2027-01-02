@@ -138,6 +138,10 @@ _SESSION_LAUNCH_RETIRE = [
     "TestAnUnstartedLaunchWithASessionIsRetiredInDispatch",
 ]
 
+_RELEASE_RETIRED_LAUNCH = [
+    "TestAProjectReleaseOpensTheTaskOfALaunchItRetiredAndDeletesThePod",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
 # roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
@@ -189,6 +193,7 @@ PART_TESTS = (
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
     + _SESSION_LAUNCH_RETIRE
+    + _RELEASE_RETIRED_LAUNCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -639,6 +644,23 @@ def daemon_test_parts(daemon_test_env):
         deadline = 60,
         env = daemon_test_env,
         services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_release_retired_launch_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RELEASE_RETIRED_LAUNCH),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres_dispatch"],
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],

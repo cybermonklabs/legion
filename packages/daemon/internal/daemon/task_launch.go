@@ -1918,17 +1918,22 @@ func closeOwnedOutsideTaskGrant(ctx context.Context, client dispatch.TaskWorkflo
 	return closed, owned, err
 }
 
-func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team string) ([]store.SavedTaskLaunch, error) {
+func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team string) ([]claim.TaskLaunch, error) {
 	local, err := w.bootStore.TaskGrantLaunches(ctx, issue, task, team)
 	if err != nil {
 		return nil, err
 	}
+	var retired []claim.TaskLaunch
 	for _, launch := range local {
-		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+		gone, err := w.endGrantLaunch(ctx, launch)
+		if err != nil {
 			return nil, err
 		}
+		if gone {
+			retired = append(retired, launch.TaskLaunch)
+		}
 	}
-	return local, nil
+	return retired, nil
 }
 
 func (w *workflowRuntime) closedTaskGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (string, error) {
@@ -2023,10 +2028,13 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 	if closed.Launches == nil {
 		return fmt.Errorf("release %s returned no confirmed-launch census", closed.ReleaseID)
 	}
-	_, err := w.endTaskGrant(ctx, issue, closed.Task, team)
+	retired, err := w.endTaskGrant(ctx, issue, closed.Task, team)
 	if err != nil {
 		return err
 	}
+	closed.Launches = slices.DeleteFunc(slices.Clone(closed.Launches), func(ended dispatch.TaskLaunchEnd) bool {
+		return slices.Contains(retired, claim.TaskLaunch{Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: ended.Number})
+	})
 	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
 }
 
@@ -2499,29 +2507,34 @@ func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispa
 }
 
 func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
+	_, err := w.endGrantLaunch(ctx, launch)
+	return err
+}
+
+func (w *workflowRuntime) endGrantLaunch(ctx context.Context, launch store.SavedTaskLaunch) (retired bool, err error) {
 	outside := isOutsideTaskLaunch(launch)
 	if outside && outsideTaskNeverStarted(launch) {
-		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
+		return false, w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 	}
 	sup := w.outbox.supervisor
 	if !outside && launch.ProcessLocator == nil && launch.PreparedPod != nil &&
 		(launch.EndedAt != nil || launch.ProcessGeneration == 0) {
 		if err := w.taskLaunchPodScopeEnded(ctx, launch); err != nil {
-			return err
+			return false, err
 		}
 	}
 	m, unpin, exists, err := sup.MachineOf(ctx, launch.Claim)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if exists {
 		defer unpin()
 		if err := m.DropTaskDelivery(ctx, launch.TaskLaunch); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if launch.EndedAt != nil && !outside || outside && launch.ScopeEnd != nil {
-		return nil
+		return false, nil
 	}
 	if launch.ProcessGeneration == 0 {
 		return w.endUnstartedTaskLaunch(ctx, launch)
@@ -2529,30 +2542,30 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	if outside {
 		if launch.ProcessLocator == nil {
 			if !exists || m.View().Claim.Generation != launch.ProcessGeneration {
-				return fmt.Errorf("release of %s task %s has no exact process locator", launch.Issue, launch.Task)
+				return false, fmt.Errorf("release of %s task %s has no exact process locator", launch.Issue, launch.Task)
 			}
 			c := m.View().Claim
 			loc := c.Locator
 			if loc == nil {
 				reader, ok := sup.deps.Runtime.(runtime.TaskProcessFinder)
 				if !ok {
-					return fmt.Errorf("release of %s task %s cannot recover its exact process", launch.Issue, launch.Task)
+					return false, fmt.Errorf("release of %s task %s cannot recover its exact process", launch.Issue, launch.Task)
 				}
 				recovered, found, err := reader.FindTaskProcess(ctx, c.Token, c.Generation)
 				if err != nil || !found {
-					return errors.Join(err, fmt.Errorf("release of %s task %s has no exact process evidence", launch.Issue, launch.Task))
+					return false, errors.Join(err, fmt.Errorf("release of %s task %s has no exact process evidence", launch.Issue, launch.Task))
 				}
 				if err := m.AdoptTaskProcess(ctx, c.Generation, recovered); err != nil {
-					return err
+					return false, err
 				}
 			}
 			saved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
 			if err != nil {
-				return err
+				return false, err
 			}
 			launch = saved
 		}
-		return w.endOutsideTaskScope(ctx, launch, nil)
+		return false, w.endOutsideTaskScope(ctx, launch, nil)
 	}
 	var c supervise.Claim
 	if exists {
@@ -2563,63 +2576,63 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 		runner := sup.deps.Runtime
 		observed, err := runner.Probe(ctx, *launch.ProcessLocator)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
 			if err := runner.Stop(ctx, *launch.ProcessLocator); err != nil {
-				return err
+				return false, err
 			}
 			observed, err = runner.Probe(ctx, *launch.ProcessLocator)
 			if err != nil {
-				return err
+				return false, err
 			}
 		}
-		return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
+		return false, w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
 	}
 	if !exists {
-		return fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
+		return false, fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
 	}
 	if c.UnfinishedLaunch() || supervise.IsGone(c.State) && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
-			return err
+			return false, err
 		}
 		if m.View().Claim.Locator == nil {
 			return w.endUnstartedTaskLaunch(ctx, launch)
 		}
 	}
 	if err := m.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
-		return err
+		return false, err
 	}
-	return w.bootStore.RecordTaskProcessExit(ctx, launch)
+	return false, w.bootStore.RecordTaskProcessExit(ctx, launch)
 }
 
-func (w *workflowRuntime) endUnstartedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
+func (w *workflowRuntime) endUnstartedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) (retired bool, err error) {
 	if isOutsideTaskLaunch(launch) {
-		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
+		return false, w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 	}
 	current, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if current.BindingID != launch.BindingID || current.EndedAt != nil || current.ProcessGeneration != 0 ||
 		current.ProcessLocator != nil || current.PreparedPod != nil {
-		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
+		return false, w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 	}
 	held, open, err := w.openDispatchTaskLaunch(ctx, current)
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch {
 	case !open:
 	case current.Session == "" && held.Session == "":
-		return w.bootStore.EndConfirmedUnstartedTaskLaunch(ctx, current)
+		return false, w.bootStore.EndConfirmedUnstartedTaskLaunch(ctx, current)
 	default:
-		if err := w.retireSessionOnlyTaskLaunch(ctx, current); err != nil {
-			return err
+		if retired, err = w.retireSessionOnlyTaskLaunch(ctx, current); err != nil {
+			return false, err
 		}
 	}
-	return w.bootStore.EndUnstartedTaskLaunch(ctx, current)
+	return retired, w.bootStore.EndUnstartedTaskLaunch(ctx, current)
 }
 
 func (w *workflowRuntime) openDispatchTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) (dispatch.WorkflowLaunch, bool, error) {
@@ -2649,14 +2662,21 @@ func (w *workflowRuntime) openDispatchTaskLaunch(ctx context.Context, launch sto
 	return attempt.Launches[i], true, nil
 }
 
-func (w *workflowRuntime) retireSessionOnlyTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
+func (w *workflowRuntime) retireSessionOnlyTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) (bool, error) {
 	client, ok := w.dispatch.(dispatch.RunReports)
 	if !ok {
-		return fmt.Errorf("the daemon cannot retire %s task %s launch %d in Dispatch", launch.Issue, launch.Task, launch.Launch)
+		return false, fmt.Errorf("the daemon cannot retire %s task %s launch %d in Dispatch", launch.Issue, launch.Task, launch.Launch)
 	}
-	_, err := client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
-	if err != nil && !dispatch.ReportMissing(err) {
-		return fmt.Errorf("retire %s task %s launch %d, which has a session and ran no process: %w", launch.Issue, launch.Task, launch.Launch, err)
+	retirement, err := client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
+	if dispatch.ReportMissing(err) {
+		return false, nil
 	}
-	return nil
+	if err != nil {
+		return false, fmt.Errorf("retire %s task %s launch %d, which has a session and ran no process: %w", launch.Issue, launch.Task, launch.Launch, err)
+	}
+	if retirement.Receipt != nil {
+		w.readTaskIssueAgain(launch.Issue)
+		return false, nil
+	}
+	return true, nil
 }
