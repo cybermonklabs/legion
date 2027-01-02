@@ -1,10 +1,10 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { agentMessageThreadQuery, askThreadQuery } from "../../api/queries";
+import { askThreadQuery } from "../../api/queries";
 import type { ItemQuery } from "../../api/withdrawn-items";
 import type { ListAddress, ListPaneState, RowFacts } from "../../components/list-pane/ListPane";
 import { pickEntry } from "../../components/list-pane/pane-selection";
 import type { useAddressNavigate } from "../../lib/page-address";
-import { commentQuery, messageQuery } from "../refs/reference-target";
+import { commentQuery } from "../refs/reference-target";
 import type { InboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import type { InboxListRow } from "./list-row";
@@ -59,17 +59,13 @@ export function inboxRowFacts(row: InboxListRow): RowFacts {
   };
 }
 
-export function listRowItemQuery(
-  row: InboxListRow,
-  issueKey: string | undefined
-): ItemQuery | undefined {
+export function listRowItemQuery(row: InboxListRow): ItemQuery | undefined {
   if (row.kind === "ask") return askThreadQuery(row.ask.id);
   if (row.kind === "answered") return askThreadQuery(row.answered.id);
   const thread = inboxThreadRow(row.thread);
-  if (thread.kind === "agent") return agentMessageThreadQuery(thread.session.id, thread.thread_id);
   if (thread.kind === "ask") return askThreadQuery(thread.thread_id);
-  if (thread.kind === "comment") return commentQuery(thread.thread_id);
-  if (thread.kind !== "message") return undefined;
-  const key = issueKey ?? thread.issue?.key;
-  return key === undefined ? undefined : messageQuery(key, thread.thread_id);
+  if (thread.kind === "agent" || thread.kind === "comment" || thread.kind === "message") {
+    return commentQuery(thread.thread_id);
+  }
+  return undefined;
 }

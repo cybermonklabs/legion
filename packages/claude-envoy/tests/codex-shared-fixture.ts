@@ -191,6 +191,7 @@ async function startSharedAppServer(
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
     readonly dispatch?: (request: Request) => Promise<Response>
+    readonly dispatchTurns?: true
     readonly native?: NativeSettings
     readonly paths?: PathBroker
   } = {},
@@ -216,6 +217,8 @@ async function startSharedAppServer(
   }
   const registrations: Registration[] = []
   const deregistrations: Deregistration[] = []
+  const dispatchReplies: Array<{ messageId: string; body: Record<string, unknown> }> = []
+  const acceptances: Array<{ messageId: string; attempt: number; hasBody: boolean }> = []
   const listener = Bun.serve({
     hostname: loopbackHost(),
     port: 0,
@@ -323,6 +326,33 @@ async function startSharedAppServer(
           delivery: consumerDelivery(body.session_id),
         })
       }
+      const acceptRoute = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(
+        url.pathname,
+      )
+      if (options.dispatchTurns && request.method === "POST" && acceptRoute !== null) {
+        const messageId = decodeURIComponent(acceptRoute[1] ?? "")
+        const body = sentBodies.get(messageId) ?? ""
+        const attempt = Number(acceptRoute[2])
+        const key = request.headers.get("Idempotency-Key")
+        acceptances.push({ messageId, attempt, hasBody: body !== "" })
+        const headers: Record<string, string> = key !== null ? { "Idempotency-Key": key } : {}
+        return Response.json(
+          { message_id: messageId, attempt, body, delivery: "steer", accepted_as: "user_turn" },
+          { headers },
+        )
+      }
+      const replyRoute =
+        /^\/api\/v1\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/.exec(url.pathname)
+      if (options.dispatchTurns && request.method === "POST" && replyRoute !== null) {
+        const replyBody = (await request.json()) as Record<string, unknown>
+        const key = request.headers.get("Idempotency-Key")
+        dispatchReplies.push({
+          messageId: decodeURIComponent(replyRoute[1] ?? ""),
+          body: replyBody,
+        })
+        const headers: Record<string, string> = key !== null ? { "Idempotency-Key": key } : {}
+        return Response.json({ id: crypto.randomUUID() }, { headers })
+      }
       if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
         const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
         if (podSession !== undefined && (!proved || session !== tradedSession)) {
@@ -375,7 +405,7 @@ async function startSharedAppServer(
     ...(options.native === undefined ? {} : { ENVOY_NATIVE_NATS_URL: hub.url }),
     ...(paths === undefined ? {} : { ENVOY_NATIVE_NATS_URL: paths.nativeUrl }),
     ENVOY_URL: listener.url.origin,
-    ...(options.dispatch === undefined
+    ...(options.dispatch === undefined && !options.dispatchTurns
       ? {}
       : { DISPATCH_URL: listener.url.origin, DISPATCH_TOKEN: fixtureSecret("dispatch") }),
     ...podEnv,
@@ -388,13 +418,17 @@ async function startSharedAppServer(
     describeServices,
   )
   const codex = start(root, servers, services, options)
+  const sentBodies = new Map<string, string>()
+  const sentAt = new Map<string, number>()
   const send = (thread: string, seq: number, text: string, reply: string, delivered = 1): void => {
+    const eventId = `evt-${reply}`
+    sentBodies.set(eventId, text)
     hub.deliverRelay(thread, {
       delivered,
       subject: legacyAgentSubject(thread),
       seq,
       payload: JSON.stringify({
-        event_id: `evt-${reply}`,
+        event_id: eventId,
         source: "agent",
         source_session: "ses_peer",
         topic: legacyAgentSubject(thread),
@@ -405,13 +439,62 @@ async function startSharedAppServer(
       reply,
     })
   }
+  const sendDispatchTurn = (
+    thread: string,
+    seq: number,
+    messageId: string,
+    body: string,
+    reply: string,
+    delivered = 1,
+  ): void => {
+    const issued = sentAt.get(messageId) ?? Date.now()
+    sentAt.set(messageId, issued)
+    sentBodies.set(messageId, body)
+    const topic = legacyAgentSubject(thread)
+    hub.deliverRelay(thread, {
+      delivered,
+      subject: topic,
+      seq,
+      payload: JSON.stringify({
+        event_id: `evt-${reply}`,
+        source: "dispatch",
+        source_event_id: `src-${reply}`,
+        topic,
+        dedupe_key: `agent.${thread}.${messageId}:steer`,
+        issued_at: issued,
+        payload_summary: body,
+        payload: JSON.stringify({
+          event: {
+            actor: { id: "alice", kind: "user" },
+            issue_key: null,
+            payload: {
+              author: { id: "alice", kind: "user" },
+              body,
+              created_at: new Date(issued).toISOString(),
+              deliveries: [],
+              id: messageId,
+              in_reply_to: null,
+              issue_key: null,
+              target: `session:${thread}`,
+            },
+            type: "message.created",
+          },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+        trace_id: `trace-${reply}`,
+      }),
+      reply,
+    })
+  }
   const relaySubscribed = (thread: string): boolean =>
     hub.subscribed.includes(deliverSubject(thread))
   const live = (thread: string): boolean =>
     relaySubscribed(thread) && registrations.some((each) => each.session === thread)
   return {
     ...codex,
+    acceptances,
     deregistrations,
+    dispatchReplies,
     lookups,
     exchangeAttempts: () => exchangeAttempts,
     exchangeResponses,
@@ -423,6 +506,7 @@ async function startSharedAppServer(
     accessToken,
     relaySubscribed,
     send,
+    sendDispatchTurn,
     startSecondCodex: (second: { readonly legacy?: boolean } = {}) =>
       start(
         makeDirectory(),
@@ -537,7 +621,7 @@ function startCodex(
   )
   const app = Bun.spawn(
     [
-      "sh",
+      "/bin/sh",
       "-c",
       bindAppPid +
         (options.standby === true
@@ -554,7 +638,7 @@ function startCodex(
     ],
     {
       cwd: state,
-      env: mcpEnv,
+      env: { ...mcpEnv, SHELL_APP_SOURCE: "active-codex" },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
