@@ -745,7 +745,7 @@ handbook_comment_id=$(call_alice POST "/api/v1/artifacts/$handbook_id/comments" 
   fail "the base build refused a comment on handbook.md"
 
 message_id=$(call_alice POST "/api/v1/issues/$pub2_key/messages" \
-  "$(jq -n --arg b "A message citing dispatch://$pub1_key and dispatch://$pub2_key/spec#b-r3." '{body:$b}')" | json_field id) ||
+  "$(jq -n --arg b "A message citing dispatch://$pub1_key and dispatch://$pub2_key/spec#b-r3." '{body:$b,target:"session:00000000-0000-4000-8000-000000000e2e",delivery:"steer"}')" | json_field id) ||
   fail "the base build refused message"
 call_alice POST "/api/v1/issues/$pub2_key/messages" \
   "$(jq -n --arg r "$message_id" '{body:"A reply to the message.",in_reply_to:$r}')" >/dev/null ||
@@ -779,7 +779,7 @@ public_holder_id=$(call_alice POST "/api/v1/issues/$pub1_key/comments" \
   '{"body":"A public comment that cites nothing."}' | json_field id) ||
   fail "the base build refused public_holder comment"
 cited_msg_id=$(call_alice POST "/api/v1/issues/$pub1_key/messages" \
-  "$(jq -n --arg b "A message on the cited issue, citing dispatch://$pub2_key and dispatch://$pub2_key/spec." '{body:$b}')" | json_field id) ||
+  "$(jq -n --arg b "A message on the cited issue, citing dispatch://$pub2_key and dispatch://$pub2_key/spec." '{body:$b,target:"session:00000000-0000-4000-8000-000000000e2e",delivery:"steer"}')" | json_field id) ||
   fail "the base build refused cited message"
 asked_id=$(call_alice POST "/api/v1/issues/$pub1_key/asks" \
   "$(jq -n --arg q "Does dispatch://$pub2_key hold?" \

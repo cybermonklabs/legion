@@ -64,6 +64,7 @@ func TestTextEditionsMatch(t *testing.T) {
 		editions [][]editionPart
 		created  *string
 		deleted  bool
+		moved    bool
 		want     []string
 		gaveUp   int
 	}{
@@ -319,6 +320,21 @@ func TestTextEditionsMatch(t *testing.T) {
 			deleted:  true,
 			want:     []string{`1 here w0`, `- next w1`, `- here w2`, `- here w3`, `2 item w4`},
 		},
+		{
+			name:     "a deleted comment that was a message had its oldest wording before its first edition",
+			wordings: []string{"one", "two", ""},
+			editions: make([][]editionPart, 2),
+			deleted:  true,
+			moved:    true,
+			want:     []string{`- here w0`, `1 here w1`, `2 item w2`},
+		},
+		{
+			name:     "the same wordings of a comment that was none",
+			wordings: []string{"one", "two", ""},
+			editions: make([][]editionPart, 2),
+			deleted:  true,
+			want:     []string{`1 here w0`, `- here w1`, `2 item w2`},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -331,7 +347,7 @@ func TestTextEditionsMatch(t *testing.T) {
 			if tc.created != nil {
 				created, kept = wholeCut(*tc.created), append(slices.Clone(kept), *tc.created)
 			}
-			match, err := matchTextEditions(cuts, tc.editions, created, tc.deleted, func() error { return nil })
+			match, err := matchTextEditions(cuts, tc.editions, created, tc.deleted, tc.moved, func() error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}
