@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `envoy-dispatch deliver-historical-mail` reports a copy it released from historical mail custody as delivered only once the recipient session took it, and its line names the copy and that session: `delivered copy <stream-id>/<sequence> at broker sequence <n> to session <session>`, or `already delivered …` for a repeat. The session's listener reports the take to Dispatch (`historical-mail-taken`, also through an edge) after the session answered the released copy, and Dispatch keeps it in `historical_dispatch_mail`'s new `taken_session`, `taken_sequence` and `taken_at` (migration 20270101110343). A listener acknowledges a copy it drops as well, so a session consumer past the copy is no receipt. The command waits up to `--receipt-wait` (30 s) for the take; without it, it prints `published copy … ; session <session> has not taken it` and exits 4, A kept role copy goes to the direct mailbox of the live session that holds its role, with the same take receipt; where no live session holds the role, the copy goes to the role's kept route as before, stays kept until its own keep time ends, and the command prints that and exits 4.
+time: 2027-01-01T11:03:43Z
+custom:
+  Issue: INFRA-9487

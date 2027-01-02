@@ -882,6 +882,8 @@ type relayFrame struct {
 	architectID    string
 	architectTaken bool
 	architectHeld  bool
+	releasePermit  string
+	releaseTaken   bool
 	noticeReply    string
 	receipt        *relayRoleReceipt
 	data           []byte
@@ -2741,6 +2743,8 @@ func (m *sessionRelays) settleProbe(ctx context.Context, run *relayRun, frame *r
 			nakUntil = m.settleArchitectAcceptance(ctx, frame)
 		case frame.architectHeld:
 			nakUntil = m.settleArchitectWithheld(ctx, frame)
+		case frame.releaseTaken:
+			nakUntil = m.settleHistoricalMailTaken(ctx, frame)
 		default:
 			if receiptSettled(ctx) {
 				m.acknowledgeAnswered(frame)
@@ -3728,6 +3732,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 			frame.receipt = &relayRoleReceipt{owed: owed, item: roleReceiptItem(item), storedAt: msg.StoredAt, delivered: msg.Delivered}
 		}
 	}
+	if permit, released := bus.HistoricalMailReleasePermit(msg.Subject, run.sessionID, msg.Header); released {
+		frame.releasePermit = permit
+	}
 	if sessionCopySubject(msg.Subject, run.sessionID) && bytes.Contains(msg.Data, []byte(`"architect"`)) {
 		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
 			if _, valid := bus.ControllerArchitectEventID(msg.Subject, item); valid {
@@ -4339,6 +4346,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			frame.wholeDone = !notice && !withheld
 			frame.architectTaken = !notice && !withheld && frame.architectID != ""
 			frame.architectHeld = architectWithheld
+			frame.releaseTaken = !notice && !withheld && frame.releasePermit != ""
 			if signedFeed {
 				frame.feedProof = feedProof
 			}
@@ -4399,6 +4407,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				defer m.lines.Done()
 				m.settleArchitectWithheld(context.Background(), frame)
 			}()
+		case frame.releaseTaken:
+			go func() {
+				defer m.lines.Done()
+				m.settleHistoricalMailTaken(context.Background(), frame)
+			}()
 		case owed != nil:
 			go func() {
 				defer m.lines.Done()
@@ -4448,6 +4461,29 @@ func (m *sessionRelays) settleArchitectAcceptance(parent context.Context, frame 
 		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
 		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
 		return m.clk().Now().Add(delay)
+	}
+	m.acknowledgeAnswered(frame)
+	return time.Time{}
+}
+
+func (m *sessionRelays) settleHistoricalMailTaken(parent context.Context, frame *relayFrame) time.Time {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
+	defer cancel()
+	request := bus.ControllerArchitectReturnRequest{
+		SessionID: frame.run.sessionID, StreamID: frame.streamID, Sequence: frame.streamSeq, MessageID: frame.releasePermit,
+	}
+	answer, err := callArchitectDelivery[bus.ControllerArchitectReturnAnswer](ctx, m.cfg.client, m.machineID, m.cfg.edge != nil,
+		bus.ControllerHistoricalMailTakenOperation, request)
+	if err != nil {
+		m.logger.Warn("could not record that a session took a copy released from historical Dispatch mail custody",
+			slog.String("session_id", request.SessionID), slog.Uint64("sequence", request.Sequence), slog.Any("error", err))
+		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+		return m.clk().Now().Add(delay)
+	}
+	if !answer.Recorded {
+		m.logger.Warn("Dispatch holds no release from historical mail custody for a copy its session took",
+			slog.String("session_id", request.SessionID), slog.Uint64("sequence", request.Sequence), slog.String("permit", request.MessageID))
 	}
 	m.acknowledgeAnswered(frame)
 	return time.Time{}

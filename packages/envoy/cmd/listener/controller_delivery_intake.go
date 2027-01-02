@@ -60,7 +60,8 @@ func edgeControllerState(ctx context.Context, client *bus.Client, sessions *sess
 	}
 	if !request.Handover && (request.Operation == bus.ControllerDeliveryReturnArchitectOperation ||
 		(!request.PrivacyDenied && (request.Operation == bus.ControllerDeliveryAcceptArchitectOperation ||
-			request.Operation == bus.ControllerDeliveryArchitectDispositionOperation))) {
+			request.Operation == bus.ControllerDeliveryArchitectDispositionOperation ||
+			request.Operation == bus.ControllerHistoricalMailTakenOperation))) {
 		answer, err := client.CallControllerDelivery(ctx, request.Operation, request.ControllerArchitectReturnRequest)
 		if err != nil {
 			return bus.ControllerDeliveryAnswer{Error: err.Error()}

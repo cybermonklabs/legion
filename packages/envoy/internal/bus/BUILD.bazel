@@ -59,6 +59,7 @@ go_library(
         "historical_dispatch_custody.go",
         "historical_dispatch_custody_delivery.go",
         "historical_dispatch_custody_kept.go",
+        "historical_dispatch_custody_taken.go",
         "historical_dispatch_mail.go",
         "historical_mail_inventory.go",
         "hub_build.go",

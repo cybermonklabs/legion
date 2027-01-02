@@ -326,7 +326,9 @@ func initializeControllerDelivery(ctx context.Context, client *bus.Client, gate 
 	return nil
 }
 
-var historicalMailOperations = []string{bus.ControllerHistoricalMailOperation, bus.ControllerHistoricalMailListOperation}
+var historicalMailOperations = []string{
+	bus.ControllerHistoricalMailOperation, bus.ControllerHistoricalMailListOperation, bus.ControllerHistoricalMailTakenOperation,
+}
 
 func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID string,
 	handle func(context.Context, string, []byte) bus.ControllerDeliveryAnswer, projection *controllerProjection,
@@ -473,6 +475,8 @@ func handleControllerDelivery(ctx context.Context, client *bus.Client, gate *sto
 		return answerHistoricalMailCustody(ctx, client, gate, data, true)
 	case bus.ControllerHistoricalMailListOperation:
 		return answerHistoricalMailCustodyList(ctx, client, gate, data)
+	case bus.ControllerHistoricalMailTakenOperation:
+		return answerHistoricalMailTaken(ctx, gate, data)
 	case bus.ControllerDeliveryBeginClaimOperation:
 		return answerControllerDelivery(data, func(req listenerwire.ControllerClaimChange) ([]listenerwire.ControllerDeliveryReservation, error) {
 			if _, controller := bus.ControllerNoticeLane(req.Role); !controller || req.Key != req.Role {
@@ -511,6 +515,16 @@ func answerHistoricalMailCustodyList(ctx context.Context, client *bus.Client, ga
 			return bus.ControllerHistoricalMailListAnswer{}, errors.New("could not list unresolved historical Dispatch mail")
 		}
 		return answer, err
+	})
+}
+
+func answerHistoricalMailTaken(ctx context.Context, gate *store.ControllerDeliveryGate, data []byte) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(req bus.ControllerArchitectReturnRequest) (bus.ControllerArchitectReturnAnswer, error) {
+		recorded, err := gate.RecordHistoricalDispatchMailTaken(ctx, req)
+		if err != nil {
+			return bus.ControllerArchitectReturnAnswer{}, errors.New("could not record the take of a copy released from historical Dispatch mail custody")
+		}
+		return bus.ControllerArchitectReturnAnswer{Recorded: recorded}, nil
 	})
 }
 

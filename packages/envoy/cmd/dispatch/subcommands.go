@@ -43,6 +43,7 @@ var subcommands = []subcommand{
 	{name: "deliver-historical-mail", writesLines: true, run: deliverHistoricalMail},
 	{name: "cutover-operator", run: cutoverOperatorCommand},
 	{name: "serve-historical-mail-custody", run: serveHistoricalMailCustody},
+	{name: "carry-side-questions", run: carrySideQuestions},
 	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},

@@ -133,6 +133,27 @@ func HistoricalKeptMailReplacement(original StoredMessage) (nats.Msg, error) {
 	if err != nil {
 		return nats.Msg{}, err
 	}
+	dropKeptHeaders(header)
+	header.Set(HistoricalKeptReplacementHeader, "true")
+	return nats.Msg{Subject: KeptRoleSubject(role), Header: header, Data: data}, nil
+}
+
+// HistoricalKeptMailToHolder builds the replacement of a retained kept role copy for the direct
+// mailbox of holder, the session that holds its role: what HistoricalMailReplacement builds for
+// that mailbox from the retained envelope, without the headers of the role's keep.
+func HistoricalKeptMailToHolder(original StoredMessage, holder string) (nats.Msg, error) {
+	if _, err := HistoricalKeptMailReplacement(original); err != nil {
+		return nats.Msg{}, err
+	}
+	replacement, err := HistoricalMailReplacement(contracts.LegacyAgentSubject(holder), original.Data, original.HeaderBlock)
+	if err != nil {
+		return nats.Msg{}, err
+	}
+	dropKeptHeaders(replacement.Header)
+	return replacement, nil
+}
+
+func dropKeptHeaders(header nats.Header) {
 	for key := range header {
 		switch strings.ToLower(key) {
 		case strings.ToLower(KeptSinceHeader), strings.ToLower(KeptKeepForHeader), strings.ToLower(KeptKeepKeyHeader),
@@ -143,8 +164,6 @@ func HistoricalKeptMailReplacement(original StoredMessage) (nats.Msg, error) {
 			delete(header, key)
 		}
 	}
-	header.Set(HistoricalKeptReplacementHeader, "true")
-	return nats.Msg{Subject: KeptRoleSubject(role), Header: header, Data: data}, nil
 }
 
 func historicalKeptReplacementData(topic string, original []byte) ([]byte, error) {

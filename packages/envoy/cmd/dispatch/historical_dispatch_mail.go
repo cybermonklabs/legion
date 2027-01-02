@@ -16,19 +16,29 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/envconf"
+	"github.com/sjawhar/envoy/internal/roles"
 )
 
 const deliverHistoricalMailUsage = `usage: envoy-dispatch deliver-historical-mail --stream-id ID --sequence N --operator ID
        --authorization-kind verified-deliberate|owner-disposition --authorization-ref LINK
-       [--destination-session SESSION]
+       [--destination-session SESSION] [--receipt-wait DURATION]
 Run with the Dispatch worker's database and broker access. Check that the reference proves
 this copy was deliberate or records the owner's decision to deliver it. For an inventory-only
 copy, hold the old writers and original consumers at the cutover fence through this operation.
 Dispatch checks that the original is still pending before binding the permit and again before
 publishing. Direct copies go to the original mailbox or its named current controller successor.
-Kept role copies stay on their original role's kept delivery route. Omit --destination-session for them.
-Repeat with the same parameters to reconcile the bound effect. Exit 3 means UNKNOWN.
+A kept role copy goes to the direct mailbox of the live session that holds its role, with that
+session's take as its receipt; with no live holder it stays on the role's kept delivery route until
+its own keep time ends. Omit --destination-session for kept role copies.
+The receipt is the recipient session's take of the released copy, which its listener reports to
+Dispatch once the session answered the copy; a consumer past the copy is no receipt, since a
+listener acknowledges a copy it drops as well. The command waits up to --receipt-wait (30s) for it.
+Repeat with the same parameters to reconcile the bound effect and read the receipt again.
+Exit 3 means UNKNOWN. Exit 4 means the broker holds the released copy and no session has taken it.
 `
+
+const historicalMailReceiptPoll = 250 * time.Millisecond
 
 func deliverHistoricalMail(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	var in store.HistoricalDispatchMailDelivery
@@ -40,15 +50,16 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	flags.StringVar(&in.AuthorizationKind, "authorization-kind", "", "verified-deliberate or owner-disposition")
 	flags.StringVar(&in.AuthorizationRef, "authorization-ref", "", "link to the verified evidence or owner decision")
 	flags.StringVar(&in.DestinationSessionID, "destination-session", "", "recorded controller successor for a direct mailbox copy")
+	wait := flags.Duration("receipt-wait", 30*time.Second, "how long to wait for the recipient session's take of the copy")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(out, deliverHistoricalMailUsage)
 		return 0
-	} else if err != nil || flags.NArg() != 0 || in.Validate() != nil {
+	} else if err != nil || flags.NArg() != 0 || in.Validate() != nil || *wait < 0 {
 		fmt.Fprint(errOut, deliverHistoricalMailUsage)
 		return 2
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second+*wait)
 	defer cancel()
 	database, client, status := openHistoricalMailServices(ctx, env, "deliver-historical-mail", errOut)
 	if status != 0 {
@@ -57,7 +68,21 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	defer database.Pool.Close()
 	defer client.Close()
 
-	result, err := store.NewControllerDeliveryGate(database.Pool).DeliverHistoricalDispatchMail(ctx, client, in)
+	live, horizon, err := envconf.SessionWindows(slog.Default(), env.lookup)
+	if err != nil {
+		fmt.Fprintln(errOut, "deliver-historical-mail:", err)
+		return 2
+	}
+	holders := roles.NewBuckets(client, roles.Windows{Live: live, Horizon: horizon})
+	in.RoleHolder = func(ctx context.Context, role string) (string, error) {
+		resolution, err := roles.ResolveHolder(ctx, holders, holders, role)
+		if err != nil || resolution.State != roles.Live {
+			return "", err
+		}
+		return resolution.Holder, nil
+	}
+	gate := store.NewControllerDeliveryGate(database.Pool)
+	result, err := gate.DeliverHistoricalDispatchMail(ctx, client, in)
 	switch {
 	case errors.Is(err, store.ErrHistoricalDispatchMailAbsent):
 		fmt.Fprintln(errOut, store.ErrHistoricalDispatchMailAbsent)
@@ -71,12 +96,47 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	case err != nil:
 		fmt.Fprintln(errOut, "deliver-historical-mail could not read the copy or bind the authorization")
 		return 1
+	}
+	receipt, err := historicalMailReceipt(ctx, gate, in, result.Sequence, *wait)
+	if err != nil {
+		fmt.Fprintln(errOut, "deliver-historical-mail could not read the recipient's receipt")
+		return 1
+	}
+	released := fmt.Sprintf("copy %s/%d at broker sequence %d", in.StreamID, in.Sequence, result.Sequence)
+	switch {
+	case receipt.TakenBy == "" && receipt.Recipient == "":
+		fmt.Fprintf(out, "published %s to its kept role, which no live session holds; it stays kept until its own keep time ends\n", released)
+		return 4
+	case receipt.TakenBy == "":
+		fmt.Fprintf(out, "published %s; session %s has not taken it\n", released, receipt.Recipient)
+		return 4
 	case result.AlreadyDelivered:
-		fmt.Fprintf(out, "already delivered at broker sequence %d\n", result.Sequence)
+		fmt.Fprintf(out, "already delivered %s to session %s\n", released, receipt.TakenBy)
 	default:
-		fmt.Fprintf(out, "delivered at broker sequence %d\n", result.Sequence)
+		fmt.Fprintf(out, "delivered %s to session %s\n", released, receipt.TakenBy)
 	}
 	return 0
+}
+
+func historicalMailReceipt(ctx context.Context, gate *store.ControllerDeliveryGate, in store.HistoricalDispatchMailDelivery, sequence uint64, wait time.Duration) (store.HistoricalDispatchMailReceipt, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		receipt, err := gate.HistoricalDispatchMailReceipt(ctx, in.StreamID, in.Sequence)
+		if err != nil {
+			return receipt, err
+		}
+		if receipt.TakenSequence != sequence {
+			receipt.TakenBy = ""
+		}
+		if receipt.TakenBy != "" || receipt.Recipient == "" || !time.Now().Before(deadline) {
+			return receipt, nil
+		}
+		select {
+		case <-ctx.Done():
+			return receipt, ctx.Err()
+		case <-time.After(min(historicalMailReceiptPoll, time.Until(deadline))):
+		}
+	}
 }
 
 func serveHistoricalMailCustody(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
@@ -113,13 +173,16 @@ func serveHistoricalMailCustody(ctx context.Context, args []string, env settingV
 	}
 	gate := store.NewControllerDeliveryGate(database.Pool)
 	handle := func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
-		if operation == bus.ControllerHistoricalMailListOperation {
+		switch operation {
+		case bus.ControllerHistoricalMailListOperation:
 			return answerHistoricalMailCustodyList(ctx, client, gate, data)
+		case bus.ControllerHistoricalMailTakenOperation:
+			return answerHistoricalMailTaken(ctx, gate, data)
 		}
 		return answerHistoricalMailCustody(ctx, client, gate, data, false)
 	}
 	conn := client.Connection()
-	for _, operation := range []string{bus.ControllerHistoricalMailOperation, bus.ControllerHistoricalMailListOperation} {
+	for _, operation := range historicalMailOperations {
 		sub, err := bus.SubscribeControllerDeliveryOperation(ctx, conn, operation, handle)
 		if err != nil {
 			fmt.Fprintln(errOut, name, "could not subscribe to historical mail custody")

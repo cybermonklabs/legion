@@ -40,6 +40,11 @@ const (
 // empty for no project; the client's SessionCopyForm chooses whether the send names it.
 // LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
 // the caller judges the limit on its own clock, without cancelling a request already started.
+// EarlierRelease sends as a release before the controller delivery classes did: on the send route
+// with no class, so ControllerDelivery must be empty. A listener of an earlier release serves that
+// route to every session; a listener of this release refuses a classless Dispatch send with a 503
+// (cmd/listener's refuseClasslessDispatch), which is ErrUnreachable. Only the side question carrier
+// that runs after a way back to an earlier release sets it (graphkit.Server.CarryOwedSideQuestions).
 type SendInput struct {
 	TargetSession          string
 	Message                string
@@ -54,6 +59,7 @@ type SendInput struct {
 	ControllerDelivery     string
 	GuardAutomaticDelivery bool
 	LimitPassed            func() bool
+	EarlierRelease         bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -186,7 +192,7 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
-	if !contracts.IsDispatchDeliveryClass(input.ControllerDelivery) {
+	if input.EarlierRelease != (input.ControllerDelivery == "") || (!input.EarlierRelease && !contracts.IsDispatchDeliveryClass(input.ControllerDelivery)) {
 		return SendResult{}, fmt.Errorf("Dispatch send to %s with key %q has invalid controller_delivery %q",
 			input.TargetSession, input.IdempotencyKey, input.ControllerDelivery)
 	}
@@ -233,7 +239,9 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 			return SendResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and every send is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
 				ErrUnavailable, route, input.described(), err)
 		case refusal.Status == http.StatusNotFound && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrRoleNotKept):
-			return SendResult{}, noSessionError{text: err.Error()}
+			var answer listenerwire.NoLiveSessionRefusal
+			gone := json.Unmarshal(refusal.Body, &answer) == nil && answer.State == listenerwire.SessionGone
+			return SendResult{}, noSessionError{text: err.Error(), gone: gone}
 		}
 		return SendResult{}, err
 	}

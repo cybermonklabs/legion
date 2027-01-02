@@ -145,11 +145,21 @@ func (e tooLargeError) Error() string { return e.text }
 
 func (e tooLargeError) Is(target error) bool { return target == ErrTooLarge }
 
-type noSessionError struct{ text string }
+type noSessionError struct {
+	text string
+	gone bool
+}
 
 func (e noSessionError) Error() string { return e.text }
 
-func (e noSessionError) Is(target error) bool { return target == ErrNotFound }
+func (e noSessionError) Is(target error) bool {
+	return target == ErrNotFound || e.gone && target == ErrSessionGone
+}
+
+// ErrSessionGone reports a send the listener refused 404 with its no-live-session answer for a
+// session it holds neither a registration nor a known-session record of
+// (listenerwire.NoLiveSessionRefusal with State listenerwire.SessionGone). It is ErrNotFound too.
+var ErrSessionGone = errors.New("the listener knows no registration of the target session")
 
 // ErrRefilling reports a list read (Sessions, SessionsByID, ListInterests) the listener refused
 // because its copy of the bucket cannot be served yet: it has not completed a read of the bucket,

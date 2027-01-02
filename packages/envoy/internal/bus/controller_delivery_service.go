@@ -106,6 +106,7 @@ var controllerDeliveryRepeatable = map[string]bool{
 	ControllerDeliveryStateOperation:                true,
 	ControllerDeliveryPendingClaimsOperation:        true,
 	ControllerHistoricalMailListOperation:           true,
+	ControllerHistoricalMailTakenOperation:          true,
 	ControllerDeliveryReserveOperation:              true,
 	ControllerDeliveryFinishOperation:               true,
 	ControllerDeliveryBatchReserveOperation:         true,
