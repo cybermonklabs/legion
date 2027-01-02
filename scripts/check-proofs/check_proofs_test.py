@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from xml.etree import ElementTree
 
-from check_proofs import expect_line, expected_cases, read_attempts
+from check_proofs import expect_match, expected_cases, read_attempts
 
 RUNNER = Path(__file__).with_name("check_proofs.py")
 HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
@@ -144,6 +144,7 @@ class ProofFixture(unittest.TestCase):
     def verify(self, reason=None, outcome="failed"):
         out = self.root / "out"
         completed = self.invoke("run", "example", "--out", str(out))
+        self.stderr = completed.stderr
         self.assertEqual(completed.returncode, int(reason is not None), completed.stdout + completed.stderr)
         if reason:
             self.assertTrue(completed.stderr.startswith(reason), completed.stderr)
@@ -295,23 +296,19 @@ class DriverTest(ProofFixture):
         self.assertIn("TestProof/selected", receipt["detail"])
         self.assertNotIn("proof_test.go:7", receipt["detail"])
 
-    def test_failed_command_receipt_redacts_the_diagnostic_without_publishing_the_log(self):
+    def test_public_receipt_redacts_quoted_values_before_json_encoding(self):
         self.proof()
+        self.expect(r'expected fixture "[^"]+"')
         build_service = self.root / "build-service"
         build_service.mkdir()
         self.env["RUNNER_TEMP"] = str(self.root)
-        private_host, private_token = 'runner."example".internal', 'fixture-"token"'
-        (build_service / "redact").write_text(private_host + "\n")
-        (build_service / "token").write_text(private_token + "\n")
-        log_only = "unregistered text from the test log"
-        diagnostics = f"host={private_host} token={private_token}\n"
-        self.output("fault", "FAILED", log_only + "\n" + FAIL + diagnostics, 3)
+        private = 'fixture "quoted"'
+        (build_service / "redact").write_text(private + "\n")
+        log = FAIL.replace("both reviewers", f"{private} and adjacent output")
+        self.output("fault", "FAILED", log, 3)
         receipt = self.verify()
-        self.assertEqual(receipt["commands"][1]["diagnostic"], "host=[redacted] token=[redacted]")
-        published = (self.root / "out" / "example.json").read_text()
-        self.assertNotIn(log_only, published)
-        for value in (private_host, private_token):
-            self.assertNotIn(json.dumps(value)[1:-1], published)
+        self.assertEqual(receipt["faults"][0]["first_failing_line"], "expected [redacted]")
+        self.assertNotIn("adjacent output", json.dumps(receipt))
 
     def test_control_on_parent_bounds_the_failed_subtest_name(self):
         self.proof()
@@ -327,13 +324,19 @@ class DriverTest(ProofFixture):
         self.output("fault", "FAILED", FAIL.replace("graph_test.go:23", "other_test.go:19"), 3)
         receipt = self.verify("CONTROL_WRONG_FAILURE")
         self.assertTrue(receipt["faults"][0]["applied"])
-        self.assertIn("other_test.go:19", receipt["faults"][0]["first_failing_line"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
     def test_target_main_failure_overrules_a_passing_case(self):
         self.proof()
-        self.output("base", "FAILED", PASS + "TestMain: SQL change was rejected\n", 3)
+        raw = "TestMain: arbitrary output after case results"
+        summary = self.root / "github-summary"
+        self.env["GITHUB_STEP_SUMMARY"] = str(summary)
+        self.output("base", "FAILED", PASS + raw + "\n", 3)
         receipt = self.verify("TARGET_RED")
-        self.assertIn("TestMain: SQL change was rejected", receipt["detail"])
+        self.assertIn("Bazel exited 3", receipt["detail"])
+        for path in (self.root / "out" / "example.json", self.root / "out" / "example.md", summary):
+            self.assertNotIn(raw, path.read_text())
+        self.assertNotIn(raw, self.stderr)
 
     def test_not_runnable_here(self):
         self.proof(runner="none")
@@ -392,6 +395,18 @@ class DriverTest(ProofFixture):
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertEqual(run.stdout, "")
         self.assertIn("example has both .complete and .rows markers", run.stderr)
+
+    def test_plan_refuses_orphan_and_mistyped_markers(self):
+        self.proof()
+        for name in ("orphan.rows", "orphan.complete", "example.row"):
+            with self.subTest(name=name):
+                path = self.maps / name
+                path.touch()
+                run = self.invoke("plan", "--event", "push")
+                path.unlink()
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertIn(name, run.stderr)
 
     def test_rows_job_receipt_marks_passing_cases_as_uncounted(self):
         self.map(self.row(), self.row("control"))
@@ -462,7 +477,7 @@ class DriverTest(ProofFixture):
 
 
 class ParserTest(ProofFixture):
-    def observe(self, log="", *, xml="", finished=3, go=True):
+    def observe(self, log="", *, xml="", finished=3, go=True, run=1, attempt=1):
         files = []
         for name, contents in (("test.log", log), ("test.xml", xml)):
             path = self.root / name
@@ -471,11 +486,34 @@ class ParserTest(ProofFixture):
         target = "//graph:graph_test"
         events = self.root / "events.json"
         events.write_text("\n".join(map(json.dumps, [
-            {"id": {"testResult": {"label": target}},
+            {"id": {"testResult": {"label": target, "run": run, "attempt": attempt}},
              "testResult": {"status": "FAILED", "testActionOutput": files}},
             {"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": finished}}},
         ])))
         return read_attempts(events, target, go, 3)
+
+    def test_go_assertion_preserves_whitespace_before_the_first_word(self):
+        observed = self.observe(FAIL.replace("expected both", "\vexpected both"))
+        self.assertIsNone(expected_cases(observed, ["TestProof"], control=True, expect=re.compile("expected both")))
+
+    def test_go_expect_cannot_anchor_to_the_end_of_just_the_first_line(self):
+        observed = self.observe(GO_MESSAGES["real"])
+        expect = re.compile(r"fixture rejected the planted fault\Z")
+        self.assertEqual(expected_cases(observed, ["TestProof/selected"], control=True, expect=expect), "CONTROL_WRONG_FAILURE")
+
+    def test_proof_rejects_a_named_case_from_an_extra_run_or_attempt(self):
+        for run, attempt in ((1, 2), (2, 1)):
+            with self.subTest(run=run, attempt=attempt):
+                observed = self.observe(FAIL, run=run, attempt=attempt)
+                self.assertEqual(expected_cases(observed, ["TestProof"], control=True), "UNEXPECTED_ATTEMPT")
+
+    def test_bun_bare_name_in_two_suites_requires_qualification(self):
+        xml = ('<testsuites><testsuite name="first"><testcase name="completes"/></testsuite>'
+               '<testsuite name="second"><testcase name="completes">'
+               '<failure>AssertionError: example</failure></testcase></testsuite></testsuites>')
+        observed = self.observe(xml=xml, go=False)
+        self.assertEqual(expected_cases(observed, ["completes"], control=True), "AMBIGUOUS_CASE")
+        self.assertIsNone(expected_cases(observed, ["second > completes"], control=True))
 
     def test_a_wrapper_line_in_the_log_never_passes_a_red_target(self):
         named = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\n"
@@ -522,8 +560,7 @@ class ParserTest(ProofFixture):
         self.selected_proof()
         self.output("fault", "FAILED", GO_MESSAGES["real"], 3)
         receipt = self.verify()
-        self.assertEqual(receipt["faults"][0]["first_failing_line"], "proof_test.go:6: fixture rejected the planted fault")
-        self.assertEqual(receipt["faults"][0]["expect_line"], "expected assertion on the second line")
+        self.assertEqual(receipt["faults"][0]["first_failing_line"], "expected assertion on the second line")
         summary = (self.root / "out" / "example.md").read_text()
         self.assertIn("      expected assertion on the second line\n", summary)
 
@@ -533,8 +570,7 @@ class ParserTest(ProofFixture):
                "        \tMessages:\t expected assertion on the second line\x0e\n" + GO_TAIL)
         self.output("fault", "FAILED", log, 3)
         receipt = self.verify()
-        self.assertEqual(receipt["faults"][0]["first_failing_line"], "proof_test.go:6:")
-        self.assertEqual(receipt["faults"][0]["expect_line"], "Messages:\t expected assertion on the second line")
+        self.assertEqual(receipt["faults"][0]["first_failing_line"], "expected assertion on the second line")
         observed = self.observe(log + "panic: unexpected crash\n")
         expect = re.compile("expected assertion on the second line")
         self.assertEqual(expected_cases(observed, ["TestProof/selected"], control=True, expect=expect), "CONTROL_CRASH")
@@ -572,7 +608,7 @@ class ParserTest(ProofFixture):
             with self.subTest(fixture):
                 observed = self.observe(GO_MESSAGES[fixture])
                 self.assertEqual(expected_cases(observed, [case], control=True, expect=expect), reason)
-                self.assertIsNone(expect_line(observed.cases[case][1], expect))
+                self.assertIsNone(expect_match(observed.cases[case][1], expect))
 
     def test_bun_uses_junit_and_matches_full_case_name(self):
         self.proof(test="review > completes")
@@ -657,8 +693,7 @@ class ParserTest(ProofFixture):
                 failure.text = f"AssertionError: {message}\n    at review.test.ts:11:5\n"
                 self.output("fault", "FAILED", "", 3, xml=ElementTree.tostring(root, encoding="unicode"))
                 receipt = self.verify()
-                self.assertEqual(receipt["faults"][0]["first_failing_line"], f"AssertionError: {header}")
-                self.assertEqual(receipt["faults"][0]["expect_line"], expected)
+                self.assertEqual(receipt["faults"][0]["first_failing_line"], "both reviewers")
                 for suffix in ("json", "md"):
                     published = (self.root / "out" / f"example.{suffix}").read_text()
                     self.assertNotIn("only one reviewer", published)
@@ -676,8 +711,7 @@ class ParserTest(ProofFixture):
                        f'<testcase name="completes later">{sibling}</testcase></testsuite>')
                 self.output("fault", "FAILED", "", 3, xml=xml)
                 receipt = self.verify("CONTROL_WRONG_FAILURE")
-                self.assertEqual(receipt["faults"][0]["first_failing_line"], "AssertionError: wrong assertion")
-                self.assertIsNone(receipt["faults"][0]["expect_line"])
+                self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
     def test_bun_control_crash_in_an_assertion_body_does_not_qualify(self):
         self.proof(test="review > completes")
