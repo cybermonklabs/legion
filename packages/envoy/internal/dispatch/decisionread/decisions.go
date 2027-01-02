@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -112,8 +113,8 @@ func markStale(ctx context.Context, q store.Queryer, versions *walker, decisions
 	}
 	rows, err := q.Query(ctx, `
 		select w.n, (select max(v.number) from artifact_versions v
-		             where v.artifact_id = w.artifact_id::uuid and v.created_at <= w.at)
-		from unnest($1::text[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
+		             where v.artifact_id = w.artifact_id and v.created_at <= w.at)
+		from unnest($1::text[]::uuid[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
 	`, documents, times)
 	if err != nil {
 		return fmt.Errorf("read the versions of the decisions' documents when their links' targets changed: %w", err)
@@ -179,12 +180,14 @@ var nodesRead = `
 	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
-	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.IssueKey, askrows.BlockID, askrows.BlockArtifactID) + ` q on g.kind = '` + graphstore.KindAsk + `'
-		and q.id = case when g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end
+	left join lateral (
+		select q.* from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.Question, askrows.IssueKey, askrows.BlockID, askrows.BlockArtifactID), `q`, `id`,
+	`case when g.kind = '`+graphstore.KindAsk+`' and g.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then g.id::uuid end`) + `
+	) q on true
 	left join lateral (
 		select a.* from artifacts a where g.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 		union all
-		select a.* from artifacts a where g.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(g.id, '#', 1)
+		select a.* from ` + store.RowByKey(`artifacts`, `a`, `ref_key`, `split_part(g.id, '#', 1)`) + ` where g.kind = '` + refs.BlockNodeKind + `'
 	) doc on true
 	left join lateral (
 		select b.artifact_id, b.block_id, b.changed_version from document_blocks b
@@ -195,7 +198,7 @@ var nodesRead = `
 	) row on true
 	left join lateral (
 		select coalesce(row.block_id, case when g.kind = '` + graphstore.KindAsk + `' then q.block_id
-		                                   else substr(g.id, length(doc.ref_key) + 2) end) as block_id
+		                                   else substr(g.id, length(doc.ref_key) + 2) end) as block_id offset 0
 	) place on doc.id is not null
 	order by w.n`
 
@@ -274,6 +277,10 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 }
 
 func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]displaymodel.DecisionLink, error) {
+	viewer, err := refs.ViewerArg(who)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
@@ -289,14 +296,18 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+graphstore.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		left join lateral (
+			select doc.* from `+store.RowByKey(`artifacts`, `doc`, `ref_key`, `split_part(s.to_id, '#', 1)`)+`
+			where `+access.DocumentClause("doc", "$4")+` and `+refs.VisibleKind(graphstore.KindArtifact, "doc.ref_key", "$3")+`
+		) doc on true
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
+			and target.artifact_id = doc.id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
 		where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
 		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
 		order by w.n, s.to_id
-	`, kinds, ids, refs.VisibilityArg(who))
+	`, kinds, ids, refs.VisibilityArg(who), viewer)
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes' shaped links: %w", err)
 	}
