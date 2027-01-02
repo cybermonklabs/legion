@@ -1300,11 +1300,12 @@ The six share one module, which pins their dependency versions, and one image; t
   For a block with no such rows of its own, its first `part_of` is the only record of them, so no change may delete or rewrite it.
 
 - A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, which `graph_edges` holds under the newer name.
-  `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
-  `/api/v1` answers that name, and `/api/v2` answers the newer one, except to a request that names the older one.
+  `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name, except of a reply.
+  `/api/v1` answers that name, and `/api/v2` answers the newer one and refuses a request that names the older one.
   A reply has one link, `replies_to`, to the post that it replies to directly: a comment, an ask or a message.
-  Both versions answer it as `answers` only where it joins two comments and the request asks for `answers` and not for `replies_to`.
-  This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
+  Where the reply names a block or a part of that post, the link ends there for a reader who gets that block, and at the post for any other.
+  `/api/v1` answers it as `answers` only where it joins two comments and the request asks for `answers` and not for `replies_to`.
+  This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
 
 - `graph_tuples` holds one row for each thing that an event says: the two ends, the kind, and whether it is asserted.
