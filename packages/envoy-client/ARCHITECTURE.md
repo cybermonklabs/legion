@@ -761,6 +761,26 @@ Each host supplies the session identity, working directory and shell environment
   The list keeps its `at`, since Envoy judges it by its number and never by its topics, and without the number it could not tell that a list was lost.
   The library's own copy of the list follows the same rule (`afterSave` in `src/native/session-news.ts`).
 
+- The record keeps the last answer of the sign-in that carried a number, with the path that it named (`pathAnswer`).
+  The sign-in counts the moves of a session, so an answer that puts it on the other path with a lower number comes from a sign-in that has lost moves, and so does the old path with the number 0 for a session that stood on the native one.
+  Its mail stays on the path that it left, so the host tells the agent that messages may be missing (`src/host/path-loss.ts`).
+  The line also names each replaced session in the record (`replaces`) whose mail Envoy has not answered for.
+  Where a person went back to such a session and left it again, its newer end says whether its agent was told already (`owesNoLoss`), and it counts as native where either stay was.
+  Only a program with the native path's servers saves those names, so after a `/clear` in a program without them the new session hears nothing of the earlier one's mail.
+  The notice is saved in one write with the answer and shows on either path, also in a program without the native path's servers (`createRelayLosses`).
+  It stays owed until it stands in the agent's conversation, and after that no start repeats it.
+  A second loss after a new stay on the native path is told again.
+  Each answer names its session, and one that comes before that session's own records are open waits in memory until they are.
+  A store that wrote first would make the record look like one that had begun already, and a fork would then not take over the topics of its parent.
+  An answer without a number tells nothing.
+  An answer without one that opens the native path begins a new stay there.
+
+- Four cases of that notice stay open.
+  An answer without a number that names the native path counts as a stay there from the moment it comes, also while the session still waits for its delivery modes and has not opened the path: a later loss can then be told although no mail was lost.
+  Two processes of one session save their answers in the order of their writes, which need not be the order in which the sign-in gave them: a loss can then be told once too often or not at all.
+  Codex cuts a long line, so with very many replaced sessions the last ones are not named.
+  A replaced session whose record could not be read counts as one that can still have mail, so the line can name it although it had none.
+
 - A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
   So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.
   The write that saves that first time also saves that it is unsure (`connectedAtUnsure`), and nothing takes the mark away: a message handled later, a confirmed list or a restart says nothing about the time before, and a loss from then can still be open.
