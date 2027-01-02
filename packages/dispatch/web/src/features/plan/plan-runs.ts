@@ -8,8 +8,13 @@ export function planRuns(
   steps: IssueSteps | undefined,
   artifact: Artifact | undefined,
   taskIds: ReadonlySet<string>
-): { cardRuns: ReadonlyMap<string, StepTaskRows>; otherTasks: readonly StepTaskRows[] } {
+): {
+  cardRuns: ReadonlyMap<string, StepTaskRows>;
+  children: ReadonlyMap<string, string>;
+  otherTasks: readonly StepTaskRows[];
+} {
   const cardRuns = new Map<string, StepTaskRows>();
+  const children = new Map<string, string>();
   const otherTasks: StepTaskRows[] = [];
   const version = artifact?.versions?.at(-1)?.number;
   const conversations = new Set(steps?.conversation_sessions ?? []);
@@ -38,6 +43,9 @@ export function planRuns(
     }
 
     const registered = task.document?.artifact_id === artifact.id;
+    if (registered && task.child_issue !== undefined && task.child_issue !== "") {
+      children.set(task.task, task.child_issue);
+    }
     cardRuns.set(task.task, {
       ...withVersions({
         ...task,
@@ -51,7 +59,7 @@ export function planRuns(
       otherTasks.push(withVersions({ ...task, needs: null, planned: [], steps: other }));
     }
   }
-  return { cardRuns, otherTasks };
+  return { cardRuns, children, otherTasks };
 }
 
 export function newestRun(steps: IssueSteps): StepRecord | undefined {

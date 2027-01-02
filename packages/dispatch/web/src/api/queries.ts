@@ -398,6 +398,14 @@ export const issueStepsQuery = (key: string) =>
     meta: { discardOnAccessRefusal: true },
   });
 
+export const issueCloseQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "close"],
+    queryFn: ({ signal }) =>
+      api.get("/api/v2/issues/{key}/close", { key }, undefined, { signal, trees: false }),
+    meta: { discardOnAccessRefusal: true },
+  });
+
 export const issueTimelineQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "timeline"],

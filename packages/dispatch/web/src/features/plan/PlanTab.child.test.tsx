@@ -293,7 +293,7 @@ test.each([
       : within(listed)
           .getAllByRole("listitem")
           .map((item) => item.textContent)
-  ).toEqual(waits);
+  ).toEqual([...waits]);
   const text = (await card("parser-workflow")).textContent ?? "";
   expect(/pending verification/i.test(text)).toBe(state === "pending-verification");
 });

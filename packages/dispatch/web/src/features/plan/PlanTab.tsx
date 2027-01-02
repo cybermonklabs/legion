@@ -35,6 +35,7 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
+import { BoundTaskRuns } from "./PlanChildRuns";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 import { useRunsFold } from "./runs-fold";
@@ -271,7 +272,7 @@ function Tasks({
   const addressedRun = bare?.run;
   const target =
     addressed ?? (bare === undefined ? undefined : (addressedRun?.task ?? tasks[0]?.id));
-  const { cardRuns, otherTasks } = useMemo(
+  const { cardRuns, children, otherTasks } = useMemo(
     () => planRuns(query.data, artifact, new Set(tasks.map((task) => task.id))),
     [artifact, query.data, tasks]
   );
@@ -350,6 +351,8 @@ function Tasks({
       <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
         {tasks.map((task) => {
           const runs = cardRuns.get(task.id);
+          const child = children.get(task.id);
+          const shownRuns = runs ?? { needs: null, planned: [], rows: [], task: task.id };
           const cardAddressed = active && target === task.id && otherTarget === undefined;
           return (
             <Task
@@ -366,10 +369,10 @@ function Tasks({
                 placement={placement(cardAddressed)}
               >
                 {disclosureNotice}
-                {query.data === undefined ? null : (
-                  <TaskSection
-                    task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
-                  />
+                {query.data === undefined ? null : child === undefined ? (
+                  <TaskSection task={shownRuns} />
+                ) : (
+                  <BoundTaskRuns active={active} child={child} runs={shownRuns} />
                 )}
               </RunDisclosure>
             </Task>
