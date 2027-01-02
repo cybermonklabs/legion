@@ -4,6 +4,7 @@ go_library(
     name = "cipher",
     srcs = [
         "client.go",
+        "harness_launcher.go",
         "jws.go",
         "pane.go",
         "registration.go",
@@ -27,6 +28,7 @@ go_test(
     srcs = [
         "client_test.go",
         "contract_test.go",
+        "harness_launcher_test.go",
         "jws_test.go",
         "login_retry_test.go",
         "pane_test.go",

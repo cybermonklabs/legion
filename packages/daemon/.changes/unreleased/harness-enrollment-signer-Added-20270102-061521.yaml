@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The daemon's broker client can ask the broker to verify a harness launcher's enrollment proof. `HarnessLauncherProofURL` names the proof target `<broker>/v1/harness-enrollments/<claim>/<nonce>` for a valid claim and a 43-character base64url connection nonce, and refuses any other claim, nonce or a broker URL that is not HTTPS.
+  `VerifyHarnessLauncherEnrollment` sends `POST` to that URL with the daemon's ServiceAccount token as the bearer, the relayed proof in the `Proof` header and no body, and does not follow a redirect. It returns the claim, enrollment ID, pod UID, issuer, ServiceAccount, key thumbprint and epoch of the broker's answer. It refuses an answer for another claim, an answer with an empty field or epoch 0, and returns each refusal of the broker with its status and code.
+time: 2027-01-02T06:15:21Z
+custom:
+  Issue: harness-enrollment-signer
