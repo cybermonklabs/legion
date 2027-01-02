@@ -445,8 +445,6 @@ const (
 			(null, 1, 'artifact.renamed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}'),
 			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}')
 		) event(issue_key, seq, type, actor_kind, actor, payload) on conflict do nothing`
-	catalogueSentEvent = `insert into public.events (seq, type, actor, payload, published_destinations, notify, created_at) values
-		(1, 'comment.created', '{"kind":"user","id":"a"}', '{"id":"` + catalogueCommentID + `"}', '{cat-topic}', false, '2001-01-01 00:00:00+00')`
 
 	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
 	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
@@ -676,10 +674,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_message_state_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_message_state_event_keys(array['` + catalogueMessageID + `'])`),
-	},
-	"dispatch_person_words_event_keys": {
-		Rows:  []string{catalogueSentEvent},
-		Calls: ownerCalls(`select * from public.dispatch_person_words_event_keys('cat-topic', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
 	},
 	"dispatch_privacy_active": {
 		Rows: []string{catalogueProject},

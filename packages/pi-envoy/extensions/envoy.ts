@@ -6195,7 +6195,7 @@ function installDelivery(
     logger.warn(`envoy: ${notice.message}`);
     const outcome = sendNotice(
       gapNoticeText(notice),
-      notice.key === undefined ? undefined : gapEvent(notice.key)
+      notice.key === undefined ? notice.id : gapEvent(notice.key)
     );
     return outcome === "stored" ? outcome : undefined;
   };
@@ -6854,12 +6854,12 @@ function installDelivery(
       },
       persist: (snapshot) => {
         if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
-        records.savePosition(snapshot);
+        const saved = records.savePosition(snapshot);
         if (gapRegistrationPending) {
           gapRegistrationPending = false;
           void registerSession().catch(() => undefined);
         }
-        return true;
+        return snapshot.waiting_gap === undefined ? true : saved;
       },
     });
     if (scope.admission.closed) delivery.hold();
