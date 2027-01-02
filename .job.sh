@@ -10,3 +10,7 @@ export DISPATCH_TEST_DATABASE_URL="${DISPATCH_TEST_DATABASE_URL:-$BROKER_TEST_DA
 go -C packages/envoy test -tags testhooks -count=1 ./internal/dispatch/doctext ./internal/dispatch/text/mentions ./internal/dispatch/itemblocks 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -100
 echo "LOOP new tests"
 go -C packages/envoy test -tags testhooks -count=1 ./internal/dispatch/api/tests/conversations -run 'Codec|ReadsItsText|CutsItsLines|ReplyQuote|QuotesA|ABlockThatNames|InTheReading' 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -200
+if ! grep -qE '^vet:|^#|FAIL' $V; then
+  echo "LOOP conversations"
+  go -C packages/envoy test -tags testhooks -count=1 -timeout 25m ./internal/dispatch/api/tests/conversations 2>&1 | grep -v "^go: downloading" | cut -c1-900 | head -200
+fi
