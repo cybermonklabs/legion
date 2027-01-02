@@ -235,7 +235,7 @@ func (c *IssueCloseRequest) AlreadyClosed(before model.Issue) bool {
 }
 
 func (c *IssueCloseRequest) Authorize(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string, held IssueCloseRecord, found bool) error {
-	if !c.parentOnly || found && held.Actor == c.Actor && provesManagingCloseSession(writer, project) {
+	if !c.parentOnly || found && held.Actor == c.Actor && !held.RecheckableRefusal() && provesManagingCloseSession(writer, project) {
 		return nil
 	}
 	if c.Reason == "" {
