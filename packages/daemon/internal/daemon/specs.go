@@ -162,7 +162,7 @@ func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
 	var way agentWay
 	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
 		way = *task.Way
-	} else {
+	} else if c.Role != claim.RoleController {
 		way = nextAgentWay(s.agentRole, s.runtime, c.Token, c.Role)
 	}
 	if way.oldPod != "" && s.oldPods != nil {
