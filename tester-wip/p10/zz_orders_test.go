@@ -37,13 +37,13 @@ func zzNumber(name string, otherwise int) int {
 }
 
 func zzSeed(t *testing.T, rig *orderRig, draw *rand.Rand) {
-	statuses := []string{"todo", "in_progress", "backlog", "triage", "icebox", "testing", "done"}
-	for p, project := range zzProjects {
+	statuses := []string{"todo", "in_progress", "todo", "in_progress", "backlog", "triage", "testing", "done"}
+	for _, project := range zzProjects {
 		storedSQL(fmt.Sprintf(`insert into projects (key, name, default_assignee, next_number) values ('%s', '%s', 'alice', %d)`, project, project, zzEach+1))(t, rig, strings.NewReplacer())
 		for n := 1; n <= zzEach; n++ {
 			status := statuses[draw.IntN(len(statuses))]
-			storedSQL(fmt.Sprintf(`insert into issues (key, project_key, number, title, created_by, rank, status, closed_at) values ('%s-%d', '%s', %d, 'Issue', '{"kind":"user","id":"alice"}', '%c%c', '%s', case when '%s' = 'done' then now() end)`,
-				project, n, project, n, rune('b'+draw.IntN(20)), rune('b'+p*7+n), status, status))(t, rig, strings.NewReplacer())
+			storedSQL(fmt.Sprintf(`insert into issues (key, project_key, number, title, created_by, rank, status, closed_at) values ('%s-%d', '%s', %d, 'Issue', '{"kind":"user","id":"alice"}', '%c', '%s', case when '%s' = 'done' then now() end)`,
+				project, n, project, n, rune('b'+2*draw.IntN(3)), status, status))(t, rig, strings.NewReplacer())
 		}
 	}
 }

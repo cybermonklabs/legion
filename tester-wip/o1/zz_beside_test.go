@@ -31,6 +31,7 @@ type zzSent struct {
 	from, to time.Time
 	pid      uint32
 	sql      string
+	batch    []string
 }
 
 type zzTrace struct {
@@ -58,6 +59,40 @@ func (z *zzTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQue
 		one.to = time.Now()
 		z.mu.Unlock()
 	}
+}
+
+func (z *zzTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if !z.on {
+		return ctx
+	}
+	texts := make([]string, 0, len(data.Batch.QueuedQueries))
+	for _, one := range data.Batch.QueuedQueries {
+		texts = append(texts, strings.Join(strings.Fields(one.SQL), " "))
+	}
+	all := &zzSent{from: time.Now(), pid: conn.PgConn().PID(), sql: "BATCH " + strings.Join(texts, " ;; "), batch: texts}
+	z.sent = append(z.sent, all)
+	return context.WithValue(ctx, zzKey{}, all)
+}
+
+func (z *zzTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (z *zzTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	z.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{})
+}
+
+// zzWrites says whether a statement changes a row that outlives the request.
+func zzWrites(one *zzSent) string {
+	for _, text := range append([]string{one.sql}, one.batch...) {
+		head := text[:min(400, len(text))]
+		for _, verb := range []string{"insert into ", "update ", "delete from "} {
+			if at := strings.Index(head, verb); at >= 0 && !strings.Contains(head[:at], "for ") && !strings.HasPrefix(head, "BATCH") {
+				return head[at:min(len(head), at+80)]
+			}
+		}
+	}
+	return ""
 }
 
 func (z *zzTrace) set(on bool) []*zzSent {
@@ -336,8 +371,14 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 				fmt.Printf("\nZZGAP %s at %.0f ms, %.0f ms before | %s\n", what, ms(sent[i-1].to.Sub(from)), ms(gap), sent[i].sql[:min(120, len(sent[i].sql))])
 			}
 		}
-		if begins := slices.IndexFunc(sent, func(one *zzSent) bool { return strings.HasPrefix(one.sql, "update issues set status") }); begins >= 0 {
-			fmt.Printf("\nZZFIRSTCHANGE %s at %.0f ms, %.0f ms before the answer\n", what, ms(sent[begins].from.Sub(from)), ms(to.Sub(sent[begins].from)))
+		for _, one := range sent {
+			if text := zzWrites(one); text != "" {
+				fmt.Printf("\nZZFIRSTCHANGE %s at %.0f ms, %.0f ms before the answer | %s\n", what, ms(one.from.Sub(from)), ms(to.Sub(one.from)), text)
+				break
+			}
+		}
+		if begins := slices.IndexFunc(sent, func(one *zzSent) bool { return strings.Contains(one.sql, "update issues set status") }); begins >= 0 {
+			fmt.Printf("\nZZSTATUSCHANGE %s at %.0f ms, %.0f ms before the answer\n", what, ms(sent[begins].from.Sub(from)), ms(to.Sub(sent[begins].from)))
 		}
 		settled(90 * time.Second)
 	}
