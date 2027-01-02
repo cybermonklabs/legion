@@ -300,7 +300,9 @@ for (const [view, widths] of [
 }
 
 // SLOW(>=2s): 4.0 s in WebKit in a gVisor pod - one load of the page at each of two widths
-test("in Done each title starts on the first line of its row @webkit", async ({ page }) => {
+test("in Done each title starts on the first line of its row, and its second line says that it goes on @webkit", async ({
+  page,
+}) => {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ height: 900, width });
     await openView(page, "Done");
@@ -308,17 +310,29 @@ test("in Done each title starts on the first line of its row @webkit", async ({ 
       links.map((link) => {
         const words = document.createRange();
         words.selectNodeContents(link);
-        const [first] = words.getClientRects();
-        const box = link.closest("[title]")?.getBoundingClientRect();
-        const line = Number.parseFloat(getComputedStyle(link).lineHeight);
+        const top = link.closest("[title]")?.getBoundingClientRect().top ?? Number.NaN;
+        const height = Number.parseFloat(getComputedStyle(link).lineHeight);
+        const lineOf = (drawn: DOMRect) => Math.floor((drawn.top - top) / height);
+        const lines = [...words.getClientRects()].map(lineOf);
+        const beside = [
+          ...(link.parentElement?.querySelectorAll("a[title], [data-testid^=issue-progress-]") ??
+            []),
+        ].map((part) => lineOf(part.getBoundingClientRect()));
         return {
-          onFirstLine: first !== undefined && box !== undefined && first.bottom <= box.top + line,
+          besideItsSecondLine: beside.includes(1) && !beside.includes(0),
+          endsUnsaid: Math.max(...lines) > 1 && !lines.includes(1),
+          onFirstLine: lines[0] === 0,
           title: link.textContent,
         };
       })
     );
     expect(titles, `at ${width} px`).toEqual(
-      rows.map(({ title }) => ({ onFirstLine: true, title }))
+      rows.map(({ parent, progress, title }) => ({
+        besideItsSecondLine: parent !== null || progress.tasks !== null,
+        endsUnsaid: false,
+        onFirstLine: true,
+        title,
+      }))
     );
   }
 });
