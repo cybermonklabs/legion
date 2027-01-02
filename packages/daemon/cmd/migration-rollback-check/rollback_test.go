@@ -4361,7 +4361,7 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 // own. It leaves out a migration that release has, and one that carries no way back. It reads both
 // directories under a path that holds [b], which a pattern would read as b. A candidate migration whose
 // header holds no way back and does not say so stops the replay, and so do new migrations other than
-// the ones the check found, also as many as it found, before it writes any way back.
+// the ones the check found, whether fewer, as many or more, before it writes any way back.
 func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks(t *testing.T) {
 	t.Parallel()
 	const kept = "20261224031758_task_preparation_removed.up.sql"
@@ -4412,15 +4412,21 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 	}
 	for _, tc := range []struct {
 		name, refusal string
-		found         []string
+		holds, found  []string
 	}{
-		{name: "1 new migration where the check found 2", found: []string{firstReading, sandbox},
+		{name: "1 new migration where the check found 2", holds: []string{firstReading}, found: []string{firstReading, sandbox},
 			refusal: `the candidate's migrations directory and the check disagree on the new migrations: the directory holds ["20270101045242_outbox_first_reading.up.sql"] that the previous release lacks, and the check found ["20270101045242_outbox_first_reading.up.sql" "20270101050546_task_launch_sandbox_worktree.up.sql"]`},
-		{name: "1 new migration other than the 1 the check found", found: []string{sandbox},
+		{name: "1 new migration other than the 1 the check found", holds: []string{firstReading}, found: []string{sandbox},
 			refusal: `the candidate's migrations directory and the check disagree on the new migrations: the directory holds ["20270101045242_outbox_first_reading.up.sql"] that the previous release lacks, and the check found ["20270101050546_task_launch_sandbox_worktree.up.sql"]`},
+		{name: "2 new migrations where the check found 1 of them", holds: []string{firstReading, sandbox}, found: []string{firstReading},
+			refusal: `the candidate's migrations directory and the check disagree on the new migrations: the directory holds ["20270101045242_outbox_first_reading.up.sql" "20270101050546_task_launch_sandbox_worktree.up.sql"] that the previous release lacks, and the check found ["20270101045242_outbox_first_reading.up.sql"]`},
 	} {
 		disagreeing := t.TempDir()
-		writeTree(t, disagreeing, map[string]string{firstReading: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
+		files := map[string]string{}
+		for _, name := range tc.holds {
+			files[name] = "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"
+		}
+		writeTree(t, disagreeing, files)
 		if err := writeReplayWaysBack(disagreeing, previous, tc.found); err == nil || err.Error() != tc.refusal {
 			t.Errorf("writeReplayWaysBack with %s = %v, want %q", tc.name, err, tc.refusal)
 		}
