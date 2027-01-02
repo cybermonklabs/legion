@@ -689,7 +689,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
-		if held || workflowstore.IsGeneratedRetro(taskReport.attempt) {
+		if held || workflowstore.IsGeneratedRetro(taskReport.attempt) || taskReport.workflow.HasRetroOrigin(taskReport.attempt) {
 			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
 			if err != nil {
 				return nil, legionkit.TaskWriteError(err)
