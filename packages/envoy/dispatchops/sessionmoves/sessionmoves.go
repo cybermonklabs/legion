@@ -20,12 +20,9 @@ import (
 // Operations is the module's set.
 var Operations = routing.NewSet("sessionmoves", routing.Policy{
 	Versions:     routing.OnlyInternal,
-	OwnerRules:   []ownerrule.Rule{store.OwnerManagesSessionMoves},
-	Scope:        routing.ScopeSession,
 	Resource:     "session-moves",
 	Kind:         routing.KindItem,
 	Key:          "{session_id}",
-	NoRequestKey: true,
 	NoSession:    true,
 	CacheControl: "no-store",
 })
@@ -55,8 +52,10 @@ var Reserve = routing.Declare(Operations, routing.Operation[ReserveInput, Reserv
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerBoxSession},
 		Sight:  routing.SightOwn, OnRequestPool: true,
-		Internal:  routing.InternalAddress{Programs: []routing.Program{routing.TheoremSession}},
-		NoCommand: "program-only:session-move",
+		Scope: routing.ScopeSession, NoRequestKey: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
+		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.TheoremSession}},
+		NoCommand:  "program-only:session-move",
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor},
 			{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable},
@@ -89,8 +88,10 @@ var Record = routing.Declare(Operations, routing.Operation[RecordInput, RecordAn
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSessionMoveConsumer},
 		Sight:  routing.SightOpenOnly, OnRequestPool: true,
-		Internal:  routing.InternalAddress{Programs: []routing.Program{routing.SessionWatch}},
-		NoCommand: "program-only:session-watch",
+		Scope: routing.ScopeSession, NoRequestKey: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
+		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.SessionWatch}},
+		NoCommand:  "program-only:session-watch",
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.CallerConsumesNoSessionMoves, Code: apicode.SessionMoveConsumerRequired},
 			{Condition: apicode.SessionMoveUnheld, Code: apicode.SessionMoveNotFound},
