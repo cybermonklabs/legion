@@ -24,7 +24,7 @@ func blockCutDocument(t *testing.T, handler http.Handler, project string) (model
 	t.Helper()
 	apitest.CreateReferenceAPIProject(t, handler, project)
 	document := testserver.CreateProjectDocument(t, handler, project, "Cuts", "Row one.\n\nRow two.\n")
-	blocks := apitest.DecodeBody[[]apitest.BlockWithReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, document.ID, "alice")
 	if len(blocks) != 2 {
 		t.Fatalf("the document's blocks are %+v, want its two paragraphs", blocks)
 	}
@@ -41,7 +41,7 @@ func readBlockCut(t *testing.T, database *store.Store, document, block string) s
 	var held storedBlockCut
 	if err := database.Pool.QueryRow(context.Background(), `
 		select d.excerpt, d.text_sha256,
-		       coalesce((select t.text from document_block_texts t where t.artifact_id = d.artifact_id and t.block_id = d.block_id
+		       coalesce((select t.text from document_block_history t where t.artifact_id = d.artifact_id and t.block_id = d.block_id
 		                 order by t.version desc limit 1), ''),
 		       (select count(*) from document_block_texts t where t.artifact_id = d.artifact_id and t.block_id = d.block_id)
 		from document_blocks d where d.artifact_id = $1 and d.block_id = $2`, document, block).Scan(&held.excerpt, &held.sum, &held.latest, &held.texts); err != nil {

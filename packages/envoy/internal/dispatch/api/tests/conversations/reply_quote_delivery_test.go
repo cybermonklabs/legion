@@ -95,17 +95,17 @@ func TestAReplyQuoteOnAnItemThatOwesItsIndexIsCheckedOnItsWholeText(t *testing.T
 	t.Parallel()
 	handler, database, _ := newQuoteHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Quotes of owed posts", "before").Key
-	older := func(table string) string {
+	older := func(moved bool) string {
 		t.Helper()
 		var id string
 		if err := database.Pool.QueryRow(context.Background(), `
-			insert into `+table+` (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
-		`, issue, farParagraph).Scan(&id); err != nil {
-			t.Fatalf("insert into %s as an older build: %v", table, err)
+			insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, $3) returning id::text
+		`, issue, farParagraph, moved).Scan(&id); err != nil {
+			t.Fatalf("insert a comment as an older build, moved %t: %v", moved, err)
 		}
 		return id
 	}
-	olderComment, olderMessage := older("comments"), older("messages")
+	olderComment, olderMessage := older(false), older(true)
 	mentioned := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
 		"body": farParagraph, "mentions": []map[string]any{{"target": "session:" + quoteSession}},
 	})).ID

@@ -110,12 +110,12 @@ fi
 
 while IFS= read -r query || [[ -n "$query" ]]; do
   [[ -z "$query" || "$query" == \#* ]] && continue
-  answer="$(curl -fsS -G -H 'X-Dispatch-User: smoke@example.test' "${base}/api/v1/search" \
+  answer="$(curl -fsS -G -H 'X-Dispatch-User: smoke@example.test' "${base}/api/v2/search-results" \
     --data-urlencode "q=${query}" --data-urlencode "limit=${limit}" --data-urlencode "offset=${offset}")"
   jq -r --arg query "$query" --argjson offset "$offset" --argjson no_snippets "$no_snippets" '
     "== \($query)  total=\(.total // "-") reachable=\(.reachable // "-")",
     "   took_ms=\(.took_ms)",
-    (.results | to_entries[] | .value as $hit |
+    (.items | to_entries[] | .value as $hit |
       "\(.key + 1 + $offset)\t\($hit.kind)\t\(if $hit.owner.kind == "issue" then $hit.owner.key else "\($hit.owner.project)/\($hit.owner.slug)" end)\t\($hit.id)" +
       if $no_snippets then ""
       elif $hit.deleted_at then
