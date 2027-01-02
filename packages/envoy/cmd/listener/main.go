@@ -135,8 +135,6 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 
 const listenerIdleTimeout = 650 * time.Second
 
-// openWebhooks opens each webhook route behind checkRefusalCodes, which judges every 503 the route
-// writes, however it writes it.
 func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, copyOpts ...webhook.GitHubOption) {
 	routes := refusalCheckedRoutes{http.NewServeMux()}
 	for _, hook := range hooks {
@@ -251,9 +249,6 @@ func listenerBuildDuration(name, value string, fallback time.Duration) time.Dura
 	return d
 }
 
-// retiredSettings each asked for a narrower listener: one that served the named projects alone, or one
-// on a host's own NATS user. Nothing here would hold those limits, so a listener that is still given
-// one refuses to start.
 var retiredSettings = []string{"ENVOY_EDGE_PROJECTS", bus.ListenerRoleEnvVar}
 
 func refuseRetiredSettings(getenv func(string) string) error {
@@ -515,15 +510,13 @@ func main() {
 
 const firstReadsWait = 30 * time.Second
 
-// awaitFirstReads holds the /v1 routes back while the listener would answer that its list of the sessions is
-// still being read. A hub that gives no list must not keep the listener from its other calls.
 func awaitFirstReads(ctx context.Context, clk clock.Clock, calls interface {
 	AwaitFirstReads(ctx context.Context) error
 }, logger *logging.Logger) {
 	ctx, cancel := clock.WithShownTimeout(clk, ctx, firstReadsWait)
 	defer cancel()
 	if err := calls.AwaitFirstReads(ctx); err != nil {
-		logger.Warn("listener opens the /v1 routes before it has read the lists and the presence of the sessions, so it refuses the list of the sessions until then",
+		logger.Warn("listener opens the /v1 routes before its first reads have ended, so it refuses what needs them until then",
 			slog.String("error", err.Error()))
 	}
 }

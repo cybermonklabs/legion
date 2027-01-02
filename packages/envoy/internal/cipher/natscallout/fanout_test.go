@@ -284,11 +284,10 @@ func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 
 func TestFanoutSigninAnswerSize(t *testing.T) {
 	t.Parallel()
-	large := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), largeKinds...)
-	longest := large.longestAccepted(t)
+	largest := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))
+	longest := largest.longestAccepted(t)
 	for projects := 1; projects <= longest; projects++ {
-		subject, bytes := large.largest(t, large.listing(t, projects))
-		t.Logf("%d projects of %d bytes and %d machine ids: the longest answer, to %s, is %d bytes", projects, len(longestProjectKeys(1)[0]), listedMachines, subject, bytes)
+		t.Logf("%d projects of %d bytes and %d machine ids: the longest answer is %d bytes", projects, len(longestProjectKeys(1)[0]), listedMachines, largest.sent(t, largest.listing(t, projects), largestSubject))
 	}
 	fanout := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSFanout, config.NATSFanoutAnswer)
 	settings := fanout.listing(t, longest)

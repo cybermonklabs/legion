@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -525,7 +526,9 @@ func (s sender) message(role string) contracts.Envelope {
 	message := contracts.Message{Source: "agent", Text: "words " + id.New()}
 	switch s.kind {
 	case native.RoleCallerDispatch:
-		message.Source = "dispatch"
+		project := contracts.RoleProject(role)
+		event := fmt.Sprintf(`{"id":1,"type":"comment.created","project":%q,"issue_key":"%s-1","payload":{}}`, project, project)
+		message.Source, message.Payload = "dispatch", &event
 	case native.RoleCallerSession:
 		message.SourceSession = s.identity
 	}
@@ -642,6 +645,7 @@ func (p *programs) besideDispatch(t *testing.T) {
 		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: dispatchIdentity, Unprovisioned: true,
 		Env: []string{
 			natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, besideAccount, hubAudience, ""),
+			bus.NoSessionConsumerGrantEnvVar + "=true",
 			"ENVOY_OIDC_ISSUER=" + p.issuer.URL(),
 			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
@@ -651,6 +655,11 @@ func (p *programs) besideDispatch(t *testing.T) {
 	showWhenFailed(t, "the listener beside Dispatch", beside.listener.Process)
 	p.awaitReady(t, "the listener beside Dispatch", beside.listener.URL)
 	running := p.runs(t)
+	now := time.Now()
+	record, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now})
+	require.NoError(t, err)
+	_, err = kvpublish.Put(testwait.Context(t), p.admin, "$KV."+native.PresenceBucket+"."+native.ReadServiceKey, record)
+	require.NoError(t, err)
 	listed := testwait.Until(t, "the listener to list the sessions for Dispatch", func() (string, bool) {
 		status, body := beside.call(t, nil, http.MethodGet, "/v1/sessions", nil)
 		return string(body), status != http.StatusServiceUnavailable
