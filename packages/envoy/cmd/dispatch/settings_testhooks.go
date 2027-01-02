@@ -279,7 +279,7 @@ const oidcDiscoveryRetryBound = time.Second
 const searchFillTableLockTimeoutFloor = time.Millisecond
 
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	boot.SafeDeleteHooks = &safedeletehooks.Switches{}
+	boot.SafeDeleteHooks = nil
 	boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER")
 	if application, set := env.lookup("DISPATCH_TEST_APPLICATION_NAME"); set {
 		boot.ApplicationName = &application
