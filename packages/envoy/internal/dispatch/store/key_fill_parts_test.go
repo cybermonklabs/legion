@@ -287,7 +287,19 @@ func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
 		insert into steady_blocks select n, repeat('p', 5000) from generate_series(1, 12) n`)
 	var place blockPlace
 	var batches, committed int
-	restoreOracle := SetWriteOracleForTest(nil)
+	originalOracle := writeOracle.Load()
+	forced := false
+	restoreOracle := SetWriteOracleForTest(func(ctx context.Context, conn *pgx.Conn, recorded bool, statements []RecordedStatement) error {
+		if !forced {
+			forced = true
+			_, err := conn.PgConn().Exec(ctx, `/* dispatch write oracle */ select pg_sleep(2)`).ReadAll()
+			return err
+		}
+		if originalOracle != nil {
+			return (*originalOracle)(ctx, conn, recorded, statements)
+		}
+		return nil
+	})
 	defer restoreOracle()
 	err := database.walkBlocks(testwait.Context(t), blockWalk{
 		over:      "steady_blocks",
