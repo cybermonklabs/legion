@@ -89,6 +89,15 @@ func New(baseURL string, contract int, transport http.RoundTripper, options ...O
 	return c
 }
 
+// SavedRequestEndpoint gives the endpoint and authenticated exchange for the shared saved-request sender.
+func SavedRequestEndpoint(c *HTTPClient) (string, func(*http.Request) (*http.Response, error)) {
+	return c.baseURL, func(r *http.Request) (*http.Response, error) {
+		request := r.Clone(r.Context())
+		c.setRequestHeaders(request)
+		return c.readBack.Do(request)
+	}
+}
+
 func BearerTransport(token string, base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
@@ -1170,9 +1179,7 @@ func (c *HTTPClient) open(ctx context.Context, client *http.Client, method, path
 	for name, values := range headers {
 		request.Header[name] = values
 	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", c.userAgent)
-	request.Header.Set(DaemonContractHeader, c.contract)
+	c.setRequestHeaders(request)
 	if encoded != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -1184,6 +1191,12 @@ func (c *HTTPClient) open(ctx context.Context, client *http.Client, method, path
 		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}
 	return response, nil
+}
+
+func (c *HTTPClient) setRequestHeaders(request *http.Request) {
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
+	request.Header.Set(DaemonContractHeader, c.contract)
 }
 
 func (c *HTTPClient) unreadAnswer(method, path string, err error) error {
