@@ -55,11 +55,13 @@ function buildLabels({ instance, repositoryId, commit }) {
   };
 }
 
-// The build Job (cluster facts of theorem-us-central1, 2027-01-02): ServiceAccount default with no token, no metadata
-// server (label theorem.dev/metadata: denied), so no credential but the per-build token; the workspace is an 80Gi
-// generic ephemeral volume, since a pod may have at most 10Gi of ephemeral-storage. With tokenSecret the token is key
-// "token" of that Secret (secretManifest), so the Job and pod specs, which more principals may read, do not hold it;
-// the kubelet starts the container only once the Secret exists. Else the Job's env holds buildToken itself.
+// The build Job (cluster facts of theorem-us-central1, 2027-01-02): ServiceAccount serviceAccount (default: default)
+// with no token mounted, no metadata server (label theorem.dev/metadata: denied), so no credential but the per-build
+// token; the workspace is an 80Gi generic ephemeral volume, since a pod may have at most 10Gi of ephemeral-storage.
+// With tokenSecret the token is key "token" of that Secret (secretManifest), so the Job and pod specs, which more
+// principals may read, do not hold it; the kubelet starts the container only once the Secret exists. Else the Job's
+// env holds buildToken itself. Without codeConfigMap the Job runs the image's own codegraph-query build-job; with it,
+// it checks and unpacks the server's code from that ConfigMap first.
 export function jobManifest({
   name,
   namespace,
@@ -75,6 +77,7 @@ export function jobManifest({
   storageClass = "standard-rwo",
   podSpec = {},
   instance = DEFAULT_INSTANCE,
+  serviceAccount = "default",
 }) {
   const labels = {
     ...buildLabels({ instance, repositoryId, commit }),
@@ -143,8 +146,7 @@ export function jobManifest({
       template: {
         metadata: { labels },
         spec: {
-          serviceAccountName: "default",
-          automountServiceAccountToken: false,
+          serviceAccountName: serviceAccount,
           enableServiceLinks: false,
           restartPolicy: "Never",
           nodeSelector: { "cloud.google.com/compute-class": "general" },
@@ -159,6 +161,8 @@ export function jobManifest({
           containers: [container],
           volumes,
           ...podSpec,
+          // Whatever CODEGRAPH_QUERY_JOB_POD_SPEC says, the pod gets no Kubernetes token.
+          automountServiceAccountToken: false,
         },
       },
     },

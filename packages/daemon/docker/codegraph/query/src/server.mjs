@@ -463,6 +463,7 @@ export function createService(settings, deps = {}) {
       storageClass: settings.storageClass,
       podSpec: settings.jobPodSpec,
       instance: settings.instance,
+      serviceAccount: settings.buildServiceAccount || "default",
     });
     let created = await kube.createJob(manifest);
     if (created.state === "exists") {

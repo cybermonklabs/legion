@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Deploys the hosted CodeGraph query service (INFRA-6812) to cluster theorem-us-central1,
-# namespace engineering, with the code of packages/daemon/docker/codegraph/query at one exact
-# legion commit, mounted from ConfigMap codegraph-query-code on a Legion worker image.
+# A test instance only: production is the Deployment declared in agent-infra (namespace codegraph-query, the image's
+# own code, no code ConfigMap). This directory starts a test instance of the hosted CodeGraph query service
+# (INFRA-6812) in cluster theorem-us-central1, namespace engineering, with the code of
+# packages/daemon/docker/codegraph/query at one exact legion commit, mounted from ConfigMap codegraph-query-code on a
+# Legion worker image. Its server (engineering-pods@) may not create Secrets in engineering (2027-01-02: get, list
+# and watch only), so there its build tokens must come from the Job's env, CODEGRAPH_QUERY_BUILD_TOKEN_SOURCE=env in
+# server-job.yaml (not set: a change of server-job.yaml replaces the server Job and empties its store).
 #
 #   deploy.sh [--dry-run] [--image <ref@sha256:...>] [--entry <path>] [--repo <legion checkout>] <commit>
 #
@@ -38,7 +42,7 @@ while [ $# -gt 0 ]; do
     --image) IMAGE=${2:?--image needs a value}; shift 2 ;;
     --entry) ENTRY=${2:?--entry needs a value}; shift 2 ;;
     --repo) repo=${2:?--repo needs a value}; shift 2 ;;
-    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,/^[^#]/{/^#/p}' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) break ;;
   esac

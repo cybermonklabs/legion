@@ -1,4 +1,5 @@
-# The address the omp tool and the build Jobs use:
+# A test instance only: production is the Deployment declared in agent-infra (namespace codegraph-query); this
+# directory (deploy.sh) starts a test instance. The address the omp tool and the test instance's build Jobs use:
 # http://codegraph-query.engineering.svc.cluster.local:8080 (cluster theorem-us-central1 only).
 apiVersion: v1
 kind: Service
