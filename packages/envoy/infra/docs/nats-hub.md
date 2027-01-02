@@ -617,14 +617,18 @@ of `clickhouse-ci`, which its table declares, and ClickHouse keeps its pulls and
 that consumer. A webhook listener that finds the consumer missing starts without it and names the Job
 in its log, and the events wait in the stream until the Job makes it.
 
-Keep this order, so that no step refuses a call that a program still sends:
+To turn the two settings on, keep this order, so that no step refuses a call that a program still sends:
 
 1. Run the Job, until `envoy-infra topology check` finds `clickhouse-ci`.
 2. Run every webhook listener on a release that makes no consumer there with
    `ENVOY_STREAMS_OPERATOR_MADE=1`, and set that variable.
 3. Update the auth service and set its `BROKER_NATS_STREAMS_OPERATOR_MADE` to `true`, and set the
-   hub's `streamsOperatorMade` input to true. Where both are true already, update the auth service and
-   the hub's render to this release last.
+   hub's `streamsOperatorMade` input to true.
+
+Where both are true already, update to this release in another order: first the auth service and the hub's
+render, then every webhook listener, last the Job. Before the first step, check that `ENVOY_CI_EVENTS` holds
+`clickhouse-ci`. An earlier webhook listener that finds it missing afterwards can't make it, and its start
+tries again without end.
 
 The two settings take effect apart. A login that the auth service answered keeps its grant until it
 ends, after 15 minutes at most, and a broker replica that still runs without the setting still
@@ -1884,10 +1888,11 @@ The release that guards the first write of each record adds the stream info of
 and to `EdgePermissions`, with the same effect on every hub with one of their users. Copy a built set
 again into each `permissions` user that holds a copy of one of them: without that call the server
 refuses the guard's read, and no session's first consumer-name record is written. Copy
-`natsgrant.Topology()` again too. Update the auth service before a topology Job that runs a release older
-than `legion-envoy` 83.1.0. Where the Job runs 83.1.0 or a later release that still reads
-`ENVOY_NEW_STORES_IN_GLOBAL`, update both together and give the new Job `--admit-wait`: the new auth
-service refuses the question for its own account that the earlier Job asks, which stops that Job's whole run.
+`natsgrant.Topology()` again too. Update the auth service first, then the listeners, last the topology Job.
+In between, run no Job of `legion-envoy` 83.1.0 or a later release that still reads
+`ENVOY_NEW_STORES_IN_GLOBAL`: the new auth service refuses the question for its own account that such a Job
+asks, which stops its whole run. Where one deployment updates the auth service and the Job, give the new Job
+`--admit-wait`.
 The release that adds `listener.senderMessagesPerMinute` and `listener.senderMessageBurst` renders
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it

@@ -653,6 +653,13 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 }
 
 func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
+	// The new age restamps every store, and a run updates a store that carries an identity only once its
+	// leader has led for a minute. So the run makes those stores.
+	for _, store := range defaultRows() {
+		if store.CarriesStreamID() {
+			h.delete(t, store.Name())
+		}
+	}
 	digest := listingDigest(t)
 	recordInput(t, "off")
 	t.Setenv("ENVOY_SESSION_MAX_AGE", "4h")

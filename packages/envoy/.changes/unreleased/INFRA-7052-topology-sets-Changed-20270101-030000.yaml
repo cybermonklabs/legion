@@ -22,11 +22,11 @@ body: |-
   repeat guard.
 
   The topology login loses its right to ask for its own account, and `ENVOY_NEW_STORES_IN_GLOBAL` is gone.
-  Only the releases from `legion-envoy` 83.1.0 up to the one before this change had them. Where the topology
-  job runs an older release than those, roll out the auth service first, then the job. Where the job runs one
-  of those releases, roll out both together, and give the new job `--admit-wait`. The new auth service
-  refuses the question that the earlier job asks, and then that job's whole run stops. The new job waits for
-  the rights that the earlier auth service does not give.
+  Only the releases from `legion-envoy` 83.1.0 up to the one before this change had them. Roll out the auth
+  service first, then the listeners, last the job. The new auth service refuses the question that a job of
+  one of those releases asks, and then that job's whole run stops, so run none of them in between. Where one
+  deployment rolls out the auth service and the job, give the new job `--admit-wait`: it then waits for the
+  rights that the earlier auth service does not give.
 time: 2027-01-01T03:00:00Z
 custom:
   Issue: INFRA-7052

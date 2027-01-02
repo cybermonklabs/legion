@@ -9,9 +9,12 @@ body: |-
 
   A webhook listener with `ENVOY_STREAMS_OPERATOR_MADE=1` no longer creates `clickhouse-ci`. Where the
   consumer is missing, it logs a warning that names the topology Job, and starts. Update in this order:
-  1. Run the topology Job (`envoy-infra topology apply`), so that the hub holds `clickhouse-ci`.
-  2. Update every webhook listener.
-  3. Update the auth service, and the hub's render where it has static users.
+  1. Check that `ENVOY_CI_EVENTS` holds `clickhouse-ci`. Where it does not, have it made before you go on:
+     run the topology Job of the release that you run now, or restart a webhook listener. After step 2, an
+     earlier webhook listener can no longer make it, and its start then tries again without end.
+  2. Update the auth service, and the hub's render where it has static users.
+  3. Update every webhook listener.
+  4. Run this release's topology Job (`envoy-infra topology apply`).
 time: 2026-12-30T22:45:00Z
 custom:
   Issue: INFRA-7052

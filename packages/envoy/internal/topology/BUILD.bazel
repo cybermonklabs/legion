@@ -209,7 +209,7 @@ go_control_run_test(
     env = _CALLOUTD_ENV,
     filter = "TestEachOfFanoutsStoresKeepsAnIdentityOfItsOwn",
     library = ":topology",
-    message = "apply gave the store of fan-out's rows no identity",
+    message = "metadata.envoy_stream_id is absent and not a fresh identity",
     patch = "faults/fanout-store-without-identity.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],

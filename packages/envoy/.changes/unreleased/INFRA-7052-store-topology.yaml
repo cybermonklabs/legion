@@ -1,9 +1,13 @@
 kind: Changed
 body: |-
-  Update the auth service before a topology Job that runs a release older than `legion-envoy` 83.1.0.
-  Where the Job runs 83.1.0 or a later release that still reads `ENVOY_NEW_STORES_IN_GLOBAL`, update the
-  two together and give the new Job `--admit-wait`. Give a hub the new grants before its listeners run this
-  release. The new calls are:
+  **Update in this order:** first the auth service and the hub's grants, then the listeners and Dispatch,
+  last the topology Job. Check before the first step that `ENVOY_CI_EVENTS` holds `clickhouse-ci`, since an
+  earlier webhook listener may not be able to make it afterwards. Between the first step and the last, run
+  no Job of `legion-envoy` 83.1.0 or a later release that still reads `ENVOY_NEW_STORES_IN_GLOBAL`: the new
+  auth service refuses a question that it asks, and its whole run stops. Where one deployment updates the
+  auth service and the Job, give the new Job `--admit-wait`.
+
+  The new calls are:
   - for the topology service, each declared store's create;
   - for the listener, host and Dispatch users, `$JS.API.STREAM.MSG.GET.KV_envoy_listener`. The get
     names no key, so a host's user can read each machine's lease record;
