@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { writeWhole } from "../lib/census.mjs";
 import { processAlive } from "../lib/holds.mjs";
 import { HISTORY } from "./flow-helpers.mjs";
 import { env, FAKE_CLI, git, repo, run, TOOL, tmpdir } from "./helpers.mjs";
@@ -202,10 +203,23 @@ test("a pass that finds no repository writes one line for the pod, and no line g
 
 // What a terminal receives from the command after the script on its command line, run on a pseudo-terminal with
 // python3's pty (the image's codegraph needs python3 too): the bytes on stdout, as the pod's container runtime reads them.
-const ON_A_TERMINAL = `import os, pty, sys
+// With CENSUS_TEST_FULL=1 the command starts on a terminal whose output queue is full (written to until the kernel
+// refused more), and nothing reads it for three seconds: as when the runtime falls behind while omp draws.
+const ON_A_TERMINAL = `import os, pty, sys, time
+full = os.environ.get("CENSUS_TEST_FULL") == "1"
 pid, fd = pty.fork()
 if pid == 0:
+    if full:
+        os.set_blocking(1, False)
+        try:
+            while True:
+                os.write(1, b"." * 1024)
+        except BlockingIOError:
+            pass
+        os.set_blocking(1, True)
     os.execv(sys.argv[1], sys.argv[1:])
+if full:
+    time.sleep(3)
 seen = b""
 while True:
     try:
@@ -219,8 +233,11 @@ os.waitpid(pid, 0)
 sys.stdout.buffer.write(seen)
 `;
 
-test("on a terminal each line ends in a newline, so the log takes it at once, inside a cursor save that leaves the screen as it was", () => {
-  const p = pod({ CODEGRAPH_BASES_CENSUS_LOG: "/dev/tty" });
+// census-report --log on a terminal: what the terminal got, the census line, the bytes around the line, and the
+// framing those bytes must be (a container runtime ends a log record at a newline alone; the terminal driver sends
+// the newline as \r\n).
+function reportOnATerminal(extra = {}) {
+  const p = pod({ CODEGRAPH_BASES_CENSUS_LOG: "/dev/tty", ...extra });
   const args = [
     process.execPath,
     "--disable-warning=ExperimentalWarning",
@@ -235,26 +252,45 @@ test("on a terminal each line ends in a newline, so the log takes it at once, in
   });
   assert.equal(r.status, 0, `python3 ran the report on a terminal: ${r.error ?? ""}${r.stderr}`);
   const seen = r.stdout;
-  assert.match(
-    seen,
-    /"route":"terminal"/,
-    `CONTROL: the report wrote to a terminal: ${JSON.stringify(seen)}`
-  );
+  const tail = JSON.stringify(seen.slice(-400));
+  assert.match(seen, /"route":"terminal"/, `the report wrote its lines to the terminal: ${tail}`);
   const osc = "\x1b]6812;";
   const at = seen.indexOf(`${osc}codegraph-census/1 `);
   const end = seen.indexOf("\x1b\\", at);
-  assert.ok(
-    at >= 0 && end > at,
-    `CONTROL: the terminal got a census line: ${JSON.stringify(seen)}`
-  );
+  assert.ok(at >= 0 && end > at, `CONTROL: the terminal got a census line: ${tail}`);
   const line = seen.slice(at + osc.length, end);
-  // A container runtime ends a log record at a newline alone; the terminal driver sends the newline as \r\n.
-  assert.equal(
-    seen.slice(Math.max(0, at - 5), end + 6),
-    `\x1b7\x1b[A${osc}${line}\x1b\\\r\n\x1b8`,
-    "save, up one row, the line, a newline, restore"
-  );
+  const framed = seen.slice(Math.max(0, at - 5), end + 6);
+  return { seen, line, framed, framing: `\x1b7\x1b[A${osc}${line}\x1b\\\r\n\x1b8` };
+}
+
+test("on a terminal each line ends in a newline, so the log takes it at once, inside a cursor save that leaves the screen as it was", () => {
+  const { line, framed, framing } = reportOnATerminal();
+  assert.equal(framed, framing, "save, up one row, the line, a newline, restore");
   assert.match(line, / repo=none .* walk=complete /);
+});
+
+test("a terminal whose output queue is full gets the whole line once the queue drains, never part of it", () => {
+  const { seen, line, framed, framing } = reportOnATerminal({ CENSUS_TEST_FULL: "1" });
+  assert.ok(
+    seen.startsWith(".".repeat(1024)),
+    "CONTROL: the queue was filled before the report started"
+  );
+  assert.equal(framed, framing, "the line whole, in its save and restore");
+  assert.match(line, / repo=none .* walk=complete /);
+});
+
+test("a write that stops short is followed by writes for the rest, and one that makes no progress is an error", () => {
+  const text = `${"census ".repeat(40)}\n`;
+  const got = [];
+  writeWhole(7, text, (fd, bytes, offset, length) => {
+    assert.equal(fd, 7);
+    const n = Math.min(length, 13);
+    got.push(Buffer.from(bytes.subarray(offset, offset + n)));
+    return n;
+  });
+  assert.ok(got[0].length < Buffer.byteLength(text), "CONTROL: the fake write stopped short");
+  assert.equal(Buffer.concat(got).toString(), text, "the rest went out in further writes");
+  assert.throws(() => writeWhole(7, text, () => 0), { code: "ESHORT" });
 });
 
 test("the gc loop writes its lines to the log after each pass", async () => {

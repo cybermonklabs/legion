@@ -426,23 +426,44 @@ export function terminalLine(line) {
   return `\x1b7\x1b[A\x1b]6812;${line}\x1b\\\n\x1b8`;
 }
 
+// Writes all of text to fd: a write that stops short is followed at once by one for the rest.
+export function writeWhole(fd, text, write = fs.writeSync) {
+  const bytes = Buffer.from(text);
+  for (let done = 0; done < bytes.length; ) {
+    const wrote = write(fd, bytes, done, bytes.length - done);
+    if (!(wrote > 0))
+      throw Object.assign(new Error("a write made no progress"), { code: "ESHORT" });
+    done += wrote;
+  }
+}
+
 // Writes the lines where CODEGRAPH_BASES_CENSUS_LOG says (see the header): { route, lines } or { route, error }. One
-// write per line, each far below PIPE_BUF, so no other writer's bytes land inside it. Never blocks on a full pipe.
+// write(2) per line, each far below PIPE_BUF. On a pipe that write is whole or refused, and never blocks. A terminal
+// is opened again without O_NONBLOCK: Linux holds a terminal's write lock for all of one write(2) (iterate_tty_write
+// in drivers/tty/tty_io.c), and a blocking write waits for room in a full output queue under that lock, where a
+// nonblocking one would stop short or be refused. So the line goes out whole, never inside another writer's write
+// (omp drawing a frame on the same terminal), and no other write lands inside it. Only a signal can still cut it short
+// (writeWhole sends the rest).
 export function writeReport(lines, env = process.env) {
   const target = env.CODEGRAPH_BASES_CENSUS_LOG || "/proc/1/fd/2";
   if (target === "off") return { route: "off", lines: 0 };
+  const { O_WRONLY, O_APPEND, O_CREAT, O_NONBLOCK, O_NOCTTY } = fs.constants;
   let fd;
   try {
-    const { O_WRONLY, O_APPEND, O_CREAT, O_NONBLOCK, O_NOCTTY } = fs.constants;
     fd = fs.openSync(target, O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_NOCTTY, 0o600);
   } catch (error) {
     return { route: "none", error: error.code ?? "error" };
   }
   try {
     const terminal = tty.isatty(fd);
+    if (terminal) {
+      const blocking = fs.openSync(target, O_WRONLY | O_NOCTTY);
+      fs.closeSync(fd);
+      fd = blocking;
+    }
     for (const fields of lines) {
       const line = formatLine(fields);
-      fs.writeSync(fd, terminal ? terminalLine(line) : `${line}\n`);
+      writeWhole(fd, terminal ? terminalLine(line) : `${line}\n`);
     }
     return { route: terminal ? "terminal" : "stream", lines: lines.length };
   } catch (error) {
