@@ -21,10 +21,23 @@
 - `dispatch_broker_live_test.go` gets only the helper `pathPastVersion`, which `issue_create_production_kind_live_test.go` calls.
 - The other changes of that range to 16 files come with the second pull request, because INFRA-10463's own pull request changes those files too.
 
-**Proven by:** FILL
+**Proven by:** every Bazel target that runs a changed test passed at the head of this pull request, on `main` `454c76d704`: @@COUNT@@. The live proofs that no target runs passed with the code of both pull requests, as the table below shows.
 
-**Not proven:** FILL
+**Not proven:** these live proofs did not run, because each needs a kind cluster, Docker, a model or a script that the repository does not have: `first-message-pod-kind`, `issue-create-production-kind`, `issue-create-scope`, `project-release-kind`, `broker-boot-recovery`, `approved-version-news`, `goal-check-live` with a model, and `TestV34LegacyHandoffWorksAgainstNewDispatchLive`. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
+
+Two live proofs fail on `main` too, without this change:
+
+- `check-states.sh` fails in one row, `named`: Dispatch names the checks `k6` and `k1` for a pull request, and the test expects `k6`. The run on `main` and the run with the change pass and fail in the same 39 rows.
+- @@SIZE@@
 
 ## Verification
 
-FILL
+Each command ran on the remote test runner at a pushed commit.
+
+| What | Commit | Result |
+|---|---|---|
+| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `@@HEAD@@` | @@COUNT2@@ |
+| `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
+@@LIVE@@
+
+An earlier run on `main` `d61a40279a` failed in `//scripts:composed_workflows_test`, because Dispatch's migration `20270101135900` refused an older database. The same target fails there without this change. #22244 repaired it.
