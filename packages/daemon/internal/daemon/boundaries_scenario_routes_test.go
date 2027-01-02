@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,14 +79,14 @@ type routesTree struct {
 	person         routesSend
 	daemon         routesSend
 	claimProject   string
-	parents        []*routesGroup
+	lanes          []*routesLane
 }
 
-type routesGroup struct {
+type routesLane struct {
 	tree                          *routesTree
-	write                         routesWrite
 	child, target, sibling, grand string
 	baseline                      map[string]routesPlace
+	before                        string
 }
 
 type routesWrite struct {
@@ -93,8 +94,8 @@ type routesWrite struct {
 	kind         routesKind
 	allowed      []routesRole
 	code, reason string
-	send         func(t *testing.T, g *routesGroup, w routesWriter) (int, []byte)
-	effect       func(t *testing.T, g *routesGroup)
+	send         func(t *testing.T, l *routesLane, w routesWriter) (int, []byte)
+	effect       func(t *testing.T, l *routesLane)
 }
 
 type routesStatusRoute struct {
@@ -112,7 +113,10 @@ var routesStatusRoutes = []routesStatusRoute{
 	{name: "PUT /api/v2/issues/{key}/state with its children", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
 }
 
-const routesStatusRefusal = "only a person or the project's controller"
+const (
+	routesStatusRefusal = "only a person or the project's controller"
+	routesLanes         = 6
+)
 
 func (s *boundariesRun) routes(t *testing.T) {
 	db := s.routesPool(t)
@@ -122,39 +126,46 @@ func (s *boundariesRun) routes(t *testing.T) {
 		s.routesTreeOf(t, db, transport, s.project, s.other, true),
 		s.routesTreeOf(t, db, transport, s.other, s.project, false),
 	}
-	routesPhase(t, "each parent write while issue creation is open", trees, false, func(tree *routesTree) []*routesGroup { return tree.parents })
+	routesPhase(t, "each parent write while issue creation is open", trees, routesParentWrites(), false)
 	t.Run("an implementer files an issue while issue creation is open", func(t *testing.T) {
 		for _, tree := range trees {
 			tree.openCreate(t)
 		}
 	})
 	s.routesCreationScope(t)
-	routesPhase(t, "each write in each project", trees, true, func(tree *routesTree) []*routesGroup {
-		groups := tree.groups(routesStatusWrites())
-		groups = append(groups, tree.parents...)
-		return append(groups, tree.groups(routesCreateWrites())...)
-	})
-	for _, tree := range trees {
-		tree.retire(t)
-	}
+	routesPhase(t, "each write in each project", trees, slices.Concat(routesStatusWrites(), routesParentWrites(), routesCreateWrites()), true)
 	keep.require(t)
 }
 
-func routesPhase(t *testing.T, name string, trees []*routesTree, last bool, groups func(*routesTree) []*routesGroup) {
+func routesPhase(t *testing.T, name string, trees []*routesTree, writes []routesWrite, last bool) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
 		for _, tree := range trees {
 			t.Run(tree.name(), func(t *testing.T) {
 				t.Parallel()
-				for _, g := range groups(tree) {
-					t.Run(g.write.name, func(t *testing.T) {
-						t.Parallel()
-						g.ready(t)
-						g.run(t)
-						if last {
-							g.retire(t)
+				queue := make(chan routesWrite, len(writes))
+				for _, write := range writes {
+					queue <- write
+				}
+				close(queue)
+				var lanes sync.WaitGroup
+				for _, l := range tree.lanes {
+					l.before = ""
+					lanes.Go(func() {
+						for write := range queue {
+							t.Run(write.name, func(t *testing.T) {
+								l.ready(t)
+								l.run(t, write)
+							})
 						}
 					})
+				}
+				lanes.Wait()
+				if last {
+					for _, l := range tree.lanes {
+						l.retire(t)
+					}
+					tree.retire(t)
 				}
 			})
 		}
@@ -310,7 +321,9 @@ func (s *boundariesRun) routesTreeOf(t *testing.T, db *pgxpool.Pool, transport h
 	tree.writers = tree.writersOf(t)
 	tree.creator = routesWriter{role: routesCreatorRole, name: "a session holding issue-create in the project",
 		send: s.routesCredential(t, transport, routesCreator, project, "issue-create")}
-	tree.parents = tree.groups(routesParentWrites())
+	for range routesLanes {
+		tree.lanes = append(tree.lanes, &routesLane{tree: tree})
+	}
 	return tree
 }
 
@@ -374,14 +387,6 @@ func (tree *routesTree) writersOf(t *testing.T) []routesWriter {
 	}
 }
 
-func (tree *routesTree) groups(writes []routesWrite) []*routesGroup {
-	groups := make([]*routesGroup, 0, len(writes))
-	for _, write := range writes {
-		groups = append(groups, &routesGroup{tree: tree, write: write})
-	}
-	return groups
-}
-
 func (tree *routesTree) openCreate(t *testing.T) {
 	t.Helper()
 	var created scratchIssue
@@ -414,9 +419,9 @@ func (tree *routesTree) retire(t *testing.T) {
 	}
 }
 
-func (g *routesGroup) keys() []string {
+func (l *routesLane) keys() []string {
 	var keys []string
-	for _, key := range []string{g.child, g.target, g.sibling, g.grand} {
+	for _, key := range []string{l.child, l.target, l.sibling, l.grand} {
 		if key != "" {
 			keys = append(keys, key)
 		}
@@ -424,49 +429,44 @@ func (g *routesGroup) keys() []string {
 	return keys
 }
 
-func (g *routesGroup) working(t *testing.T) string {
+func (l *routesLane) working(t *testing.T) string {
 	t.Helper()
-	tree := g.tree
+	tree := l.tree
 	child := tree.issue(t, "A working child of the route matrix", tree.root, "in_progress", false)
 	tree.custody(t, child)
-	g.baseline[child] = g.place(t, child)
+	l.baseline[child] = l.place(t, child)
 	return child
 }
 
-func (g *routesGroup) ready(t *testing.T) {
+func (l *routesLane) ready(t *testing.T) {
 	t.Helper()
-	if g.baseline != nil {
+	if l.baseline != nil {
 		return
 	}
-	tree := g.tree
-	g.baseline = map[string]routesPlace{}
-	switch g.write.kind {
-	case routesUnlinkKind:
-		g.sibling = tree.issue(t, "A waiting child of the route matrix", tree.root, "triage", false)
-		tree.custody(t, g.sibling)
-		g.grand = tree.issue(t, "A grandchild of the route matrix", g.sibling, "triage", false)
-		g.baseline[g.sibling], g.baseline[g.grand] = g.place(t, g.sibling), g.place(t, g.grand)
-	case routesMoveKind:
-		g.child = g.working(t)
-		g.target = tree.issue(t, "A waiting child of the route matrix", tree.root, "triage", false)
-		g.baseline[g.target] = g.place(t, g.target)
-	default:
-		g.child = g.working(t)
+	tree := l.tree
+	l.baseline = map[string]routesPlace{}
+	l.child = l.working(t)
+	l.target = tree.issue(t, "A waiting child of the route matrix", tree.root, "triage", false)
+	l.sibling = tree.issue(t, "A waiting child of the route matrix", tree.root, "triage", false)
+	tree.custody(t, l.sibling)
+	l.grand = tree.issue(t, "A grandchild of the route matrix", l.sibling, "triage", false)
+	for _, key := range []string{l.target, l.sibling, l.grand} {
+		l.baseline[key] = l.place(t, key)
 	}
 }
 
-func (g *routesGroup) place(t *testing.T, key string) routesPlace {
+func (l *routesLane) place(t *testing.T, key string) routesPlace {
 	t.Helper()
 	var p routesPlace
-	if err := g.tree.db.QueryRow(t.Context(), `select status, parent_key from issues where key = $1`, key).Scan(&p.Status, &p.Parent); err != nil {
+	if err := l.tree.db.QueryRow(t.Context(), `select status, parent_key from issues where key = $1`, key).Scan(&p.Status, &p.Parent); err != nil {
 		t.Fatalf("read the status and parent of %s: %v", key, err)
 	}
 	return p
 }
 
-func (g *routesGroup) requirePlace(t *testing.T, key, status, parent string) {
+func (l *routesLane) requirePlace(t *testing.T, key, status, parent string) {
 	t.Helper()
-	p := g.place(t, key)
+	p := l.place(t, key)
 	got := ""
 	if p.Parent != nil {
 		got = *p.Parent
@@ -476,49 +476,49 @@ func (g *routesGroup) requirePlace(t *testing.T, key, status, parent string) {
 	}
 }
 
-func (g *routesGroup) snapshot(t *testing.T) string {
+func (l *routesLane) snapshot(t *testing.T) string {
 	t.Helper()
 	var snap string
-	if err := g.tree.db.QueryRow(t.Context(), `select jsonb_build_object(
+	if err := l.tree.db.QueryRow(t.Context(), `select jsonb_build_object(
 			'issues', (select jsonb_agg(jsonb_build_array(to_jsonb(i), (select count(*) from events e where e.issue_key = i.key)) order by i.key)
 				from issues i where i.key = any($1)),
 			'under', (select count(*) from issues where parent_key = any($1) and not key = any($1)),
 			'roots', (select jsonb_agg(jsonb_build_array(key, status, parent_key) order by key) from issues where key = any($2)))::text`,
-		g.keys(), []string{g.tree.root, g.tree.away}).Scan(&snap); err != nil {
-		t.Fatalf("read the issues of %s: %v", g.write.name, err)
+		l.keys(), []string{l.tree.root, l.tree.away}).Scan(&snap); err != nil {
+		t.Fatalf("read the issues %v: %v", l.keys(), err)
 	}
 	return snap
 }
 
-func (g *routesGroup) lastSeq(t *testing.T, key string) int64 {
+func (l *routesLane) lastSeq(t *testing.T, key string) int64 {
 	t.Helper()
 	var seq int64
-	if err := g.tree.db.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&seq); err != nil {
+	if err := l.tree.db.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&seq); err != nil {
 		t.Fatalf("read the sequence of %s: %v", key, err)
 	}
 	return seq
 }
 
-func (g *routesGroup) restore(t *testing.T) {
+func (l *routesLane) restore(t *testing.T) {
 	t.Helper()
-	tree := g.tree
-	rows, err := tree.db.Query(t.Context(), `select key from issues where parent_key = any($1) and not key = any($1) order by key`, g.keys())
+	tree := l.tree
+	rows, err := tree.db.Query(t.Context(), `select key from issues where parent_key = any($1) and not key = any($1) order by key`, l.keys())
 	if err != nil {
-		t.Fatalf("read the issues made under %v: %v", g.keys(), err)
+		t.Fatalf("read the issues made under %v: %v", l.keys(), err)
 	}
 	made, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the issues made under %v: %v", g.keys(), err)
+		t.Fatalf("read the issues made under %v: %v", l.keys(), err)
 	}
 	for _, key := range made {
 		code, answer := tree.person(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil, "status": "done"})
 		routesMust(t, "the person takes "+key+" out of the tree and closes it", code, answer, nil)
 	}
-	if g.child != "" && g.place(t, g.child).Status == "done" {
-		g.child = g.working(t)
+	if l.child != "" && l.place(t, l.child).Status == "done" {
+		l.child = l.working(t)
 	}
-	for _, key := range g.keys() {
-		want, now := g.baseline[key], g.place(t, key)
+	for _, key := range l.keys() {
+		want, now := l.baseline[key], l.place(t, key)
 		if reflect.DeepEqual(want, now) {
 			continue
 		}
@@ -528,47 +528,48 @@ func (g *routesGroup) restore(t *testing.T) {
 	}
 }
 
-func (g *routesGroup) run(t *testing.T) {
-	writers := g.tree.writers
-	if g.write.kind == routesCreateKind {
-		writers = append(slices.Clone(writers), g.tree.creator)
+func (l *routesLane) run(t *testing.T, write routesWrite) {
+	writers := l.tree.writers
+	if write.kind == routesCreateKind {
+		writers = append(slices.Clone(writers), l.tree.creator)
 	}
-	write := g.write
-	before := g.snapshot(t)
+	if l.before == "" {
+		l.before = l.snapshot(t)
+	}
 	for _, w := range writers {
 		t.Run(w.name, func(t *testing.T) {
-			code, answer := write.send(t, g, w)
+			code, answer := write.send(t, l, w)
 			if slices.Contains(write.allowed, w.role) {
 				if code != http.StatusOK && code != http.StatusCreated {
 					t.Errorf("%s by %s = %d %s, want it taken", write.name, w.name, code, answerNote(answer))
 				} else {
-					write.effect(t, g)
+					write.effect(t, l)
 				}
-				g.restore(t)
-				before = g.snapshot(t)
+				l.restore(t)
+				l.before = l.snapshot(t)
 				return
 			}
 			if code != http.StatusForbidden || refusalCode(answer) != write.code || !strings.Contains(strings.ToLower(string(answer)), write.reason) {
 				t.Errorf("%s by %s = %d %s; want 403 %s naming %q", write.name, w.name, code, answerNote(answer), write.code, write.reason)
 			}
-			after := g.snapshot(t)
-			if after != before {
-				t.Errorf("the refused write changed the issues of %s: before %s, after %s", write.name, before, after)
-				g.restore(t)
-				after = g.snapshot(t)
+			after := l.snapshot(t)
+			if after != l.before {
+				t.Errorf("the refused write changed the issues of %s: before %s, after %s", write.name, l.before, after)
+				l.restore(t)
+				after = l.snapshot(t)
 			}
-			before = after
+			l.before = after
 		})
 	}
 }
 
-func (g *routesGroup) retire(t *testing.T) {
+func (l *routesLane) retire(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{g.grand, g.sibling, g.child, g.target} {
+	for _, key := range []string{l.grand, l.sibling, l.child, l.target} {
 		if key == "" {
 			continue
 		}
-		code, answer := g.tree.person(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil, "status": "done"})
+		code, answer := l.tree.person(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil, "status": "done"})
 		routesMust(t, "the person takes "+key+" out of the tree and closes it", code, answer, nil)
 	}
 }
@@ -585,7 +586,7 @@ func routesStatusWrites() []routesWrite {
 			writes = append(writes, routesWrite{
 				name: status + " of the working child on " + route.name, kind: routesStatusKind, allowed: allowed,
 				code: "STATUS_WRITE_NOT_PERMITTED", reason: routesStatusRefusal,
-				send: func(t *testing.T, g *routesGroup, w routesWriter) (int, []byte) {
+				send: func(t *testing.T, l *routesLane, w routesWriter) (int, []byte) {
 					body := map[string]any{"status": status}
 					if route.state {
 						body = map[string]any{"state": status}
@@ -594,12 +595,12 @@ func routesStatusWrites() []routesWrite {
 						body["include_children"] = true
 					}
 					if route.marked {
-						body["expected_sequence"] = g.lastSeq(t, g.child)
+						body["expected_sequence"] = l.lastSeq(t, l.child)
 						body["write_id"] = uuid.NewString()
 					}
-					return w.send(t, route.method, "/api/"+route.version+"/issues/"+g.child+route.suffix, body)
+					return w.send(t, route.method, "/api/"+route.version+"/issues/"+l.child+route.suffix, body)
 				},
-				effect: func(t *testing.T, g *routesGroup) { g.requirePlace(t, g.child, status, g.tree.root) },
+				effect: func(t *testing.T, l *routesLane) { l.requirePlace(t, l.child, status, l.tree.root) },
 			})
 		}
 	}
@@ -609,39 +610,39 @@ func routesStatusWrites() []routesWrite {
 func routesParentWrites() []routesWrite {
 	var writes []routesWrite
 	managers := []routesRole{routesPerson, routesController}
-	move := func(what, version string, allowed []routesRole, parent func(*routesGroup) *string) routesWrite {
+	move := func(what, version string, allowed []routesRole, parent func(*routesLane) *string) routesWrite {
 		return routesWrite{
 			name: what + " on PATCH /api/" + version + "/issues/{key}", kind: routesMoveKind, allowed: allowed,
 			code: "STATUS_WRITE_NOT_PERMITTED", reason: routesStatusRefusal,
-			send: func(t *testing.T, g *routesGroup, w routesWriter) (int, []byte) {
-				return w.send(t, http.MethodPatch, "/api/"+version+"/issues/"+g.child, map[string]any{"parent": parent(g)})
+			send: func(t *testing.T, l *routesLane, w routesWriter) (int, []byte) {
+				return w.send(t, http.MethodPatch, "/api/"+version+"/issues/"+l.child, map[string]any{"parent": parent(l)})
 			},
-			effect: func(t *testing.T, g *routesGroup) {
+			effect: func(t *testing.T, l *routesLane) {
 				want := ""
-				if p := parent(g); p != nil {
+				if p := parent(l); p != nil {
 					want = *p
 				}
-				g.requirePlace(t, g.child, "in_progress", want)
+				l.requirePlace(t, l.child, "in_progress", want)
 			},
 		}
 	}
 	for _, version := range []string{"v1", "v2"} {
 		writes = append(writes,
-			move("the working child's parent cleared", version, managers, func(*routesGroup) *string { return nil }),
+			move("the working child's parent cleared", version, managers, func(*routesLane) *string { return nil }),
 			move("the working child moved under another child of its root", version, append(slices.Clone(managers), routesArchitect),
-				func(g *routesGroup) *string { return &g.target }),
-			move("the working child moved under another tree's root", version, managers, func(g *routesGroup) *string { return &g.tree.away }))
+				func(l *routesLane) *string { return &l.target }),
+			move("the working child moved under another tree's root", version, managers, func(l *routesLane) *string { return &l.tree.away }))
 	}
 	unlink := func(name, method, version, suffix string, body func(status string) map[string]any) routesWrite {
 		return routesWrite{
 			name: "the open children taken off their parent on " + name, kind: routesUnlinkKind, allowed: managers,
 			code: "STATUS_WRITE_NOT_PERMITTED", reason: routesStatusRefusal,
-			send: func(t *testing.T, g *routesGroup, w routesWriter) (int, []byte) {
-				return w.send(t, method, "/api/"+version+"/issues/"+g.sibling+suffix, body(g.baseline[g.sibling].Status))
+			send: func(t *testing.T, l *routesLane, w routesWriter) (int, []byte) {
+				return w.send(t, method, "/api/"+version+"/issues/"+l.sibling+suffix, body(l.baseline[l.sibling].Status))
 			},
-			effect: func(t *testing.T, g *routesGroup) {
-				g.requirePlace(t, g.grand, g.baseline[g.grand].Status, "")
-				g.requirePlace(t, g.sibling, g.baseline[g.sibling].Status, g.tree.root)
+			effect: func(t *testing.T, l *routesLane) {
+				l.requirePlace(t, l.grand, l.baseline[l.grand].Status, "")
+				l.requirePlace(t, l.sibling, l.baseline[l.sibling].Status, l.tree.root)
 			},
 		}
 	}
@@ -660,17 +661,17 @@ func routesCreateWrites() []routesWrite {
 		writes = append(writes, routesWrite{
 			name: "a new issue under the working child on POST /api/" + version + "/issues", kind: routesCreateKind,
 			allowed: []routesRole{routesPerson, routesCreatorRole}, code: "ISSUE_CREATE_SCOPE_REQUIRED", reason: "issue-create",
-			send: func(t *testing.T, g *routesGroup, w routesWriter) (int, []byte) {
-				return w.send(t, http.MethodPost, "/api/"+version+"/issues", map[string]any{"project": g.tree.project, "parent": g.child,
+			send: func(t *testing.T, l *routesLane, w routesWriter) (int, []byte) {
+				return w.send(t, http.MethodPost, "/api/"+version+"/issues", map[string]any{"project": l.tree.project, "parent": l.child,
 					"title": "A new issue of the route matrix " + uuid.NewString()[:8], "force": true})
 			},
-			effect: func(t *testing.T, g *routesGroup) {
+			effect: func(t *testing.T, l *routesLane) {
 				var made int
-				if err := g.tree.db.QueryRow(t.Context(), `select count(*) from issues where parent_key = $1`, g.child).Scan(&made); err != nil {
-					t.Fatalf("count the issues under %s: %v", g.child, err)
+				if err := l.tree.db.QueryRow(t.Context(), `select count(*) from issues where parent_key = $1`, l.child).Scan(&made); err != nil {
+					t.Fatalf("count the issues under %s: %v", l.child, err)
 				}
 				if made != 1 {
-					t.Errorf("%s holds %d issues after the create, want 1", g.child, made)
+					t.Errorf("%s holds %d issues after the create, want 1", l.child, made)
 				}
 			},
 		})
