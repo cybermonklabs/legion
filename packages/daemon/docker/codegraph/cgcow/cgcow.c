@@ -53,7 +53,7 @@ typedef struct {
     uint8_t reserved[6];
     uint64_t created;
     char base_path[3840];
-    uint64_t base_dev, base_ino;
+    uint64_t reserved_device, base_ino;
     int64_t base_mtime_sec, base_mtime_nsec;
 } Header;
 
@@ -836,7 +836,7 @@ static const char *open_main(CowFile *f, const char *path) {
     if (!base_hashes(f->base_fd, f->header->base_size, first, last) ||
         memcmp(first, f->header->first_hash, 32) || memcmp(last, f->header->last_hash, 32))
         return "base hash changed";
-    if ((uint64_t)st.st_dev != f->header->base_dev || (uint64_t)st.st_ino != f->header->base_ino ||
+    if ((uint64_t)st.st_ino != f->header->base_ino ||
         st.st_mtim.tv_sec != f->header->base_mtime_sec || st.st_mtim.tv_nsec != f->header->base_mtime_nsec)
         return "base identity or modification time changed";
 #ifdef CGCOW_TEST_HOOKS
@@ -1406,7 +1406,6 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
         st.st_size < (off_t)sizeof(SQLITE_MAGIC) || (uint64_t)st.st_size > MAX_SIZE) goto failed;
     header.base_size = header.logical_size = (uint64_t)st.st_size;
     header.base_limit = blocks_for(header.base_size);
-    header.base_dev = (uint64_t)st.st_dev;
     header.base_ino = (uint64_t)st.st_ino;
     header.base_mtime_sec = st.st_mtim.tv_sec;
     header.base_mtime_nsec = st.st_mtim.tv_nsec;

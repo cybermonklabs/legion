@@ -273,6 +273,12 @@ async function main(dir, extension) {
   const reopen = new DatabaseSync(pointer);
   assert.equal(row(reopen), 101);
   reopen.close();
+  // A remount can give the same base inode a different device number.
+  flipByte(container, 4016, () => {
+    const remounted = new DatabaseSync(pointer);
+    assert.equal(row(remounted), 101);
+    remounted.close();
+  });
   flipByte(container, 0, () => rejectOpen(pointer));
   flipByte(container, 16, () => rejectOpen(pointer));
   for (const offset of [100, samples.length - 1]) {
