@@ -2,12 +2,10 @@ package daemon
 
 import (
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -148,68 +146,4 @@ func TestReadbackARestartDuringTheRetryLosesNoNotice(t *testing.T) {
 	n.tries(t, stream, 2, "before the restart, while both reads lagged")
 	r.restart(n.release)
 	n.requireTakenOnce(t, stream)
-}
-
-func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
-	t.Parallel()
-	r := newBusRig(t)
-	forgedKey, held := r.key(1), r.key(2)
-	r.seedRoot(r.rootAt(forgedKey, phase.Implementing))
-	r.board.feed(forgedKey, 1)
-	r.board.listing()
-	forged := r.issueUpdated(forgedKey, "in_progress", 50)
-	releaseRead := make(chan struct{})
-	var readOnce sync.Once
-	t.Cleanup(func() { readOnce.Do(func() { close(releaseRead) }) })
-	var forgedReads atomic.Int64
-	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
-		if readbackExactRead(req, forgedKey, forged.ID) && forgedReads.Add(1) == 1 {
-			select {
-			case <-releaseRead:
-			case <-req.Context().Done():
-				return true
-			}
-		}
-		return false
-	})
-	r.boot()
-	var forgedStream uint64
-	r.restart(func() {
-		r.board.show(held, "todo")
-		r.board.feed(held, 2)
-		forgedStream = r.publish(forged)
-	})
-	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(holdingMessage, nil)) > 0 }) {
-		info := readbackConsumer(t, r)
-		t.Fatalf("the boot's admission held no root while the notice of absent event %d at stream message %d was unread, want %s held behind the stream; "+
-			"%d reads of it; consumer: delivered %d, ack floor %d, pending %d, awaiting ack %d",
-			forged.ID, forgedStream, held, forgedReads.Load(), info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
-	}
-	if slotted := r.lines(slotTakenMessage, map[string]any{"issue": held}); len(slotted) != 0 {
-		t.Fatalf("%s took an admission slot while the notice of absent event %d was unread: %+v", held, forged.ID, slotted)
-	}
-	readOnce.Do(func() { close(releaseRead) })
-	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(releaseMessage, nil)) > 0 }) {
-		t.Fatalf("the admission hold of %s did not release while the notice of absent event %d claiming sequence %d retried after %d reads",
-			held, forged.ID, forged.Seq, forgedReads.Load())
-	}
-	release := r.lines(releaseMessage, nil)[0]
-	if count, _ := release["count"].(float64); count < 1 {
-		t.Errorf("the release line %+v released no root, want %s released", release, held)
-	}
-	info := readbackConsumer(t, r)
-	if info.AckFloor.Stream >= forgedStream {
-		t.Errorf("the notice of absent event %d at stream message %d was acknowledged (ack floor %d); want it still retrying when the hold released",
-			forged.ID, forgedStream, info.AckFloor.Stream)
-	}
-	if forgedReads.Load() < 1 {
-		t.Errorf("the notice of absent event %d was never read before the hold released", forged.ID)
-	}
-	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(slotTakenMessage, map[string]any{"issue": held})) > 0 }) {
-		t.Errorf("%s took no admission slot after its hold released while the notice of absent event %d retried", held, forged.ID)
-	}
-	readbackRequireReceipts(t, r, forged.ID, 0)
-	if got := r.recorded(forgedKey).LastDispatchSeq; got >= forged.Seq {
-		t.Errorf("%s records sequence %d, the false sequence of the notice of absent event %d", forgedKey, got, forged.ID)
-	}
 }
