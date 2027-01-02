@@ -46,6 +46,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and the requirements under it below it; a criterion counts as a requirement does where a root with no under is listed. " +
 			"Without include=criteria no criterion is listed, and each node under one is listed in the criterion's place, " +
 			"under the criterion's own parent, so an issue with no criterion reads the same with it and without it. " +
+			"A criterion whose ask or comment the reader may not see is not listed, with include=criteria or without it, " +
+			"and neither is a node that stands under it. " +
 			"Where the issue holds a criterion, a cursor of a page read with include=criteria is refused without it, and the other way round. " +
 			"The roots, and the children of each node, stand in one order: by rank where the writer gave a place, " +
 			"else by when each was made, so a new node comes last and no node moves. " +

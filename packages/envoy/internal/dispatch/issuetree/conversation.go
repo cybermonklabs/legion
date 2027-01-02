@@ -62,13 +62,31 @@ func conversationNodeShown(alias string) string {
 // ConversationHoldsNodeSQL is true where the conversation read of the issue bound at $1, with
 // criteria, lists a requirement, a check or a criterion for the reader whose credential is bound at
 // $2 and whose viewer at $3: a node of the issue's current, asserted of_issue that the read shows
-// (conversationNodeShown). The issue read answers it as conversation_nodes.
+// (conversationNodeShown), and that stands under no criterion whose ask or comment the reader may
+// not see. The issue read answers it as conversation_nodes.
 var ConversationHoldsNodeSQL = `exists (
 	select from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
 		and t.from_kind in (`+conversationSpecKinds+`)`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
-	where o.asserted and ` + conversationNodeShown("n") + `)`
+	where o.asserted and ` + conversationNodeShown("n") + ` and not ` + conversationBehindHiddenSource("n") + `)`
+
+func conversationBehindHiddenSource(alias string) string {
+	return `exists (
+		with recursive upward(kind, id) as (
+			select ` + alias + `.kind, ` + alias + `.id
+			union
+			select above.kind, above.id from upward u
+			cross join lateral (` + ConversationParentSQL("u.kind", "u.id") + `) above
+			where above.kind <> '` + graphstore.KindIssue + `'
+		)
+		select from upward u
+		cross join lateral (` + ConversationParentSQL("u.kind", "u.id") + `) origin
+		where u.kind = '` + graphstore.KindCriterion + `' and not case origin.kind
+			when '` + graphstore.KindComment + `' then ` + refs.VisibleKind(graphstore.KindComment, "origin.id", "$2") + `
+			when '` + graphstore.KindAsk + `' then ` + refs.VisibleKind(graphstore.KindAsk, "origin.id", "$2") + `
+			else true end)`
+}
 
 func conversationNodeWithdrawn(alias string) string {
 	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in (` + conversationSpecKinds + `)
@@ -329,8 +347,8 @@ type conversationWalked struct {
 }
 
 type conversationVisit struct {
-	node, parent        int
-	listed, holds, spec bool
+	node, parent             int
+	listed, holds, spec, cut bool
 }
 
 // ConversationProjection gives the text a reader may see of a post by author: the stored text, or
@@ -356,7 +374,9 @@ type ConversationProjection func(author model.Actor, text string) string
 //
 // A criterion is listed only where criteria is true. Where it is false, no criterion is listed,
 // and each node under one is listed in its place under the criterion's own parent, so the page
-// reads as it did before the issue held any criterion.
+// reads as it did before the issue held any criterion. A criterion whose ask or comment the
+// reader may not see, shown or removed, is not listed either way, and neither is any node the
+// walk reaches only through it.
 //
 // A supersession is no row. It is read, by a statement of its own, only where the issue has one, and
 // named on the rows of its branch. A row in several branches names one that holds before one that waits,
@@ -450,10 +470,18 @@ func (s *StoreSource) conversationOrder(walked []conversationWalked, criteria bo
 		visits = append(visits, top)
 		push(here, len(visits)-1)
 	}
+	for index := range visits {
+		visit := &visits[index]
+		if visit.parent < 0 {
+			continue
+		}
+		source := walked[visits[visit.parent].node]
+		visit.cut = visits[visit.parent].cut || walked[visit.node].kind == graphstore.KindCriterion && !source.shown && !source.removed
+	}
 	for index := len(visits) - 1; index >= 0; index-- {
 		visit := &visits[index]
 		node := walked[visit.node]
-		visit.listed = (node.shown || node.removed && visit.holds) && (criteria || node.kind != graphstore.KindCriterion)
+		visit.listed = !visit.cut && (node.shown || node.removed && visit.holds) && (criteria || node.kind != graphstore.KindCriterion)
 		if visit.parent >= 0 {
 			parent := &visits[visit.parent]
 			parent.holds = parent.holds || visit.listed || visit.holds
