@@ -1546,6 +1546,9 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
+	if m.claim.State == StateIdle || m.claim.State == StateReady {
+		return nil
+	}
 	return m.stopTaskProcess(ctx, generation)
 }
 

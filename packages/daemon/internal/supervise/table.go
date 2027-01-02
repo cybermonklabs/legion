@@ -2276,6 +2276,9 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
+	if (m.claim.State == StateIdle || m.claim.State == StateReady) && m.claim.Role != claim.RoleArchitect {
+		return nil
+	}
 	m.askEnd(askedEnd(ev))
 	return m.end(ctx, closeEnd)
 }

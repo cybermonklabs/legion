@@ -96,6 +96,9 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		return m.endOverADeadProcess(ctx, deadEnd)
 	}
+	if m.claim.State == StateIdle || m.claim.State == StateReady {
+		return nil
+	}
 	if m.stoppedAStart() {
 		m.log.Info("supervise: the end stopped the claim's start", "reason", reason)
 	}
