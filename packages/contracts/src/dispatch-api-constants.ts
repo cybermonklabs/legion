@@ -26,11 +26,12 @@
 
 // `outage` and the event type registry build no schemas. Type imports are erased
 // by the compiler, so they build no edge a bundler would follow to the schemas.
-import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
+import type { MyReplyRow } from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
+import type { CredentialPendingRow } from "./dispatch-api-v2.generated";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
