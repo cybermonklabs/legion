@@ -249,7 +249,7 @@ func TestARostersVisibilityReadIsObservedForItsRequestAndNotForAnAgentsRun(t *te
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`[{"session_id":"ses-first","title":"First fixture","last_seen":100}]`))
+		_, _ = w.Write([]byte(`[{"session_id":"ses-first","title":"First fixture","projects":["ROST"],"last_seen":100}]`))
 	}))
 	testcleanup.Add(t, envoy.Close)
 	registry := metrics.New()

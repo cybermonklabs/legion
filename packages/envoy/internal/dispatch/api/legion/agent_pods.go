@@ -73,7 +73,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			delete(named, session.SessionID)
 		}
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, ids)
+	ctx, visibility, err := s.AgentRowsVisibility(r.Context(), w, roster, ids, ids)
 	if err != nil {
 		s.writePodsUndecided(w, r, err)
 		return

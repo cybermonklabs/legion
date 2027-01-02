@@ -40,7 +40,13 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 	var listed []map[string]any
 	for index, agent := range worked {
 		if !agent.ended {
-			listed = append(listed, map[string]any{"session_id": agent.session, "title": agent.name, "machine_id": "example-machine", "last_seen": 100 + index})
+			projects := slices.Clone(agent.issues)
+			for _, project := range []string{agent.projectDocument, agent.projectSetting} {
+				if project != "" && !slices.Contains(projects, project) {
+					projects = append(projects, project)
+				}
+			}
+			listed = append(listed, map[string]any{"session_id": agent.session, "title": agent.name, "machine_id": "example-machine", "projects": projects, "last_seen": 100 + index})
 		}
 	}
 	answer, err := json.Marshal(listed)

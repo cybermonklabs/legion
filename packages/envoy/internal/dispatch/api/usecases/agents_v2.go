@@ -178,7 +178,7 @@ func (s *Server) decideAgents(ctx context.Context, w http.ResponseWriter, roster
 			visibility, err = s.RosterVisibilityAfterWait(ctx, named, *before)
 		} else {
 			var after context.Context
-			after, visibility, err = s.AgentRosterVisibility(ctx, w, named, nil)
+			after, visibility, err = s.AgentRowsVisibility(ctx, w, roster, named, nil)
 			if err == nil && after != ctx && len(query.Role) > 0 {
 				// A role names a session only while the caller sees the project of the role.
 				named, err = agents.NamedSessions(after, roster, query.IDs, query.Role)
