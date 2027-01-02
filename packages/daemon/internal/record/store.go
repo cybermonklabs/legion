@@ -716,7 +716,8 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 
 // claimRowSQL takes the row's lease. It writes no first attempt: a claim asks no one, and the first
 // publish of the row writes that (StampFirstAttempt).
-var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
+var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10,
+		first_attempt_at = coalesce(outbox.first_attempt_at, case when outbox.attempts = 0 then $1 end)
 		where outbox.id = $8 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
