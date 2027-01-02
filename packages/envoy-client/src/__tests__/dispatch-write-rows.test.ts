@@ -406,12 +406,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "projectArtifact",
-    route: "POST /api/v2/projects/{key}/artifacts",
+    route: "POST /api/v2/artifacts",
     call: (client) => client.projectArtifact("ACME", content),
   },
   {
     method: "projectArtifact",
-    route: "POST /api/v2/projects/{key}/artifacts",
+    route: "POST /api/v2/artifacts",
     variant: "a file, as multipart",
     call: (client) =>
       client.projectArtifact("ACME", {
@@ -422,12 +422,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "agentArtifact",
-    route: "POST /api/v2/agents/{session_id}/artifacts",
+    route: "POST /api/v2/artifacts",
     call: (client) => client.agentArtifact("session-rows", content),
   },
   {
     method: "artifact",
-    route: "POST /api/v2/issues/{key}/artifacts",
+    route: "POST /api/v2/artifacts",
     call: (client) => client.artifact("ACME-1", content),
   },
 ];
