@@ -32,6 +32,10 @@ const DEFINING = `Defining “${WORDS}”…`;
 const FAILED = "Dispatch could not define these words.";
 const DEFINITIONS_PATH = "/api/v2/definitions";
 const BOUND_MS = 150_000;
+const HELD_DEFINE_TEST_BOUND_MS = 10_000;
+const HELD_DEFINE_END_TOLERANCE_MS = 3_000;
+const usesHeldDefineTestBound =
+  process.env.DISPATCH_TEST_DEFINE_BOUND?.trim() === `${HELD_DEFINE_TEST_BOUND_MS / 1_000}s`;
 const WATCH_MS = 210_000;
 const RELEASE_BY_MS = WATCH_MS + 60_000;
 export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + 60_000;
@@ -325,9 +329,11 @@ interface InsertRecord {
   readonly cancelledAt: number | null;
   readonly refusedAt: number | null;
   readonly pid: number;
+  readonly transactionOpen: boolean;
   readonly held: boolean;
   readonly action: "hold" | "refuse";
   endedAt?: number;
+  endedNoLaterThan?: number;
   endedBy?: "slept" | "cancelled" | "ended";
 }
 
@@ -352,6 +358,9 @@ async function installTrigger(
   const table = letter === "g" ? "request_keys" : "definitions";
   const action = letter === "f" || letter === "i" ? "refuse" : "hold";
   const seconds = action === "hold" && letter !== "d" ? 200 : null;
+  const watchTransaction = letter === "e" || letter === "h";
+  const transactionMicros = (timestamp: string) =>
+    `(extract(epoch from ${timestamp}) * 1000000)::bigint`;
   const released = `${SCHEMA}.released`;
   const condition =
     letter === "g"
@@ -369,6 +378,7 @@ async function installTrigger(
         execute format('create sequence ${SCHEMA}.cancelled_%s minvalue 0 start 0', n);
         execute format('create sequence ${SCHEMA}.refused_%s minvalue 0 start 0', n);
         execute format('create sequence ${SCHEMA}.pid_%s minvalue 0 start 0', n);
+        ${watchTransaction ? `execute format('create sequence ${SCHEMA}.transaction_%s minvalue 0 start 0', n);` : ""}
       end loop;
     end $$`,
     `create function ${SCHEMA}.fault() returns trigger language plpgsql as $$
@@ -378,6 +388,11 @@ async function installTrigger(
           n := nextval('${SCHEMA}.attempts');
           perform setval(format('${SCHEMA}.entered_%s', n)::regclass, ${NOW_MS});
           perform setval(format('${SCHEMA}.pid_%s', n)::regclass, pg_backend_pid());
+          ${
+            watchTransaction
+              ? `perform setval(format('${SCHEMA}.transaction_%s', n)::regclass, ${transactionMicros("transaction_timestamp()")});`
+              : ""
+          }
           ${
             letter === "i"
               ? `loop
@@ -423,7 +438,7 @@ async function installTrigger(
     table,
   });
   const lastHeldAt = new Map<number, number>();
-  const polledEndAt = new Map<number, number>();
+  const polledEnd = new Map<number, { lastHeldAt: number; firstGoneAt: number }>();
   let fixtureEndsSleepers = false;
   const record = async (): Promise<TriggerRecord> => {
     const read = JSON.parse(
@@ -433,32 +448,40 @@ async function installTrigger(
       'inserts', coalesce((select json_agg(json_build_object(
         'n', n, 'enteredAt', e.last_value, 'leftAt', l.last_value, 'pid', p.last_value,
         'cancelledAt', c.last_value, 'refusedAt', r.last_value,
-        'held', coalesce(a.wait_event = 'PgSleep', false), 'action', '${action}') order by n)
+        'transactionOpen', a.pid is not null,
+        'held', coalesce(a.state = 'active' and a.wait_event = 'PgSleep', false)
+          ${watchTransaction ? "and l.last_value is null and c.last_value is null" : ""},
+        'action', '${action}') order by n)
         from generate_series(1, ${RECORD_SLOTS}) n
         join pg_sequences e on e.schemaname = '${SCHEMA}' and e.sequencename = 'entered_' || n
         join pg_sequences l on l.schemaname = '${SCHEMA}' and l.sequencename = 'left_' || n
         join pg_sequences c on c.schemaname = '${SCHEMA}' and c.sequencename = 'cancelled_' || n
         join pg_sequences r on r.schemaname = '${SCHEMA}' and r.sequencename = 'refused_' || n
         join pg_sequences p on p.schemaname = '${SCHEMA}' and p.sequencename = 'pid_' || n
-        left join pg_stat_activity a on a.pid = p.last_value and a.state = 'active'
+        ${watchTransaction ? `join pg_sequences x on x.schemaname = '${SCHEMA}' and x.sequencename = 'transaction_' || n` : ""}
+        left join pg_stat_activity a on a.pid = p.last_value
+          ${watchTransaction ? `and ${transactionMicros("a.xact_start")} = x.last_value` : "and a.state = 'active'"}
         where e.last_value is not null), '[]'::json))`)
     ) as TriggerRecord;
+    const observedAt = Date.now();
     for (const insert of read.inserts) {
       const heldAt = lastHeldAt.get(insert.n);
+      const sleepEndedWithoutMarker =
+        insert.leftAt === null && insert.cancelledAt === null && insert.refusedAt === null;
       if (insert.held) {
         lastHeldAt.set(insert.n, read.at);
-        polledEndAt.delete(insert.n);
+        polledEnd.delete(insert.n);
       } else if (
         heldAt !== undefined &&
         !fixtureEndsSleepers &&
-        insert.leftAt === null &&
-        insert.cancelledAt === null &&
-        insert.refusedAt === null
+        (watchTransaction ? !insert.transactionOpen : sleepEndedWithoutMarker) &&
+        !polledEnd.has(insert.n)
       ) {
-        polledEndAt.set(insert.n, heldAt);
+        polledEnd.set(insert.n, { lastHeldAt: heldAt, firstGoneAt: observedAt });
       }
-      const polled = polledEndAt.get(insert.n);
-      insert.endedAt = insert.leftAt ?? insert.cancelledAt ?? polled;
+      const polled = polledEnd.get(insert.n);
+      insert.endedAt = insert.leftAt ?? insert.cancelledAt ?? polled?.lastHeldAt;
+      insert.endedNoLaterThan = polled?.firstGoneAt;
       insert.endedBy =
         insert.leftAt !== null
           ? "slept"
@@ -710,6 +733,7 @@ export async function checkDefineEnds(
     await driveFault(letter, page, clock, hand.question, fault, pressedAt, timeline, drive);
     let answered: UiSnapshot | undefined;
     let answerSeen: number | undefined;
+    let heldAfterAnswer = false;
     let lastFaultJson = "";
     for (;;) {
       ui = await pageEvidence(page);
@@ -724,6 +748,15 @@ export async function checkDefineEnds(
       }
       if (fault !== undefined) {
         lastFault = await fault.record();
+        if (
+          letter === "e" &&
+          answerSeen !== undefined &&
+          !heldAfterAnswer &&
+          lastFault.inserts[0]?.held
+        ) {
+          heldAfterAnswer = true;
+          timeline.add("trigger-held-after-answer", lastFault, lastFault.at);
+        }
         const json = JSON.stringify(lastFault.inserts);
         if (json !== lastFaultJson) {
           timeline.add("trigger-record", lastFault, lastFault.at);
@@ -788,7 +821,9 @@ export async function checkDefineEnds(
         continue;
       }
       const holding = lastFault?.inserts.some((insert) => insert.held) ?? false;
-      if (now >= watchUntil && !holding) {
+      const waitingForTransaction =
+        (letter === "e" || letter === "h") && lastFault?.inserts[0]?.endedNoLaterThan === undefined;
+      if (now >= watchUntil && !holding && !waitingForTransaction) {
         attached.observedUntil = now - pressedAt;
         timeline.page("observation-ended", { watchUntil: watchUntil - pressedAt }, now);
         break;
@@ -884,6 +919,9 @@ export async function checkDefineEnds(
           first?.endedAt ?? 0,
           "(e) the insert stayed held until the popover answered"
         ).toBeGreaterThanOrEqual(answerSeen ?? Infinity);
+        expect(heldAfterAnswer, "(e) the insert was still held after the popover answered").toBe(
+          true
+        );
       }
       if (first !== undefined && first.leftAt !== null) {
         expect(
@@ -895,6 +933,20 @@ export async function checkDefineEnds(
           ["cancelled", "ended"],
           `(${letter}) Dispatch, not the fixture, cancelled or ended the statement`
         ).toContain(first?.endedBy);
+      }
+      if (usesHeldDefineTestBound) {
+        expect(
+          first?.leftAt,
+          `(${letter}) Dispatch ended the insert before the fixture woke`
+        ).toBeNull();
+        // The real keypress precedes the POST, so this interval includes the entire request.
+        const endAfterPress = (first?.endedNoLaterThan ?? Infinity) - pressedReal;
+        attached.heldInsertEndAfterPressMs = endAfterPress;
+        expect(
+          endAfterPress,
+          `(${letter}) Dispatch ended the held insert within 3 seconds of its 10-second test bound`
+        ).toBeLessThanOrEqual(HELD_DEFINE_TEST_BOUND_MS + HELD_DEFINE_END_TOLERANCE_MS);
+        expect(rows, `(${letter}) the ended insert left no definition to recover`).toHaveLength(0);
       }
       expect(
         beforeCount?.inserts.some((insert) => insert.held),
