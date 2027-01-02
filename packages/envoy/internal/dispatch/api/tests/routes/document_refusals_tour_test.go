@@ -183,7 +183,7 @@ func walkWithTheDocumentServiceDown(t *testing.T) {
 		TestEveryRouteDeclaresTheRefusalOfADocumentServiceThatIsDown4,
 	}, documentFault{
 		name: "the document service is down", serviceDown: true, answers: apicode.DocServiceUnavailable,
-		unnamed: []string{"POST /api/v2/artifacts/{id}/versions", "PUT /api/v2/comments/{id}/state: accepted"},
+		unnamed: []string{"POST /api/v2/artifacts/{id}/versions"},
 	})
 }
 

@@ -272,7 +272,7 @@ func followFields(schema *huma.Schema, t reflect.Type, version int) {
 			written.Nullable = false
 			member = &written
 		case (kind == reflect.Pointer || kind == reflect.Map) && (!omitsNil(options) || orNil) && field.Tag.Get("nullable") != "false":
-			member = orNull(member, inlineSchemaType(field.Type) && field.Tag.Get("doc") == "" && field.Tag.Get("description") == "")
+			member = orNull(member, StatesInPlace(field.Type) && field.Tag.Get("doc") == "" && field.Tag.Get("description") == "")
 		}
 		listNull(member)
 		schema.Properties[name] = member
@@ -298,12 +298,21 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
+// NullStaysLast is the extension of a schema whose Go type states null after its other type. The document writes the two in that
+// order and leaves the extension out.
+const NullStaysLast = "x-null-stays-last"
+
 type inlineSchemaValue interface {
 	JSONSchemaBytes() ([]byte, error)
 	InlineJSONSchema()
 }
 
-func inlineSchemaType(t reflect.Type) bool {
+// StatesInPlace reports whether t, or what it points to, states its schema itself at the field that holds it. The document has no
+// component of it, since Huma makes one of the Go fields, which no answer writes.
+func StatesInPlace(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -331,6 +340,14 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 	}
 	if err != nil {
 		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
+	}
+	if schema.Nullable {
+		var written struct {
+			Types []string `json:"type"`
+		}
+		if json.Unmarshal(encoded, &written) == nil && slices.Index(written.Types, huma.TypeNull) > 0 {
+			schema.Extensions = map[string]any{NullStaysLast: true}
+		}
 	}
 	return schema
 }

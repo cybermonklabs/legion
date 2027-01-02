@@ -40,6 +40,18 @@ func (s *Server) callerRowRefusal(ctx context.Context, path PathValues, missing 
 	return false, nil
 }
 
+// RowReadRefusal is why the caller that ctx carries may not read the row id of the kind that of
+// resolves, and nil where it may: missing for a row that it does not see and for an id of no row.
+func (s *Server) RowReadRefusal(ctx context.Context, id string, missing error, of routing.ProjectPath) error {
+	if _, err := s.callerRowRefusal(ctx, StepPath{"id": id}, missing, of); err != nil {
+		return err
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		return missing
+	}
+	return nil
+}
+
 func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of routing.ProjectPath) bool {
 	if !s.RequireCallerReads(w, r, missing, of) {
 		return false
@@ -52,7 +64,7 @@ func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string
 }
 
 func (s *Server) CallerReadsRow(ctx context.Context, path PathValues, caller model.Actor, of routing.ProjectPath) (bool, error) {
-	viewer, err := s.RequestViewer(WithRequestViewer(ctx, caller))
+	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}

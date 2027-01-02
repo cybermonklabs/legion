@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The accept and the reject of a suggestion, in `/api/v1` and at `PUT /api/v2/comments/{id}/state`,
+  are `503 DOC_SERVICE_UNAVAILABLE` while the document service is down. They were `500 INTERNAL`.
+time: 2027-01-02T08:50:00Z
+custom:
+  Issue: INFRA-10465

@@ -57,7 +57,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/conversations/comment_actions.go",
-		function: "commentActionUnderSchema",
+		function: "actOnThread",
 		ready:    readyCommentResolve,
 	},
 	{

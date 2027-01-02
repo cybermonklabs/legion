@@ -586,39 +586,43 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	if !s.requireCommentReads(w, r) {
 		return
 	}
-	if action != "resolve" && core.GoingMutation(r.Context()) == nil {
-		if err := s.settleBeforeDecision(r.Context(), r.PathValue("id")); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	act := func(w http.ResponseWriter, r *http.Request) { s.commentActionUnderSchema(w, r, actor, action) }
-	if !s.AnsweredUnderWriteSchema(w, r, act) {
-		act(w, r)
-	}
-}
-
-func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
-	if action != "resolve" {
-		var ok bool
-		if r, ok = documentkit.Of(s.Server).WithDocumentWriter(w, r); !ok {
-			return
-		}
-	}
-	comment, lost, err := s.actOnThread(r.Context(), r.PathValue("id"), actor, action)
+	acted, err := s.actUnderSchema(r.Context(), r.PathValue("id"), actor, action, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
+	shaped := texttrees.NewShapedComment(acted.comment, texttrees.Wanted(r))
 	if action == "accept" {
-		routing.WriteJSON(w, http.StatusOK, AcceptedComment{ShapedComment: shaped, Lost: lost})
+		routing.WriteJSON(w, http.StatusOK, AcceptedComment{ShapedComment: shaped, Lost: acted.lost})
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, shaped)
 }
 
-func (s *Server) actOnThread(ctx context.Context, id string, actor model.Actor, action string) (model.Comment, *bool, error) {
+type actedThread struct {
+	comment model.Comment
+	lost    *bool
+}
+
+func (s *Server) actUnderSchema(ctx context.Context, id string, actor model.Actor, action string, wordsRevision *string) (actedThread, error) {
+	if action != "resolve" && core.GoingMutation(ctx) == nil {
+		if err := s.settleBeforeDecision(ctx, id); err != nil {
+			return actedThread{}, err
+		}
+	}
+	return core.WriteUnderSchema(ctx, s.Server, func(ctx context.Context) (actedThread, error) {
+		if action != "resolve" {
+			var err error
+			if ctx, err = documentkit.Of(s.Server).DocumentWriterIn(ctx); err != nil {
+				return actedThread{}, err
+			}
+		}
+		comment, lost, err := s.actOnThread(ctx, id, actor, action, wordsRevision)
+		return actedThread{comment: comment, lost: lost}, err
+	})
+}
+
+func (s *Server) actOnThread(ctx context.Context, id string, actor model.Actor, action string, wordsRevision *string) (model.Comment, *bool, error) {
 	mutation := core.GoingMutation(ctx)
 	var comment model.Comment
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -828,6 +832,9 @@ func (s *Server) actOnThread(ctx context.Context, id string, actor model.Actor, 
 	events = append(events, event)
 	comment, err = s.hydrateWrittenComment(ctx, tx, ledger, actor, comment)
 	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	if err := queueWordsRevision(ledger, comment.ID, wordsRevision); err != nil {
 		return model.Comment{}, nil, err
 	}
 	s.PublishFirst(ctx, ledger, events...)

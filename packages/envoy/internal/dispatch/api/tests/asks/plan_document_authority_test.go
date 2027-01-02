@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -121,7 +122,7 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 // plan of another issue that it took.
 func TestAHeldPlanTakesTheWritesOfItsHolderAlone(t *testing.T) {
 	t.Parallel()
-	source := testserver.NewTaskWorkflowRig(t)
+	source := testserver.NewTaskWorkflowRigServing(t, apptest.RegisterModules)
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	inserted := []string{"The person deletes this.", "The person rejects this.", "The person accepts this.", "The holder accepts this."}
 	text := "The original plan paragraph.\n\n" + strings.Join(inserted, "\n\n")
@@ -168,6 +169,13 @@ func TestAHeldPlanTakesTheWritesOfItsHolderAlone(t *testing.T) {
 	send("a deleted insertion in the notes", person, deleteRoute, suggestions[notes.Slug+" "+inserted[0]], nil, apitest.CallTaken())
 	rejected, accepted := map[string]any{"state": "rejected"}, map[string]any{"state": "accepted"}
 	send("a rejected insertion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[1]], rejected, forbidden)
+	read := map[string]any{"document": apitest.ReadDocumentPrecondition(t, source.Handler, official.ID).Token}
+	for decision, suggestion := range map[string]string{"rejected": suggestions[official.Slug+" "+inserted[1]], "accepted": suggestions[official.Slug+" "+inserted[2]]} {
+		answer := source.Serve(person.Request(t, http.MethodPut, "/api/v2/comments/"+suggestion+"/decision", map[string]any{"decision": decision, "precondition": read}))
+		if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != "RUN_REPORT_FORBIDDEN" {
+			t.Errorf("the decision %s on an insertion in the plan by %s: %d %s, want 403 RUN_REPORT_FORBIDDEN", decision, person.Name, answer.Code, answer.Body)
+		}
+	}
 	send("a rejected insertion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[1]], rejected, apitest.CallTaken())
 	send("an accepted suggestion in the plan", person, stateRoute, suggestions[official.Slug+" "+inserted[2]], accepted, forbidden)
 	send("an accepted suggestion in the notes", person, stateRoute, suggestions[notes.Slug+" "+inserted[2]], accepted, apitest.CallTaken())

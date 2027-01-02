@@ -42,7 +42,7 @@ func TestAWriteRunsAgainUnderTheSchemaThatOvertookIt(t *testing.T) {
 			ctx := context.WithValue(t.Context(), core.FencedWriteKey{}, &core.FencedWrite{Project: "ACME", Epoch: 1})
 			first := pmdoc.ServedSchema().Serial()
 			var under []uint64
-			made, err := core.UnderWriteSchema(ctx, &core.Server{}, func(ctx context.Context) (int, error) {
+			made, err := core.WriteUnderSchema(ctx, &core.Server{}, func(ctx context.Context) (int, error) {
 				_, schema, err := docs.JudgeUnderSchema(ctx, func(pmdoc.Schema) (struct{}, error) { return struct{}{}, nil })
 				if err != nil {
 					t.Fatal(err)

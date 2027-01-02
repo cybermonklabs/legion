@@ -112,9 +112,10 @@ func Build(version int, inputs Inputs) (Part, error) {
 	}
 	schemas := make(map[string]json.RawMessage, len(b.components))
 	for name, component := range b.components {
-		if routing.IsUnnamed(name) {
+		if routing.IsUnnamed(name) || routing.StatesInPlace(b.registry.TypeFromRef(routing.SchemaPrefix+name)) {
 			continue
 		}
+		leaveOutMarks(component)
 		encoded, err := json.Marshal(component)
 		if err != nil {
 			return Part{}, fmt.Errorf("write the schema %s: %w", name, err)
@@ -248,6 +249,7 @@ func (b *builder) state(item *huma.PathItem, operation Operation) (json.RawMessa
 	if stated["responses"], err = jsonMap(answers); err != nil {
 		return nil, err
 	}
+	leaveOutMarks(stated)
 	return encodeEntry("", stated)
 }
 
@@ -402,9 +404,26 @@ func jsonMap(value any) (map[string]any, error) {
 	return read, err
 }
 
+func leaveOutMarks(stated any) {
+	switch stated := stated.(type) {
+	case map[string]any:
+		delete(stated, routing.NullStaysLast)
+		for _, member := range stated {
+			leaveOutMarks(member)
+		}
+	case []any:
+		for _, item := range stated {
+			leaveOutMarks(item)
+		}
+	}
+}
+
 func nullFirst(stated any) {
 	switch stated := stated.(type) {
 	case map[string]any:
+		if _, stays := stated[routing.NullStaysLast]; stays {
+			return
+		}
 		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
 			slices.Reverse(types)
 		}

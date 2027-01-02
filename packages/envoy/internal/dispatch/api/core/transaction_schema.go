@@ -11,11 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// UnderWriteSchema is what step gives under one version of the block schema. An install that
+// WriteUnderSchema is what step gives under one version of the block schema. An install that
 // overtakes a run which has committed nothing makes step run again, and the last run's value and
 // error are the answer. So a run keeps nothing outside its transaction, and the document that step
-// writes to is settled before the call: a settle commits a transaction of its own.
-func UnderWriteSchema[T any](ctx context.Context, s *Server, step func(context.Context) (T, error)) (T, error) {
+// writes to is settled before the call: a settle commits a transaction of its own. Where step
+// returns an error and the Legion fence has refused its run, the fence's refusal is the answer in
+// place of that error, and step runs no more.
+func WriteUnderSchema[T any](ctx context.Context, s *Server, step func(context.Context) (T, error)) (T, error) {
 	return docs.UnderTransactionSchema(withFirstAnswers(ctx), func(ctx context.Context) (T, error) {
 		made, err := step(context.WithValue(ctx, decodedWriteSchemaKey{}, true))
 		s.Hooks.afterDecodedWriteStep()
@@ -32,7 +34,7 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 		value      T
 		violations func()
 	}
-	made, err := UnderWriteSchema(r.Context(), s, func(ctx context.Context) (attempted, error) {
+	made, err := WriteUnderSchema(r.Context(), s, func(ctx context.Context) (attempted, error) {
 		answer := &SchemaAnswer{HeldAnswer: HoldAnswer(w)}
 		ctx, violations := apirefusal.HoldViolations(ctx)
 		staged := attempted{answer: answer, value: step(answer, r.WithContext(ctx)), violations: violations}

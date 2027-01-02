@@ -125,15 +125,19 @@ func replyBlockSourceProjects(ctx context.Context, q core.Queryer, block *model.
 	return &projects, nil
 }
 
+// ErrAnchorDocumentMissing is a comment whose anchor names a document that has no row.
+var ErrAnchorDocumentMissing = fmt.Errorf("the document that the comment's anchor names is missing: %w", pgx.ErrNoRows)
+
 func (s *Server) CommentArtifactName(ctx context.Context, q core.Queryer, comment model.Comment) (string, error) {
 	if comment.Anchor == nil {
 		return "", nil
 	}
 	var name string
-	if err := q.QueryRow(ctx, `select name from artifacts where id = $1`, comment.Anchor.ArtifactID).Scan(&name); err != nil {
-		return "", err
+	err := q.QueryRow(ctx, `select name from artifacts where id = $1`, comment.Anchor.ArtifactID).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrAnchorDocumentMissing
 	}
-	return name, nil
+	return name, err
 }
 
 func (s *Server) RegisterCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor) {

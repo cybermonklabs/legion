@@ -63,6 +63,7 @@ go_library(
         "decided_ask_anchors.go",
         "decided_ask_wording.go",
         "decision_blocks.go",
+        "decision_reads.go",
         "deleted_room_close.go",
         "deleted_socket.go",
         "document_reads.go",

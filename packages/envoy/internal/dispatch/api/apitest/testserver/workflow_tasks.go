@@ -51,6 +51,14 @@ func NewTaskWorkflowRigOnStore(t *testing.T, database *store.Store) TaskWorkflow
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 
+// NewTaskWorkflowRigServing is NewTaskWorkflowRig over the server that register mounts.
+func NewTaskWorkflowRigServing(t *testing.T, register RegisterServer) TaskWorkflowRig {
+	t.Helper()
+	tour := NewRouteTourServing(t, register)
+	issue := tour.Issue(t)
+	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+}
+
 func (rig TaskWorkflowRig) ServeTaskPullIdentity(repo string, number int) {
 	repositoryID, pullID := apitest.TestPullIDs(repo, number)
 	rig.ServeRepositoryRead(repo)
