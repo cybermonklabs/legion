@@ -106,11 +106,28 @@ function patchState(at: Tree): Record<string, boolean> {
   return state;
 }
 
-function installOracle(directory: string, at: Tree): Tree {
-  const dependencies: Record<string, string> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
-    dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
-  }
+function pinned(from: string): Record<string, string> {
+  const versions: Record<string, string> = {};
+  const walked = new Set<string>();
+  const walk = (directory: string, names: string[]): void => {
+    for (const name of names) {
+      const at = dirname(Bun.resolveSync(`${name}/package.json`, directory));
+      if (walked.has(at)) continue;
+      walked.add(at);
+      const { version, dependencies } = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
+      if (versions[name] !== undefined && versions[name] !== version) {
+        throw new Error(`the workspace has ${name} at ${versions[name]} and at ${version}`);
+      }
+      versions[name] = version;
+      walk(at, Object.keys(dependencies ?? {}));
+    }
+  };
+  walk(from, ["remark-parse", "remark-gfm"]);
+  return versions;
+}
+
+function installOracle(directory: string, from: string): Tree {
+  const dependencies = pinned(from);
   const manifest = `${JSON.stringify(
     { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
     null,
@@ -311,7 +328,7 @@ interface Family {
 
 const settings = options();
 const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, patchedAt);
+const oracleAt = installOracle(settings.oracle, packageDirectory);
 const patched = patchState(patchedAt);
 const unpatched = patchState(oracleAt);
 for (const { name } of packages) {
