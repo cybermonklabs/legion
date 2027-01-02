@@ -703,7 +703,8 @@ export function IssuesTable({
   // still pending (`registryPending`), the listed rows can still change when the registry answers,
   // so no column draws a count. Once the registry answers or settles on its error (where the page
   // shows `unclaimed-unchecked` and counts every claim as held), each count that the registry does
-  // not decide draws: every other column, and Claimed by's Nobody.
+  // not decide draws: every other column, and Claimed by's Nobody. A menu that still reads names
+  // (`readingMenu`) draws only the counts that no agent's name or state can change.
   const registryPending = wantsFree && !registry.known && !registry.isError;
   const filterCounted = (column: string, value: string) =>
     counted &&
