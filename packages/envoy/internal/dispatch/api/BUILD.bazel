@@ -24,7 +24,10 @@ filegroup(
 filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # gazelle:build_tags basebuild
@@ -37,8 +40,14 @@ go_library(
         exclude = ["*_test.go"],
     ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/agentstream",
+        "//dispatch/internal/goingplan",
+        "//dispatch/internal/issuetree",
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire",
@@ -53,7 +62,6 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/acpview",
-        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -95,12 +103,10 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/githubapi",
-        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
-        "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/memorybudget",

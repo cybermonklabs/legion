@@ -24,7 +24,7 @@ depends_on:
 paths:
   - packages/envoy/internal/dispatch/texttrees
   - packages/envoy/internal/dispatch/texttreefill
-  - packages/envoy/internal/dispatch/specform
+  - dispatch/internal/specform
   - packages/envoy/internal/dispatch/model/documents_model.go
   - packages/envoy/internal/dispatch/api/apicode/documents_codes.go
   - packages/envoy/internal/dispatch/api/apicode/documents_conditions.go

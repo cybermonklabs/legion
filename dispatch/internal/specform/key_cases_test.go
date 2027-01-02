@@ -9,7 +9,7 @@ import (
 
 func TestTheLinkRuleReadsTheKeyCases(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../text/testdata/cases/keys.json")
+	raw, err := os.ReadFile("../../../packages/envoy/internal/dispatch/text/testdata/cases/keys.json")
 	if err != nil {
 		t.Fatalf("read the key cases: %v", err)
 	}

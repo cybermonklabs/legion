@@ -18,7 +18,7 @@ depends_on:
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/changeplan
-  - packages/envoy/internal/dispatch/goingplan
+  - dispatch/internal/goingplan
   - packages/envoy/internal/dispatch/goingrun
   - packages/envoy/internal/dispatch/goingtools
   - packages/envoy/internal/dispatch/toolspec

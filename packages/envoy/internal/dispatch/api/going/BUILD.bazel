@@ -63,8 +63,12 @@ go_library(
         "write_credential.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/going",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/goingplan",
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
@@ -98,7 +102,6 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/envoy",
-        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -131,10 +134,10 @@ go_test(
     srcs = ["going_plan_refusal_test.go"],
     embed = [":going"],
     deps = [
+        "//dispatch/internal/goingplan",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apirefusal",
-        "//packages/envoy/internal/dispatch/goingplan",
     ],
 )

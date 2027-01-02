@@ -204,7 +204,10 @@ go_library(
         "schema/blocks.json",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
@@ -911,7 +914,10 @@ exports_files(
 # keep
 exports_files(
     ["testdata/ask-block-scanner.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # keep
@@ -931,6 +937,7 @@ filegroup(
     name = "files_testdata_corpus_any_md",
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",

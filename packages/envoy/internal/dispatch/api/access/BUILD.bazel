@@ -154,8 +154,12 @@ go_library(
         "v2_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/access",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/agentstream",
         "//packages/envoy/cipherclient",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
@@ -169,7 +173,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/checkkit",

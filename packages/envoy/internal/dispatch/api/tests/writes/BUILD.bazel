@@ -34,6 +34,8 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/agentstream",
+        "//dispatch/internal/specform",
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cipheraddr",
@@ -50,7 +52,6 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -97,7 +98,6 @@ go_test(
         "//packages/envoy/internal/dispatch/privateprojects",
         "//packages/envoy/internal/dispatch/recipients/recipientstest",
         "//packages/envoy/internal/dispatch/reviewer",
-        "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",

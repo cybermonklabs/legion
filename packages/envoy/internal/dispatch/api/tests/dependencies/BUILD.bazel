@@ -28,6 +28,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/treelocks",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/api",
@@ -40,7 +41,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/treelocks",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",

@@ -153,7 +153,7 @@ func StopCases(t *testing.T) (interrupts, answers []StopCase) {
 	t.Helper()
 	// The packages that call this stand at different depths, so the path starts from this file.
 	_, here, _, _ := runtime.Caller(0)
-	path := testcheckout.Runfile(filepath.Join(filepath.Dir(here), "..", "..", "..", "..", "..", "contracts", "fixtures", "agent-stream-stop.json"))
+	path := testcheckout.Runfile(filepath.Join(filepath.Dir(here), "..", "..", "..", "..", "packages", "contracts", "fixtures", "agent-stream-stop.json"))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

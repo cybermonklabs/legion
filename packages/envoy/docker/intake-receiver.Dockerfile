@@ -9,6 +9,7 @@ RUN go-third-party-notices.sh --install
 # directory). Package lists here and in merge-window.Dockerfile missed new imports twice
 # (#13801, #15759), and only the release failed.
 COPY packages/envoy ./
+COPY dispatch /dispatch/
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices ./cmd/intake-receiver \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \

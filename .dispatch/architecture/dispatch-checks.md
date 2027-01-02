@@ -26,7 +26,7 @@ depends_on:
   pi-legion: runtime
 paths:
   - packages/envoy/internal/dispatch/checkapply
-  - packages/envoy/internal/dispatch/cireconcile
+  - dispatch/internal/cireconcile
   - packages/envoy/internal/dispatch/evals
   - packages/envoy/internal/dispatch/specresults
   - packages/envoy/internal/dispatch/model/checks_model.go

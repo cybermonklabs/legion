@@ -30,7 +30,7 @@ paths:
   - packages/envoy/internal/dispatch/graphcensus
   - packages/envoy/internal/dispatch/prioritystore
   - packages/envoy/internal/dispatch/workflowstore
-  - packages/envoy/internal/dispatch/treelocks
+  - dispatch/internal/treelocks
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
   - packages/envoy/internal/dispatch/decisionread
   - packages/envoy/internal/dispatch/model/graph_model.go

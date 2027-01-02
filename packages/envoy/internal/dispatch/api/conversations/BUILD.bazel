@@ -141,8 +141,12 @@ go_library(
         "write_queue.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/conversations",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/agentstream",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/posts",
@@ -151,7 +155,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/asks",

@@ -10,7 +10,10 @@ go_library(
         "probe.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/boardrank",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/processes",
@@ -28,7 +31,7 @@ go_test(
         "lock_waits_test.go",
         "plan_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/boardrank/boardrank_test.tsv",
+    case_caps = "//bazel/casecap/fragments:dispatch/internal/boardrank/boardrank_test.tsv",
     embed = [":boardrank"],
     services = ["postgres_dispatch"],
     deps = [
