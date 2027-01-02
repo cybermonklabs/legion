@@ -9,10 +9,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 1: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "session_id",
-            "message"
-          ]
+          "problems": ["session_id", "message"]
         },
         "requests": {
           "listener": 0,
@@ -34,12 +31,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 3: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "session_id",
-            "urgency",
-            "expects_reply",
-            "expires_at"
-          ]
+          "problems": ["session_id", "urgency", "expects_reply", "expires_at"]
         },
         "requests": {
           "listener": 0,
@@ -59,9 +51,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 5: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "expects_reply"
-          ]
+          "problems": ["expects_reply"]
         },
         "requests": {
           "listener": 0,
@@ -75,17 +65,12 @@
       "tool": "envoy_publish",
       "arguments": {
         "topic": null,
-        "message": [
-          "hi"
-        ]
+        "message": ["hi"]
       },
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 7: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "topic",
-            "message"
-          ]
+          "problems": ["topic", "message"]
         },
         "requests": {
           "listener": 0,
@@ -103,9 +88,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 9: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "topics"
-          ]
+          "problems": ["topics"]
         },
         "requests": {
           "listener": 0,
@@ -118,17 +101,12 @@
       "source": "today.jsonl line 10: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
       "tool": "envoy_subscribe",
       "arguments": {
-        "topics": [
-          "notifications.team.example",
-          7
-        ]
+        "topics": ["notifications.team.example", 7]
       },
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 10: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "topics.1"
-          ]
+          "problems": ["topics.1"]
         },
         "requests": {
           "listener": 0,
@@ -144,9 +122,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 12: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "topics"
-          ]
+          "problems": ["topics"]
         },
         "requests": {
           "listener": 0,
@@ -165,10 +141,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 15: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "channel",
-            "text"
-          ]
+          "problems": ["channel", "text"]
         },
         "requests": {
           "listener": 0,
@@ -187,9 +160,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 16: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "text"
-          ]
+          "problems": ["text"]
         },
         "requests": {
           "listener": 0,
@@ -205,9 +176,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 17: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "role"
-          ]
+          "problems": ["role"]
         },
         "requests": {
           "listener": 0,
@@ -225,9 +194,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 19: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "role"
-          ]
+          "problems": ["role"]
         },
         "requests": {
           "listener": 0,
@@ -246,10 +213,7 @@
       "want": {
         "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 20: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
         "error": {
-          "problems": [
-            "machine",
-            "dir"
-          ]
+          "problems": ["machine", "dir"]
         },
         "requests": {
           "listener": 0,

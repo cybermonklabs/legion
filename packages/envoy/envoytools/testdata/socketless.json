@@ -16,10 +16,7 @@
               "session_id": "${A}",
               "machine_id": "capture-machine",
               "dir": "/tmp/today-capture-u9apdoyi/project-dir",
-              "topics": [
-                "notifications.agent.${A}",
-                "notifications.team.capture-one"
-              ],
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-one"],
               "updated_at": 1798744289840,
               "warnings": [
                 "notifications.team.capture-one is registered, but no stream subject captures it yet, so nothing is delivered to ${A} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic"
@@ -34,10 +31,7 @@
               "session_id": "${A}",
               "machine_id": "capture-machine",
               "dir": "/tmp/today-capture-u9apdoyi/project-dir",
-              "topics": [
-                "notifications.agent.${A}",
-                "notifications.team.capture-one"
-              ],
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-one"],
               "updated_at": 1798744289840,
               "stopped": true
             }
@@ -46,17 +40,13 @@
       },
       "tool": "envoy_subscribe",
       "arguments": {
-        "topics": [
-          "notifications.team.capture-one"
-        ]
+        "topics": ["notifications.team.capture-one"]
       },
       "want": {
         "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
         "error": {
           "code": "NO_SOCKET",
-          "contains": [
-            "ENVOY_AGENT_SOCKET"
-          ]
+          "contains": ["ENVOY_AGENT_SOCKET"]
         },
         "requests": {
           "listener": 0
@@ -82,17 +72,13 @@
       },
       "tool": "envoy_subscribe",
       "arguments": {
-        "topics": [
-          "notifications.team.capture-five"
-        ]
+        "topics": ["notifications.team.capture-five"]
       },
       "want": {
         "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
         "error": {
           "code": "NO_SOCKET",
-          "contains": [
-            "ENVOY_AGENT_SOCKET"
-          ]
+          "contains": ["ENVOY_AGENT_SOCKET"]
         },
         "requests": {
           "listener": 0
@@ -111,26 +97,20 @@
           {
             "status": 200,
             "body": {
-              "removed": [
-                "notifications.team.capture-u1"
-              ]
+              "removed": ["notifications.team.capture-u1"]
             }
           }
         ]
       },
       "tool": "envoy_unsubscribe",
       "arguments": {
-        "topics": [
-          "notifications.team.capture-u1"
-        ]
+        "topics": ["notifications.team.capture-u1"]
       },
       "want": {
         "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
         "error": {
           "code": "NO_SOCKET",
-          "contains": [
-            "ENVOY_AGENT_SOCKET"
-          ]
+          "contains": ["ENVOY_AGENT_SOCKET"]
         },
         "requests": {
           "listener": 0
@@ -152,10 +132,7 @@
               "session_id": "${A}",
               "machine_id": "capture-machine",
               "dir": "/tmp/today-capture-6m4ewnka/project-dir",
-              "topics": [
-                "notifications.agent.${A}",
-                "notifications.team.capture-registry"
-              ],
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-registry"],
               "updated_at": 1798744294155,
               "stopped": true
             }
@@ -167,9 +144,7 @@
         "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
         "error": {
           "code": "NO_SOCKET",
-          "contains": [
-            "ENVOY_AGENT_SOCKET"
-          ]
+          "contains": ["ENVOY_AGENT_SOCKET"]
         },
         "requests": {
           "listener": 0
@@ -191,10 +166,7 @@
               "session_id": "${A}",
               "machine_id": "capture-machine",
               "dir": "/tmp/today-capture-jyin3qwx/project-dir",
-              "topics": [
-                "notifications.agent.${A}",
-                "notifications.role.capture-free"
-              ],
+              "topics": ["notifications.agent.${A}", "notifications.role.capture-free"],
               "updated_at": 1798744297430,
               "holder_epoch": 1
             }
@@ -209,9 +181,7 @@
         "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
         "error": {
           "code": "NO_SOCKET",
-          "contains": [
-            "ENVOY_AGENT_SOCKET"
-          ]
+          "contains": ["ENVOY_AGENT_SOCKET"]
         },
         "requests": {
           "listener": 0
@@ -230,9 +200,7 @@
         "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
         "error": {
           "code": "NO_SOCKET",
-          "contains": [
-            "ENVOY_AGENT_SOCKET"
-          ]
+          "contains": ["ENVOY_AGENT_SOCKET"]
         },
         "requests": {
           "listener": 0

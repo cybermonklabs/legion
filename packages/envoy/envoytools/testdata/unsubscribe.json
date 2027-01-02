@@ -24,13 +24,8 @@
             {
               "status": 200,
               "body": {
-                "removed": [
-                  "notifications.team.example"
-                ],
-                "kept": [
-                  "notifications.agent.${A}",
-                  "notifications.role.example-lead"
-                ]
+                "removed": ["notifications.team.example"],
+                "kept": ["notifications.agent.${A}", "notifications.role.example-lead"]
               }
             }
           ]
@@ -38,20 +33,13 @@
       },
       "tool": "envoy_unsubscribe",
       "arguments": {
-        "topics": [
-          "notifications.team.example"
-        ]
+        "topics": ["notifications.team.example"]
       },
       "want": {
         "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?} as the socket gives them; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
         "result": {
-          "removed": [
-            "notifications.team.example"
-          ],
-          "kept": [
-            "notifications.agent.${A}",
-            "notifications.role.example-lead"
-          ]
+          "removed": ["notifications.team.example"],
+          "kept": ["notifications.agent.${A}", "notifications.role.example-lead"]
         },
         "requests": {
           "socket POST /unsubscribe": 1,
@@ -82,13 +70,8 @@
             {
               "status": 200,
               "body": {
-                "removed": [
-                  "notifications.team.example"
-                ],
-                "kept": [
-                  "notifications.agent.${A}",
-                  "notifications.role.example-lead"
-                ],
+                "removed": ["notifications.team.example"],
+                "kept": ["notifications.agent.${A}", "notifications.role.example-lead"],
                 "registration_error": "not connected to Envoy: this holds from the next connection"
               }
             }
@@ -97,20 +80,13 @@
       },
       "tool": "envoy_unsubscribe",
       "arguments": {
-        "topics": [
-          "notifications.team.example"
-        ]
+        "topics": ["notifications.team.example"]
       },
       "want": {
         "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?} as the socket gives them; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
         "result": {
-          "removed": [
-            "notifications.team.example"
-          ],
-          "kept": [
-            "notifications.agent.${A}",
-            "notifications.role.example-lead"
-          ],
+          "removed": ["notifications.team.example"],
+          "kept": ["notifications.agent.${A}", "notifications.role.example-lead"],
           "registration_error": "not connected to Envoy: this holds from the next connection"
         },
         "requests": {

@@ -76,10 +76,7 @@
             "Step ${B}: applied yes (key 54984824-4698-58c1-8211-4f252df87bac)",
             "Step ${C}: applied no (key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887)"
           ],
-          "lacks": [
-            "Applied: unknown",
-            "envoy session send"
-          ]
+          "lacks": ["Applied: unknown", "envoy session send"]
         },
         "requests": {
           "listener GET /v1/sessions": 1,
@@ -250,10 +247,7 @@
             "Step ${C}: applied answer_lost (key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887)",
             "envoy session send ${C} --idempotency-key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887"
           ],
-          "lacks": [
-            "Applied: unknown",
-            "envoy session send ${B}"
-          ]
+          "lacks": ["Applied: unknown", "envoy session send ${B}"]
         },
         "requests": {
           "listener GET /v1/sessions": 1
