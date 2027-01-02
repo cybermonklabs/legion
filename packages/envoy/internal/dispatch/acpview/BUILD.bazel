@@ -8,7 +8,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "acpview",
     srcs = [
-        "background.go",
         "cut.go",
         "fold.go",
         "line.go",
