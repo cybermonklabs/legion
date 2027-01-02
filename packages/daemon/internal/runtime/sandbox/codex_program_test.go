@@ -25,17 +25,22 @@ func codexByLauncher(opts *Options) {
 
 func codexAgentSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 	t.Helper()
-	token, err := claim.NewToken("legion", testTree, role)
-	if err != nil {
-		t.Fatal(err)
+	var spec runtime.SpawnSpec
+	if role == claim.RoleController {
+		spec = controllerSpec(t)
+	} else {
+		token, err := claim.NewToken("legion", testTree, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec = testSpec(t, token, role, testTree)
 	}
-	spec := testSpec(t, token, role, testTree)
 	spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
 	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = "print-the-key"
 	return spec
 }
 
-func TestEachWorkerRoleRunsCodexInAPodWithoutAKeptVolume(t *testing.T) {
+func TestEachRoleRunsCodexInAPodWithoutAKeptVolume(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	codexByLauncher(&opts)
