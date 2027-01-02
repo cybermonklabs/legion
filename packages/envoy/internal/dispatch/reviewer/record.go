@@ -10,6 +10,7 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,6 +69,7 @@ type Record struct {
 	Project              string
 	Reader               string
 	ReaderWords          []string
+	codec                doctext.Codec
 }
 
 var readerStopWords = func() map[string]bool {
@@ -131,9 +133,9 @@ func Author(actor model.Actor, writer string) string {
 	return actor.Kind
 }
 
-func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (Record, error) {
+func BuildRecord(ctx context.Context, database *store.Store, codec doctext.Codec, subject Subject) (Record, error) {
 	q := database.Pool
-	record := Record{Text: subject.Text, Reader: subject.Reader}
+	record := Record{Text: subject.Text, Reader: subject.Reader, codec: codec}
 	at := timeBound(subject.At)
 
 	if subject.AskID != "" {
@@ -154,7 +156,9 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
 		}
-		blockQuestion(&record.Text, document)
+		if err := blockQuestion(ctx, codec, &record.Text, document); err != nil {
+			return Record{}, docs.NoAnswer(subject.DocumentID, err)
+		}
 	}
 	if issueKey != "" {
 		var err error
@@ -281,18 +285,16 @@ const versionAtRows = `from artifact_versions v
 
 var versionAt = `coalesce((select ` + versions.TextOf("v") + ` ` + versionAtRows + `), '')`
 
-func blockQuestion(text *Text, document Document) {
-	if text.Kind != KindDecisionBlock || document.BlockID == "" {
-		return
+func blockQuestion(ctx context.Context, codec doctext.Codec, text *Text, document Document) error {
+	if text.Kind != KindDecisionBlock || document.BlockID == "" || document.admit() != nil {
+		return nil
 	}
-	if document.admit() != nil {
-		return
-	}
-	question, err := docs.AskBlockQuestionMarkdown(document.Markdown, document.BlockID)
+	question, err := docs.AskBlockQuestionMarkdown(ctx, codec, document.Markdown, document.BlockID)
 	if err != nil {
-		return
+		return doctext.Unanswered(ctx, err)
 	}
 	text.Body = question
+	return nil
 }
 
 func readDocument(ctx context.Context, q store.Queryer, id string, at *time.Time) (Document, documentOwner, error) {

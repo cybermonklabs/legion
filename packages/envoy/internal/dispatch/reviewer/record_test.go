@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,7 +123,7 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
 	held := Text{Kind: KindComment, Body: "The store keeps one copy."}
-	record, err := BuildRecord(t.Context(), database, Subject{
+	record, err := BuildRecord(t.Context(), database, doctext.Go(), Subject{
 		Text: held, IssueKey: "PRJ-1", AskID: s.ask, Writer: "s-writer", Reader: "Sami", At: recordAt,
 	})
 	if err != nil {
@@ -156,7 +157,7 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 		t.Errorf("reader words = %q, want %q", record.ReaderWords, want)
 	}
 	// A record read at no time reads the word recorded later too.
-	later, err := BuildRecord(t.Context(), database, Subject{Text: held, IssueKey: "PRJ-1", Reader: "sami"})
+	later, err := BuildRecord(t.Context(), database, doctext.Go(), Subject{Text: held, IssueKey: "PRJ-1", Reader: "sami"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +213,7 @@ func TestTheReaderWordsOfAPrivateProjectReachItsOwnTextsAlone(t *testing.T) {
 			"a document of HID":       {Subject{DocumentID: manual}, state.hid},
 		} {
 			row.subject.Text, row.subject.Reader, row.subject.At = Text{Kind: KindMessage, Body: "It keeps rows."}, "sami", recordAt
-			record, err := BuildRecord(t.Context(), database, row.subject)
+			record, err := BuildRecord(t.Context(), database, doctext.Go(), row.subject)
 			if err != nil {
 				t.Fatalf("%s: %v", text, err)
 			}
@@ -241,7 +242,7 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	if !reflect.DeepEqual(subject, want) {
 		t.Errorf("subject = %+v, want %+v", subject, want)
 	}
-	record, err := BuildRecord(t.Context(), database, subject)
+	record, err := BuildRecord(t.Context(), database, doctext.Go(), subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	if subject.Text.Kind != KindDecisionBlock || subject.DocumentID != s.notes || subject.BlockID != "blk" {
 		t.Fatalf("a decision block's subject = %+v", subject)
 	}
-	record, err = BuildRecord(t.Context(), database, subject)
+	record, err = BuildRecord(t.Context(), database, doctext.Go(), subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,8 +275,8 @@ func TestAskSubjectReadsAStoredAsk(t *testing.T) {
 	}
 	rewrite := record.Text
 	rewrite.Options = []model.AskOption{{Label: "A", Description: "one store"}, {Label: "B", Description: "wait for the memo"}}
-	if got := Preserve(record, "", rewrite); got == nil || got.Rule != KeepOptionLines {
-		t.Errorf("Preserve = %+v, want the option line the document holds more of", got)
+	if got, err := keepOptionLines(t.Context(), record, rewrite); err != nil || got == nil || got.Rule != KeepOptionLines {
+		t.Errorf("keepOptionLines = %+v, %v, want the option line the document holds more of", got, err)
 	}
 }
 
@@ -285,7 +286,7 @@ func TestBuildRecordReadsTheSubjectsDocument(t *testing.T) {
 	database := storetest.Open(t)
 	s := seedRecords(t, database)
 
-	record, err := BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindComment, Body: "Thanks."}, DocumentID: s.notes, Quote: "the quiet one", Writer: "s-writer", At: recordAt})
+	record, err := BuildRecord(t.Context(), database, doctext.Go(), Subject{Text: Text{Kind: KindComment, Body: "Thanks."}, DocumentID: s.notes, Quote: "the quiet one", Writer: "s-writer", At: recordAt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +297,7 @@ func TestBuildRecordReadsTheSubjectsDocument(t *testing.T) {
 		t.Error("the input does not show the quoted place")
 	}
 
-	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindMessage, Body: "It keeps rows."}, Writer: "s-writer", At: recordAt})
+	record, err = BuildRecord(t.Context(), database, doctext.Go(), Subject{Text: Text{Kind: KindMessage, Body: "It keeps rows."}, Writer: "s-writer", At: recordAt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +305,7 @@ func TestBuildRecordReadsTheSubjectsDocument(t *testing.T) {
 		t.Errorf("a direct conversation's record = %+v, want no issue", record)
 	}
 
-	record, err = BuildRecord(t.Context(), database, Subject{Text: Text{Kind: KindDocument, Body: "# Handbook\n\nHow we work.\n"}, ID: s.handbook, DocumentID: s.handbook, Writer: "s-writer"})
+	record, err = BuildRecord(t.Context(), database, doctext.Go(), Subject{Text: Text{Kind: KindDocument, Body: "# Handbook\n\nHow we work.\n"}, ID: s.handbook, DocumentID: s.handbook, Writer: "s-writer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +354,9 @@ func TestBlockQuestionReadsTheDecisionBlocksMarkdown(t *testing.T) {
 		"unparseable":    {KindDecisionBlock, unreadable, "flip", "the row's question"},
 	} {
 		text := Text{Kind: test.kind, Body: "the row's question"}
-		blockQuestion(&text, Document{Markdown: test.markdown, BlockID: test.blockID})
+		if err := blockQuestion(t.Context(), doctext.Go(), &text, Document{Markdown: test.markdown, BlockID: test.blockID}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		if text.Body != test.want {
 			t.Errorf("%s: the record's question is %q, want %q", name, text.Body, test.want)
 		}
