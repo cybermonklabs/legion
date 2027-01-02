@@ -6,7 +6,9 @@ go_library(
     srcs = [
         "approver.go",
         "broker.go",
+        "made.go",
         "outage.go",
+        "profilenames.go",
         "rows.go",
         "tokens.go",
     ],
@@ -33,6 +35,7 @@ go_test(
         "closure_test.go",
         "conformance_test.go",
         "halves_test.go",
+        "profilenames_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
@@ -47,6 +50,7 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/cipherwire",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
     ],

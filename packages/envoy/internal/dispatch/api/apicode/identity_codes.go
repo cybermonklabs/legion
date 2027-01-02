@@ -53,7 +53,7 @@ var (
 )
 
 var (
-	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route is served to full members only, such as the GitHub proxy, a route that would answer rows of projects the caller may not see, creating an issue or a project, or a change of a project's or the deployment's settings.")
+	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden, "The caller is a restricted member, and the route is served to full members only, such as the GitHub proxy, a route that would answer rows of projects the caller may not see, creating a project, or a change of a project's or the deployment's settings.")
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never
 	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
@@ -212,6 +212,9 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway, "The secrets broker trusts no token issuer for its API callers, so no token of Dispatch's authenticates there.")
+	// ServiceEnded is the broker's 403 to Dispatch's own ServiceAccount token, once an operator has
+	// ended Dispatch's pod or account. It is answered 502 for the reason AccountTokenExpired is.
+	ServiceEnded = v2Only("SERVICE_ENDED", http.StatusBadGateway, "The secrets broker takes nothing more from this pod of Dispatch, since an operator has ended the pod or its account; the caller's credential did not fail.")
 	// IssuerUnavailable is an outage that the broker asks to be waited out: a 502 would carry
 	// no Retry-After.
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not read the discovery document or key set of the token's issuer, so it could not check the token. Send the request again after Retry-After.")

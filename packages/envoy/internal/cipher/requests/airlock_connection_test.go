@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -514,7 +515,7 @@ func TestAirlockCheckMakesAirlockValuesChecksAndReleasesNothing(t *testing.T) {
 // does not grow with every grant the broker ever made.
 //
 // The named revert: delete an ended grant's rows at once, as the sweep did before it kept them,
-// and the sweep of the grant revoked just now deletes its row.
+// and the sweep of the grant revoked just now deletes its rows.
 // If this test fails because it is brittle, delete it.
 func TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded(t *testing.T) {
 	t.Parallel()
@@ -535,17 +536,17 @@ func TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded(t *testing.T) {
 	}
 	var ended *EndedGrant
 	if _, err := m.AirlockConnection(t.Context(), release.Airlock.ProxyPassword); !errors.As(err, &ended) || ended.GrantID != grantID {
-		t.Fatalf("AirlockConnection(the kept placeholder of the revoked grant) = %v; want the EndedGrant of %s", err, grantID)
+		t.Fatalf("AirlockConnection(the kept password of the revoked grant) = %v; want the EndedGrant of %s", err, grantID)
 	}
 	endedLongAgo(t, m, grantID)
-	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 1 {
-		t.Fatalf("the sweep deleted %d rows of a grant revoked longer ago than %v, %v; want its one row", deleted, endedPlaceholdersKept, err)
+	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != 2 {
+		t.Fatalf("the sweep deleted %d rows of a grant revoked longer ago than %v, %v; want the password and value rows", deleted, endedPlaceholdersKept, err)
 	}
 	if rows := placeholderRows(t, m, grantID); len(rows) != 0 {
 		t.Fatalf("the revoked grant still holds %v", rows)
 	}
 	if _, err := m.AirlockConnection(t.Context(), release.Airlock.ProxyPassword); !errors.Is(err, ErrGrantNotLive) || errors.As(err, new(*EndedGrant)) {
-		t.Fatalf("AirlockConnection(the swept placeholder) = %v; want ErrGrantNotLive naming no grant", err)
+		t.Fatalf("AirlockConnection(the swept password) = %v; want ErrGrantNotLive naming no grant", err)
 	}
 }
 
@@ -616,6 +617,12 @@ func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
 					update grants set revoked_at = (select revoked_at from ended), revoked_by = 'broker' where id = $1 returning revoked_at`, grantID, enr)
 			},
 			revokedBy: func(string) string { return "broker" },
+		},
+		{
+			name: "a grant whose enrollment the end of its pod took, which cut its lease first", why: GrantEnrollmentEnded,
+			end: func(t *testing.T, m *Machine, enr, _ string) time.Time {
+				return at(t, m, `update enrollments set lease_expires_at = $2, revoked_at = now() where id = $1 returning revoked_at`, enr, enroll.LeaseCut)
+			},
 		},
 		{
 			name: "a grant a person revoked an hour before its enrollment ended", why: GrantRevoked,

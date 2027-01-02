@@ -61,7 +61,7 @@ func (r roundTripRoute) Target(c threadCorpus) string {
 }
 
 var (
-	commentGuardStages = []apitest.ReadStage{{"server.ownerlessRefusal"}, {"server.answerMessageIDAsMissing"}}
+	commentGuardStages = []apitest.ReadStage{{"server.directPostOwner"}}
 )
 
 var (
@@ -69,14 +69,15 @@ var (
 	lastDetailsStage       = slices.Concat(apitest.AskDetailsStage, apitest.ReadStage{apitest.CommitRead})
 	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement", "sightArtifactNowStatement"}
 	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQuery", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	movedStage             = apitest.ReadStage{"refs.QueueItemMovedTo"}
 	commentAbsenceStage    = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.SingleAskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One", "store.SavePlanCacheMode", "store.LocalSettingSQL"}, apitest.AskDetailsStage, apitest.ReadStage{"store.RestorePlanCacheMode"}, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
-	{http.MethodGet, v2AskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage)}},
-	{http.MethodGet, v2AskRoute, "include=thread", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
+	{http.MethodGet, v2AskRoute, "", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, movedStage)}},
+	{http.MethodGet, v2AskRoute, "include=thread", []apitest.ReadStage{slices.Concat(apitest.ReadStage{"asks.One"}, apitest.AskDetailsStage, movedStage, apitest.AnsweredThreadStage), apitest.ReadReplySides}},
 	{http.MethodGet, apitest.IssueAsksRoute, "", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue"}, lastDetailsStage}},
 	{http.MethodGet, apitest.IssueAsksRoute, "thread=1", []apitest.ReadStage{{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.OfIssue"}, slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
 	{http.MethodGet, apitest.IssueAsksRoute, activityForm, []apitest.ReadStage{{"asks.ThreadPageStatements"}, slices.Concat(apitest.ReadStage{apitest.BeginSnapshot, "sightIssueNowStatement", "asks.Picked"}, apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
@@ -86,12 +87,12 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, artifactAsksRoute, "", []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{apitest.BeginSnapshot, "asks.OfDocument"}), lastDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "", []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{apitest.BeginSnapshot, "asks.OfDocument count", "asks.OfDocument page"}), lastDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{apitest.BeginSnapshot, "asks.OfDocument count", "asks.OfDocument page"}), slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
-	{http.MethodGet, apitest.MyRepliesRoute, "", myRepliesStages(false, false, true)},
-	{http.MethodGet, apitest.MyRepliesRoute, "limit=50", myRepliesStages(true, false, true)},
-	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50", myRepliesStages(true, true, true)},
-	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50&offset=10000", myRepliesStages(true, true, false)},
-	{http.MethodGet, myThreadsRoute, "", myRepliesStages(true, false, true)},
-	{http.MethodGet, myThreadsRoute, "kind=reply,agent", myRepliesStages(true, true, true)},
+	{http.MethodGet, apitest.MyRepliesRoute, "", myRepliesStages(false, false, true, false)},
+	{http.MethodGet, apitest.MyRepliesRoute, "limit=50", myRepliesStages(true, false, true, false)},
+	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50", myRepliesStages(true, true, true, false)},
+	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50&offset=10000", myRepliesStages(true, true, false, false)},
+	{http.MethodGet, myThreadsRoute, "", myRepliesStages(true, false, true, true)},
+	{http.MethodGet, myThreadsRoute, "kind=reply,agent", myRepliesStages(true, true, true, true)},
 	{http.MethodGet, openAsksRoute, "project=RINB", []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread", apitest.V2InboxStages("all")},
@@ -101,8 +102,8 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.InboxRoute, "project=RINB", inboxStages()},
 	{http.MethodGet, apitest.InboxRoute, "project=RDOC", inboxStages()},
 	{http.MethodGet, apitest.V1CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), apitest.ReadReplySides, {apitest.CommitRead}})},
+	{http.MethodGet, apitest.V2CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{slices.Concat(readCommentStage, movedStage), apitest.ReadReplySides})},
+	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, movedStage), slices.Concat(apitest.ReadReplySides, readCommentBlocksStage), {apitest.CommitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
@@ -115,7 +116,7 @@ func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
 	return r.stages[:1]
 }
 
-func myRepliesStages(count, agent, comments bool) []apitest.ReadStage {
+func myRepliesStages(count, agent, comments, labels bool) []apitest.ReadStage {
 	page := apitest.ReadStage{apitest.ClockRead}
 	if count {
 		page = append(page, "myRepliesCountQuery")
@@ -129,6 +130,9 @@ func myRepliesStages(count, agent, comments bool) []apitest.ReadStage {
 		details = append(details, "inboxsql.PageCheckIns")
 	}
 	details = append(details, "resolveSessionTitlesQuery")
+	if labels {
+		details = append(details, "labelfold.IssueLabelsQuery")
+	}
 	return []apitest.ReadStage{{apitest.BeginSnapshot}, {"access.VisibleProjectsSQL"}, page, details, {apitest.CommitRead}}
 }
 
@@ -169,6 +173,8 @@ func (m readMeasurement) Counts() readCounts {
 	return readCounts{[4]int{m.executing, m.preparing, m.describing, m.other}, m.statements}
 }
 
+const directPostOwnerMarker = "coalesce(reply_to, id)::text\n\t\tfrom comments where id = $1"
+
 func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, read apitest.SentRead) readMeasurement {
 	t.Helper()
 	var result readMeasurement
@@ -184,6 +190,9 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 	name := func(sql string) string {
 		if known := names[sql]; known != "" {
 			return known
+		}
+		if strings.Contains(sql, directPostOwnerMarker) {
+			return "server.directPostOwner"
 		}
 		compact := strings.Join(strings.Fields(sql), " ")
 		compact = compact[:min(len(compact), 160)]
@@ -554,6 +563,7 @@ func requireDetailReadIDs(t *testing.T, route roundTripRoute, n int, when string
 		strings.Contains(route.query, "kind=reply,agent") && !strings.Contains(route.query, "offset="):
 		wantIDs["inboxsql.MyReplyAnswers"] = true
 		wantIDs["inboxsql.PageCheckIns"] = true
+		wantIDs["labelfold.IssueLabelsQuery"] = true
 		wantIDs["resolveSessionTitlesQuery"] = n > 1
 	default:
 		return

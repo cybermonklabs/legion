@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type savedRequest struct {
 	savedAt    time.Time
 	wakeAt     time.Time
 	ownJob     bool
+	passed     bool
 	earlier    bool   // Only of a report: a wait is of the launch that its file names.
 	over       string // Why a wait does not count any more, and empty while it counts.
 	unreadable error
@@ -96,6 +98,31 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
 	return unsent, nil
 }
 
+// UnsentWaits names the waits that the agent saved, that have no final answer and that still count now that no agent
+// runs. SendSaved can run beside it. It names none when the journal cannot be read, because SendSaved then sends none.
+func UnsentWaits(settings Settings) (unsent []string, err error) {
+	kept, err := journal.Look(settings.Journal)
+	if OutOfReach(err) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, nil
+	}
+	settings.Log = slog.New(slog.DiscardHandler)
+	r := newRunner(settings, kept)
+	r.programEnded.Store(true)
+	requests, all := r.savedRequests()
+	if !all {
+		return nil, errors.New("the saved waits cannot be read now")
+	}
+	for _, request := range requests {
+		if request.wait() && request.unsent() {
+			unsent = append(unsent, request.key)
+		}
+	}
+	return unsent, nil
+}
+
 // whyOver says why a wait does not count any more, and gives "" while it counts. later are the requests that were
 // saved after it, and launch is the one that the agent has now. What it says is true for one moment, so each user
 // reads the files and asks again when it needs to know.
@@ -108,6 +135,8 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
 		return "its time has passed"
 	case slices.ContainsFunc(later, sameLaunch):
 		return "a later report or wait of its launch is saved"
+	case wait.passed:
+		return "the agent has worked in a later turn"
 	case wait.ownJob && !programRuns:
 		return "the job that it waits for ended with the program of the agent"
 	}
@@ -199,6 +228,7 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	case launcherwire.SavedWait:
 		saved.issue, saved.attempt, saved.launch, saved.savedAt = request.Issue, request.Attempt, request.Launch, request.SavedAt
 		saved.number, saved.ownJob = request.Number, request.OwnJob
+		saved.passed = r.journal != nil && r.journal.WorkedSince(key)
 		var body struct {
 			Wait struct {
 				WakeAt time.Time `json:"wake_at"`

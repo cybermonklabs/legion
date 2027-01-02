@@ -21,7 +21,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
@@ -138,12 +137,12 @@ func authSeriesGitHub(t *testing.T) *httptest.Server {
 func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	rig := ciphertest.NewRig(t)
+	rig := newBrokerRig(t)
 	binary := os.Getenv("DISPATCH_AUTH_SERIES_TEST_BINARY")
 	if binary != "" {
 		t.Logf("DISPATCH_AUTH_SERIES_TEST_BINARY=%s: both processes run that build, so every row that expects a count fails if it serves no %s", binary, authSeriesMetric)
 	}
-	accountToken := writeFile(t, "dispatch-account-token", rig.UIToken)
+	accountToken := writeFile(t, "dispatch-account-token", brokerAccountToken)
 	github := authSeriesGitHub(t)
 	signInEnv := githubAppEnv(t, github.URL)
 	maps.Copy(signInEnv, map[string]string{
@@ -179,8 +178,8 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		requireAuthSeriesMoved(t, signIn, "a GitHub proxy read with the sign-in cookie", map[string]int64{"cookie": 1}, func() {
 			requireAuthSeriesStatus(t, signIn, http.MethodGet, githubapi.Prefix+"repos/acme/web/pulls/1", person, http.StatusOK)
 		})
-		requireAuthSeriesMoved(t, signIn, "GET /api/v1 (resolves no credential and runs no gate)", map[string]int64{}, func() {
-			requireAuthSeriesStatus(t, signIn, http.MethodGet, "/api/v1", person, http.StatusOK)
+		requireAuthSeriesMoved(t, signIn, "GET /api/v2 (resolves no credential and runs no gate)", map[string]int64{}, func() {
+			requireAuthSeriesStatus(t, signIn, http.MethodGet, "/api/v2", person, http.StatusOK)
 		})
 
 		var minted expiringToken

@@ -291,7 +291,10 @@ bun_test(
     size = "small",
     srcs = ["agent-run.test.ts"],
     bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
-    data = ["agent-run.sh"],
+    data = [
+        "agent-run.sh",
+        "agent-target.sh",
+    ],
     directory = "",
     script = None,
     tools = ["jq"],
@@ -370,6 +373,41 @@ bun_test(
     tools = ["jq"],
 )
 
+# The rows of test_held_port.py run in two targets. Each row starts several Pythons one after
+# another, and on a loaded host each start can take about a second, so one target for every row
+# took more than half of its 60 s limit. OlderKeeper's one row runs with Resets, the shorter class.
+# A class of test_held_port.py that neither target names runs in no test.
+harness_test(
+    name = "held_port_keeps_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "test_held_port.Keeps",
+    ],
+    data = [
+        "held-port.py",
+        "test_held_port.py",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+harness_test(
+    name = "held_port_resets_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "test_held_port.Resets",
+        "test_held_port.OlderKeeper",
+    ],
+    data = [
+        "held-port.py",
+        "test_held_port.py",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 harness_test(
     name = "dispatch_log_line_test",
     size = "small",
@@ -398,6 +436,20 @@ bun_test(
     ],
     directory = "",
     script = None,
+)
+
+bun_test(
+    name = "bun_test_github_standin",
+    size = "small",
+    srcs = ["github-standin.test.ts"],
+    bun_args = [
+        "--timeout=30000",
+        "scripts/e2e/lib/github-standin.test.ts",
+    ],
+    data = ["github-standin.ts"],
+    directory = "",
+    script = None,
+    tools = ["gh"],
 )
 
 bun_test(
@@ -478,6 +530,16 @@ bun_test(
         "single-node-dispatch-github.ts",
         "//packages/test-fixtures:srcs",
     ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_scripted_model",
+    size = "small",
+    srcs = ["scripted-model.test.ts"],
+    bun_args = ["scripts/e2e/lib/scripted-model.test.ts"],
+    data = ["scripted-model.ts"],
     directory = "",
     script = None,
 )
@@ -735,6 +797,7 @@ with_tools_test(
     name = "gofmt",
     size = "small",
     args = ["scripts/e2e/lib"],
+    command_case = True,
     test = ":gofmt_command",
     tools = [
         "gofmt",
@@ -961,6 +1024,7 @@ exports_files(
     [
         "dispatch-request-line.ts",
         "dispatch-results-rig.ts",
+        "scoped-sessions.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"

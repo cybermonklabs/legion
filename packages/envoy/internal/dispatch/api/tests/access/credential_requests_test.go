@@ -5,6 +5,7 @@ package access_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -15,8 +16,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -250,11 +252,11 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 		{"the broker's 503 asking 90 s", "90"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(row.retryAfter)
+			outage := cipherfake.KeySetOutage(row.retryAfter)
 			rig := apitest.NewFakeBrokerRig(t)
 			const route = "GET /v1/pending"
 			rig.StatusByRoute[route] = outage.Status
-			rig.BodyByRoute[route] = string(outage.Body)
+			rig.BodyByRoute[route] = outage.Body
 			rig.HeaderByRoute[route] = http.Header{"Content-Type": {outage.ContentType}, "Retry-After": {outage.RetryAfter}}
 			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
@@ -285,6 +287,52 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 	if rig.LastBody != `{"code":"ABCD-1234"}` {
 		t.Fatalf("broker saw body %q, want the request body byte-identical", rig.LastBody)
+	}
+}
+
+func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T) {
+	t.Parallel()
+	rig := apitest.NewFakeBrokerRig(t)
+	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	broker, login := cipherfake.New(), cipherfake.NewMachineLogin("alice", "box.example", time.Now().Add(apitest.PastTheRun))
+	login.Code = "ABCD-1234"
+	broker.SetMachineLogins(login)
+	for body, want := range map[string]struct {
+		status int
+		sent   string
+	}{
+		`{"code":"ABCD-1234"}`:         {http.StatusOK, `{"code":"ABCD-1234"}`},
+		``:                             {http.StatusBadRequest, ""},
+		`{"code":`:                     {http.StatusBadRequest, ""},
+		`{"machine_code":"ABCD-1234"}`: {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"} {"code":"WXYZ-5678"}`:    {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"} and what comes after it`: {http.StatusBadRequest, ""},
+	} {
+		rig.LastBody = ""
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", map[string]any{}, "alice")
+		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want.status || rig.LastBody != want.sent {
+			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want %d and %q", body, response.Code, response.Body.String(), rig.LastBody, want.status, want.sent)
+			continue
+		}
+		lookup := httptest.NewRequest(http.MethodPost, "/v1/machine-logins/lookup", strings.NewReader(body))
+		lookup.Header.Set("Authorization", "Bearer "+apitest.CredentialTestAccountToken)
+		answer := httptest.NewRecorder()
+		broker.ServeHTTP(answer, lookup)
+		if answer.Code != want.status {
+			t.Errorf("the broker answers the lookup %q %d %s, want %d", body, answer.Code, answer.Body.String(), want.status)
+			continue
+		}
+		if want.status == http.StatusOK {
+			continue
+		}
+		for from, refused := range map[string]*httptest.ResponseRecorder{"Dispatch": response, "the broker": answer} {
+			if code := apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code; code != apicode.InvalidLookup.Name() {
+				t.Errorf("%s refuses the lookup %q as %s, want %s", from, body, code, apicode.InvalidLookup.Name())
+			}
+		}
 	}
 }
 
@@ -645,6 +693,35 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	if len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "setting=DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE") ||
 		!strings.Contains(lines[0], `reason="it does not exist"`) || strings.Contains(logs.String(), pasted[:10]) {
 		t.Fatalf("logged %q, want one ERROR line naming the setting and why, and no part of the path, beside the access line", logs.String())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAMetadataReadWhoseRedirectFailsLogsItsFieldsAndNotTheBrokersAddress(t *testing.T) {
+	const metadata, told = "GET /.well-known/oauth-authorization-server", "told-by-the-broker-not-a-secret"
+	for name, redirect := range map[string]struct{ address, failure string }{
+		"a readable address":    {"http://" + testport.Refused(t) + "/?key=" + told, "*ciphercontrol.RefusedError"},
+		"an unreadable address": {"http://[" + told, "*url.Error"},
+	} {
+		rig := apitest.NewFakeBrokerRig(t)
+		rig.StatusByRoute[metadata] = http.StatusTemporaryRedirect
+		rig.HeaderByRoute[metadata] = http.Header{"Location": {redirect.address}}
+		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+		logs := &storetest.LockedLog{}
+		logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/credential-broker", nil, "alice")
+		if want := `{"machine_code_page":true,"dispatch_sign_in":false}`; response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Errorf("%s: %d %s, want those of an unread broker, %s", name, response.Code, response.Body, want)
+		}
+		out := logs.String()
+		if strings.Count(out, "authorization server metadata could not be read") != 1 || !strings.Contains(out, redirect.failure) {
+			t.Errorf("%s: logged, want one line that names the failed call's error types:\n%s", name, out)
+		}
+		if strings.Contains(out, told) {
+			t.Errorf("%s: the log holds the address the broker sent:\n%s", name, out)
+		}
 	}
 }
 

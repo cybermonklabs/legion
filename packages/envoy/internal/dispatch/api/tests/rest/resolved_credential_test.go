@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -82,8 +81,8 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
 // broker token names (withinProjectScope, WriteNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
-// (withDocumentWriter) or reads who asks for a session's conversations
-// (conversationViewer), to the caller the gate admitted (admittedCredential,
+// (withDocumentWriter) or lists a session's conversations (listAgentMessages,
+// listAgentComments), to the caller the gate admitted (admittedCredential,
 // brokerCredentialActor, delegatedCaller, admittedCaller):
 // sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
 // carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
@@ -274,17 +273,12 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 					Caller: core.CallerRuleForTest{Kind: core.CallerPersonalCredentialForTest}}}), next)
 			},
 			func() *http.Request { return decidedAs(personalCaller, http.MethodPost, "/api/v2/going-runs") }},
-		{"the visibility of a session's conversations, for a personal token that holds person",
-			func(next http.HandlerFunc) http.HandlerFunc {
-				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := conversations.ConversationViewerForTest(r.Context(), nil); err != nil {
-						api.ServerWriteHandlerErrorForTest(served, w, r, err)
-						return
-					}
-					next(w, r)
-				}
-			},
+		{"the message list of a session's conversations, for a personal token that holds person",
+			func(http.HandlerFunc) http.HandlerFunc { return api.ServerListAgentMessagesFuncForTest(served) },
 			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/messages") }},
+		{"the comment list of a session's conversations, for a personal token that holds person",
+			func(http.HandlerFunc) http.HandlerFunc { return api.ServerListAgentCommentsFuncForTest(served) },
+			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/comments") }},
 	}
 	for _, layer := range layers {
 		t.Run(layer.why, func(t *testing.T) {
@@ -329,6 +323,34 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 	})
 }
 
+// TestACallersGateReadsTheActorThatTheHandlerGets: the gate of a caller's rule reads the body's actor as
+// the handler does. Where Huma reads the request, that is the member of the exact name, and where the
+// decoder does, the last one of the name in any letter case.
+func TestACallersGateReadsTheActorThatTheHandlerGets(t *testing.T) {
+	t.Parallel()
+	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}})
+	const body = `{"actor":{"kind":"session","id":"s-other"},"Actor":{"kind":"session","id":"s-path"}}`
+	for _, humaReads := range []bool{true, false} {
+		route := core.ApiRouteForTest{
+			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/walks", HumaReads: humaReads,
+			Caller: core.CallerRuleForTest{Kind: core.CallerNamedSessionForTest},
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/agents/s-path/walks", nil)
+		request.SetPathValue("session_id", "s-path")
+		request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
+			Actor: model.Actor{Kind: "service", ID: "shared-agent"},
+		})))
+		request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Raw: []byte(body)}))
+		passed := false
+		response := httptest.NewRecorder()
+		api.ServerGateCallerRuleLateForTest(served, route, func(http.ResponseWriter, *http.Request) { passed = true })(response, request)
+		if passed == humaReads {
+			t.Errorf("read by Huma %t: the gate of the session s-path passed the body %s: %t, answering %d %s, want it to judge the actor that the handler gets",
+				humaReads, body, passed, response.Code, response.Body)
+		}
+	}
+}
+
 // TestAServerWithNoDatabaseRefusesWithoutReading: where a server holds no store, or a store with no
 // pool, the rules that read through Database() answer each refusal that rests on the request alone,
 // refuse with 503 DATABASE_UNAVAILABLE where they must read, and pass what needs no read.
@@ -364,7 +386,7 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 	}
 	writing := func(fields core.UpdateIssueInput) layer {
 		return answering(func(served *api.ServerForTest, r *http.Request) error {
-			_, err := issuekit.Of(served.Server).WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields})
+			_, err := issuekit.Of(served.Server).WriteIssue(r.Context(), core.IssueWriteCall{Key: "ACME-1", Fields: fields, Outliving: r.Context()})
 			return err
 		})
 	}
@@ -374,6 +396,15 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 				if conversationkit.Of(served.Server).RequireMessageV2(w, r, id) {
 					next(w, r)
 				}
+			}
+		}
+	}
+	ofPost := func(gate layer) layer {
+		return func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+			gated := gate(served, route, next)
+			return func(w http.ResponseWriter, r *http.Request) {
+				r.SetPathValue("id", held)
+				gated(w, r)
 			}
 		}
 	}
@@ -414,10 +445,17 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		{"a read of a message by an id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of an ask by a short id", http.MethodGet, "/api/v2/asks/{id}", "", proven,
 			api.ServerResolveIDPrefixesForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a write of a comment whose owner decides", http.MethodPatch, "/api/v2/comments/{id}", "", proven,
-			answering(func(served *api.ServerForTest, r *http.Request) error {
-				return served.OwnerlessRefusalAfterBody(r, held)
+		{"a read of a post whose conversation decides", http.MethodGet, "/api/v2/comments/{id}", "", proven,
+			ofPost(func(served *api.ServerForTest, _ core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if api.ServerAdmitsDirectPostReadForTest(served, w, r) {
+						next(w, r)
+					}
+				}
 			}),
+			http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
+		{"an answer to a post whose conversation decides", http.MethodPost, "/api/v2/comments/{id}/direct-replies", `{}`, proven,
+			ofPost(api.ServerGateDeliveryAnswerForTest),
 			http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a session that a person's credential names and does not prove", http.MethodPost, "/api/v2/issues/{key}/comments", "", personsAgent,
 			naming(personsAgent, named), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},

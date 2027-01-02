@@ -152,6 +152,16 @@ func CountRows(t *testing.T, database *store.Store, statement string, args ...an
 	return count
 }
 
+// TableRowsRead is how many rows of table the store's connection has read. The store has one
+// connection alone, whose statistics this flushes first.
+func TableRowsRead(t *testing.T, single *store.Store, table string) int64 {
+	t.Helper()
+	if _, err := single.Pool.Exec(context.Background(), `select pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush connection statistics: %v", err)
+	}
+	return CountRows(t, single, `select seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_user_tables where relname = $1`, table)
+}
+
 func TestEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {
@@ -417,7 +427,7 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		from pg_tables t
 		where t.schemaname = 'public'
 		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
-		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
+		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)

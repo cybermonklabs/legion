@@ -85,7 +85,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
-  change list that fails holds the write until a later step reads it. A ref delete takes
+  change list that fails holds the write until a later step reads it. A staging push also takes
+  the `_WORKFLOWS` profile where its base holds other workflow files than the head of the default
+  branch, as a base that `main` left by a workflow change does: GitHub refuses the push of such a
+  commit without the workflows permission. The bot compares the tree of `.github/workflows` at the
+  base with the one at the head of the default branch of the window's judgment it holds. Where it
+  holds no such branch, or cannot read the branch or a tree, no read decides it, and the push takes
+  the `_WORKFLOWS` profile. What the bot does when GitHub refuses a staging push for lack of the
+  workflows permission, or the broker does not give the `_WORKFLOWS` grant, is in "Exact groups
+  and staging refs" below. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
@@ -359,14 +367,79 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
-The bot waits for a complete readiness sweep before it accepts a snapshot.
+A conflict result that keeps a staged member out (`CONFLICTING`, or no answer)
+counts only where Dispatch's worker finds the conflict too. At a staging's end,
+and before a landing merges, the worker merges that member's head on the target
+branch's commit and pushes nothing. A conflict makes the member leave as
+`not_mergeable`. A clean merge stands for `MERGEABLE`, with the checks at the
+head in place of the checks of GitHub's test merge, and for nothing more: the
+member's other facts decide first, as they decide for a `MERGEABLE` member. A
+failed required check makes it leave for that check, and a fact not read, such
+as head checks that a new check event cleared, keeps it as that fact not read,
+so a landing waits for the next step. The window gives no
+admission to a pull request whose conflict result keeps it out. After a clean
+merge, the member's window verdict at its head then stands for the admission,
+where that conflict result is the only reason that the window gave none: Free,
+Held, or a wait for the queue cap or a lower layer as the window gives it, and
+Not judged as Free where the one fact the window has not read is that conflict
+result. With no such verdict, an unanswered result keeps the member as a fact not
+read, so a landing waits for the next step, and a `CONFLICTING` one makes the
+member leave with no window admission. The bot merges one head on one base once
+and keeps the answer. Where the worker does not answer, the member neither leaves nor
+lands, and a later step merges again.
+
+The bot waits for a complete readiness read of a repository before it accepts
+that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
-asks GitHub again 5 seconds later. An observation on another head or target
-branch cannot authorize work. A complete
-sweep can be of any age. Events keep each pull request’s facts current.
-A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
-request Dispatch holds of it; where Dispatch cannot count them, the sweep takes
-6m30s and logs `dispatch: merge window readiness read could not count its open
+asks GitHub again 5 seconds later: a sweep's read that stores the `UNKNOWN` wakes
+the repair in the same transaction, so a read that its sweep cuts short does not
+lose that wake, and the repair's own read sets the time of its next run. The
+repair reads only pull requests whose head Dispatch holds as open. Where a read
+that leaves the repair another read to make (an `UNKNOWN` is one) comes before that
+head, the head write that records the pull request as open wakes the repair, and
+so does the move of an open head that Dispatch held under a fork's name to its
+parent repository. A read's write holds the pull request's head lock shared, beside
+a task launch, and a head write holds it alone, so either the head write sees what
+the read owes or the repair sees the open head. Facts that an event or the sweep
+made unread before the head was open wake nobody when it opens: the repair reads
+them when it next runs for another reason, or the next sweep does. An
+observation on another head or target branch cannot authorize work. A complete
+read can be of any age. Events keep each pull request’s facts current.
+The readiness sweep reads each repository of the merge window on its own, at
+the same time as the others: at a process's start, and then once five minutes
+have passed since the repository's last read began. While the first read of
+another repository of the same sweep has not ended, a repository whose read
+has ended reads again on the same rule. The sweep ends when its last first read
+ends: it cancels each second read that still runs then, its completion write
+and a wait to ask GitHub again included, and waits for those reads to stop. A
+second read that ends with an error once the sweep has begun to end counts as
+cut short: its repository stays due as from the read before it, and its error
+is not an error of the sweep, though the read's census log line records it. So
+a slow first read delays neither the read nor the next read of another
+repository, and a slow second read does not hold the sweep. At start, while a
+repository fails its read and
+holds no completed read, the read at start tries again after waits that double
+up to five minutes, and it tries again sooner when a repository whose last read
+renewed its coverage is due again.
+One Dispatch process at a time holds the sweep's lease, and a process that the
+lease refuses tries again at the start of the next five-minute period. Each
+process keeps its own due times, so a process's sweep reads at once each
+repository that the process has not read itself. Repositories of one owner
+share one GitHub App installation, which has one bulk GraphQL request in flight
+at a time for the sweeps of all Dispatch processes, so their reads take turns
+request by request. After each answer, a read waits so that its GitHub time
+comes to about 18 seconds in each minute; two repositories of one owner that
+read at the same time aim at about 36 seconds of each minute of that
+installation's bulk GraphQL time, and a long request can take more in one minute.
+A request waits at most 20 seconds for its turn, and a request that did not go to GitHub is not tried
+again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`,
+and the repository is read again five minutes after that read began. Where three or more repositories
+of one owner read at the same time, or other bulk reads of that installation hold their turns long,
+a request can reach that limit.
+A read of one repository may run for 6m30s and 0.5 s more for each open pull
+request Dispatch holds of it. The count of those pull requests has its own
+limit of 10 seconds; where Dispatch cannot count them in that time, the read
+takes 6m30s and logs `dispatch: merge window readiness read could not count its open
 pull requests and takes the fixed bound`. Where pull requests open or close while the sweep
 lists them again to confirm its full read, it lists them again, up to three
 times, and keeps the full read; a list that fails is tried again in the same
@@ -413,12 +486,48 @@ worker rebuilds the chain and refuses to push if it no longer matches the persis
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
+Where GitHub refuses a staging push without the workflows permission, as where it cannot tell in
+time whether the push changes a workflow, the bot takes a `_WORKFLOWS` token from the broker, logs
+`GitHub refused the staging push without the workflows permission` at WARN with GitHub's words,
+and sends the same push again with it in the same step. The worker looks for GitHub's refusal in
+the whole lines of the first 64 KiB of git's error output, so a refusal that GitHub lists after
+other rules the push breaks still counts, and it clips the error of any other failed push to 2,048
+bytes. The staging ends `workflows_refused` in the same step, with no 30-minute wait for a stall,
+where GitHub refuses the push also with the `_WORKFLOWS` profile, or where the broker's policy
+denies the `_WORKFLOWS` grant: it denies the request, as for a requester the policy does not list,
+or answers `PROFILE_REFUSED` or `SERVED_ONLY_AS_PROFILES`. This holds for the second send, and for
+a build or a push that takes that profile from the start. An `UNKNOWN_SECRET` answer is no denial,
+as the broker also gives it for a name it could not reread from its store. The end stores
+GitHub's refusal, or the denied grant, as its reason and tells no issue, and its members wait out
+the infrastructure cooldown of "Holds and cooldowns". The end applies only while the staging is not
+built or its last push is still unsent: where another pod built the staging or recorded its send
+of the same push in between, the staging goes on. Where the broker does not decide on the
+`_WORKFLOWS` grant, as where it does not answer in an outage of its proxy, refuses the bot's
+session, holds the request for an approver, or answers `UNKNOWN_SECRET`, or where the send with the
+`_WORKFLOWS` profile fails for another reason than GitHub's refusal, the build or push waits and a
+later step tries it again. Where that happens after GitHub refused the plain push in the same step
+and the push's 30-minute send budget has ended, the staging ends `workflows_refused`, not
+`stalled`. Its reason begins `workflows push not sent within its 30-minute send budget:` with the
+last failure, then GitHub's refusal.
+
+Before it ends a staging at the end of the send budget of a push that is still unsent, whatever
+profile the push takes, the bot reads the push's ref. A denial of the `_WORKFLOWS` grant ends the
+staging without this read. Where the ref holds the staged commit, as where the worker pushed and
+its answer was lost, the bot records the push as sent, logs `the staging push's ref holds the
+staged commit though no send was confirmed` at WARN, and the staging goes on. Otherwise it logs
+`the staging push was not sent within its 30-minute send budget` at WARN with the ref's head or the
+read's error, and the staging ends. A failed read ends the staging as a ref at another commit does.
+Where the bot knows that the push reached its ref, from the worker's answer or from this read, but
+cannot record it as sent, the staging does not end in that step, and a later step sends or reads
+again.
+
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
 database time. Every intended ref of those recorded stagings is checked for deletion, including
 a push whose send acknowledgement was lost. A ref already absent counts as deleted; a failed
 deletion remains pending for another pass.
 
-These rules are implemented by [startStaging, stagingRequest, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
+These rules are implemented by [startStaging, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
+[stagingRequest, buildStaging and sendStagingPush](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_push.go),
 the worker's [repository.stage and parseStagingRef](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go),
 and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging.go).
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
@@ -733,6 +842,12 @@ uses **30 database-time minutes** for the initial build/first-send budget from s
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 A staging tested on GitHub also has 30 minutes from its send until its run is found.
+At the end of a push's send budget with the push still unsent, unless the broker denied the
+`_WORKFLOWS` grant in that step, the bot first reads the push's ref, and where the ref holds the
+staged commit it records the push as sent in place of ending the staging. Where the bot knows the
+push reached its ref but cannot record it as sent, the staging does not end in that step. Where
+GitHub refused that push without the workflows permission in the same step, the staging ends
+`workflows_refused` in place of `stalled` ("Exact groups and staging refs").
 A staging tested on the build service also ends while every pass of its tester fails, such as
 where the bot has no build tester or the manager gives no answer: a build that has not started ends
 stalled 30 minutes after the send or the last good read (buildStallReason, below), and a build that
@@ -849,14 +964,17 @@ whose stacked prefix exactly matches it, omitting that prefix and its upper laye
 units proceed. A strict part of the held unit is not held. The whole-candidate hold reader matches
 only the exact full sequence.
 
-`stalled` and `cancelled_three_times` use a separate infrastructure cooldown, not the unknown
-hold counter. Each member keeps its own cooldown at its head. Consecutive such endings of stagings
-that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hours**, capped at
-**4 hours**. The deadline is measured from the latest such ending's database `ended_at`. A later
-staging that held the member and ended with another verdict resets the member's next level to one,
-and so does a staging that held the member at another head: a head that comes back starts a new
-row. A different head has a different key. Expired cooldowns permit another attempt; changing a
-staging ID alone does not reset the level.
+`stalled`, `cancelled_three_times` and `workflows_refused` use a separate infrastructure cooldown,
+not the unknown hold counter. Each member keeps its own cooldown at its head. Consecutive such
+endings of stagings that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4
+hours**, capped at **4 hours**. The deadline is measured from the latest such ending's database
+`ended_at`. A later staging that held the member and ended with another verdict resets the member's
+next level to one, and so does a staging that held the member at another head: a head that comes
+back starts a new row. A different head has a different key. Expired cooldowns permit another
+attempt; changing a staging ID alone does not reset the level. So while GitHub keeps refusing a
+staging push for the workflows permission, the bot stages the same members again only after each
+wait, and other pull requests take their places in the group meanwhile. A `workflows_refused` end
+tells no issue.
 
 A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
 layer stacked on it as `waits_for_layer` behind the layer below it, and gives its place to the
@@ -974,7 +1092,8 @@ each unit not merged yet it:
    `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by` or
    `Release-Lane`, may share the footer. The bot journals a direct attempt before it sends the
    request. A refused proxy
-   tunnel or an HTTP 407 marked `Cipher-Proxy-Forwarded: false` clears that attempt. If the
+   tunnel or an answer the airlock proxy wrote before it forwarded the call, marked
+   `Cipher-Proxy-Forwarded: false`, at any status, clears that attempt. If the
    outcome stays unknown on retry, the pending attempt still requires the exact trailers.
    [A merge found done](#a-merge-found-done) can have no Train trailers when the journal holds
    no unresolved direct attempt or recorded direct reply for that tested head in the staging.
@@ -1041,15 +1160,21 @@ test. A merge at another head or on another parent does not count as the bot's.
 ### Stops and the `merge-bot` failure
 
 A changed head, state or base, a member read not ready, a moved default branch, GitHub's refusal
-of a merge (a 4xx answer that is not a rate limit, a 429 or the airlock proxy's 407) and a stack
-merge GitHub failed can each stop the landing.
+of a merge (a 4xx answer of GitHub that is not a rate limit or a 429) and a stack
+merge GitHub failed can each stop the landing. An answer the airlock proxy wrote itself is no
+refusal of GitHub, at any status: marked `Cipher-Proxy-Forwarded: false`, the merge call did not
+reach GitHub; marked `unknown`, its outcome is unknown.
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the
 default branch as it is. Where a member's own change stopped it (a moved, closed or merged head,
 another base, or a member no longer ready), that member leaves with a `not_ready` departure.
 Each failure names why the pull request did not merge, and says that it waits to be tested again
-in a later group, before which no success stands on its head.
+in a later group, before which no success stands on its head. The check run is public, so the
+reason names the member and the fact, such as `member #N issue facts are unreadable`, and not the
+text of an error. GitHub's own message about the pull request can appear, in a refusal of its
+merge or a stack merge GitHub failed. Where an error caused the failure, the server's warning
+`dispatch: merge bot: landing failed; it merges nothing more` holds it in its `error` field.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
@@ -1229,19 +1354,39 @@ It reads each object at the generation that the manifest gives and takes the bui
 Each object read has a time limit of five minutes.
 While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
 A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
+With `max_running_parts`, a run that the cap holds back reads its plan again when a slot frees, which can be long after its plan Job ended. So there a failed read of the plan makes the run lost only if `end_grace` has also passed since the first failed read of the plan after the last good one. Dispatch keeps that time in memory, so a restarted process counts from its own first failed read.
 After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
 A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.
-`remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
-native and Arm builder scripts read from that cache and upload local results. Where Bazel
-authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply
-the helper and its credential in the Job template. Where a Job connects to a cache proxy, the
-proxy can hold the credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and
-`MB_CACHE_CREDENTIAL_HELPER` and applies the same Bazel options. Without `remote_cache`, native
-and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a Kata Job sets both
-empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
-cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
-`cache_credential_helper` without `remote_cache` refuses startup.
+Remote execution in the build tester's settings is optional: `remote_executor` (`grpcs://<host>:<port>`),
+`remote_instance_name`, `remote_audience` (an https URL), `remote_ca_file` (a file of PEM
+certificates) and `remote_exec_image` (a `docker://` image pinned by `@sha256:`), all five or none.
+With them, the native and Arm scripts run Bazel with the repository's `--config=remote` and
+`--remote_executor`, `--remote_cache`, `--remote_instance_name`, `--tls_certificate`,
+`--credential_helper`, `--remote_default_exec_properties=container-image=...` and
+`--remote_cache_compression`, as `main`'s full suite does on the build service. The credential
+helper, which the script writes, asks the metadata
+server for an ID token of the Job's Google identity for `remote_audience`. Bazel reads the build
+service's action cache and uploads no local result to it: the build service refuses a client's
+action-cache write. A Kata template's fixed entrypoint receives `MB_REMOTE_EXECUTOR`,
+`MB_REMOTE_INSTANCE_NAME`, `MB_REMOTE_AUDIENCE`, `MB_REMOTE_CA` (the PEM text) and
+`MB_REMOTE_EXEC_IMAGE` and applies the same Bazel options. Without remote execution, native and Arm
+Jobs carry none of these, and a Kata Job sets each empty, even where the template sets them. The
+native and Arm scripts then run Bazel with no remote executor or cache, and a Kata entrypoint must
+do the same for an empty `MB_REMOTE_EXECUTOR`.
+`max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
+it. The tester then runs at most that many part Jobs at once, counted across every run and staging:
+before it creates a part Job, it counts the Jobs in its namespace that carry the run-token label,
+have not completed or failed, are not being deleted and are not the plan Job of a run with no
+result. A run sends its parts in the plan's order while the count is below the cap, and the end of
+any of those Jobs lets a held run send its next part. The count comes from the manager and the
+journal, so a restarted Dispatch holds the same parts back. The plan Job is not a part.
+The count and the creates run under the claim `merge-bot-build-send`, a row of `duty_holds` that one
+Dispatch process at a time holds, after a new read of the run's journal: a run that has its result or
+is lost sends nothing. A process that finds the claim held sends nothing and reads the run again at
+its next step. The claim holds no database connection while the send runs. It lasts 2 minutes 15
+seconds from its take, 15 seconds more than a send may run, so a process that stops in a send keeps
+the others from sending for that long at most.
 The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is rules_go's `@rules_go//go/toolchain:linux_arm64`; the Arm part tests on it.
 Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
 Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.

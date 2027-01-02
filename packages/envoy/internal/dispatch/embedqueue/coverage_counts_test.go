@@ -549,15 +549,15 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 			       embedded_at = $2, pending_since = $2
 			  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
 			 where e.kind = v.kind and e.id = v.id`, configuredIdentity, time.Now(),
-			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"},
+			[]string{"document_block", "comment_block"}, []string{"document_block/oracle#pending", "comment_block/oracle#pending"},
 			[]string{literal, literal})
 		mustExec(t, tx, `delete from embedding_queue q using embeddings e
 			where e.kind = q.kind and e.id = q.id and e.embedded_hash = q.content_hash
-			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('message_block','message_block/oracle#pending'))`)
+			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('comment_block','comment_block/oracle#pending'))`)
 		return 0
 	})
 
-	checkWrite("a source's re-import, delete then insert (architecture/importer.go)", func(tx pgx.Tx) int64 {
+	checkWrite("a source's re-import, delete then insert (architecture/components.go)", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from components where project_key = $1 and source_id = 1`, project)
 		for _, id := range []string{"new-a", "new-b", "new-c"} {
 			insertComponent(t, tx, project, id, 906)

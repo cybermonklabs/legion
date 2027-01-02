@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -151,6 +152,9 @@ type Deps struct {
 	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
 	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
 	IntrospectionLimit *ratelimit.Limit
+	// SessionPathLimit bounds the routes of a session's mail path per source address.
+	// It is spent once before caller verification. Nil means DefaultSessionPathLimit.
+	SessionPathLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
 	// per-address buckets trust for the real client address; empty means keying on r.RemoteAddr,
 	// correct only when the broker is reached directly rather than through a reverse proxy or load
@@ -221,8 +225,8 @@ type Deps struct {
 	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
 	// neither.
 	NATSHold NATSHold
-	// NATSEnds is the operator's route that ends a pod of a service or a Google account's tokens at the NATS
-	// hub. Every Deps mounts it, and NATSHold's operator is its one caller.
+	// NATSEnds is the operator's route that ends a pod or a Google account's tokens, on every route and at the
+	// NATS hub. Every Deps mounts it, and NATSHold's operator is its one caller.
 	NATSEnds NATSEnds
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
@@ -246,8 +250,6 @@ type Deps struct {
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
 	AppOperations *appops.Executor
-	// OrdinaryGrades is the optional broker-owned ordinary grade service.
-	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -282,11 +284,14 @@ type server struct {
 	rereadLimiter *ratelimit.Keyed
 	rereadOverall *ratelimit.Bucket
 	// tokenLimiter is TokenLimit applied per source address (address).
-	// accountLimiter is the bucket approval traffic and non-introspection bearer traffic share.
+	// accountLimiter is the bucket approval traffic and bearer traffic share, but for introspection
+	// and the routes of a session's mail path.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
 	// introspectionLimiter is independent of accountLimiter, keyed on the same address rule.
 	introspectionLimiter *ratelimit.Keyed
+	// sessionPathLimiter is independent of both, keyed on the same address rule.
+	sessionPathLimiter *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
 	// (NATSHold.RowFloor, which the auth service's hold view shares): the highest verified row
@@ -382,6 +387,10 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.IntrospectionLimit != nil {
 		introspection = *deps.IntrospectionLimit
 	}
+	sessionPath := DefaultSessionPathLimit
+	if deps.SessionPathLimit != nil {
+		sessionPath = *deps.SessionPathLimit
+	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
@@ -391,6 +400,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		tokenLimiter:         ratelimit.NewKeyed(token),
 		accountLimiter:       ratelimit.NewKeyed(account),
 		introspectionLimiter: ratelimit.NewKeyed(introspection),
+		sessionPathLimiter:   ratelimit.NewKeyed(sessionPath),
 		holdFloors:           newRecordFloors(),
 		holdRowFloor:         deps.NATSHold.RowFloor,
 		address:              address,
@@ -414,6 +424,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
 			continue
 		}
+		// arch: receives id=listener-broker-repositories at="Secrets broker"
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
 	}
 }
@@ -467,15 +478,18 @@ const (
 // one a listed caller's token does (accountAuth), or the operator's beside it
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
-// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
-// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
-// past the bucket cost no verification and no fetch of the issuer's keys.
+// declaring readsTokensBack spends DefaultIntrospectionLimit, one of a session's mail path
+// DefaultSessionPathLimit, and the other classes spend DefaultAccountLimit. Each bucket's refusal is
+// 429 RATE_LIMITED with Retry-After. Forged tokens past the bucket cost no verification and no fetch
+// of the issuer's keys.
+// A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
+// these routes, and 503 while the broker cannot read that.
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
-// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) and a session path's
-// (sessionMoveAuth) spend that bucket before the caller's token is verified, for the same reason,
-// and the approval page's routes spend it too: see the authSignIn case.
+// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend DefaultAccountLimit before
+// the caller's token is verified, for the same reason, and the approval page's routes spend it too:
+// see the authSignIn case.
 // A session route and a launcher route ask the hold gate after authenticate, as their own step in
 // handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
@@ -502,9 +516,9 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		return s.operatorCaller(w, r)
+		return s.operatorCaller(w, r, route)
 	case authSessionMove:
-		if s.refuseAccountAddress(w, r, route.Handler.power) {
+		if s.refuseBearer(w, r, s.sessionPathLimiter) {
 			return caller{}, false
 		}
 		return s.sessionMoveCaller(w, r)
@@ -692,7 +706,7 @@ type heldAgain struct{ hold.Verdict }
 
 func (h heldAgain) Error() string { return h.Words() }
 
-// recheckHold is the hold step of a release that waited (requests.ReleaseCall.Recheck): it asks
+// recheckHold is the hold step of a release that waited (requests.CallerCheck.Again): it asks
 // Dispatch, past the answer in memory that the first one may have gone by, and answers heldAgain for
 // a person whom the hold step would refuse.
 func (s *server) recheckHold(ctx context.Context, person string) error {
@@ -830,7 +844,8 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 // document has not been read, is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
 // (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set, or for that
 // discovery document, ends before the request's deadline (identityKeysContext), so an issuer that
-// does not answer is that 503 too, never the 401 of a check whose request ended first.
+// does not answer is that 503 too, never the 401 of a check whose request ended first. A sound token whose pod or
+// account the operator has ended is 403 service_ended, whether a setting lists the account or not.
 func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Caller, bool) {
 	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")
@@ -850,7 +865,7 @@ func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identi
 			writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", none.Reason)
 			return identity.Caller{}, false
 		}
-		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry)
+		return verified, s.liveIdentityToken(w, err, verified.IssuedAt, verified.Expiry) && !s.refuseServiceEnded(w, r, callerOrigin(verified))
 	}
 	writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's token names no issuer this broker trusts for its API callers")
 	return identity.Caller{}, false
@@ -888,7 +903,8 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // 503 ISSUER_UNAVAILABLE with Retry-After. No refusal repeats the token.
 //
 // A verified account mapped to a person, or a role-pod account with no exact service-login entry,
-// is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not.
+// is 403 PERSON_ACCOUNT, whether its token is bound to a pod or not. A token of a pod that the
+// operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read.
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
@@ -921,6 +937,9 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	if account.Person != "" {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT",
 			fmt.Sprintf("BROKER_POD_OPERATORS maps the ServiceAccount %s to a person, or it is a person's pod's, and a person's account calls no service route", account.Subject))
+		return caller{}, false
+	}
+	if s.refuseServiceEnded(w, r, serviceends.Origin{Pod: account.PodUID}) {
 		return caller{}, false
 	}
 	return caller{service: account}, true
@@ -1325,8 +1344,8 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes and the non-introspection bearer routes share (accountAddressAllows,
-// DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
+// routes share with the bearer routes other than introspection and a session's path
+// (accountAddressAllows, DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.
 func (s *server) signInStatus(w http.ResponseWriter, r *http.Request) {

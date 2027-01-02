@@ -10,13 +10,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestABoundTokenReachesAPrivateProjectOnlyWhereItsPersonSeesIt(t *testing.T) {
@@ -90,6 +96,78 @@ func reachAttempts(t *testing.T, rig *testserver.PrivateProjectRig) []reachAttem
 		{"a new issue of the project", true, func(token, _, project string) *httptest.ResponseRecorder {
 			return rig.Send(t, token, http.MethodPost, "/api/v2/issues", map[string]any{"project": project, "title": "A new issue", "force": true})
 		}},
+	}
+}
+
+func takeOffTheList(t *testing.T, database *store.Store, deps core.Deps, project, person string) {
+	t.Helper()
+	apitest.AccessWrite(t, database, "take "+person+" off "+project+"'s access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, project, access.PrincipalPerson, person, model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+		return err
+	})
+}
+
+func TestALimitedMembersTokenWritesToAnOpenProjectOnlyWhileItsPersonSeesIt(t *testing.T) {
+	t.Parallel()
+	const limited, agent, daemon = "limited@example.com", "the token of a limited member's agent", "the project's daemon's token, acting for the limited member"
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue of the open project", nil)
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", "")
+	for token, answer := range map[string]ciphertoken.Introspection{agent: apitest.LiveNamedToken(rig.Caller.Jkt), daemon: testserver.LiveDaemonToken(rig.Caller.Jkt)} {
+		answer.Person = limited
+		rig.Broker.Says(token, answer)
+	}
+	made := func(what, under string, body map[string]any) *httptest.ResponseRecorder {
+		answer := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+under, body)
+		apitest.RequireTaken(t, what, answer, http.StatusCreated)
+		return answer
+	}
+	document := apitest.DecodeBody[apitest.UploadedArtifact](t, made("add a document", "/artifacts", map[string]any{"name": "notes.md", "content": "A note."})).Artifact.ID
+	comment := apitest.DecodeBody[model.Comment](t, made("add a comment", "/comments", map[string]any{"body": "A remark of a person."})).ID
+	absentID := uuid.NewString()
+	type write struct {
+		name, method, under, target, absent, path, key string
+		body                                           map[string]any
+	}
+	writes := []write{
+		{"a comment", http.MethodPost, "/issues/", issue, apitest.MissingIssue, "/comments", uuid.NewString(), map[string]any{"body": "A remark."}},
+		{"a title", http.MethodPatch, "/issues/", issue, apitest.MissingIssue, "", uuid.NewString(), map[string]any{"title": "Another title"}},
+		{"an edit of a document", http.MethodPost, "/artifacts/", document, absentID, "/edits", uuid.NewString(), map[string]any{"ops": []any{map[string]any{"op": "insert", "after": "end", "markdown": "Another note."}}}},
+		{"a follower of a comment", http.MethodPut, "/comments/", comment, absentID, "/followers/" + apitest.BrokerTestSession, uuid.NewString(), nil},
+	}
+	send := func(token, target string, write write) *httptest.ResponseRecorder {
+		request := rig.Caller.Presenting(t, write.method, "/api/v2"+write.under+target+write.path, token, write.body)
+		request.Header.Set(contracts.IdempotencyKeyHeader, write.key)
+		return rig.Serve(request)
+	}
+	refusedAsMissing := func(when string) {
+		t.Helper()
+		before := rig.Written(t, issue)
+		for _, write := range writes {
+			refused, absent := send(agent, write.target, write), send(agent, write.absent, write)
+			if want := strings.ReplaceAll(absent.Body.String(), write.absent, write.target); refused.Code < http.StatusBadRequest || refused.Code != absent.Code || refused.Body.String() != want {
+				t.Errorf("%s, %s answers %d %s, and on a target that does not exist %d %s, want one refusal",
+					when, write.name, refused.Code, refused.Body, absent.Code, absent.Body)
+			}
+		}
+		if after := rig.Written(t, issue); after != before {
+			t.Errorf("%s, the refused writes changed %s to %s", when, before, after)
+		}
+	}
+
+	refusedAsMissing("before the person is on the project's list")
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.BrokerTestProject)
+	for _, write := range writes {
+		if taken := send(agent, write.target, write); taken.Code >= http.StatusBadRequest {
+			t.Errorf("while the person is on the project's list, %s answers %d %s, want it taken", write.name, taken.Code, taken.Body)
+		}
+	}
+	takeOffTheList(t, rig.Database, rig.Deps, apitest.BrokerTestProject, limited)
+	refusedAsMissing("repeated after the person left the project's list")
+
+	own := write{name: "a title", method: http.MethodPatch, under: "/issues/", key: uuid.NewString(), body: map[string]any{"title": "Retitled by the daemon"}}
+	if taken := send(daemon, issue, own); taken.Code != http.StatusOK {
+		t.Errorf("%s by %s answers %d %s, want it taken", own.name, daemon, taken.Code, taken.Body)
 	}
 }
 
@@ -177,24 +255,5 @@ func TestATokenThatLostItsProjectReachesNoOtherPrivateProject(t *testing.T) {
 				t.Errorf("%s that never named one: a new project answers %d %s, want no refusal of a bound token", who, status, code)
 			}
 		}
-	}
-}
-
-func TestATokenFilesNoIssueInAPrivateProjectThatItsPersonDoesNotSee(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	held := rig.Issue(t, apitest.PrivateTestProject, "An issue of the private project", nil)
-	rig.MakePrivate(t)
-	unseen := rig.NamingTokenOf(apitest.UnlistedPerson)
-	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
-		create := func(token, project string) func() *httptest.ResponseRecorder {
-			return func() *httptest.ResponseRecorder {
-				return rig.Send(t, token, http.MethodPost, path, map[string]any{"project": project, "title": "Filed by a token at " + path, "force": true})
-			}
-		}
-		rig.RefusedAsMissing(t, []string{held}, http.StatusNotFound, "NOT_FOUND", apitest.PrivateTestProject, apitest.MissingProject,
-			create(unseen, apitest.PrivateTestProject), create(unseen, apitest.MissingProject))
-		apitest.RequireTaken(t, "the create at "+path+" by the token of a person who sees the project", create(apitest.NamingToken, apitest.PrivateTestProject)(), http.StatusCreated)
 	}
 }

@@ -5,9 +5,27 @@ They are not production source.
 
 - `sign-in-waves-driver.go.txt` makes the sides, gives each session a real token, and signs in at the hub.
 
-- `sign-in-waves-measure.go.txt` runs one wave and writes its line of the evidence.
+- `sign-in-waves-measure.go.txt` runs one wave and writes its line of the evidence, with what each process uses in each second.
 
 - `sign-in-waves-stops.go.txt` stops the commits of the server and has the plans.
+
+- `sign-in-waves-size.go.txt` has what `--copies`, `--processors` and `--pool-connections` ask for: the turns of the processes of a side and the size of a pool.
+
+- `sign-in-waves-again.go.txt` has the wave `again`: what a session does until it is in, and the waits of the client.
+  At the hub they are those of `brokerRedialWaitBounds` in `packages/envoy-client/src/nats-connection.ts`, and for a token those of `packages/cipher-client/src/token-client.ts`.
+  When a session drops its token is `REFUSALS_BEFORE_DROP` in `packages/envoy-client/src/nats-credential.ts`.
+  The configuration in the evidence names the waits.
+
+- `sign-in-waves-postgres.sh` starts and stops the PostgreSQL server of `--commit-us`, and divides the processors between it and all else.
+
+- `sync-floor.c` is the library that this server loads before its own.
+  Its `fdatasync` makes the real call and then waits until the time is over that stands in the shared file `SYNC_FLOOR_FILE`, in nanoseconds.
+  So a slow write waits no longer, and the driver can set the time while the server runs.
+  PostgreSQL calls `fdatasync` for its log, and `fsync` for its data files.
+
+- `sign-in-waves-disk.go.txt` measures how long a commit takes and sets that time.
+  Before the sides are made, `wavesDiskSettles` holds the calculation to disks whose writes differ, and to a second connection that commits too.
+  It also has the processor time of the server, which stands in the same pod as the driver.
 
 - `sign-in-waves-judge.py` holds the evidence to the limits.
   Missing evidence fails.
@@ -32,9 +50,18 @@ These are its parts:
   `wavesTold` names the error's kind, and `reasons` counts the auth service's own.
 
 - `wavesSide.prepare(t, wavesNew)` makes the side forget its sessions, and `wavesOver` ends their lists.
+  `wavesAgain` also lets the paths stand unused for two days, and leaves each session with a token that names no path.
+
+- `wavesSide.withoutPaths` runs a function while no process can read a stored path.
+
+- `wavesSide.front` is where the sessions ask for their tokens, and `renew` gives every session a new one.
+
+- `wavesSide.again` says whether the side has waves `again`.
 
 - `loginURL` is the side's login database, and `mainURL` the broker's.
   On the old path both are the same database.
+
+- `wavesSide.endedRows` counts the ended pods and accounts in each table of the side, and `cutStates` reads from the logs whether its processes cut connections.
 
 - `brokers[i].Log()` is the log of one process of the side.
   Each is also a file of the evidence, `<side>-process-<i>.log`.

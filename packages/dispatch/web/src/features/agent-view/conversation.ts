@@ -4,6 +4,7 @@ import type {
   AgentStreamFrame,
   AgentStreamMessage,
   AgentStreamPlanFrame,
+  AgentStreamSendState,
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamSubagentsFrame,
@@ -29,6 +30,7 @@ import {
   readAgentStreamFailure,
   readAgentStreamImages,
   readAgentStreamImagesOmitted,
+  shellCommandFrom,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
@@ -49,8 +51,10 @@ import {
   pictureSyntax,
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
+import { isViewer } from "../refs/actor";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
 import { readRenderableFrame } from "./renderable-frame";
+import { sendStateText } from "./send-status";
 import {
   type CallSubagents,
   rememberedAfter,
@@ -525,7 +529,12 @@ export function mergeHistory(
       }
       const key = `m:${previous.id}`;
       let completed = previous;
-      if (state.cutOff?.has(previous) && frame.seq > (applied[key] ?? 0)) {
+      if (
+        (state.cutOff?.has(previous) ||
+          previous.state !== undefined ||
+          frame.message.state !== undefined) &&
+        frame.seq > (applied[key] ?? 0)
+      ) {
         applied = { ...applied, [key]: frame.seq };
         completed = withFailure(frame.message, previous);
       }
@@ -860,10 +869,22 @@ function threadParts(
   return [...shown, { data, name: AGENT_FAILURE_PART, type: "data" }];
 }
 
+function userMetadata(
+  { author, state }: AgentStreamMessage,
+  viewer: string | undefined
+): Pick<StreamMessage, "metadata"> {
+  const other = author === undefined || isViewer(author, viewer) ? undefined : { actor: author };
+  if (other === undefined && state === undefined) return {};
+  return {
+    metadata: dispatchMetadata({ author: other, sendStatus: state && sendStateText(state) }),
+  };
+}
+
 function threadMessage(
   message: AgentStreamMessage,
   results: AgentConversation["results"],
-  turnEnded: boolean
+  turnEnded: boolean,
+  viewer: string | undefined
 ): StreamMessage {
   return {
     content: eventParts(message) ?? threadParts(message, results, turnEnded),
@@ -881,6 +902,7 @@ function threadMessage(
     ...(message.role === "assistant" && message.model !== undefined
       ? { metadata: dispatchMetadata({ model: message.model }) }
       : {}),
+    ...(message.role === "user" ? userMetadata(message, viewer) : {}),
   };
 }
 
@@ -888,12 +910,14 @@ interface BuiltRow {
   readonly results: readonly (AgentStreamToolResult | undefined)[];
   readonly turnEnded: boolean;
   readonly row: StreamMessage;
+  readonly viewer: string | undefined;
 }
 
 const builtRows = new WeakMap<AgentStreamMessage, BuiltRow>();
 
 export function toThreadMessages(
-  state: Pick<AgentConversation, "messages" | "results">
+  state: Pick<AgentConversation, "messages" | "results">,
+  viewer?: string
 ): StreamMessage[] {
   const laterTurn: boolean[] = [];
   let replied = false;
@@ -912,12 +936,13 @@ export function toThreadMessages(
     const built = builtRows.get(message);
     if (
       built?.turnEnded === turnEnded &&
+      built.viewer === viewer &&
       built.results.every((result, at) => result === results[at])
     ) {
       return built.row;
     }
-    const row = threadMessage(message, state.results, turnEnded);
-    builtRows.set(message, { results, row, turnEnded });
+    const row = threadMessage(message, state.results, turnEnded, viewer);
+    builtRows.set(message, { results, row, turnEnded, viewer });
     return row;
   });
 }
@@ -996,11 +1021,14 @@ export function sessionSettingsView(
   };
 }
 
-export interface DispatchTurn {
+interface PostTurn {
   readonly dispatchMessageId: string;
   readonly text: string;
   readonly via: "card" | "turn";
 }
+
+/** A turn that a Dispatch post started: in the post's own words, or by the card of the event that announced it. */
+export type DispatchTurn = PostTurn | { readonly dispatchMessageId: string; readonly via: "event" };
 
 function bodyPictures(body: string): Map<string, number> {
   const written = new Map<string, number>();
@@ -1025,7 +1053,7 @@ function rowLines(text: string, spare: Map<string, number>): string[] | undefine
   return trimmedLines(written);
 }
 
-export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
+export function turnSaysBody(turn: PostTurn, body: string): boolean {
   const lines = comparableLines(body);
   const spare = bodyPictures(body);
   let pictures = 0;
@@ -1045,11 +1073,30 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
 }
 
 export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
-  const report = completedShellOutput(turn.text, body);
-  if (report !== undefined) return report;
-  if (turnSaysBody(turn, body)) return true;
+  if (turn.via === "event") return true;
+  const command = shellCommandFrom(body);
+  for (const said of command === undefined ? [body] : [body, `!${command}`]) {
+    const report = completedShellOutput(turn.text, said);
+    if (report !== undefined) return report;
+    if (turnSaysBody(turn, said)) return true;
+  }
   const carried = dispatchEventBody(body);
   return carried.cut && carried.body === turn.text ? true : undefined;
+}
+
+const DISPATCH_CARD_HEADING = agentStreamDeliveredHeading("dispatch");
+
+const ANNOUNCED_POST =
+  /^(?:`{3,}\n)?envoy:\n(?: .*\n)*? {2}dispatch:\n(?: {4}.*\n)*? {4}type: (?:comment|message)\.created\n(?: {4}.*\n)*? {4}payload:\n(?: {6}.*\n)*? {6}id: ([\w-]+)(?:\n|$)/u;
+
+function announcedPost(message: AgentStreamMessage): string | undefined {
+  const inOnePart = isAgentStreamPiCardId(message.id);
+  if (!inOnePart && !isAgentStreamEventId(message.id)) return undefined;
+  const [first = "", second = ""] = messageTexts(message);
+  const { body, heading } = inOnePart
+    ? splitAgentStreamPiCardText(first)
+    : { body: second, heading: first };
+  return heading === DISPATCH_CARD_HEADING ? ANNOUNCED_POST.exec(body)?.[1] : undefined;
 }
 
 export function dispatchTurns(
@@ -1057,8 +1104,13 @@ export function dispatchTurns(
 ): Map<string, DispatchTurn> {
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
-    if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
+    if (message.role !== "user" || message.state !== undefined) continue;
     const { dispatchMessageId } = message;
+    if (typeof dispatchMessageId !== "string") {
+      const post = announcedPost(message);
+      if (post !== undefined) turns.set(message.id, { dispatchMessageId: post, via: "event" });
+      continue;
+    }
     if (message.sender === undefined) {
       turns.set(message.id, {
         dispatchMessageId,
@@ -1073,4 +1125,19 @@ export function dispatchTurns(
     }
   }
   return turns;
+}
+
+export interface UnreadSend {
+  readonly dispatchMessageId: string;
+  readonly state: AgentStreamSendState;
+}
+
+export function unreadSends(state: Pick<AgentConversation, "messages">): Map<string, UnreadSend> {
+  const unread = new Map<string, UnreadSend>();
+  for (const { dispatchMessageId, id, role, state: sendState } of state.messages) {
+    if (role === "user" && dispatchMessageId !== undefined && sendState !== undefined) {
+      unread.set(id, { dispatchMessageId, state: sendState });
+    }
+  }
+  return unread;
 }

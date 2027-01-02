@@ -10,7 +10,6 @@ import (
 
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,11 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func IssueStatusOrderSQL(column string, placeOutside bool) string {
@@ -49,6 +46,8 @@ func IssueStatusOrderSQL(column string, placeOutside bool) string {
 var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
+
+const IssueKeyQuery = `select key from issues where key = $1`
 
 const IssueClaimColumns = `i.claimed_by, i.claimed_at`
 
@@ -88,20 +87,11 @@ func IssueCandidateChildren(parent, columns, alias, seen string) string {
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-var IssueAdvancesTerms = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, prioritystore.AdvancesLiveJoin)
+var IssueAdvancesTerms = core.AdvancesTerms(prioritystore.AdvancesLiveJoin)
 
-var issueAdvancesTermsAtCut = prioritystore.AdvancesTermsJoining(issueAdvancesWalk, IssueAdvancesLiveAtCut)
+var issueAdvancesTermsAtCut = core.AdvancesTerms(IssueAdvancesLiveAtCut)
 
 const IssueAdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
-
-var issueAdvancesWalk = `advances_chain as (
-		select s.key as start, s.key as issue_key, 0 as depth
-		from subjects s
-		union all
-		select c.start, p.parent_key, c.depth + 1
-		from advances_chain c join issues p on p.key = c.issue_key
-		where p.parent_key is not null and c.depth < ` + core.ParentDepthCapSQL + `
-	)`
 
 const PrioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 		select stated.id from (
@@ -200,54 +190,12 @@ func (a *AdvancesScan) Resolve() []model.IssueAdvance {
 	return entries
 }
 
-func LabelKey(label string) string {
-	return strings.Map(LeastFold, label)
-}
-
-func LeastFold(r rune) rune {
-	least := r
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		least = min(least, f)
-	}
-	return least
-}
-
 func normalizeIssueLabels(values []string) ([]string, error) {
-	return NormalizeLabels(values, callerLabelLimit)
+	return core.NormalizeLabels(values, callerLabelLimit)
 }
-
-type labelLimit func(key string) (units int, counted bool)
 
 func callerLabelLimit(string) (int, bool) {
 	return contracts.IssueLabelMax, true
-}
-
-func NormalizeLabels(values []string, limit labelLimit) ([]string, error) {
-	counted := 0
-	for _, value := range values {
-		if _, counts := limit(strings.ToLower(strings.TrimSpace(value))); counts {
-			counted++
-		}
-	}
-	if counted > contracts.MaxIssueLabels {
-		return nil, apiform.CountExceeded(apicode.LabelsInput, "labels", counted, contracts.MaxIssueLabels)
-	}
-	labels := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		label := strings.TrimSpace(value)
-		units, _ := limit(strings.ToLower(label))
-		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
-			return nil, core.Errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
-		}
-		key := LabelKey(label)
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		labels = append(labels, label)
-	}
-	return labels, nil
 }
 
 type ActorDecodeCache map[string]*model.Actor
@@ -410,6 +358,11 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		if form.Visible {
 			viewerParam = "$2"
 			progress = IssueProgressLateralOf(form.AtCut, IssueChildSeen(viewerParam))
+			advances = core.AdvancesTermsSeen(prioritystore.AdvancesLiveJoin, viewerParam)
+			if form.AtCut {
+				advances = PrioritiesLiveAtCutTerm + `,
+		` + core.AdvancesTermsSeen(IssueAdvancesLiveAtCut, viewerParam)
+			}
 		}
 		if !form.Progress {
 			progress = ""
@@ -604,4 +557,12 @@ func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRo
 	}
 	issue.ExternalLinks = links
 	return issue, progress, nil
+}
+
+func TextsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return everyRow, nil
+	}
+	return limited, []any{string(access.VisibilityArgument(viewer))}
 }

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -297,7 +298,7 @@ func (f *exchangeFixture) podTokenOf(t *testing.T, of, uid string) string {
 
 func (f *exchangeFixture) registers(t *testing.T, of, uid, session string) {
 	t.Helper()
-	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, oauthstore.PodEvidence{Account: of}, uid, session, "", 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: of}, uid, session, "", 0); err != nil {
 		t.Fatalf("register %s's pod %s for %s: %v", of, uid, session, err)
 	}
 }
@@ -1538,6 +1539,7 @@ type fakeAccess struct {
 	mu      sync.Mutex
 	sees    map[string][]string
 	held    []string
+	public  []string
 	kinds   map[string]string
 	down    bool
 	refused bool
@@ -1565,7 +1567,11 @@ func (a *fakeAccess) Access(_ context.Context, key, who string) (projectaccess.A
 	if !slices.Contains(a.held, key) {
 		return projectaccess.Answer{}, projectaccess.ErrProjectNotFound
 	}
-	return projectaccess.Answer{Project: key, Visibility: "private", Person: who, Visible: slices.Contains(a.sees[who], key)}, nil
+	visibility := projectaccess.VisibilityPrivate
+	if slices.Contains(a.public, key) {
+		visibility = projectaccess.VisibilityPublic
+	}
+	return projectaccess.Answer{Project: key, Visibility: visibility, Person: who, Visible: slices.Contains(a.sees[who], key)}, nil
 }
 
 func (a *fakeAccess) MemberKind(_ context.Context, who string) (string, error) {
@@ -1629,11 +1635,10 @@ func (f *exchangeFixture) introspectsProjects(t *testing.T, token string, scope 
 func TestAPersonTradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
-	machine := f.devBoxToken(t, key, person)
 	trade := func(raw string) (int, map[string]any) {
-		return f.exchange(t, withProjects(exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), raw), key)
+		return f.exchange(t, withProjects(signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1"), raw), key)
 	}
 
 	status, body := trade("PRIV " + project)
@@ -1868,11 +1873,10 @@ func TestANamedTradeMintsAsTodayWithNoProjectAccess(t *testing.T) {
 func TestEveryTradeChecksAgainBecauseThereIsNoRefreshToken(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
+	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access })
 	key := newKey(t)
-	machine := f.devBoxToken(t, key, person)
 	form := func() url.Values {
-		return withProjects(exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), "PRIV")
+		return withProjects(signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1"), "PRIV")
 	}
 	status, body := f.exchange(t, form(), key)
 	if _, issued := body["refresh_token"]; issued {

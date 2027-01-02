@@ -146,6 +146,62 @@ func TestTheAgeOfARowCountsFromTheFirstLookThatFoundIt(t *testing.T) {
 	require.True(t, found.Equal(value[time.Time](t, s, `select found_at from nats_cuts`)), "a second look found the row anew")
 }
 
+const backlog = 45_000
+
+func writeBacklog(t *testing.T, s ends.Store) {
+	t.Helper()
+	exec(t, s, `insert into nats_cuts (kind, record, cause) select 'path', number::text, 'a test' from generate_series(1, $1::int) number`, backlog)
+}
+
+func TestAFreshEndIsFoundBeforeABacklog(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	writeBacklog(t, s)
+	fresh := write(t, s, "pod", podUID)
+	found := numbers(open(t, s))
+	require.Contains(t, found, fresh)
+	require.Less(t, len(found), backlog, "one look found the whole backlog")
+	for len(found) <= backlog {
+		exec(t, s, `create table before as select number, found_at from nats_cuts where found_at is not null`)
+		next := numbers(open(t, s))
+		require.Greater(t, len(next), len(found), "a look found nothing of the backlog")
+		require.Zero(t, value[int](t, s, `select count(*) from before join nats_cuts cut using (number) where cut.found_at is distinct from before.found_at`), "a look found a row anew")
+		exec(t, s, `drop table before`)
+		found = next
+	}
+	require.Len(t, found, backlog+1)
+}
+
+func TestWhatALookHasClosedStaysClosed(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	writeBacklog(t, s)
+	exec(t, s, `update nats_cuts set found_at = clock_timestamp()`)
+	all := numbers(open(t, s))
+	require.Len(t, all, backlog)
+	holder, err := s.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(t.Context(), `select from nats_cuts where number = $1 for update`, all[0])
+	require.NoError(t, err)
+	ctx, end := context.WithCancel(testwait.Context(t))
+	defer end()
+	finished := make(chan error, 1)
+	go func() { finished <- s.Finish(ctx, all) }()
+	storetest.AwaitLockWaiters(t, s.Pool, holder, 1)
+	end()
+	require.ErrorIs(t, testwait.Receive(t, "the look that ran out of time", finished), context.Canceled)
+	isFinished := func(number int64) bool {
+		t.Helper()
+		return value[bool](t, s, `select finished_at is not null from nats_cuts where number = $1`, number)
+	}
+	require.True(t, isFinished(all[backlog-1]), "what the look closed before its time was over")
+	require.False(t, isFinished(all[0]), "the row that somebody held")
+	require.NoError(t, holder.Rollback(t.Context()))
+	require.NoError(t, s.Finish(t.Context(), all))
+	require.Empty(t, open(t, s))
+}
+
 func TestTwoProcessesFindARowOnce(t *testing.T) {
 	t.Parallel()
 	s := fixture(t)
@@ -257,6 +313,21 @@ func TestAnAnswerFinishesNothingWhileOtherServersLetLoginsIn(t *testing.T) {
 	require.NoError(t, s.Finish(t.Context(), []int64{asked}))
 	require.Empty(t, open(t, s))
 	require.Zero(t, unfinished([]int64{asked}), "a row that is answered late is not finished")
+}
+
+func TestALargeBacklogOfAnswersIsFinishedOverSeveralLooks(t *testing.T) {
+	t.Parallel()
+	s := fixture(t)
+	s.OtherServers = true
+	writeBacklog(t, s)
+	exec(t, s, `update nats_cuts set found_at = clock_timestamp() - interval '16 minutes', answered_at = clock_timestamp()`)
+	for left := backlog; left > 0; {
+		require.Empty(t, open(t, s))
+		now := value[int](t, s, `select count(*) from nats_cuts where finished_at is null`)
+		require.Less(t, now, left, "a look finished none of the answered rows")
+		require.True(t, left < backlog || now > 0, "one look finished the whole backlog")
+		left = now
+	}
 }
 
 func TestTheSweepDeletesOnlyTokensAndPathsADayAfterTheyFinished(t *testing.T) {

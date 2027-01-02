@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,12 +16,12 @@ import (
 const sourceDispatch = "dispatch"
 
 type dispatchEvent struct {
-	Type     string           `json:"type"`
-	IssueKey *string          `json:"issue_key"`
-	Actor    dispatchActor    `json:"actor"`
-	Notify   *bool            `json:"notify"`
-	Quiet    *bool            `json:"quiet"`
-	Delivery *json.RawMessage `json:"-"`
+	Type     string            `json:"type"`
+	IssueKey *string           `json:"issue_key"`
+	Actor    dispatchActor     `json:"actor"`
+	Notify   *bool             `json:"notify"`
+	Quiet    *bool             `json:"quiet"`
+	Delivery *dispatchDelivery `json:"-"`
 	Payload  struct {
 		ID          string   `json:"id"`
 		SessionID   string   `json:"session_id"`
@@ -29,6 +30,7 @@ type dispatchEvent struct {
 		Truncated   bool     `json:"body_truncated"`
 		Omitted     bool     `json:"payload_omitted"`
 		AskID       *string  `json:"ask_id"`
+		Artifact    *string  `json:"artifact_id"`
 		AskQuestion string   `json:"ask_question"`
 		Question    string   `json:"question"`
 		Answer      *struct {
@@ -43,6 +45,13 @@ type dispatchEvent struct {
 		EditedAt    string        `json:"edited_at"`
 	} `json:"-"`
 	Raw json.RawMessage `json:"payload"`
+}
+
+type dispatchDelivery struct {
+	Attempt int    `json:"attempt"`
+	Mode    string `json:"mode"`
+	Comment string `json:"comment_id"`
+	Target  string `json:"target"`
 }
 
 type dispatchActor struct {
@@ -60,8 +69,8 @@ func (a dispatchActor) String() string {
 
 func readDispatchEvent(payload string) dispatchEvent {
 	var aimed struct {
-		Event    json.RawMessage  `json:"event"`
-		Delivery *json.RawMessage `json:"delivery"`
+		Event    json.RawMessage   `json:"event"`
+		Delivery *dispatchDelivery `json:"delivery"`
 	}
 	if json.Unmarshal([]byte(payload), &aimed) != nil {
 		return dispatchEvent{}
@@ -150,6 +159,9 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 	return false
 }
 
+// plainWord is a session ID that a shell reads as one word, as it stands.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~=-]*$`)
+
 func fromAgent(e listenerwire.Envelope) bool {
 	return e.Source == "agent" && e.SourceSession != "" && !strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix)
 }
@@ -189,8 +201,8 @@ func cardText(e listenerwire.Envelope, topic string) string {
 	line("payload_ref", e.PayloadRef)
 
 	body, reply := firstOf(e.Payload, e.PayloadSummary), ""
-	if fromAgent(e) {
-		reply = "envoy send --message-file <file> " + e.SourceSession
+	if fromAgent(e) && plainWord.MatchString(e.SourceSession) {
+		reply = "envoy session send " + e.SourceSession + " --in-reply-to " + e.EventID + " --message-file <file>"
 	}
 	event := dispatchEvent{}
 	if e.Source == sourceDispatch {

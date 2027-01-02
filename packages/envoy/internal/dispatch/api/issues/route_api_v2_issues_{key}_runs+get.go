@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -25,7 +26,9 @@ const runAttemptText = "attempt its place from 1, for a taken run among the take
 const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the attestations as Dispatch held them then, from the values that " +
 	"each write of a run, a plan or an attestation recorded with its time: a run first written after the cut is not there, and an end, a result " +
 	"or any other value written after it is left as it was before that write. A taken run is there from its start, or from the import that " +
-	"brought it to Dispatch, and one that an import added to a workflow imported before is given by its record of the old form. Its report is there from the time Dispatch accepted it, and a launch's end from its own time. No record gives the time of " +
+	"brought it to Dispatch, and one that an import carried on is its record of the older form until Dispatch accepted its report, " +
+	"without ended_at, model and result where its launch had ended by then or is retired now, or where the run has more than one launch now. " +
+	"Its report is there from the time Dispatch accepted it, and a launch's end from its own time. No record gives the time of " +
 	"the rest of a taken run, so a past answer leaves those members out of that run and never gives the present value for them: model where " +
 	"the run has one; result where the run has a report by then, has no launch or its launch is retired now; for a run with a launch and no report by then, " +
 	"session, agent, type, start_commit, repo and pull_request, and with more than one launch model, ended_at and result too; and for a run " +
@@ -46,14 +49,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
 			"say where it belongs. " + incompleteRunText + "Of each run, " + runAttemptText + stepMembersText +
 			". plan_document is the plan's {artifact_id, version} in force when the run started, or null if no plan was in force or it has no " +
-			"document; without a start it is the newest plan of that generation. " + hiddenRunText +
+			"document; without a start it is the newest plan of that generation. " + hiddenRunText + continuedRunText +
 			"tasks holds the tasks of the issue's newest plan, in the plan's order, whether a step of them ran or not, and [] with no plan: " +
 			"document, the plan's {artifact_id, version} or null for a plan with no document; needs, the ids of the tasks that the task " +
 			"needs, less each need of an issue the caller cannot see, [] for a task with no other, and null where the plan recorded none; and " +
 			"planned, each step the plan gives the task, its place from 1, its role or role:key, and its state among the runs of the plan's " +
 			"own generation: not started, running, or the result of its newest run. " +
 			"attestations holds the attestations as GET /api/v2/issues/{key}/attestations answers them. " +
-			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + seenIssueRoleHoldersText +
+			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + issuekit.SeenIssueRoleHoldersText +
 			", two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, by role then session. A reader that " +
 			"wants one session of a role takes the one with works_step, then the newest recorded_at, then the greatest session. " +
 			"holders_revision is the revision that PUT /api/v2/issues/{key}/role-holder-set takes as expected_revision. " +

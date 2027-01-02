@@ -41,7 +41,7 @@ const (
 	oneList   = searchkit.SearchOneKeywordList
 )
 
-var keywordListKinds = []string{"issue", "document", "ask", "comment", "message"}
+var keywordListKinds = []string{"issue", "document", "ask", "comment"}
 
 func pathOf(lists searchkit.SearchKeywordLists, path string) string {
 	if lists == oneList && path != "" {
@@ -104,20 +104,16 @@ func randomKeywordRows(draw *rand.Rand, counts map[string]int) []keywordRow {
 	return rows
 }
 
-func withoutListsAndThreads(t testing.TB, database *store.Store) {
+func disableListAndThreadTriggers(t testing.TB, database *store.Store) {
 	t.Helper()
-	// These triggers keep the lists and the threads of a reader, which no search reads, and cost more
-	// for thousands of rows than everything that the search takes from them.
-	apitest.SeedExec(t, database, "comments without their lists and threads", `alter table comments
+	apitest.SeedExec(t, database, "disable the comments' triggers for the lists and threads of a reader, which no search reads and which cost most of the time of a large seed", `alter table comments
 		disable trigger comments_scope_marks, disable trigger comments_watermark, disable trigger user_threads_comment`)
-	apitest.SeedExec(t, database, "messages without their lists and threads", `alter table messages
-		disable trigger messages_scope_marks, disable trigger user_threads_message, disable trigger user_agent_thread_dismissed_clear`)
 	apitest.SeedExec(t, database, "the ties to people without their notes", `alter table graph_tuples disable trigger person_nodes_note_tie`)
 }
 
 func seedKeywordRows(t testing.TB, database *store.Store, rows []keywordRow) {
 	t.Helper()
-	withoutListsAndThreads(t, database)
+	disableListAndThreadTriggers(t, database)
 	statements := map[string]string{
 		"issue": `insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
 			select s.project || '-' || (1000 + s.n), s.project, 1000 + s.n, s.text, '{"kind":"user","id":"alice"}', 'L' || lpad(s.n::text, 6, '0'), s.at, s.at`,
@@ -130,7 +126,6 @@ func seedKeywordRows(t testing.TB, database *store.Store, rows []keywordRow) {
 			select made.id, 1, s.text, '[]' from made join`,
 		"comment": `insert into comments (issue_key, author, body, created_at) select s.project || '-1', '{"kind":"user","id":"alice"}', s.text, s.at`,
 		"ask":     `insert into asks (issue_key, author, question, created_at) select s.project || '-1', '{"kind":"user","id":"alice"}', s.text, s.at`,
-		"message": `insert into messages (issue_key, author, body, created_at) select s.project || '-1', '{"kind":"user","id":"alice"}', s.text, s.at`,
 	}
 	for _, kind := range keywordListKinds {
 		var projects, texts []string
@@ -350,7 +345,7 @@ func (wanted keywordListSearch) parameters(t testing.TB, lists searchkit.SearchK
 		fields.Kinds = kinds
 	}
 	fields.Text, fields.Limit = cmp.Or(fields.Text, keywordListQuery), searchkit.SearchDefaultLimit
-	fields.Who, fields.Lists = model.Actor{Kind: "user", ID: "alice"}, lists
+	fields.Who, fields.Lists, fields.ConditionStops = model.Actor{Kind: "user", ID: "alice"}, lists, true
 	return *searchkit.NewSearchParametersForTest(fields)
 }
 
@@ -387,7 +382,7 @@ func readerOf(projects ...string) model.Viewer {
 func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) {
 	t.Parallel()
 	const seed = 7302
-	rows := append(randomKeywordRows(rand.New(rand.NewPCG(seed, seed)), map[string]int{"HOME": 170, "SIDE": 60}),
+	rows := append(randomKeywordRows(rand.New(rand.NewPCG(seed, seed)), map[string]int{"HOME": 215, "SIDE": 75}),
 		keywordRow{kind: "comment", project: "HOME", text: "aurora zzqxzz", at: keywordRowsEpoch})
 	database := newKeywordListWorld(t, rows, "HOME", "SIDE")
 	every, home := []string{"HOME", "SIDE"}, []string{"HOME"}
@@ -408,9 +403,9 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 		{name: "two projects, narrow", fields: bothNarrow, projects: every, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows},
 		{name: "comments, wide", fields: all, kinds: []string{"comment"}, projects: every, path: pathOneWide, matches: contracts.SearchKindDepth},
 		{name: "issues and documents, wide", fields: all, kinds: []string{"issue", "document"}, projects: every, path: pathOneWide, matches: 2 * contracts.SearchKindDepth},
-		{name: "every kind but issues, wide", fields: all, kinds: []string{"document", "ask", "comment", "message"}, projects: every, path: pathOneWide, matches: 4 * contracts.SearchKindDepth},
+		{name: "every kind but issues, wide", fields: all, kinds: []string{"document", "ask", "comment"}, projects: every, path: pathOneWide, matches: 3 * contracts.SearchKindDepth},
 		{name: "comments, narrow", fields: homeNarrow, kinds: []string{"comment"}, projects: home, path: pathOneNarrow, matches: contracts.SearchKindDepth},
-		{name: "asks and messages, narrow", fields: homeNarrow, kinds: []string{"ask", "message"}, projects: home, path: pathOneNarrow, matches: 2 * contracts.SearchKindDepth},
+		{name: "asks and comments, narrow", fields: homeNarrow, kinds: []string{"ask", "comment"}, projects: home, path: pathOneNarrow, matches: 2 * contracts.SearchKindDepth},
 		{name: "a phrase many rows hold", fields: conditioned(`"aurora tidewater"`), projects: every, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows, conditions: true},
 		{name: "the word that the probe of the score pads its text with", fields: conditioned("aurora tidewater zzqxzz"), projects: every, path: pathOneWide, matches: searchkit.SearchKeywordListRows},
 		{name: "a word few rows hold beside an exclusion", fields: conditioned(`aurora tidewater "padaa" -padbb`), projects: every, path: pathOneNarrow, conditions: true},
@@ -478,8 +473,8 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 
 // TestASearchOfConditionsAloneListsTheNewestRowsUpToTheListsCut leaves a word out and asks for no
 // other, so no row has a score. The one list holds the newest rows, at most 100 of each kind, and of
-// those the newest 300, as every search of all kinds; a search that names kinds has no such cut, and
-// neither has a list for each kind.
+// those the newest 300, as every search of all kinds; a search that names three kinds holds the
+// newest 100 of each, and neither has a list for each kind.
 func TestASearchOfConditionsAloneListsTheNewestRowsUpToTheListsCut(t *testing.T) {
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(3, 3))
@@ -497,7 +492,7 @@ func TestASearchOfConditionsAloneListsTheNewestRowsUpToTheListsCut(t *testing.T)
 		rows  int
 	}{
 		{keywordListSearch{name: "every kind"}, oneList, searchkit.SearchKeywordListRows},
-		{keywordListSearch{name: "four kinds", kinds: keywordListKinds[:4]}, oneList, 4 * contracts.SearchKindDepth},
+		{keywordListSearch{name: "three kinds", kinds: keywordListKinds[:3]}, oneList, 3 * contracts.SearchKindDepth},
 		{keywordListSearch{name: "every kind, a list for each"}, kindLists, len(keywordListKinds) * contracts.SearchKindDepth},
 	} {
 		search.fields = searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "-ferry"}
@@ -686,15 +681,25 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 // word, the newest first in the keyword list. Only those past the hundredth place have a window, as
 // many as the walk over own windows reads. A hundred comments without the word are nearer to the
 // query. With the vector arms off, each comment past the hundredth place adds its place among the
-// windows of the comments that words find. With the arms on, the arm can find those comments, and its
-// list holds the hundred nearer ones, so each keeps its place in the keyword list alone.
+// windows of the comments that words find. With every arm on, the arm reaches the project and its
+// list of comments holds the hundred nearer ones alone, so each comment past the hundredth place,
+// which that list does not hold, adds its place by its own window after them: the list by meaning
+// is one list by similarity, and a row that words find and that list does not hold yet goes into it
+// by its own similarity (searchOwnWindowLegs). A second project holds two documents that hold another
+// word, each with one window farther from the query than a hundred documents without the word: with
+// the arms off each adds its place among the documents that words find, with every arm on its place
+// after the hundred that the arm lists.
 func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testing.T) {
 	t.Parallel()
-	const project, first, comments = "OWNL", contracts.SearchKindDepth, contracts.SearchKindDepth + searchkit.SearchOwnWindowCommentWindows
+	const project, pages, first, comments = "OWNL", "OWND", contracts.SearchKindDepth, contracts.SearchKindDepth + searchkit.SearchOwnWindowCommentWindows
 	for _, arms := range []bool{true, false} {
 		t.Run(fmt.Sprintf("vector arms %t", arms), func(t *testing.T) {
 			t.Parallel()
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: arms, SearchOneKeywordList: true, KeywordListWideRows: 1})
+			run := core.MeaningVectorArmsOff
+			if arms {
+				run = core.MeaningVectorArmsAll
+			}
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: run, SearchOneKeywordList: true, KeywordListWideRows: 1})
 			host := apitest.CreateInteractionIssue(t, handler, project, "Keep the ledger", "").Key
 			written := 0
 			write := func(text string, similarity int) string {
@@ -708,14 +713,26 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 			for place := comments; place > 0; place-- {
 				keyword[place-1] = write("A farplace note", 600-place)
 			}
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": pages, "name": pages + " project"}, "alice"); response.Code != http.StatusCreated {
+				t.Fatalf("create the project %s: status=%d body=%s", pages, response.Code, response.Body.String())
+			}
+			for n := range contracts.SearchKindDepth {
+				testserver.CreateProjectDocument(t, handler, pages, fmt.Sprintf("near-%03d.md", n), "A near page "+filteredMarker(n+1, 900-n)+".\n")
+			}
+			farther := map[string]int{
+				testserver.CreateProjectDocument(t, handler, pages, "far-one.md", "Farpage farpage farpage notes "+filteredMarker(1, 500)+".\n").ID: 1,
+				testserver.CreateProjectDocument(t, handler, pages, "far-two.md", "Farpage notes "+filteredMarker(2, 450)+".\n").ID:                 2,
+			}
 			testserver.AwaitBackgroundWrites(t, served)
 			testserver.WindowOwedOwners(t, deps)
 			apitest.ProcessAllPending(t, database, filteredEmbedder{})
 			apitest.DrainSearchItems(t, t.Context(), database)
 			apitest.SeedExec(t, database, "the windows of the first hundred comments with the word gone",
 				`delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) in (select 'comment/' || n from unnest($1::text[]) n)`, keyword[:first])
+			listed := 0
 			if arms {
-				buildWalkTwinGraphs(t, database, project)
+				buildWalkTwinGraphs(t, database, project, pages)
+				listed = contracts.SearchKindDepth
 			}
 			hits := map[string]displaymodel.SearchResult{}
 			for offset, limit := 0, 50; offset == len(hits); offset += limit {
@@ -730,9 +747,9 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 			}
 			var wrong []string
 			for at, id := range keyword {
-				want, walked := 1/float64(searchkit.SearchFusionKForTest+at+1), !arms && at >= first
+				want, walked := 1/float64(searchkit.SearchFusionKForTest+at+1), at >= first
 				if walked {
-					want += 1 / float64(searchkit.SearchFusionKForTest+at-first+1)
+					want += 1 / float64(searchkit.SearchFusionKForTest+listed+at-first+1)
 				}
 				hit, answered := hits[id]
 				if !answered || math.Abs(hit.Rank-want) > 1e-12 || walked != (hit.BlockID != nil) {
@@ -741,6 +758,18 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 			}
 			if len(wrong) > 0 {
 				t.Errorf("%d of %d comments hold another rank than their places give, or another block: %v", len(wrong), comments, wrong[max(0, len(wrong)-3):])
+			}
+			byWords := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", url.Values{"q": {"farpage"}, "project": {pages}, "keywords_only": {"true"}}.Encode()).Results
+			found := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", url.Values{"q": {"farpage"}, "project": {pages}, "limit": {"50"}}.Encode())
+			if len(byWords) != len(farther) || found.Degraded != "" {
+				t.Fatalf("the documents' words find %d documents, and their search is degraded %q, want the %d farther documents and no mark", len(byWords), found.Degraded, len(farther))
+			}
+			for at, byWord := range byWords {
+				want := 1/float64(searchkit.SearchFusionKForTest+at+1) + 1/float64(searchkit.SearchFusionKForTest+listed+farther[byWord.ID])
+				hit := apitest.SearchResultOf(found, "document", byWord.ID)
+				if hit == nil || math.Abs(hit.Rank-want) > 1e-12 || hit.BlockID == nil {
+					t.Errorf("the document at keyword place %d, %d of the farther ones by meaning, answers %+v, want rank %v and its window's block", at+1, farther[byWord.ID], hit, want)
+				}
 			}
 		})
 	}
@@ -792,8 +821,8 @@ func TestAStatusCommentStandsInTheKeywordListByTheScoreOfItsReadersText(t *testi
 }
 
 // TestStatusCommentsTakeNoPlaceOfAnotherKindInTheNarrowList gives a reader who may not read every
-// project as many status comments as the one list holds rows, all better than the one message that holds
-// the word. The narrow list keeps the comments of one kind and the message behind them.
+// project as many status comments as the one list holds rows, all better than the one ask that holds
+// the word. The narrow list keeps the comments of one kind and the ask behind them.
 func TestStatusCommentsTakeNoPlaceOfAnotherKindInTheNarrowList(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, serverOnLists(oneList))
@@ -802,15 +831,15 @@ func TestStatusCommentsTakeNoPlaceOfAnotherKindInTheNarrowList(t *testing.T) {
 	for range searchkit.SearchKeywordListRows {
 		testserver.StoreLegacyStatusComment(t, rig, parent, "- "+hidden+" moved from `triage` to `done` (`include_children`)")
 	}
-	message := "message " + searchIssueMessage(t, rig.Handler, parent, "alice", "moved "+keywordFiller(60, rand.New(rand.NewPCG(5, 5))))
+	ask := "ask " + apitest.CreateSearchAsk(t, rig.Handler, parent, "moved "+keywordFiller(60, rand.New(rand.NewPCG(5, 5))))
 	rig.MakePrivate(t)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
 	fields := searchkit.SearchParametersFieldsForTest{Text: "moved", Project: apitest.BrokerTestProject, WideRows: 1 << 20,
 		Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}}}
 	inTransaction(t, rig.Database, func(ctx context.Context, tx pgx.Tx) {
 		list := bm25BodyList(readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList)))
-		if at := slices.Index(list, message); len(list) != contracts.SearchKindDepth+1 || at != contracts.SearchKindDepth {
-			t.Errorf("the narrow list holds %d rows and the message at %d, want %d comments and the message behind them", len(list), at, contracts.SearchKindDepth)
+		if at := slices.Index(list, ask); len(list) != contracts.SearchKindDepth+1 || at != contracts.SearchKindDepth {
+			t.Errorf("the narrow list holds %d rows and the ask at %d, want %d comments and the ask behind them", len(list), at, contracts.SearchKindDepth)
 		}
 	})
 }
@@ -845,7 +874,7 @@ func TestEachKindIsReadThroughItsOwnIndexOrTheSharedOne(t *testing.T) {
 				}
 			}
 		}
-		for _, kinds := range [][]string{{"comment", "ask"}, {"ask", "message"}, {"document", "comment", "message"}, nil} {
+		for _, kinds := range [][]string{{"comment", "ask"}, {"ask", "document"}, {"issue", "document", "comment"}, nil} {
 			for _, path := range []string{pathOneWide, pathOneNarrow} {
 				name := fmt.Sprintf("%v, %s, without %q last", kinds, path, gone)
 				fields := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", MissingIndexes: missing}

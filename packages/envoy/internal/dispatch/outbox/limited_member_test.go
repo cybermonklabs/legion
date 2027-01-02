@@ -144,7 +144,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 			execAll(t, database, test.states...)
 
 			publisher := &recordingPublisher{}
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects})
 			answers, err := SelectWriteDestinations(t.Context(), t.Context, deps, []int64{event.ID})
 			if err != nil || len(answers) != 1 {
 				t.Fatalf("the writer got %d answers and the error %v, want one answer", len(answers), err)
@@ -216,6 +216,7 @@ func TestAnEventCountsEachWriterWhoseWordsItShows(t *testing.T) {
 	third, untied := model.Actor{Kind: "session", ID: "third", Owner: new("alice")}, model.Actor{Kind: "session", ID: "untied", Owner: new("limited")}
 	ofAlice, ofSecond := seedAsk(t, database, "T-1", alice, "Which way?"), seedAsk(t, database, "T-1", second, "Which way?")
 	reworded, edited := seedAsk(t, database, "T-1", third, "Which way?"), seedThreadComment(t, database, "T-1", "", third, nil)
+	moved := seedMessage(t, database, "T-1", third, "In the thread.", nil)
 	comment := func(author model.Actor, ask *string, quoted *model.ReplyBlock) model.CommentEventPayload {
 		return model.CommentEventPayload{Comment: model.Comment{
 			ID: seedThreadComment(t, database, "T-1", "", author, nil), IssueKey: new("T-1"), Author: author, AskID: ask, ReplyBlock: quoted,
@@ -254,6 +255,8 @@ func TestAnEventCountsEachWriterWhoseWordsItShows(t *testing.T) {
 		{"a comment that quotes an agent's", "comment.created", comment(alice, nil, quotedComment(t, database, first)), here, map[string][]string{"first": nil}},
 		{"a comment that quotes an agent's, which a limited member's token changed in the agent's name", "comment.created",
 			comment(alice, nil, &model.ReplyBlock{Node: "comment/" + edited + "#b1", BlockID: "b1", Text: "In the thread."}), here, map[string][]string{"third": here}},
+		{"a comment that quotes an agent's, which was made from a message that a limited member's token changed in the agent's name", "comment.created",
+			comment(alice, nil, &model.ReplyBlock{Node: "comment/" + moved + "#b1", BlockID: "b1", Text: "In the thread."}), here, map[string][]string{"third": here}},
 		{"a comment that quotes a full member's", "comment.created", comment(alice, nil, quotedComment(t, database, alice)), nil, nil},
 		{"a comment that quotes an agent's question", "comment.created", comment(alice, nil, part(ofSecond, "question")), here, map[string][]string{"second": nil}},
 		{"a comment that quotes a full member's question", "comment.created", comment(alice, nil, part(ofAlice, "question")), nil, nil},
@@ -274,7 +277,7 @@ func TestAnEventCountsEachWriterWhoseWordsItShows(t *testing.T) {
 		 select id, part.type, 'ask/' || id || '#' || part.type, part.position, part.type, '', question, part.made_by, 1, created_at
 		 from asks cross join (values ('question', 0, null), ('answer', 1, '{"kind":"user","id":"limited"}'::jsonb)) part (type, position, made_by)`,
 		`update asks set edited_at = now() where id = '`+reworded+`'`,
-		`update comments set edited_at = now() where id = '`+edited+`'`)
+		`update comments set edited_at = now() where id in ('`+edited+`', '`+moved+`')`)
 	reword := func(editor model.Actor) {
 		appendEvent(t, database, broker, model.AskEdited.New(model.Event{IssueKey: new("T-1")}, editor,
 			model.AskEditEventPayload{Ask: model.Ask{ID: reworded}, EditedBy: editor}))
@@ -283,6 +286,8 @@ func TestAnEventCountsEachWriterWhoseWordsItShows(t *testing.T) {
 	reword(limited)
 	appendEvent(t, database, broker, model.CommentEdited.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "session", ID: "third", Owner: new("limited")},
 		model.CommentEventPayload{Comment: model.Comment{ID: edited, Author: third}}))
+	appendEvent(t, database, broker, model.MessageEdited.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "session", ID: "third", Owner: new("limited")},
+		model.MessageEventPayload{Message: model.Message{ID: moved, Author: third}}))
 	ids := make([]int64, len(tests))
 	for index, test := range tests {
 		ids[index] = appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: test.kind, Actor: alice, Payload: test.payload}).ID

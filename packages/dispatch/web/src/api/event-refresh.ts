@@ -13,15 +13,17 @@ import type {
   IssueReferenceSummary,
   IssueReferencesAnswer,
   IssueSummary,
-  MessageRead,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
 } from "@legion/contracts";
+import { isLegionDaemonSession } from "@legion/contracts/actor-label";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
+  IssueTimeline,
+  MilestoneRead,
 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
@@ -39,7 +41,7 @@ import { doneIssuesKey } from "./done-issues";
 import { issueQueryListKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
-  agentMessagesQuery,
+  agentCommentsQuery,
   artifactReviewsQuery,
   inboxKey,
   inboxThreadsKey,
@@ -55,7 +57,7 @@ import {
   userStateQuery,
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
-import type { ShownArtifact } from "./read-shapes";
+import type { AgentCommentRow, ShownArtifact } from "./read-shapes";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;
@@ -210,6 +212,10 @@ function payloadStrings(event: DispatchEvent, key: string): readonly string[] | 
     : undefined;
 }
 
+function payloadArray(event: DispatchEvent, key: string): readonly unknown[] {
+  const value = payloadValue(event, key);
+  return Array.isArray(value) ? value : [];
+}
 export function rowsOf<Row>(data: unknown): readonly Row[] {
   return Array.isArray(data) ? (data as Row[]) : [];
 }
@@ -487,11 +493,15 @@ function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
 
 function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
   const id =
-    event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
+    event.type === "comment.delivery" ||
+    event.type === "comment.accepted" ||
+    event.type === "comment.withdrawn"
+      ? event.payload.comment_id
+      : payloadString(event, "id");
   if (id !== undefined) {
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
-      targets.push(...itemBlockReads("comment", id));
+      targets.push(...postBlockReads(id));
     }
     if (event.type === "comment.delivery") {
       targets.push({
@@ -524,9 +534,34 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
   appendRepliedBlock(targets, event);
 }
 
-function itemBlockReads(kind: "comment" | "message", id: string): RefreshTarget[] {
-  const prefix = `${kind}/${id}#`;
-  return referencePanels((node) => node.kind === "block" && node.id.startsWith(prefix));
+function appendCommentConversations(targets: RefreshTarget[], event: DispatchEvent): void {
+  const direct = payloadString(event, "direct_session_id");
+  if (direct !== undefined) appendAgentConversation(targets, `session:${direct}`);
+  targets.push(conversationsHolding(payloadString(event, "id"), payloadString(event, "reply_to")));
+  if (event.type === "comment.withdrawn") {
+    appendWithdrawalConversations(targets, event.payload.session_id, event.payload.comment_id);
+  }
+  if (event.type === "comment.accepted") {
+    appendAgentConversation(targets, `session:${event.payload.session_id}`);
+  }
+  if (event.type === "comment.delivery") {
+    appendAgentConversation(targets, event.payload.target);
+    if (event.payload.session_id !== null) {
+      appendAgentConversation(targets, `session:${event.payload.session_id}`);
+    }
+  }
+  for (const mention of payloadArray(event, "mentions")) {
+    const target = field(mention, "target");
+    if (typeof target === "string") appendAgentConversation(targets, target);
+  }
+}
+
+export function isBlockOfPost(node: string, id: string): boolean {
+  return node.startsWith(`comment/${id}#`) || node.startsWith(`message/${id}#`);
+}
+
+function postBlockReads(id: string): RefreshTarget[] {
+  return referencePanels((node) => node.kind === "block" && isBlockOfPost(node.id, id));
 }
 
 function documentAddressReads(document: string): RefreshTarget {
@@ -640,7 +675,7 @@ function appendMyAnswers(targets: RefreshTarget[], event: DispatchEvent): void {
 }
 
 function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void {
-  if (event.type === "comment.edited" || event.type === "comment.deleted") {
+  if (POST_CORRECTIONS[event.type] === true) {
     targets.push({ queryKey: ["people"] });
   }
 }
@@ -696,6 +731,8 @@ function isCommentLikeEvent(event: DispatchEvent) {
   return (
     event.type === "comment.created" ||
     event.type === "comment.delivery" ||
+    event.type === "comment.accepted" ||
+    event.type === "comment.withdrawn" ||
     event.type === "comment.answered" ||
     event.type === "comment.resolved" ||
     event.type === "comment.reopened" ||
@@ -730,7 +767,7 @@ function movesDocumentInboxRows(event: DispatchEvent): boolean {
 
 function agentConversationKey(target: string | undefined): readonly unknown[] | undefined {
   if (target?.startsWith("session:") && target.length > "session:".length) {
-    return agentMessagesQuery(target.slice("session:".length)).queryKey;
+    return agentCommentsQuery(target.slice("session:".length)).queryKey;
   }
   return undefined;
 }
@@ -742,41 +779,26 @@ function appendAgentConversation(targets: RefreshTarget[], target: string | unde
   }
 }
 
+function conversationsHolding(...posts: readonly (string | undefined)[]): RefreshTarget {
+  return {
+    queryKey: ["agents"],
+    when: (data, { queryKey }) =>
+      queryKey.length === 3 &&
+      queryKey[2] === "comments" &&
+      rowsOf<AgentCommentRow>(data).some((row) =>
+        [row, ...(row.replies ?? [])].some((post) => posts.includes(post.id))
+      ),
+  };
+}
+
 function appendWithdrawalConversations(
   targets: RefreshTarget[],
   sessionId: string,
-  messageId: string
+  postId: string
 ): void {
   targets.push(
-    { exact: true, queryKey: agentMessagesQuery(sessionId).queryKey },
-    {
-      queryKey: ["agents"],
-      when: (data, { queryKey }) => {
-        const session = queryKey[1];
-        if (
-          queryKey.length !== 3 ||
-          queryKey[2] !== "messages" ||
-          typeof session !== "string" ||
-          session === sessionId ||
-          !Array.isArray(data)
-        ) {
-          return false;
-        }
-        const reads = data as readonly MessageRead[];
-        for (let index = 0; index < reads.length; index += 1) {
-          const read = reads[index];
-          if (read === undefined) continue;
-          if (read.message.id === messageId) return true;
-          const { replies } = read;
-          if (replies == null) continue;
-          for (let replyIndex = 0; replyIndex < replies.length; replyIndex += 1) {
-            const reply = replies[replyIndex];
-            if (reply !== undefined && reply.id === messageId) return true;
-          }
-        }
-        return false;
-      },
-    }
+    { exact: true, queryKey: agentCommentsQuery(sessionId).queryKey },
+    conversationsHolding(postId)
   );
 }
 
@@ -792,6 +814,33 @@ function isMessageEvent(event: DispatchEvent) {
   );
 }
 
+function appendMovedPostReads(targets: RefreshTarget[], event: DispatchEvent): void {
+  const id = payloadString(event, "id") ?? payloadString(event, "message_id");
+  if (id !== undefined) {
+    targets.push({ queryKey: ["comment", id] });
+    if (event.type === "message.edited" || event.type === "message.deleted") {
+      targets.push(...postBlockReads(id));
+    }
+  }
+  const answered = payloadString(event, "in_reply_to");
+  if (answered !== undefined) {
+    targets.push({ queryKey: ["comment", answered] });
+  }
+}
+
+function directConversationTargets(
+  event: DispatchEvent,
+  viewer: string | undefined
+): RefreshTarget[] {
+  const targets: RefreshTarget[] = [{ queryKey: ["broadcast"] }];
+  if (event.type === "message.answered" || event.type === "comment.answered") {
+    targets.push({ queryKey: userAgentStateQuery().queryKey });
+  }
+  if (movesInboxThreads(event, viewer)) {
+    targets.push({ queryKey: myRepliesKey });
+  }
+  return targets;
+}
 const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
   "comment.created": true,
   "comment.answered": true,
@@ -881,6 +930,20 @@ const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
 
 function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
+}
+
+const PRIORITY_ISSUES_LIST = ["priority-issues", "list"];
+
+function listsIssue(key: string): (data: unknown) => boolean {
+  return (data) =>
+    ((data as { issues?: readonly { key: string }[] } | undefined)?.issues ?? []).some(
+      (issue) => issue.key === key
+    );
+}
+
+function listIsCut(data: unknown): boolean {
+  const read = data as { issues?: readonly unknown[]; total?: number } | undefined;
+  return (read?.total ?? 0) > (read?.issues?.length ?? 0);
 }
 
 function issueWriteTargets(
@@ -1016,6 +1079,23 @@ function issueWriteTargets(
   } else if (moved("rank")) {
     targets.push({ queryKey: ["issues", "advances"] });
   }
+  const priority = payloadStrings(event, "labels")?.includes("priority");
+  const shown = closed || moved("rank") || moved("title") || moved("status") || moved("closed_at");
+  if (created ? priority !== false : moved("labels") && priority === undefined) {
+    targets.push({ queryKey: PRIORITY_ISSUES_LIST });
+  } else if (moved("labels") || shown) {
+    targets.push({
+      queryKey: PRIORITY_ISSUES_LIST,
+      when: (data) => {
+        const listed = listsIssue(key)(data);
+        return (
+          (moved("labels") && listed !== priority) ||
+          (shown && listed) ||
+          (moved("rank") && priority === true && listIsCut(data))
+        );
+      },
+    });
+  }
 
   if (moved("parent") || moved("blocked_by")) {
     const parent = payloadString(event, "parent");
@@ -1095,6 +1175,7 @@ export const QUESTION_MAP_RULES: Record<
   "child.added": "none",
   "child.removed": "none",
   "child.status": "none",
+  "comment.accepted": "none",
   "comment.anchor_refreshed": "none",
   "comment.answered": "none",
   "comment.created": "none",
@@ -1103,6 +1184,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.edited": "none",
   "comment.reopened": "none",
   "comment.resolved": "none",
+  "comment.withdrawn": "none",
   "controller.feed": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
@@ -1268,6 +1350,77 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function movesChild(
+  event: DispatchEvent
+): event is Extract<DispatchEvent, { type: "child.added" | "child.removed" | "child.status" }> {
+  return (
+    event.type === "child.added" || event.type === "child.removed" || event.type === "child.status"
+  );
+}
+
+function timelinesListing(keys: readonly string[]): RefreshTarget {
+  return {
+    queryKey: ["issue"],
+    matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "timeline",
+    when: (data) =>
+      (data as IssueTimeline | undefined)?.child_issues.some((child) =>
+        keys.includes(child.key)
+      ) === true,
+  };
+}
+
+// The timeline counts the writes of sessions that Legion did not launch, and the server counts
+// nearly every kind a session writes on an issue (timeline_write_types.go), so each reads again.
+function writtenBySession(event: DispatchEvent): boolean {
+  return event.actor.kind === "session" && !isLegionDaemonSession(event.actor.id);
+}
+
+function changesTimeline(event: DispatchEvent): boolean {
+  if (movesChild(event)) return true;
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "document.retired":
+    case "issue.pull_request_attribution_changed":
+    case "issue.pull_request_closed":
+    case "pull_request.finalized":
+    case "workflow.task.github_readiness.changed":
+      return true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return (
+        changesSteps(event) || changes?.has("due_date") === true || changes?.has("title") === true
+      );
+    }
+    default:
+      return changesSteps(event);
+  }
+}
+
+function changesListedTimeline(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "document.retired":
+    case "issue.closed":
+    case "workflow.report.accepted":
+    case "workflow.task.changed":
+      return true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return changes === undefined || changes.has("title") || changes.has("status");
+    }
+    default:
+      return false;
+  }
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1327,6 +1480,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   if (isCommentLikeEvent(event)) {
     appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) targets.push(inboxRowOfAsk(askId), ASK_COUNTS);
   }
@@ -1362,6 +1516,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 
 export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
+  { queryKey: ["priority-issues"], discardData: true },
   {
     queryKey: ["issues", "project"],
     matchesKey: (key) => key[3] === "done" || key[3] === "count",
@@ -1378,7 +1533,8 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
   },
   {
     queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    matchesKey: (key) =>
+      key.length === 3 && (key[2] === "steps" || key[2] === "timeline" || key[2] === "milestones"),
     discardData: true,
   },
 ];
@@ -1497,11 +1653,17 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     ];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
+    const issue = event.payload.issue;
     return [
       {
         matchesKey: (key) => key[4] !== "every",
-        queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)),
+        queryKey: doneIssuesKey(event.project || issueProject(issue)),
       },
+      { exact: true, queryKey: ["issue", issue, "timeline"] },
+      timelinesListing([issue]),
+      ...(event.type === "plan.recorded"
+        ? [{ exact: true, queryKey: ["issue", issue, "milestones"] }]
+        : []),
     ];
   }
   if (event.type === "milestone.recorded") {
@@ -1509,6 +1671,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [
       { exact: true, queryKey: ["issue", key] },
       { exact: true, queryKey: ["issue", key, "full"] },
+      { exact: true, queryKey: ["issue", key, "milestones"] },
     ];
   }
   if (event.type === "priority.updated") {
@@ -1563,13 +1726,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       }
       targets.push({ queryKey });
     }
-    targets.push({ queryKey: ["broadcast"] });
-    if (event.type === "message.answered") {
-      targets.push({ queryKey: userAgentStateQuery().queryKey });
-    }
-    if (movesInboxThreads(event, viewer)) {
-      targets.push({ queryKey: myRepliesKey });
-    }
+    appendMovedPostReads(targets, event);
+    targets.push(...directConversationTargets(event, viewer));
+    return targets;
+  }
+  if (
+    event.issue_key === null &&
+    (event.artifact_id === null || event.artifact_id === undefined) &&
+    isCommentLikeEvent(event)
+  ) {
+    const targets: RefreshTarget[] = [];
+    appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
+    targets.push(...directConversationTargets(event, viewer));
     return targets;
   }
   if (event.issue_key === null) {
@@ -1609,6 +1778,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
+  const written = writtenBySession(event);
+  if (changesTimeline(event) || written) {
+    targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
+  }
+  if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
+  else if (changesListedTimeline(event) || written) targets.push(timelinesListing([key]));
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
@@ -1633,7 +1808,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
-        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
+        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)),
+        {
+          queryKey: ["priority-issues", "members"],
+          when: (data) => data instanceof Map && data.has(key),
+        }
       );
     }
     return targets;
@@ -1775,6 +1954,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (isCommentLikeEvent(event)) {
     targets.push({ queryKey: ["comments", key] }, conversationTree(key));
+    const thread = payloadString(event, "reply_to");
+    if (thread !== undefined) {
+      targets.push({
+        exact: true,
+        queryKey: issueCheckInQuery(key).queryKey,
+        when: (data) => field(field(data, "check_in"), "thread_id") === thread,
+      });
+    }
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
@@ -1784,6 +1971,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ queryKey: ["artifact", document] });
     }
     appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
     appendMyAnswers(targets, event);
     appendPersonPages(targets, event);
     appendDocumentPanel(targets, event);
@@ -1800,17 +1988,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         appendAgentConversation(targets, threadTarget);
       }
     }
-    targets.push(
-      { queryKey: ["issue-messages", key] },
-      { queryKey: ["issue-message", key] },
-      conversationTree(key)
-    );
-    if (event.type === "message.edited" || event.type === "message.deleted") {
-      const id = payloadString(event, "id");
-      if (id !== undefined) {
-        targets.push(...itemBlockReads("message", id));
-      }
-    }
+    targets.push({ queryKey: ["comments", key] }, conversationTree(key));
+    appendMovedPostReads(targets, event);
+    appendPersonPages(targets, event);
     appendRepliedBlock(targets, event);
     return targets;
   }
@@ -1979,11 +2159,11 @@ function askThreadsOn(issue: string): RefreshTarget {
   };
 }
 
-const POST_CORRECTIONS: Partial<Record<EventType, "comment" | "message">> = {
-  "comment.edited": "comment",
-  "comment.deleted": "comment",
-  "message.edited": "message",
-  "message.deleted": "message",
+const POST_CORRECTIONS: Partial<Record<EventType, true>> = {
+  "comment.edited": true,
+  "comment.deleted": true,
+  "message.edited": true,
+  "message.deleted": true,
 };
 
 const SEARCH_ANSWERS: RefreshTarget = { queryKey: ["search"] };
@@ -2044,16 +2224,15 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
 export function correctedPostAddresses(
   event: DispatchEvent
 ): ((address: string) => boolean) | undefined {
-  const kind = POST_CORRECTIONS[event.type];
   const id = payloadString(event, "id");
-  if (kind === undefined || id === undefined || !STORED_ID.test(id)) {
+  if (POST_CORRECTIONS[event.type] !== true || id === undefined || !STORED_ID.test(id)) {
     return undefined;
   }
   const owned = eventAddresses(event);
   return (address) => {
     const route = parseNodeReference(address);
     const item = route === undefined ? undefined : routeItem(route);
-    if (item?.kind !== kind) {
+    if (item?.kind !== "comment" && item?.kind !== "message") {
       return false;
     }
     return (
@@ -2148,15 +2327,57 @@ export function newVersionTargets(
   );
 }
 
+function milestoneMemberTargets(event: DispatchEvent): RefreshTarget[] {
+  const key = event.issue_key;
+  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || key === null) return [];
+  return [
+    {
+      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
+      queryKey: ["issue"],
+      when: (data) =>
+        Array.isArray(data) &&
+        data.some((milestone: Partial<MilestoneRead>) =>
+          [...(milestone.issues ?? []), ...(milestone.waits_for?.issues ?? [])].includes(key)
+        ),
+    },
+  ];
+}
+
+const MILESTONE_ASK_EVENTS: ReadonlySet<string> = new Set([
+  "ask.answered",
+  "ask.asked_of",
+  "ask.edited",
+  "ask.opened",
+  "ask.resolved",
+]);
+
+function milestoneAskTargets(event: DispatchEvent): RefreshTarget[] {
+  if (!MILESTONE_ASK_EVENTS.has(event.type)) return [];
+  const id = payloadString(event, "id");
+  if (id === undefined) return [];
+  return [
+    {
+      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
+      queryKey: ["issue"],
+      when: (data) =>
+        Array.isArray(data) &&
+        data.some((milestone: Partial<MilestoneRead>) =>
+          (milestone.waits_for?.asks ?? []).includes(id)
+        ),
+    },
+  ];
+}
+
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...milestoneMemberTargets(event), ...milestoneAskTargets(event));
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));
   }
-  if (POST_CORRECTIONS[event.type] !== undefined) {
+  if (POST_CORRECTIONS[event.type] === true) {
     targets.push(SEARCH_ANSWERS);
   }
   const movesCounts = targets.some(

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -233,7 +234,9 @@ func TestAClientAndTheAuthServiceComputeOneSendSubjectFromEachTrade(t *testing.T
 	})
 	t.Run("the projects that a person's trade names", func(t *testing.T) {
 		t.Parallel()
-		f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn, c.Exchange.Projects = true, newFakeAccess() })
+		access := newFakeAccess()
+		access.public = []string{project}
+		f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn, c.Exchange.Projects = true, access })
 		for session, subject := range map[string]func(key *ecdsa.PrivateKey) string{
 			"ada-devbox": func(key *ecdsa.PrivateKey) string { return f.devBoxToken(t, key, person) },
 			"ada-signin": func(key *ecdsa.PrivateKey) string {
@@ -243,15 +246,15 @@ func TestAClientAndTheAuthServiceComputeOneSendSubjectFromEachTrade(t *testing.T
 			key := newKey(t)
 			form := withProjects(exchangeForm(subject(key), oauthwire.SubjectTokenTypeAccessToken, session), "PRIV "+project)
 			answer := f.tradeAnswer(t, narrowingTrade{form: form, key: key}, "")
-			behind := itsPerson
+			behind, projects := itsPerson, oneProject
 			if signIn := f.introspected(t, tokenOfAClient(t, key, session, answer).AccessToken).SignIn; signIn != "" {
-				behind = oauthwire.ConsentedPrincipal(person, signIn)
+				behind, projects = oauthwire.ConsentedPrincipal(person, signIn), `["`+project+`","PRIV"]`
 			}
 			if consented := strings.HasPrefix(behind, "consented:"); consented != (session == "ada-signin") {
 				t.Fatalf("%s is held on behalf of %s, want an approved sign-in for ada-signin alone", session, behind)
 			}
 			f.requireOneAuthority(t, key, session, answer,
-				authorityRow{scope: "person", projects: `["` + project + `","PRIV"]`, connects: true, onBehalfOf: behind, principal: behind})
+				authorityRow{scope: "person", projects: projects, connects: true, onBehalfOf: behind, principal: behind})
 		}
 	})
 	t.Run("a sign-in whose request to approve waits", func(t *testing.T) {
@@ -278,7 +281,7 @@ func TestEachKindOfSessionHasTheOwnerThatItsTokensTradeFixed(t *testing.T) {
 			{"registered by a listed account that is no daemon", otherAccount, "worker-2", ""},
 		} {
 			key, uid := newKey(t), "pod-uid-of-"+row.session
-			if _, err := f.provider.RegisterPodSession(t.Context(), row.registrar, oauthstore.PodEvidence{Account: account, Issuer: f.cluster.URL()}, uid, row.session, "", 0); err != nil {
+			if _, err := f.provider.RegisterPodSession(t.Context(), row.registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account, Issuer: f.cluster.URL()}, uid, row.session, "", 0); err != nil {
 				t.Fatalf("%s: %v", row.name, err)
 			}
 			trade := narrowingTrade{form: exchangeForm(f.podTokenOf(t, account, uid), oauthwire.SubjectTokenTypeKubernetes, row.session), key: key}
@@ -307,7 +310,7 @@ func TestEachKindOfSessionHasTheOwnerThatItsTokensTradeFixed(t *testing.T) {
 			{otherAccount, "pane-2", `["` + otherProject + `"]`, "", "person:" + otherPerson, "named:" + otherProject + ":" + otherPerson},
 		} {
 			key, machine := newKey(t), kubernetes.Principal(row.machine)
-			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, row.session, thumbprint(t, key), 1); err != nil {
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, row.session, thumbprint(t, key), 1); err != nil {
 				t.Fatal(err)
 			}
 			trade := narrowingTrade{form: exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, row.session), key: key}
@@ -326,7 +329,7 @@ func TestATokenKeepsTheAuthorityOfItsTrade(t *testing.T) {
 	t.Parallel()
 	f, key := newExchangeFixture(t, func(*oauth.Config) {}), newKey(t)
 	const session, uid = "legion-acme-acme-1-planner", "pod-uid-planner"
-	if _, err := f.provider.RegisterPodSession(t.Context(), daemonAccount, oauthstore.PodEvidence{Account: account}, uid, session, "", 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(t.Context(), daemonAccount, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, uid, session, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	trade := narrowingTrade{form: exchangeForm(f.podTokenOf(t, account, uid), oauthwire.SubjectTokenTypeKubernetes, session), key: key}

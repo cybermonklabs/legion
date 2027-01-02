@@ -13,12 +13,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // Launch is what the daemon recorded of one launch of a task of the issue. Branch is nil until a
-// brief names one and empty where the brief named the head branch of a pull request. A launch that
+// brief names one and empty where the brief named the head branch of a pull request or is still to
+// come although the launch has its process. A launch that
 // takes over the process of a lost session has the branch of the launch before it from the start.
 // RanBefore says that the launch ran before the daemon named branches, so its agent chose its branch.
 type Launch struct {
@@ -41,9 +41,10 @@ type Choice struct {
 
 // Of is the branch the id of a task of issue gives in the plan of generation: legion/<KEY>.<slug>,
 // with the generation after the slug from generation 2 on, so a later change of the issue does
-// not reuse the branch of an earlier one.
+// not reuse the branch of an earlier one. Dispatch names the same branch with the same function
+// (report.TaskBranch).
 func Of(issue, id string, generation int64) string {
-	return claim.TaskBranchOfGive(issue, plan.TaskSlug(id), int(generation))
+	return report.TaskBranch(issue, id, generation)
 }
 
 // ProducesWork reports whether a task pushes work that a pull request delivers.

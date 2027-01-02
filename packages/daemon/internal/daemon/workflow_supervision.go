@@ -34,17 +34,25 @@ func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
 }
 
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
+	w.terminalOf(c, state, false)
+}
+
+// terminalOf applies c's terminal fact live. With custody set, c holds a task launch, and its failure reaches the
+// workflow only to end the open retro c works (failsAnOpenRetro): the fact is marked RetroOnly.
+func (w *workflowRuntime) terminalOf(c supervise.Claim, state supervise.ClaimState, custody bool) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	f := terminalFact(c, state)
 	if w.heldBack(f) {
 		return
 	}
-	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminalOf(ctx, c, state, custody) })
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 
+// terminalUnapplied settles c's terminal fact that the daemon could not apply for cause, as a fact that fails to apply
+// live: a store failure stops the daemon, and another cause leaves the fact unapplied with an alert.
 func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
-	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
+	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
@@ -59,15 +67,58 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if stopsChildArchitect(c) {
 		w.terminal(c, architectStopped)
 	}
-	if w.taskClaimObservation(c, state) {
+	custody, err := w.taskClaimCustody(c, state)
+	if err != nil {
+		// The terminal fact of a claim whose task custody the daemon could not read is not applied, as one that fails to
+		// apply is not (terminalUnapplied), and the boot replay reads the custody again. A state with no terminal fact
+		// has only the log.
+		if state == supervise.StateReady || supervise.IsGone(state) {
+			w.terminalUnapplied(pg.Worker(context.Background(), pg.ClassSupervise), c, state, err)
+		} else {
+			w.log.Warn(custodyUnreadLine, "claim", c.Token, "issue", c.Issue, "state", state, "error", err)
+		}
+		return
+	}
+	if custody && !w.failsAnOpenRetro(c, state) {
 		return
 	}
 	if state == supervise.StateWorking || supervise.IsGone(state) {
 		w.releaseStopped.settled(c.Token)
 	}
 	if state == supervise.StateReady || supervise.IsGone(state) {
-		w.terminal(c, state)
+		w.terminalOf(c, state, custody)
 	}
+}
+
+// failsAnOpenRetro reads whether a claim in task custody failed as the agent of an open retro of its issue.
+// The daemon leaves the terminal facts of such claims to their task observation, but only the claim's ClaimFailed ends
+// the retro (workflow's endRetroOfFailedClaim), so that fact still reaches the workflow, marked RetroOnly. The
+// claim can be both: the retro after the close runs on the implementer's own claim (retroAgent), which an implementer
+// task launches on too, and an owner's retro runs on the owner's claim, which an owner's step launches on.
+func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.ClaimState) bool {
+	if !supervise.IsGone(state) || !mayEndRetro(c) || w.bootStore == nil || w.life == nil {
+		return false
+	}
+	ctx := pg.Worker(w.life, pg.ClassSupervise)
+	open, err := w.bootStore.OpenRetroAgents(ctx, []claim.Token{c.Token})
+	if err != nil {
+		// The fact stays unapplied, as one that fails to apply does: an alert names it, and the boot replay reads it again.
+		w.terminalUnapplied(ctx, c, state, fmt.Errorf("read whether the failed claim in task custody works an open retro: %w", err))
+		return false
+	}
+	return worksOpenRetro(open, c)
+}
+
+// mayEndRetro says whether c names an issue whose open retros it could work.
+func mayEndRetro(c supervise.Claim) bool {
+	return c.Issue != ""
+}
+
+// worksOpenRetro says whether an open retro of c's issue names c as its agent. The workflow weighs when the retro
+// opened against c's failure, and the start queued for c (endRetrosOfGoneAgent).
+func worksOpenRetro(open map[store.RetroAgent]time.Time, c supervise.Claim) bool {
+	_, found := open[store.RetroAgent{Issue: c.Issue, Agent: c.Token}]
+	return found && mayEndRetro(c)
 }
 
 const architectStopped supervise.ClaimState = "stopped"
@@ -77,19 +128,21 @@ func stopsChildArchitect(c supervise.Claim) bool {
 }
 
 func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) error {
+	return w.applyTerminalOf(ctx, c, state, false)
+}
+
+func (w *workflowRuntime) applyTerminalOf(ctx context.Context, c supervise.Claim, state supervise.ClaimState, custody bool) error {
 	if c.Role == claim.RoleController {
 		return nil
 	}
 	var fact intake.Fact
 	switch state {
 	case supervise.StateReady:
-		ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation}
-		if c.EndedWork.Tells() {
-			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
-		}
-		fact = ready
+		fact = claimReadyFact(c)
 	case supervise.StateFailed, supervise.StateExhausted:
-		fact = intake.ClaimFailedOf(c, w.limits)
+		failed := intake.ClaimFailedOf(c, w.limits)
+		failed.RetroOnly = custody
+		fact = failed
 	case architectStopped:
 		fact = intake.ChildArchitectStopped{Issue: c.Issue, Claim: intake.NamedClaim(c), Generation: c.Generation}
 	default:
@@ -98,6 +151,38 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 	_, err := intake.ApplyFact(ctx, w.pool, terminalSource, terminalEventID(c, state), fact, w.handlers...)
 	if err != nil {
 		return fmt.Errorf("apply %s for %s: %w", state, c.Token, err)
+	}
+	return nil
+}
+
+func claimReadyFact(c supervise.Claim) intake.ClaimReady {
+	ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation}
+	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		ready.CatchUpClaim = c.Token
+	}
+	if c.EndedWork.Tells() {
+		ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
+	}
+	return ready
+}
+
+func (r *outbox) catchUpRunningArchitect(ctx context.Context, row record.OutboxRow, issue record.Issue,
+	start record.SuperviseRequest, c supervise.Claim,
+) error {
+	if !supervise.SaidReady(c.State) {
+		return nil
+	}
+	fact := claimReadyFact(c)
+	fact.Issue, fact.Paced = issue.Key, true
+	root := claim.IsTreeRoot(issue.Key, issue.Tree)
+	if start.Awaiting != nil || !root {
+		fact.CatchUpClaim, fact.Relaunch = "", ""
+	}
+	if root && start.Awaiting != nil && start.Entry > 0 {
+		fact.CatchUpInput = fmt.Sprintf("%s:%d:%d:%d", c.Token, c.Generation, start.Generation, start.Entry)
+	}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", c.Token, row.ID), fact, r.handlers...); err != nil {
+		return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 	}
 	return nil
 }

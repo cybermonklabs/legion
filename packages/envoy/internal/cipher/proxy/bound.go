@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -32,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -137,6 +135,7 @@ type boundStatusTransport struct {
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	// arch: sends id=broker-github-proxy in="Secrets broker" to="GitHub" via="HTTPS proxy upstream" crosses="GitHub REST, GraphQL, Git over HTTPS, and release asset upload requests admitted by Airlock" direction="two-way" when="an Airlock proxy kind for GitHub in BROKER_PROFILES_FILE"
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
@@ -214,7 +213,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	defer endReads()
 	var joined *carriedCall
 	if info.cut != nil {
-		info.cut.requests.Add(1)
+		s.arrived(info.cut)
 		defer func() { s.returned(info.cut, joined) }()
 	}
 	var admitted admission
@@ -1065,6 +1064,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			logCarried(true)
 		}
 	}()
+	// arch: sends id=broker-slack-proxy in="Secrets broker" to="Slack" via="HTTPS proxy upstream" crosses="Channel-restricted posts, permitted Slack Web API reads, and permitted Slack file downloads carried over the proxy" direction="two-way" when="an Airlock proxy kind for Slack in BROKER_PROFILES_FILE"
 	proxy.ServeHTTP(served, out)
 	returned = true
 	if refusedByCut {
@@ -1127,13 +1127,6 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 	if len(names) > 0 {
 		s.log.Info(scopeTokenDroppedMessage, "names", names)
 	}
-}
-
-// cutOf is why the watch ended the call that ctx is the context of, and nil while it has not.
-func cutOf(ctx context.Context) *cutCall {
-	var why *cutCall
-	errors.As(context.Cause(ctx), &why)
-	return why
 }
 
 // mayLeave is the last check of a call before its request leaves for its service: the last look at
@@ -1325,161 +1318,6 @@ func sameShape(before, after requests.AirlockSecret) bool {
 	return before.Type == after.Type &&
 		before.GitHubValue == after.GitHubValue &&
 		(before.ChannelsOnly || !after.ChannelsOnly)
-}
-
-// credentialChanged is the words a request is refused with, 503 GRANT_UNREADABLE, when the values
-// read after its body are not the ones it was decided on (serveBound's refuseChanged), or its name
-// has been given a limit that it was not read by (carryRefusal). Both come before it leaves.
-const credentialChanged = "the credential changed while the proxy prepared the request. Try the request again"
-
-// limitGained is the words a call is ended with, 403 CHANNEL_NOT_ALLOWED, when its name is given a
-// limit after the call may have left for its service. They say nothing of sending it again: a
-// message that had arrived would then be posted twice.
-const limitGained = "this secret now posts only to the channels of a private project, so the broker ended the call, which was not read for them"
-
-// joinMessage is the message of the line the close of a joined connection logs. The call itself
-// logs its own line when the join ends (callMessage), so this one is no second call line: it
-// says why the join ended rather than how the call did.
-const joinMessage = "airlock proxy: a joined connection its grant no longer carries"
-
-// cutMessage is the message of the line the end of any other carried call its grant stopped
-// carrying logs: a streamed answer, a long poll, a gRPC call whose answers stream. It says why the
-// call was ended, as joinMessage does for a joined connection. A call cut before its service
-// answered is refused after it (serveBound's refuseCut), and its refusal record is its call's
-// one line; one cut while its answer streams logs this line beside its call line, which serveBound
-// writes marked aborted as ReverseProxy aborts the handler that was copying it, so this one is no
-// second call line either.
-const cutMessage = "airlock proxy: a carried call its grant no longer carries"
-
-// cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
-// the words every later call of that grant is refused with. The watch cancels the call's context
-// with it, which is how serveBound tells a call the watch ended from one that it refuses itself
-// (cutOf) and from a service that could not be reached (ErrorHandler).
-type cutCall struct {
-	status int
-	code   string
-	why    string
-}
-
-func (c *cutCall) Error() string { return c.why }
-
-// cutJoined stops the bytes of a joined connection and then closes it. The stop comes first
-// because the connection is a *tls.Conn, and tls.Conn.Close writes close_notify, which the
-// command reads as the end of the stream, and closes the socket under it only after that
-// write, which crypto/tls gives five seconds of its own: in that window the copy from the
-// command is still running on an open socket, so a command that answers the end of the stream
-// with one more frame would have that frame carried to the service after the airlock decided
-// the grant no longer carries this connection.
-//
-// What shuts that window is the connection under the TLS, which carries no byte it reads once
-// the cut is decided (cutConn, where why a read deadline does not decide it is written out).
-// The flag goes first because it is the decision; the deadline follows, since it is what wakes
-// a read parked in the poller; and the close follows that, still writing close_notify, so the
-// command reads a clean end of stream, a read deadline bounding no write.
-func cutJoined(cut *cutConn, c net.Conn) {
-	cut.stopped.Store(true)
-	_ = c.SetReadDeadline(time.Now())
-	_ = c.Close()
-}
-
-// endsCalls is whether the answer that one failed read of a grant gives a request ends the calls
-// that depend on the grant too: a refusal of the grant does, in the status, code and words every
-// other call of it is refused with, and anything else does not - a read that did not happen, which
-// grantRefusal has logged, or a Google account whose token is live or being minted, which it
-// answers 409. The broker ends the grant for a live one, and the next connection read finds that.
-//
-// The answer tells the two apart and not the error, because the two do not always agree: a mint
-// whose upstream could not be asked is an ErrMintFailed, which is a refusal of the requests package,
-// and grantRefusal answers it 503 all the same, since nothing of it says the grant has ended. Reading
-// the error would end a WebSocket or a stream that a github-app, google-login or azure-login name
-// still carries every time its upstream has a bad minute.
-func (c cutCall) endsCalls() bool {
-	return c.status == http.StatusProxyAuthRequired || c.status == http.StatusForbidden
-}
-
-// carryRefusal is why the grant that call is handled for no longer carries it, and nil while it
-// does, read in memory from the newest answers of the watch that began after the call joined
-// (connectionFor, valuesFor). A part with no such answer leaves its checks undone: the call's own
-// request made them. The caller holds carriedCalls.mu. In order:
-//
-//   - the grant's own expiry at now, which needs no read, and which is all there is to check of a
-//     tunnel and a plain forward (connInfo.unbound): they go to no name of the grant;
-//   - the name the call was decided for is no longer a name of the grant, which is how a name that
-//     an operator withholds reaches a call that reads no request again;
-//   - for a call that carries a value (connInfo.takesValue), a name that has been given a limit
-//     since the call was read (requests.AirlockGrantName.Limited), which the call was not held to,
-//     and a limited post whose channel the grant no longer allows;
-//   - and the value: its name or its slot is released no more (slotReleased), the rule a new call of
-//     that slot is refused by - a github-app installation gone since the release.
-//
-// A refusal of a whole grant is no part of this: it ends the calls as it is read (refuseCalls).
-func carryRefusal(now time.Time, call *carriedCall) *cutCall {
-	info, chosen := call.info, call.chosen
-	if expires := info.grant.Expires; expires != nil && !now.Before(*expires) {
-		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
-	}
-	connection, values := call.handled.connectionFor(call), call.handled.valuesFor(call)
-	if info.unbound {
-		return nil
-	}
-	if connection != nil {
-		name, held := connection.grant.Names[chosen.name]
-		switch {
-		case !held:
-			return &cutCall{http.StatusForbidden, codeNoBoundName, chosen.name + " is no longer a name of this grant"}
-		case !info.takesValue() || !name.Limited:
-		case !info.grant.Names[chosen.name].Limited && call.leaving:
-			return &cutCall{http.StatusForbidden, codeChannelNotAllowed, limitGained}
-		case !info.grant.Names[chosen.name].Limited:
-			return &cutCall{http.StatusServiceUnavailable, codeGrantUnreadable, credentialChanged}
-		case call.channel != "":
-			if why := slackChannelRefused(name.Channels, call.channel); why != "" {
-				return &cutCall{http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed + ": " + why}
-			}
-		}
-	}
-	if values == nil || !info.takesValue() {
-		return nil
-	}
-	secret, carried := values.secrets[chosen.name]
-	if !carried {
-		return &cutCall{http.StatusForbidden, codeNoValue, chosen.name + " is no longer a name of this grant"}
-	}
-	if chosen.slot != "" && !slotReleased(secret, chosen.slot) {
-		return &cutCall{http.StatusForbidden, codeNoValue, noSlotValue(chosen)}
-	}
-	return nil
-}
-
-// carryHold is why the hold of operator, the person that a grant of carried calls acts for, ends
-// those calls, by the gate's Verdict, and nil for no person (an unmapped pod's grant, a service's)
-// and while the gate serves them. The watch asks it at each reading (readWatched), as a request
-// does (holdRefusal) but for two things: any answer that holds the person ends the calls, a held
-// answer the broker could not keep among them (hold.HeldUnkept), since that answer still says
-// Dispatch holds them; and of the checks that decide nothing, one whose person's last not-held
-// answer has passed its deadline (hold.DeadlinePassed) ends the calls too, 503 HOLD_UNCHECKABLE in
-// fixed words, since that deadline is the bound the broker serves the person to and a call opened
-// before it must not outlive it.
-func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
-	if operator == "" {
-		return nil
-	}
-	switch v := s.hold.Decide(ctx, operator); v.Kind {
-	case hold.Served:
-		return nil
-	case hold.Held, hold.HeldUnkept:
-		return &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
-	case hold.DeadlinePassed:
-		s.logHoldUnread(ctx, operator, v.Err)
-		status, code, words := v.Refusal()
-		return &cutCall{status, code, words}
-	default:
-		// Every other check that decides nothing — Dispatch refusing the broker's own account
-		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
-		// — leaves the calls to the checks after it, logged as a read that failed is.
-		s.logHoldUnread(ctx, operator, v.Err)
-	}
-	return nil
 }
 
 // slotReleased is whether the broker's read of a name still fills the slot a call is handled

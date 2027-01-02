@@ -71,6 +71,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}},
 		{"a token request of one run", `{"type":"agent-secrets-token","id":"tok-1","generation":9}`, AgentSecretsToken{ID: "tok-1", Generation: 9}},
 		{"a token request of a shim", `{"type":"agent-secrets-token","id":"tok-1"}`, AgentSecretsToken{ID: "tok-1"}},
+		{"a state of a pane's agent with its key", `{"type":"launcher_state","child":{"generation":9,"pid":42,"processKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, ProcessKey: strings.Repeat("A", 43)}}},
 		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
 		{"a state whose agent is compacted", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-2","compacting":true}}}`,
@@ -125,6 +127,11 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			LauncherCompactAnswer{ID: "compact-1", Error: &LauncherOrderError{Code: OrderStale, Message: "Generation 9 has ended."}}},
 		{"a compaction during a turn", `{"type":"launcher_compact_answer","id":"compact-1","error":{"code":"busy","message":"The turn turn-1 runs."}}`,
 			LauncherCompactAnswer{ID: "compact-1", Error: &LauncherOrderError{Code: OrderBusy, Message: "The turn turn-1 runs."}}},
+		{"the word that a task waits", `{"type":"launcher_task_waits","id":"waits-1","generation":9,"session":"ses_1","launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}}`,
+			LauncherTaskWaits{ID: "waits-1", Generation: 9, Session: "ses_1", Launch: taskLaunch()}},
+		{"a launcher that heard it", `{"type":"launcher_task_waits_answer","id":"waits-1","heard":true}`, LauncherTaskWaitsAnswer{ID: "waits-1", Heard: new(true)}},
+		{"a launcher whose agent has another session", `{"type":"launcher_task_waits_answer","id":"waits-1","error":{"code":"stale","message":"ses_2 is open."}}`,
+			LauncherTaskWaitsAnswer{ID: "waits-1", Error: &LauncherOrderError{Code: OrderStale, Message: "ses_2 is open."}}},
 		{"a saved end", `{"type":"launcher_turn_ended_answer","id":"end-1"}`, LauncherTurnEndedAnswer{ID: "end-1"}},
 		{"an end that is not saved", `{"type":"launcher_turn_ended_answer","id":"end-1","error":"the store is away"}`, LauncherTurnEndedAnswer{ID: "end-1", Error: "the store is away"}},
 	} {
@@ -184,6 +191,12 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 	for name, err := range map[string]error{
 		"an order":                 order(func(*LauncherStart) {}),
 		"an order without a model": order(func(f *LauncherStart) { f.Agent.Model = "" }),
+		"an order with a gateway and the file of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"}
+		}),
+		"an order with a gateway and the command of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", CommandFile: "/run/7/key-command"}
+		}),
 		"an order of a new conversation of the controller": order(func(f *LauncherStart) { f.Agent.Conversation, f.Agent.Issue = "", "" }),
 		"an end": end(func(*LauncherTurnEnded) {}),
 		"a failed end with a next try": end(func(f *LauncherTurnEnded) {
@@ -205,6 +218,9 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		"a compacted conversation":              (LauncherCompactAnswer{ID: "compact-1", Compacted: new(true)}).Validate(),
 		"a compaction that failed":              (LauncherCompactAnswer{ID: "compact-1", Compacted: new(false), Reason: "It is too short."}).Validate(),
 		"a compaction of a busy agent":          (LauncherCompactAnswer{ID: "compact-1", Error: &LauncherOrderError{Code: OrderBusy}}).Validate(),
+		"the word that a task waits":            (LauncherTaskWaits{ID: "waits-1", Generation: 9, Session: "ses_1", Launch: taskLaunch()}).Validate(),
+		"a launcher that heard it":              (LauncherTaskWaitsAnswer{ID: "waits-1", Heard: new(true)}).Validate(),
+		"a launcher that did not hear it":       (LauncherTaskWaitsAnswer{ID: "waits-1", Error: &LauncherOrderError{Code: OrderStale}}).Validate(),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -224,6 +240,10 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
 		{"an order with a negative limit of a call", "callLimits", order(func(f *LauncherStart) { f.Agent.CallLimits.WaitSeconds = -1 })},
 		{"an order whose providers directory is relative", "providerEnvDir", order(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "providers" })},
+		{"an order with a gateway without a key", "modelGateway", order(func(f *LauncherStart) { f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1"} })},
+		{"an order with a gateway with two keys", "modelGateway", order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token", CommandFile: "/run/7/key-command"}
+		})},
 		{"an order with an empty command beside the agent", "beside", order(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/opt/envoy"}, nil} })},
 		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},
 		{"an end without a generation", "generation", end(func(f *LauncherTurnEnded) { f.Generation = 0 })},
@@ -258,6 +278,11 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"a compaction's answer with an error and an outcome", "compacted", (LauncherCompactAnswer{ID: "compact-1", Compacted: new(false), Reason: "It is too short.", Error: &LauncherOrderError{Code: OrderBusy}}).Validate()},
 		{"a compaction's answer with an unknown error", "code", (LauncherCompactAnswer{ID: "compact-1", Error: &LauncherOrderError{Code: "tired"}}).Validate()},
 		{"a failed compaction without a reason", "reason", (LauncherCompactAnswer{ID: "compact-1", Compacted: new(false)}).Validate()},
+		{"a word that a task waits without a session", "session", (LauncherTaskWaits{ID: "waits-1", Generation: 9, Launch: taskLaunch()}).Validate()},
+		{"a word that a task waits without its binding", "launch", (LauncherTaskWaits{ID: "waits-1", Generation: 9, Session: "ses_1",
+			Launch: LauncherTaskLaunch{TaskLaunch: taskLaunch().TaskLaunch}}).Validate()},
+		{"an answer to that word that says nothing", "heard", (LauncherTaskWaitsAnswer{ID: "waits-1"}).Validate()},
+		{"an answer to that word with an unknown error", "code", (LauncherTaskWaitsAnswer{ID: "waits-1", Error: &LauncherOrderError{Code: "tired"}}).Validate()},
 		{"a login without a thumbprint", "thumbprint", loggedInChild(func(id *AgentSecretsHello) { id.Thumbprint = "" })},
 		{"a login whose thumbprint is no digest", "thumbprint", loggedInChild(func(id *AgentSecretsHello) { id.Thumbprint = "C5WQkXy3" })},
 		{"a login without a token", "podToken", loggedInChild(func(id *AgentSecretsHello) { id.PodToken = "" })},

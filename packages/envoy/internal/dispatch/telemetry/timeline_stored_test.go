@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,7 +34,7 @@ const refreshFailed = 730
 
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	holdRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh)
+	holdRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciPartsRefresh, ciDue, segmentsRefresh)
 }
 
 func holdRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
@@ -46,7 +47,7 @@ func holdRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
 		if err := admin.Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
-		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); telemetry.IsCode(err, refreshFailed) {
+		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); eventstoreaccess.IsCode(err, refreshFailed) {
 			runRefreshable(t, store, view)
 		} else if err != nil {
 			t.Fatalf("wait for events.%s's refresh: %v", view, err)
@@ -153,12 +154,12 @@ func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 
 func refreshCI(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	runRefreshable(t, store, ciRefresh)
+	refreshView(t, store, ciRefresh)
 }
 
 func refreshSegments(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	runRefreshable(t, store, segmentsRefresh)
+	refreshView(t, store, segmentsRefresh)
 }
 
 func settleCI(t *testing.T, store *telemetrytest.Store) {
@@ -345,7 +346,7 @@ func TestTheStoredTimelineFollowsEachChangeOnItsSchedule(t *testing.T) { runFoll
 type followsEachChange struct {
 	t       *testing.T
 	store   *telemetrytest.Store
-	admin   *telemetry.Client
+	admin   *eventstoreaccess.Client
 	f       *timelineFixture
 	started string
 	began   time.Time

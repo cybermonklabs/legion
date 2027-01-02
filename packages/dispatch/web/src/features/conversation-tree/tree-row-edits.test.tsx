@@ -3,11 +3,12 @@ import { act, waitFor, within } from "@testing-library/react";
 import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
-import "../writes/kinds";
+import "../../writes.generated";
 import { KEY, READER } from "./tree-fixtures";
 import { forgetTreeLineStores, resetTreeLineStores } from "./tree-line-store";
 import { readLines } from "./tree-lines";
 import {
+  answerOf,
   C1,
   changed,
   closeTab,
@@ -249,8 +250,9 @@ for (const [refused, writing, kinds] of [
 for (const { kind, row: id } of EDITS.filter(
   (each) => each.kind === "post" || each.kind === "question"
 )) {
-  test(`an edit of a saved ${kind} whose send had no answer when the page was left, over which somebody saves newer words, sends nothing when the same tab opens the tree again within five minutes, and its words stay in the row with the note`, () =>
+  test(`an edit of a saved ${kind} whose send had no answer when the page was left, over which somebody saves newer words, goes out again under its key at the words it was made over when the same tab opens the tree again within five minutes; the server refuses it and keeps the newer words, and the edit's words stay in the row with the note`, () =>
     withServer(async (server) => {
+      const over = server.nodes.find((node) => rowOf(node) === id)?.words_revision;
       server.reply = () => new Promise(() => undefined);
       const first = await openTree();
       const field = await editRow(first, id);
@@ -269,12 +271,19 @@ for (const { kind, row: id } of EDITS.filter(
       });
       expect(again.row(id).textContent).toContain(" Mine.");
       await rest(50);
-      expect(server.sent).toHaveLength(1);
+      expect(server.sent, "the kept edit did not go out once more").toHaveLength(2);
+      expect(server.sent[1]?.key).toBe(server.sent[0]?.key ?? "");
+      expect(server.sent[1]?.request).toEqual(server.sent[0]?.request);
+      expect(server.sent[1]?.request.body).toMatchObject({ words_revision: over });
+      await expect(answerOf(server, server.sent[1])).rejects.toMatchObject({
+        code: "NODE_CHANGED",
+        status: 409,
+      });
       expect(textOf(server, id)).toBe("Somebody's newer words.");
       expect(keptWrites()).toEqual([]);
     }));
 
-  test(`Ctrl+Z of an edit of a saved ${kind} goes out from the kept rows: an undo whose send had no answer when the page was left sends nothing over newer words when the same tab opens the tree again, and its words stay in the row with the note`, () =>
+  test(`Ctrl+Z of an edit of a saved ${kind} goes out from the kept rows: an undo whose send had no answer when the page was left goes out again under its key when the same tab opens the tree again, the server refuses it over the newer words and keeps them, and its words stay in the row with the note`, () =>
     withServer(async (server) => {
       const before = textOf(server, id);
       const tree = await openTree();
@@ -299,7 +308,13 @@ for (const { kind, row: id } of EDITS.filter(
       });
       expect(again.row(id).textContent).toContain(before);
       await rest(50);
-      expect(server.sent).toHaveLength(2);
+      expect(server.sent, "the kept undo did not go out once more").toHaveLength(3);
+      expect(server.sent[2]?.key).toBe(server.sent[1]?.key ?? "");
+      expect(server.sent[2]?.request).toEqual(server.sent[1]?.request);
+      await expect(answerOf(server, server.sent[2])).rejects.toMatchObject({
+        code: "NODE_CHANGED",
+        status: 409,
+      });
       expect(textOf(server, id)).toBe("Somebody's newer words.");
     }));
 }

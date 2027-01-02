@@ -1,10 +1,9 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { Button, ButtonLink } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { versionsNewestFirst } from "../../api/artifact-version";
-import type { Artifact, Version } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { CopyButton } from "../../components/CopyButton";
 import { CONTROL, controlIn } from "../../components/control-names";
@@ -12,6 +11,7 @@ import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MoreMenu } from "../../components/MoreMenu";
 import { MultiSelect } from "../../components/MultiSelect";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -31,7 +31,6 @@ import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   CLOSED_ISSUE_DELETE_REFUSAL,
   CLOSED_ISSUE_NAME_VERSION_REFUSAL,
@@ -43,7 +42,7 @@ import {
 } from "./DocumentWayBack";
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
-import { useVersionPages } from "./useVersionPages";
+import { MoreVersions, useVersionPages } from "./useVersionPages";
 import type { Comparison } from "./VersionComparison";
 import { VersionMenu, versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
@@ -136,12 +135,13 @@ export function ArtifactHeader({
     [toolbar?.versions, artifact.versions]
   );
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const { afterOptions, onScrollEnd, versions } = useVersionPages(
+  const listed = useVersionPages(
     artifact.id,
-    toolbar?.versionCount,
+    comparison === undefined ? toolbar?.versionCount : undefined,
     seed,
     versionsOpen
   );
+  const versions = comparison?.versions ?? listed.versions;
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   const shown = version === undefined ? "" : String(version);
   const shownVersion = versionShown(versions, version);
@@ -230,13 +230,13 @@ export function ArtifactHeader({
       {comparison === undefined ? (
         <div className="flex min-w-0 max-w-56">
           <MultiSelect
-            afterOptions={afterOptions}
+            afterOptions={<MoreVersions older={listed.older} />}
             emptyMessage="No version matches that."
             label="Version"
             mode="single"
             onOpenChange={setVersionsOpen}
             onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
-            onScrollEnd={onScrollEnd}
+            onScrollEnd={listed.older?.onScrollEnd}
             open={versionsOpen}
             optionDetail={(value) =>
               toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
@@ -257,6 +257,7 @@ export function ArtifactHeader({
             approvedVersion={toolbar?.approvedVersion}
             hasCurrent
             label="Version"
+            older={comparison.older}
             onOpenChange={setVersionsOpen}
             onPick={openVersion}
             open={versionsOpen}

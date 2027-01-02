@@ -258,7 +258,7 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	info := p.registered(t)
 	require.Equal(t, "INFRA-12 implementer", info.Title)
-	require.Equal(t, []string{"aside", "steer"}, info.Capabilities)
+	require.Equal(t, []string{"steer", "aside"}, info.Capabilities)
 	require.Equal(t, listenerwire.SessionState("live"), info.State)
 
 	p.begin()
@@ -520,7 +520,7 @@ func forHub(e listenerwire.Envelope) listenerwire.Envelope {
 	return e
 }
 
-func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) {
+func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) []byte {
 	t.Helper()
 	var key string
 	e = forHub(changed(t, e, func(event, message, delivery map[string]any) {
@@ -541,6 +541,7 @@ func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event
 	answer, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
+	return answer
 }
 
 func asDelivery(mode string) func(event, message, delivery map[string]any) {
@@ -554,11 +555,16 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	const text = "Please start.\n\n![the page](dispatch://agent/" + hubSession + "/artifact/page@v2)\n![gone](dispatch://INFRA-12/artifact/gone@v1)"
 	picture := "\x89PNG\r\n\x1a\nthe rest"
 	p := startPod(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() == "/api/v1/agents/"+hubSession+"/artifacts/page/versions/2" {
+		switch r.URL.RequestURI() {
+		case "/api/v2/agents/" + hubSession + "/artifacts?slug=page":
+			_, _ = io.WriteString(w, `{"items":[{"id":"held","slug":"page"}]}`)
+		case "/api/v2/artifacts/held/versions/2":
 			_, _ = io.WriteString(w, picture)
-			return
+		case "/api/v2/issues/INFRA-12/artifacts?slug=gone":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	p.begin()
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", text), asDelivery("steer"))
@@ -596,6 +602,20 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
 }
 
+// Dispatch sends the notes of a task, such as a new finding for a CI fix, as an aside. The listener refuses a mode
+// that the session does not list, so the agent's own conversation gets one only while the program lists aside.
+func TestAnAsideGoesIntoTheConversation(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	answer := p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "A new finding: the build fails."), asDelivery("aside"))
+	require.NotContains(t, string(answer), "does not advertise")
+	p.awaitWaiting(t, 1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Equal(t, "d1", p.waiting[0])
+}
+
 // The listener hands over the messages of a session that is no longer there to the next holder of its role.
 func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	t.Parallel()
@@ -623,10 +643,47 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
 }
 
+const storedPicture = "\x89PNG\r\n\x1a\nthe rest"
+
+func linkTo(dispatch roundtrip.Func) *link {
+	return &link{
+		Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)},
+		http:     &http.Client{Transport: dispatch, Timeout: callTimeout},
+	}
+}
+
+func picturesOfDispatch(r *http.Request) (*http.Response, error) {
+	answer := storedPicture
+	if slug := r.URL.Query().Get("slug"); slug != "" {
+		answer = `{"items":[{"id":"named","slug":"another-name"}]}`
+		if slug != "gone" {
+			answer = fmt.Sprintf(`{"items":[{"id":"named","slug":"another-name"},{"id":"id-of-%[1]s","slug":%[1]q}]}`, slug)
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(answer)), Request: r}, nil
+}
+
+func TestAPictureIsReadByTheIDThatTheListOfItsOwnerGives(t *testing.T) {
+	var asked []string
+	l := linkTo(func(r *http.Request) (*http.Response, error) {
+		asked = append(asked, r.URL.RequestURI())
+		return picturesOfDispatch(r)
+	})
+	blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3) ![gone](dispatch://INFRA/artifact/gone@v4)")
+	require.Equal(t, []string{
+		"/api/v2/issues/INFRA-1/artifacts?slug=a", "/api/v2/artifacts/id-of-a/versions/1",
+		"/api/v2/agents/session-1/artifacts?slug=b", "/api/v2/artifacts/id-of-b/versions/2",
+		"/api/v2/projects/INFRA/artifacts?issue=none&slug=c", "/api/v2/artifacts/id-of-c/versions/3",
+		"/api/v2/projects/INFRA/artifacts?issue=none&slug=gone",
+	}, asked)
+	picture := acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(storedPicture)), "image/png")
+	require.Equal(t, []acp.ContentBlock{
+		picture, picture, picture, acp.TextBlock("(A picture could not be loaded: dispatch://INFRA/artifact/gone@v4)"),
+	}, blocks)
+}
+
 func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
-	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\nthe rest")), Request: r}, nil
-	})}}
+	l := linkTo(picturesOfDispatch)
 	one := "![a](dispatch://INFRA-1/artifact/a@v1) "
 	require.Len(t, l.pictures(t.Context(), strings.Repeat(one, 8)), 8)
 	blocks := l.pictures(t.Context(), strings.Repeat(one, 9))
@@ -637,21 +694,19 @@ func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
 
 func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const picture = "\x89PNG\r\n\x1a\nthe rest"
-		slow := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		l := linkTo(func(r *http.Request) (*http.Response, error) {
 			select {
-			case <-time.After(20 * time.Second):
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(picture)), Request: r}, nil
+			case <-time.After(10 * time.Second):
+				return picturesOfDispatch(r)
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
 			}
 		})
-		l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: slow, Timeout: callTimeout}}
 		began := time.Now()
 		blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3)")
 		require.Equal(t, 30*time.Second, time.Since(began))
 		require.Equal(t, []acp.ContentBlock{
-			acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+			acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(storedPicture)), "image/png"),
 			acp.TextBlock("(A picture could not be loaded: dispatch://agent/session-1/artifact/b@v2)"),
 			acp.TextBlock("(A picture could not be loaded: dispatch://INFRA/artifact/c@v3)"),
 		}, blocks)

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/program"
 )
 
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session and its role sends,
@@ -38,9 +38,9 @@ import (
 // NativeGrant is the grant of a session on sessionpath.Native under the context id of its token's
 // authority, and Lists stores its list of projects (sessionlist.Store.Hold). Such a session is refused
 // without either, without an authority that can be read, and where the hub's layout step places sessions
-// in natslayout.ClientsAccount. Ended says whether the operator has
-// ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
-// without it no service is asked about.
+// in natslayout.ClientsAccount. Ended says whether the operator has ended pod, or the tokens of account from
+// issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
+// session's token was traded for. Without it neither is asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
@@ -74,9 +74,19 @@ type Deps struct {
 	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). start and
 	// answerSizes set them from the settings (hubDeps).
 	wakeReaders []string
+	// programs are who signs in as a program, and nil lets no program in (Settings.Programs). start and
+	// answerSizes set them from the settings (hubDeps).
+	programs *Programs
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
+	// Stored is sessionpath.Store.Stored, set where these servers are the only ones. Then a login whose token
+	// was told a path that is not in LetsIn goes on to Paths if its session's stored path is in LetsIn, and a
+	// login that leaves Paths with another path is refused.
+	Stored func(ctx context.Context, login sessionpath.Login) (sessionpath.Standing, error)
+	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
+	// that it answers. Without Program no decision gets a line.
+	Program, Hub string
 	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
 	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
 	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer
@@ -139,12 +149,19 @@ type Decision struct {
 	// It then lasts unreadEndLife at most, so that the next sign-in asks again: the row that ended the
 	// pod's connections can be finished by now, and no look would find this one.
 	EndUnread bool
+	// HoldUnread is whether the user is let in though the writer hold could not be read.
+	HoldUnread bool
+	// LabelsUnread is how the read of the labels' key ended, where the user is let in without labels for it.
+	LabelsUnread ReadResult
+	// Path is the stored path of a session, and "" for every other user.
+	Path sessionpath.Path
 }
 
 const (
 	credentialSession    = "session"
 	credentialService    = "service"
 	credentialClickHouse = "clickhouse"
+	credentialProgram    = "program"
 	credentialNone       = "none"
 )
 
@@ -202,6 +219,7 @@ const (
 	labelServiceEnded      = "service_ended"
 	labelPathNotHere       = "path_not_here"
 	labelNoAccount         = "no_account"
+	labelProgram           = "program_not_admitted"
 )
 
 func credentialKind(req Request) string {
@@ -212,6 +230,8 @@ func credentialKind(req Request) string {
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
 		return credentialClickHouse
+	case req.User == natscred.ProgramUser && req.Password != "":
+		return credentialProgram
 	}
 	return credentialNone
 }
@@ -349,11 +369,7 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 
 func longestLogin(kind config.NATSServiceKind) time.Duration {
 	switch kind {
-	case config.NATSRoleService:
-		return natsgrant.MailLoginLife
-	case config.NATSRoleStorage:
-		return natsgrant.MailLoginLife
-	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+	case config.NATSRoleService, config.NATSRoleStorage, config.NATSCatchupStore, config.NATSCatchupAnswer:
 		return natsgrant.MailLoginLife
 	case config.NATSFanout, config.NATSFanoutAnswer:
 		return natsgrant.MailLoginLife
@@ -439,7 +455,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	if longest := received.Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	decision.Expires = expiry
+	decision.Expires, decision.HoldUnread = expiry, holdErr != nil
 	return decision, nil
 }
 
@@ -475,7 +491,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
-// account the layout step of req's server gives its occupant (requestLayout).
+// account the layout step of req's server gives its occupant (requestLayout). A program that follows
+// topics is answered natsgrant.Program under the name that its own token gives (decideProgram), where
+// Settings.Programs lets programs in.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	if req.Received.IsZero() {
 		return Decision{}, errors.New("the request names no time of receipt: Request.Received is set where the service takes the hub's request")
@@ -495,6 +513,8 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 			return Decision{}, err
 		}
 		return outsideTheHold(ctx, deps, decision)
+	case credentialProgram:
+		return decideProgram(ctx, deps, req, layout)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
 }
@@ -609,10 +629,15 @@ func withRoleSends(grant natsgrant.Permissions, session string, stated *native.T
 	return joined(grant, sends), nil
 }
 
+const sessionNamedAsProgramReason = "session id begins with " + program.NamePrefix + ", which only a program's name does; sign in as a session with another id"
+
 func sessionDecision(session string, layout natslayout.Layout) (Decision, error) {
 	grant, err := natsgrant.Session(session)
 	if err != nil {
 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+	}
+	if program.Named(session) {
+		return Decision{}, refuse(labelBadSessionID, sessionNamedAsProgramReason)
 	}
 	if len(session) > exchange.MaxSessionBytes {
 		return Decision{}, refuse(labelBadSessionID, fmt.Sprintf("session id is longer than %d bytes", exchange.MaxSessionBytes))
@@ -682,6 +707,9 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		expires = longest
 	}
 	decision.Expires = expires
+	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
+		return Decision{}, refused
+	}
 	decision, err = outsideTheHold(ctx, deps, decision)
 	if err != nil {
 		return Decision{}, err
@@ -737,19 +765,34 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
-func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
+// platformCaller is who the platform token that req carries as its password says its client is, once the
+// token verifies, is live and lives no longer than a token login may.
+func platformCaller(ctx context.Context, deps Deps, req Request) (identity.Caller, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
-			return Decision{}, budgetRefusal("the service token's verification")
+			return identity.Caller{}, budgetRefusal("the service token's verification")
 		}
-		return Decision{}, refuse(labelServiceToken, "service token not verified").because(err)
+		return identity.Caller{}, refuse(labelServiceToken, "service token not verified").because(err)
 	}
 	if caller.Expiry.Sub(caller.IssuedAt) > longestServiceToken {
-		return Decision{}, refuse(labelTokenTooLong, "token lives longer than an hour")
+		return identity.Caller{}, refuse(labelTokenTooLong, "token lives longer than an hour")
 	}
 	if !caller.Expiry.After(deps.now()) {
-		return Decision{}, refuse(labelTokenNotLive, "token not live")
+		return identity.Caller{}, refuse(labelTokenNotLive, "token not live")
+	}
+	return caller, nil
+}
+
+const (
+	serviceEndedReason = "service ended: the operator has ended this pod, or the tokens of this account up to this one"
+	endUnreadReason    = "whether the operator has ended this pod or this account cannot be read"
+)
+
+func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
+	caller, err := platformCaller(ctx, deps, req)
+	if err != nil {
+		return Decision{}, err
 	}
 	var entry *config.NATSService
 	for index := range services {
@@ -759,7 +802,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 	}
 	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
-		(entry.Kind.RequiresKubernetes() && !boot.IsPodKind(caller.Account.Kind)) {
+		entry.Kind.CheckAccount(caller.Account.Kind) != nil {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User
@@ -768,7 +811,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	ended, unread := serviceEnded(ctx, deps, caller)
 	if ended {
-		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
+		return Decision{}, refuse(labelServiceEnded, serviceEndedReason)
 	}
 	records := serviceRecords(caller.Account.Address, caller.Pod)
 	if entry.Kind == config.NATSOperator {
@@ -777,7 +820,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			return Decision{}, err
 		}
 		decision.EndUnread = unread != nil
-		decision.Labels, _ = deps.labelsWhereRead(records...)
+		decision.Labels, decision.LabelsUnread = deps.labelsWhereRead(records...)
 		return decision, nil
 	}
 	labels, err := deps.labels(records...)
@@ -793,7 +836,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return decision, err
 	}
 	if unread != nil {
-		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
+		return Decision{}, refuse(labelLoginDatabase, endUnreadReason).because(unread)
 	}
 	grant, err := entryGrant(deps, *entry, caller.Issuer)
 	if err != nil {
@@ -812,6 +855,22 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 
 const endLimit = 200 * time.Millisecond
 
+func sessionEnded(ctx context.Context, deps Deps, records oauthwire.TokenRecords) *Refusal {
+	if records.Pod == "" && records.Account == "" {
+		return nil
+	}
+	ended, unread := serviceEnded(ctx, deps, identity.Caller{
+		Pod: records.Pod, Account: identity.Account{Address: records.Account}, IssuedAt: time.Unix(records.Issued, 0),
+	})
+	switch {
+	case unread != nil:
+		return refuse(labelLoginDatabase, "whether the operator has ended the pod or the account of this token cannot be read now, try again").because(unread)
+	case ended:
+		return refuse(labelServiceEnded, "service ended: the operator has ended the pod that this token comes from, or the tokens of its account up to the one that was traded for it")
+	}
+	return nil
+}
+
 func serviceEnded(ctx context.Context, deps Deps, caller identity.Caller) (ended bool, unread error) {
 	if deps.Ended == nil {
 		return false, nil
@@ -829,11 +888,12 @@ const connectionCutHeldReason = "connection_cut_held: the login that ends connec
 // decideConnectionCut admits the login also while the hold row or the ended pods cannot be read: it can
 // only list and end connections, and an ended session must not stay because a record is damaged.
 func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSService, caller identity.Caller, labels []string) (Decision, error) {
-	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
+	phase, holdErr := deps.Hold.phase(ctx)
+	if holdErr == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}
 	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
-	decision.Expires, decision.Labels = caller.Expiry, labels
+	decision.Expires, decision.Labels, decision.HoldUnread = caller.Expiry, labels, holdErr != nil
 	return decision, nil
 }
 

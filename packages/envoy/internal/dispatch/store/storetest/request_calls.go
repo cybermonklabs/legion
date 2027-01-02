@@ -371,7 +371,6 @@ const (
 	catalogueMessageID       = "ca7a0000-0000-4000-8000-000000000005"
 	catalogueDirectMessageID = "ca7a0000-0000-4000-8000-000000000006"
 	catalogueGoingRequestID  = "ca7a0000-0000-4000-8000-000000000007"
-	catalogueFileID          = "ca7a0000-0000-4000-8000-000000000008"
 	catalogueDirectPostID    = "ca7a0000-0000-4000-8000-000000000009"
 
 	catalogueProject = `insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`
@@ -390,13 +389,8 @@ const (
 	catalogueComponentMembers = `insert into public.issue_component_members (issue_key, project_key, component_id) values ('CAT-1', 'CAT', 'cat-child') on conflict do nothing`
 	catalogueArtifact         = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
 		values ('` + catalogueArtifactID + `', 'catalogue', 'catalogue', 'doc', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
-	catalogueArtifactDeletion = `insert into public.artifact_deletions (artifact_id) values ('` + catalogueArtifactID + `') on conflict do nothing`
-	catalogueDocumentSearch   = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
+	catalogueDocumentSearch = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
-	catalogueFile = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
-		values ('` + catalogueFileID + `', 'catalogue-file', 'catalogue-file', 'file', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
-	catalogueFileText = `insert into public.file_text (artifact_id, number, state, text, project_key)
-		values ('` + catalogueFileID + `', 1, 'text', 'catalogueword', 'CAT') on conflict do nothing`
 	catalogueAsk = `insert into public.asks (id, issue_key, author, question, anchor, block_id, block_artifact_id, search, project_key)
 		values ('` + catalogueAskID + `', 'CAT-1', '{"kind":"session","id":"cat-session"}', 'catalogueword',
 			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'b1', '` + catalogueArtifactID + `', 'catalogueword', 'CAT') on conflict do nothing`
@@ -411,14 +405,6 @@ const (
 		('` + catalogueDirectPostID + `', '{"kind":"user","id":"a"}', 'catalogueword', 'cat-session') on conflict do nothing`
 	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'catalogueword', 'event', 'catalogueword') on conflict do nothing`
-	catalogueSearchItems = `insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
-		select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
-		from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
-			('document', '` + catalogueFileID + `', 'user', 'a'),
-			('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
-			('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`
-	catalogueSearchItemTerms = `insert into public.search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
-		values ('issue', 'CAT-1', '{catalogueword}', '{1}', 1, 'catalogue stamp') on conflict do nothing`
 	catalogueEmbedding = `insert into public.embeddings (kind, id, text_snapshot, content_hash)
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
@@ -442,8 +428,6 @@ const (
 			(null, 1, 'artifact.renamed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}'),
 			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}')
 		) event(issue_key, seq, type, actor_kind, actor, payload) on conflict do nothing`
-	catalogueSentEvent = `insert into public.events (seq, type, actor, payload, published_destinations, notify, created_at) values
-		(1, 'comment.created', '{"kind":"user","id":"a"}', '{"id":"` + catalogueCommentID + `"}', '{cat-topic}', false, '2001-01-01 00:00:00+00')`
 
 	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
 	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
@@ -458,23 +442,50 @@ const (
 		(1, 'user_state.updated', '{"kind":"user","id":"a","act":{"session":"cat-acted"}}', '{}', false)`
 	catalogueTiedSession  = `insert into public.session_owners (session_id, login) values ('cat-tied', 'a') on conflict do nothing`
 	catalogueUnseenAccess = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
-
-	catalogueCount  = `public.dispatch_search_items('count', 'catalogueword', '', null, null, null, null, null, null, null, 100, null, null, null)`
-	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
-
-	catalogueSearchByAuthor = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, 'cat-session', null, null, null, 100, null, null, null)`
+	catalogueAllButUnseen = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'CATUNSEEN'), true)`
 )
 
-var (
-	catalogueSearched = []string{
-		catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch,
-		catalogueFile, catalogueFileText, catalogueAsk,
-		catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
+// cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a delivery, a link and
+// a task, and the pull request 1 an item alone. The hidden project names acme/unseen in each other table, and
+// acme/unseen-result in a result of a check.
+var cataloguePullRequests = []string{
+	catalogueProject, catalogueIssues, catalogueArtifact, catalogueUnseenProject,
+	`insert into public.issues (key, project_key, number, title, created_by, rank) values
+		('CATUNSEEN-1', 'CATUNSEEN', 1, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000001'),
+		('CATUNSEEN-2', 'CATUNSEEN', 2, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000002')`,
+	`insert into public.pull_request_items (repo, number, item_claims_unread) values ('acme/catalogue', 1, false), ('acme/catalogue', 2, false)`,
+	`insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value values (-1, 'acme/catalogue', 2)`,
+	`insert into public.pull_request_heads (repo, number, head_sha, state, issue_key) values ('acme/catalogue', 2, repeat('0', 40), 'open', 'CAT-1')`,
+	`insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
+		values ('acme/catalogue', 2, 'catalogue', 'https://github.com/acme/catalogue/pull/2', 'a', 'CAT-1')`,
+	`insert into public.workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/catalogue', 2, 'CAT-1', 'catalogue')`,
+	`insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://github.com/acme/catalogue/pull/2', 'link')`,
+	`insert into public.architecture_sources (project_key, repo, branch, installation_id, created_by)
+		values ('CATUNSEEN', 'acme/unseen', 'main', 1, '{"kind":"user","id":"a"}')`,
+	`insert into public.spec_sources (project_key, repo, branch, created_by) values ('CATUNSEEN', 'acme/unseen', 'main', '{"kind":"user","id":"a"}')`,
+	`insert into public.pull_request_closes (id, repo, number, issue_key, rule, status, idle_since, entered_at) overriding system value
+		values (-1, 'acme/unseen', 1, 'CATUNSEEN-1', 'idle', 'todo', now(), now())`,
+	`insert into public.merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
+		values ('acme/unseen', 1, 'CATUNSEEN-1', 2, 'CATUNSEEN-2', 1, 'main', now())`,
+	`insert into public.merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
+		values ('acme/unseen', '` + catalogueArtifactID + `', 1, '', 'CATUNSEEN-1', 'own_failure', 1, '')`,
+	`insert into public.merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict) values ('acme/unseen', '` + catalogueArtifactID + `',
+		'` + catalogueArtifactID + `', '', '[{"number":1,"rank":{"issue_key":"CATUNSEEN-1"}}]', '[]', 'unknown')`,
+	`insert into public.check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha,
+		commit_repo, verdict, actor) values ('CATUNSEEN-1', 'CATUNSEEN-1', '` + catalogueArtifactID + `', 'b1', 1, '', '', repeat('0', 40),
+		'acme/unseen-result', 'fail', '{"kind":"user","id":"a"}')`,
+}
+
+// pullRequestCalls calls admission, a statement with a place for the repository and one for the number, for the two stored
+// pull requests and for two that nobody stored.
+func pullRequestCalls(admission string) []OwnerFunctionCall {
+	calls := ownerCalls(fmt.Sprintf(admission, "acme/catalogue", 1), fmt.Sprintf(admission, "acme/catalogue", 2),
+		fmt.Sprintf(admission, "acme/catalogue", 3), fmt.Sprintf(admission, "acme/unseen-result", 1))
+	for index := range calls {
+		calls[index].Setup = []string{catalogueLimitedViewer, catalogueAllButUnseen}
 	}
-	catalogueSearchedTables = []string{
-		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "file_text", "issues", "messages", "projects", "search_items",
-	}
-)
+	return calls
+}
 
 func ownerCalls(statements ...string) []OwnerFunctionCall {
 	calls := make([]OwnerFunctionCall, len(statements))
@@ -670,10 +681,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_message_state_event_keys(array['` + catalogueMessageID + `'])`),
 	},
-	"dispatch_person_words_event_keys": {
-		Rows:  []string{catalogueSentEvent},
-		Calls: ownerCalls(`select * from public.dispatch_person_words_event_keys('cat-topic', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
-	},
 	"dispatch_privacy_active": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
@@ -723,34 +730,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select public.dispatch_role_held_hidden('cat-role', '{"private":true,"sees":["CAT"],"person":"a"}')`,
 		),
 	},
-	"dispatch_search_builtin_candidates": {
-		Rows: catalogueSearched,
-		Calls: ownerCalls(`select * from public.dispatch_search_builtin_candidates('catalogueword', null, ''::tsquery, null, null, null, null, null, null, null)`,
-			`select * from public.dispatch_search_builtin_candidates('catalogueword', null, ''::tsquery, null, null, null, 'cat-session', null, null, null)`),
-		Tables: catalogueSearchedTables,
-	},
-	"dispatch_search_condition_words": {
-		Rows:   catalogueSearched,
-		Calls:  ownerCalls(`select * from public.dispatch_search_condition_words('catalogueword'::tsquery, 100, interval '1 minute', null)`),
-		Tables: catalogueSearchedTables,
-		Unread: map[string]string{"agent_sessions": "only a filter by author reads it, and this function passes none; dispatch_search_items proves the same statement with one"},
-	},
 	"dispatch_role_for_build": {
 		Calls: ownerCalls(`select public.dispatch_role_for_build(2)`),
 	},
 	"dispatch_may_hide": {
 		Calls: ownerCalls(`select public.dispatch_may_hide()`),
-	},
-	"dispatch_search_items": {
-		Rows:   catalogueSearched,
-		Calls:  ownerCalls(`select * from `+catalogueSearch, `select * from `+catalogueCount, `select * from `+catalogueSearchByAuthor),
-		Tables: catalogueSearchedTables,
-	},
-	"dispatch_search_items_terms": {
-		Rows: catalogueSearched,
-		Calls: ownerCalls(`select * from public.dispatch_search_items_terms(
-			(select array_agg(found.item) from ` + catalogueSearch + ` found), 'catalogue stamp', null)`),
-		Tables: append([]string{"search_items_bm25_terms"}, catalogueSearchedTables...),
 	},
 	"dispatch_search_sees_every_project": {
 		Calls: ownerCalls(`select public.dispatch_search_sees_every_project()`),
@@ -879,6 +863,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"priority_members_recompute": {
 		Rows:  []string{catalogueIssues},
 		Calls: ownerCalls(`select public.priority_members_recompute(array['CAT-1'], null, true)`),
+	},
+	"pull_request_item_admission": {
+		Rows:  cataloguePullRequests,
+		Calls: pullRequestCalls(`select * from public.pull_request_item_admission('%s', %d)`),
+	},
+	"pull_request_items_admission": {
+		Rows:  cataloguePullRequests,
+		Calls: pullRequestCalls(`select * from public.pull_request_items_admission(array['%s'], array[%d])`),
 	},
 	"session_addressed_visible": {
 		Rows: []string{

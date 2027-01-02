@@ -20,7 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -55,9 +55,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
+        "//packages/envoy/internal/dispatch/api/issues/nodes",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
-        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/askstest",
         "//packages/envoy/internal/dispatch/asks/routes",
@@ -94,7 +94,6 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
@@ -105,6 +104,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//persistence",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
     ],
 )
 

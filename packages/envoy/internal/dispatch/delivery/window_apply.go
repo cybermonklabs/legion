@@ -87,9 +87,13 @@ type windowSource struct {
 	delivery string
 }
 
+func readinessOfACheck(kind string) bool {
+	return kind == "readiness_status" || kind == "readiness_check_run"
+}
+
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
-	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
+	if readinessOfACheck(payload["kind"]) {
 		event := "status"
 		if payload["kind"] == "readiness_check_run" {
 			event = "check_run"
@@ -427,7 +431,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	return applyWindowSource(withWindowReadAt(ctx, in.readTime()), in.pool, in.windowCI, in.windowLog(), source, queueAt)
+	return applyWindowSource(ctx, in.pool, in.windowCI, in.windowLog(), source, queueAt)
 }
 
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {

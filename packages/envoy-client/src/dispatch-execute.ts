@@ -1,4 +1,4 @@
-import type { WhoamiResponse } from "@legion/contracts";
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { printsJson, readAtCut, withLeftOut } from "./dispatch-commands/as-of";
 import { checkDispatchCall, dispatchServerUrls } from "./dispatch-commands/check";
 import { commandContext } from "./dispatch-commands/command-context";
@@ -26,21 +26,10 @@ export type {
 export { asObject } from "./dispatch-commands/context";
 export {
   OPEN_BLOCK_ASK_THE_HUMAN,
-  OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
   refuseOpenDecisionBlocks,
 } from "./dispatch-commands/decision-blocks";
-export type {
-  DocumentBlock,
-  DocumentBlocks,
-  DocumentTarget,
-  DocumentTargetContext,
-} from "./dispatch-commands/document-targets";
-export {
-  readDocumentBlocks,
-  resolveIssueDocument,
-  resolveIssueDocumentId,
-} from "./dispatch-commands/document-targets";
+export { resolveIssueDocument, resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 export { dispatchRefFromUrl, linkBaseOf } from "./dispatch-commands/links";
 export { formatOpenAsksSummary, positionText } from "./dispatch-commands/render-item";
 export { parseDispatchRef } from "./dispatch-owner";
@@ -51,8 +40,8 @@ export async function executeDispatchTool(
 ): Promise<DispatchToolResult> {
   const now = input.now ?? Date.now;
   const began = now();
-  let identity: Promise<WhoamiResponse> | undefined;
-  const whoami = (): Promise<WhoamiResponse> => {
+  let identity: Promise<MeV2> | undefined;
+  const whoami = (): Promise<MeV2> => {
     identity ??= dispatchClientFor(input)
       .whoami()
       .catch((error: unknown) => {

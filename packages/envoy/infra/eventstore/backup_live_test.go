@@ -3,6 +3,7 @@
 package eventstore_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -23,8 +24,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/infra/eventstore"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -41,6 +42,7 @@ const backupTestKeeperSettings = "<coordination_settings><force_sync>false</forc
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
 	wgetBinary := "wget"
+	storestate := os.Getenv("EVENTSTORE_STORESTATE")
 	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
 		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 		require.NotEmpty(t, root, "runfiles root for the declared ClickHouse and GNU wget")
@@ -49,8 +51,12 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		require.NotEmpty(t, wget, "runfile for the GNU wget the backup script calls")
 		wgetBinary = filepath.Join(root, filepath.FromSlash(wget))
 		t.Setenv("PATH", filepath.Dir(wgetBinary)+":"+os.Getenv("PATH"))
+		program := os.Getenv("EVENTSTORE_STORESTATE_RUNFILE")
+		require.NotEmpty(t, program, "runfile for storestate, Dispatch's program that migrates the stores")
+		storestate = filepath.Join(root, filepath.FromSlash(program))
 	}
 	require.NotEmpty(t, binary, "EVENTSTORE_CLICKHOUSE names the clickhouse %s static binary", clickhouseRelease)
+	require.NotEmpty(t, storestate, "EVENTSTORE_STORESTATE names the program built from internal/dispatch/telemetry/telemetrytest/cmd/storestate")
 	version, err := exec.Command(binary, "--version").CombinedOutput()
 	require.NoError(t, err, "%s", version)
 	require.Contains(t, string(version), "version "+clickhouseRelease+" ", "the binary is the release the store runs")
@@ -96,15 +102,15 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	writer := startReplica(1)
 	// The source and destination use independent servers and Keeper logs.
-	var applied []int
+	var applied []string
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
-			require.NotEmpty(t, migrateBackupStore(t, source, passwords.Schema))
+			require.NotEmpty(t, migrateBackupStore(t, storestate, source, passwords.Schema))
 		})
 		t.Run("Destination", func(t *testing.T) {
 			t.Parallel()
-			applied = migrateBackupStore(t, writer, passwords.Schema)
+			applied = migrateBackupStore(t, storestate, writer, passwords.Schema)
 		})
 	}) {
 		t.FailNow()
@@ -172,7 +178,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		delete(counts, "events.legion_schema_versions")
 		require.Equal(t, held, counts, "replica %s holds every row the store held and every row stored since", r.name)
 		roles := strings.Fields(r.query(t, "default", "", "SELECT name FROM system.roles ORDER BY name"))
-		require.Equal(t, []string{telemetry.RoleBusWriter, telemetry.RoleDispatchReader, telemetry.RoleReader}, roles, r.name)
+		require.Equal(t, []string{eventstoreaccess.RoleBusWriter, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleReader}, roles, r.name)
 		r.exec(t, "default", "", "SYSTEM RELOAD USERS")
 		require.Equal(t, fmt.Sprint(len(applied)),
 			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
@@ -181,16 +187,16 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 
 const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
 
-func migrateBackupStore(t *testing.T, s *server, password string) []int {
+func migrateBackupStore(t *testing.T, storestate string, s *server, password string) []string {
 	t.Helper()
 	started := time.Now()
-	applied, err := telemetry.Migrate(t.Context(), telemetry.NewClient(s.url, telemetry.Login{User: eventstore.SchemaUser, Password: password}),
-		func(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
-			return fn(ctx, func(context.Context) error { return nil })
-		})
-	require.NoError(t, err)
+	migrate := exec.CommandContext(t.Context(), storestate, "-migrate", "-url", s.url, "-schema-password", password)
+	var refusal bytes.Buffer
+	migrate.Stderr = &refusal
+	applied, err := migrate.Output()
+	require.NoError(t, err, "migrate %s: %s", s.name, &refusal)
 	t.Logf("migrating %s took %s", s.name, time.Since(started))
-	return applied
+	return strings.Fields(string(applied))
 }
 
 func insertRows(t *testing.T, s *server, password string) {

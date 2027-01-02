@@ -18,7 +18,7 @@ import (
 
 func TestAnOperatorSeesAndRepairsTheMailOfASession(t *testing.T) {
 	const session, replaced, other = "ses_a", "ses_b", "ses_c"
-	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{userEntry("operator", "operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased))}, everyone)
+	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{operatorUser()}, everyone)
 	h.private("ALPHA", "PRIV")
 	r, l, ctx := h.run(runsAs{old: h.box}), h.login(everyone), testwait.Context(t)
 	wide := fullScope
@@ -39,7 +39,7 @@ func TestAnOperatorSeesAndRepairsTheMailOfASession(t *testing.T) {
 	h.fanoutReads(session)
 	waits := h.holds(session)
 
-	operator := operatorOver(connectAs(t, h.url, natsgo.UserInfo("operator", "operator"), natsgo.CustomInboxPrefix(natsgrant.CatchupOperatorInbox)))
+	operator := h.operator()
 	reports := func(session string) sessionmail.Report {
 		t.Helper()
 		report, err := operator.Report(ctx, session)
@@ -95,4 +95,60 @@ func TestAnOperatorSeesAndRepairsTheMailOfASession(t *testing.T) {
 	page = s.hearsOfGaps(r)
 	require.Equal(t, append(seqsOf(handled), waits.Seq), numbersOf(page))
 	require.Len(t, page.Gaps, 1)
+}
+
+// TestAnOperatorSeesTheMailOfASessionThatIsAway asks for the report of a session that has stopped, while fan-out's own loop copies its mail.
+// For a session whose list lacks the topic of these messages nothing waits, and nothing comes.
+func TestAnOperatorSeesTheMailOfASessionThatIsAway(t *testing.T) {
+	const session, another = "ses_a", "ses_b"
+	h := startFullHubWith(t, []string{operatorUser()}, session, another)
+	h.follows(session, another)
+	h.session(session).comesToStand(h.service)
+	h.leaves(session)
+	h.forgetsThePresenceOf(session)
+	said := []string{"text " + newRequestID()}
+	first := h.logs(eventOf("ALPHA", h.issues[session], `{"title":"`+said[0]+`"}`))
+	for range 9 {
+		said = append(said, h.tells(h.issues[session]))
+	}
+	h.passesAll()
+
+	operator := h.operator()
+	report, err := operator.Report(testwait.Context(t), session)
+	require.NoError(t, err)
+	require.Empty(t, report.Unread)
+	require.Equal(t, []sessionmail.Reason{{Code: "away"}}, report.Reasons)
+	require.Len(t, report.Mailboxes, 1)
+	waits := report.Mailboxes[0]
+	require.EqualValues(t, len(said), *waits.Waiting)
+	require.False(t, *waits.WaitingIsLeast)
+	require.EqualValues(t, first, *waits.Oldest.Value.LogSeq)
+	require.EqualValues(t, h.storedAt(first).UnixMilli(), *waits.Oldest.Value.FirstAt)
+	report, err = operator.Report(testwait.Context(t), another)
+	require.NoError(t, err)
+	require.Empty(t, report.Unread)
+	require.Len(t, report.Mailboxes, 1)
+	require.Zero(t, *report.Mailboxes[0].Waiting)
+	require.Equal(t, sessionmail.Nullable[sessionmail.Copy]{Present: true}, report.Mailboxes[0].Oldest)
+
+	h.comesBack(session)
+	require.Equal(t, said, textsOf(h.hears(session).copies[session]))
+	require.Empty(t, h.hears(another).copies)
+}
+
+func operatorUser() string {
+	return userEntry("operator", "operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased))
+}
+
+func (h *mailHub) operator() *sessionmail.Client {
+	h.t.Helper()
+	return operatorOver(connectAs(h.t, h.url, natsgo.UserInfo("operator", "operator"), natsgo.CustomInboxPrefix(natsgrant.CatchupOperatorInbox)))
+}
+
+func (h *mailHub) forgetsThePresenceOf(session string) {
+	h.t.Helper()
+	key, err := native.PresenceKeySubject(session, "instance-"+session)
+	require.NoError(h.t, err)
+	require.NoError(h.t, h.stored.PurgeStream(presenceStream, &natsgo.StreamPurgeRequest{Subject: key}))
+	h.store.AwaitReplicated(h.t, presenceStream)
 }

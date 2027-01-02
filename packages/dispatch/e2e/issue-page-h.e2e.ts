@@ -1019,10 +1019,12 @@ test("with a mouse in a low window Add's menu keeps its entries 28 px high and s
       all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
     );
     expect(heights).toEqual(heights.map(() => 28));
-    expect(
-      await menu.evaluate((list) => list.scrollHeight > list.clientHeight),
-      "the menu does not scroll"
-    ).toBe(true);
+    await expect
+      .poll(
+        () => menu.evaluate((list) => list.scrollHeight > list.clientHeight),
+        "the menu does not scroll"
+      )
+      .toBe(true);
     await expect(menu, "Add's menu is out of view").toBeInViewport({ ratio: 1 });
     await page.keyboard.press("End");
     await expect(entries.last(), "End does not scroll to the last entry").toBeInViewport({
@@ -2280,7 +2282,7 @@ test("the Legion block names the place, the wait and a failed read in each state
     live.refuse = false;
     const retry = block.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
     const drawn = await retry.boundingBox();
-    expect(drawn?.height, "Retry is not as high as the page's other small buttons").toBeCloseTo(24);
+    expect(drawn?.height, "Retry is higher than a line of its words").toBeCloseTo(20);
     await retry.click();
     await expect(block.getByRole("alert")).toHaveCount(0);
     await expect(legionLine(page, "phase")).toHaveText(

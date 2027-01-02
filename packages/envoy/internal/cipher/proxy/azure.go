@@ -365,7 +365,7 @@ func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secr
 	// out already and failed a read that never stalled.
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	minted, err := s.grants.AirlockAccessPlaceholder(reads, info.grant.GrantID, chosen.name, slot)
+	minted, err := s.grants.AirlockAccessPlaceholder(reads, info.grant.GrantID, info.grant.EnrollmentID, chosen.name, slot)
 	if err != nil {
 		status, code, why := s.grantRefusal(reads, "azure access placeholder", err)
 		return nil, status, code, why
@@ -453,6 +453,7 @@ func (s *Server) exchangeAt(ctx context.Context, endpoint string, form url.Value
 		return 0, nil, errors.New(upstreamReason(err))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// arch: sends id=broker-azure in="Secrets broker" to="Other outside services" via="HTTPS OAuth" crosses="Azure federated workload assertion and access token acquired by the broker proxy" direction="two-way" when="an Azure exchange rule in BROKER_PROFILES_FILE"
 	answer, err := s.upstream.RoundTrip(request)
 	if err != nil {
 		return 0, nil, errors.New(upstreamReason(err))

@@ -1,0 +1,79 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "envoy-follow_lib",
+    srcs = [
+        "lines.go",
+        "main.go",
+        "signin.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-follow",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/cmd/envoy-follow/follow",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsurl",
+        "//packages/envoy/program",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "envoy-follow",
+    embed = [":envoy-follow_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoy-follow_test",
+    size = "small",
+    srcs = [
+        "envoy_live_test.go",
+        "follow_live_test.go",
+        "lines_test.go",
+        "main_test.go",
+        "token_test.go",
+    ],
+    embed = [":envoy-follow_lib"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/calloutinventory",
+        "//packages/envoy/internal/testnats/ownmail/mailservices",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/program",
+        "//packages/envoy/testnatscallout",
+        "//packages/envoy/topology",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "follow_live_test",
+    size = "small",
+    of = "envoy-follow_test",
+    args = ["-test.parallel=8"],
+    deadline = 60,
+    tag = "natslive",
+)

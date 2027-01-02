@@ -1,9 +1,10 @@
 /** @stack real typing in the Conversation outline: a key typed on the blank line of a tree of 400
- *  posts costs at most three times what it costs in a tree of 20, and each field of the
- *  outline keeps what a person writes in it - the blank line, the editor of the person's own post
- *  opened from its menu, and a check's Fails when: an input method's composition and the keys
- *  pressed while it composes, undo and redo, the caret after a letter typed between two words, a
- *  picked mention, a draft kept over a reload, words the server refused, three lines and a paste */
+ *  posts costs at most three times what it costs in a tree of 20, its first letter restyles less than
+ *  one more element for each post more while the notice of a new version is open, and each field of
+ *  the outline keeps what a person writes in it - the blank line, the editor of the person's own post opened from its menu, and a check's Fails
+ *  when: an input method's composition and the keys pressed while it composes, undo and redo, the
+ *  caret after a letter typed between two words, a picked mention, a draft kept over a reload,
+ *  words the server refused, three lines and a paste */
 
 import { baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
@@ -29,6 +30,9 @@ const LONG = 400;
 const ROUNDS = 3;
 
 const MOST = 3;
+
+const MOST_RESTYLED_PER_ROW = 1;
+const NEWER_BUILD = "/assets/index-AAAAAAAA.js";
 
 const OWN = "A post of my own.";
 
@@ -248,6 +252,49 @@ async function openFailsWhen(page: Page, title: string): Promise<{ field: Locato
   return { field, key };
 }
 
+interface TraceEvent {
+  readonly args?: { readonly data?: { readonly type?: string }; readonly elementCount?: number };
+  readonly name: string;
+  readonly pid: number;
+  readonly tid: number;
+  readonly ts: number;
+}
+
+async function firstLetterRestyle(page: Page, key: string, rows: number): Promise<number> {
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(treeOf(page).locator('[data-tree-row^="comment/"]')).toHaveCount(rows);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  await page.locator("[data-tree-blank]").tap();
+  const field = rowWords(page);
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await page.evaluate(() => document.fonts.ready);
+  await nextFrames(page);
+  const browser = page.context().browser();
+  if (browser === null) throw new Error("the page has no browser to trace");
+  await browser.startTracing(page, { categories: ["devtools.timeline"] });
+  await page.keyboard.type(TYPED.charAt(0));
+  await expect(field).toHaveValue(TYPED.charAt(0));
+  await nextFrames(page);
+  const trace: { readonly traceEvents: readonly TraceEvent[] } = JSON.parse(
+    (await browser.stopTracing()).toString()
+  );
+  const down = trace.traceEvents.find(
+    (event) => event.name === "EventDispatch" && event.args?.data?.type === "keydown"
+  );
+  if (down === undefined) throw new Error("the trace holds no keydown");
+  return trace.traceEvents
+    .filter(
+      (event) =>
+        event.name === "UpdateLayoutTree" &&
+        event.pid === down.pid &&
+        event.tid === down.tid &&
+        event.ts >= down.ts
+    )
+    .reduce((sum, event) => sum + (event.args?.elementCount ?? 0), 0);
+}
+
 test.describe("on a phone 390 px wide, as the release tester typed", () => {
   test.use({
     deviceScaleFactor: 2,
@@ -281,6 +328,24 @@ test.describe("on a phone 390 px wide, as the release tester typed", () => {
       ratio,
       `the middle key took ${ms(shortMiddle)} at ${SHORT} posts and ${ms(longMiddle)} at ${LONG}, ${ratio.toFixed(2)} times as long (${each})`
     ).toBeLessThanOrEqual(MOST);
+  });
+
+  // SLOW(>=2s): 420 posts written through the API, then two page loads and one letter typed in each under a trace.
+  test(`tree-typing-restyle: while the notice of a new version is open, the first letter typed on the blank line of a tree of ${LONG} posts restyles less than ${MOST_RESTYLED_PER_ROW} element more for each post that a tree of ${SHORT} lacks`, async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await page.route("**/api/v2/dashboard-builds", (route) =>
+      route.fulfill({ json: { items: [{ entry: NEWER_BUILD }], limit: 50, offset: 0, total: 1 } })
+    );
+    const short = await seededTree("A short conversation", SHORT);
+    const long = await seededTree("A long conversation", LONG);
+    const shortCount = await firstLetterRestyle(page, short, SHORT);
+    const longCount = await firstLetterRestyle(page, long, LONG);
+    expect(
+      longCount,
+      `the first letter restyled ${shortCount} elements at ${SHORT} posts and ${longCount} at ${LONG}`
+    ).toBeLessThan(shortCount + (LONG - SHORT) * MOST_RESTYLED_PER_ROW);
   });
 });
 

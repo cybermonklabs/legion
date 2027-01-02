@@ -71,9 +71,13 @@ go_library(
         "workflow_prepared_pull.go",
         "workflow_task_waits.go",
         "workflow_tasks.go",
+        "workflow_worker_waits.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/legion",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchsettings",

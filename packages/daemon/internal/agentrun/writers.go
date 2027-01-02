@@ -1,13 +1,19 @@
 package agentrun
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -22,6 +28,8 @@ type part struct {
 type written struct {
 	part
 	Blocks   int       `json:"blocks,omitempty"`
+	Text     string    `json:"text,omitempty"`
+	Ahead    int       `json:"ahead,omitempty"`
 	Delivery string    `json:"delivery"`
 	Actor    string    `json:"actor,omitempty"`
 	At       time.Time `json:"at,omitzero"`
@@ -42,6 +50,10 @@ func (r *runner) readWriters() {
 }
 
 func (r *runner) remember(line written) {
+	if line.Text != "" {
+		r.texts[line.Message] = line
+		return
+	}
 	r.saved[line.Delivery] = true
 	if line.Message != "" {
 		r.writers[line.part] = line
@@ -64,22 +76,109 @@ func (r *runner) claim(line written) error {
 	return err
 }
 
+func (r *runner) sends(id string, note, blocks []acp.ContentBlock) {
+	if !r.program.Joins() {
+		return
+	}
+	line := written{part: part{Message: id}, Text: digest(Joined(append(slices.Clone(note), blocks...)))}
+	if len(note) > 0 {
+		line.Ahead = len(Joined(note))
+	}
+	if err := r.claim(line); err != nil {
+		r.log.Error("after a new start the clients do not see who wrote a message", "sent", id, "error", err)
+	}
+}
+
+// Joined gives the one text that a program whose Joins is true makes of the texts of a request.
+func Joined(blocks []acp.ContentBlock) string {
+	var texts []string
+	for _, block := range blocks {
+		switch {
+		case block.Text != nil:
+			texts = append(texts, block.Text.Text)
+		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
+			texts = append(texts, block.Resource.Resource.TextResourceContents.Text)
+		}
+	}
+	return strings.TrimSpace(strings.Join(texts, "\n\n"))
+}
+
+func digest(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *runner) findWriters(conversation string) {
+	for _, id := range r.journal.Unproven(conversation) {
+		message := r.journal.Message(id)
+		if shown, there, _ := r.shows(id, conversation, message.Sent); there {
+			r.mu.Lock()
+			line := r.partOf(shown, nil)
+			line.Delivery, line.Actor, line.At = id, message.Actor, message.Went
+			r.remember(line)
+			r.readShellsIn(message.Turn)
+			r.mu.Unlock()
+		}
+	}
+}
+
 func (r *runner) again(update acpclient.Update) bool {
 	if update.Typed == nil || update.Typed.Update.UserMessageChunk == nil || update.Typed.Update.UserMessageChunk.MessageId == nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if id := string(*update.Typed.Update.UserMessageChunk.MessageId); id == r.played.Message {
+	if id := sentAs(*update.Typed); id == r.played.Message {
 		r.played.Block++
 	} else {
 		r.played = part{Message: id}
 	}
-	known := r.wrote(r.played)
-	if r.session != nil || known.Delivery == "" {
+	if r.session != nil {
 		return false
 	}
-	r.hub.Again(update.Raw, acphub.Message{ID: known.Delivery, Actor: known.Actor}, known.At)
+	if !r.program.Joins() || r.played.Block > 0 {
+		return r.play(update.Raw)
+	}
+	text := Joined([]acp.ContentBlock{update.Typed.Update.UserMessageChunk.Content})
+	sent := r.texts[r.played.Message]
+	if digest(text) != sent.Text || sent.Ahead < 0 || sent.Ahead > len(text) {
+		r.played = part{}
+		return false
+	}
+	if sent.Ahead == 0 {
+		return r.play(update.Raw)
+	}
+	r.playText(*update.Typed, text[:sent.Ahead])
+	if message := strings.TrimPrefix(text[sent.Ahead:], "\n\n"); message != "" {
+		r.played.Block++
+		r.playText(*update.Typed, message)
+	}
+	return true
+}
+
+func sentAs(again acp.SessionNotification) string {
+	var id string
+	if again.Meta.Get(legionacp.KeyMessageID, &id) == nil && id != "" {
+		return id
+	}
+	return string(*again.Update.UserMessageChunk.MessageId)
+}
+
+func (r *runner) playText(again acp.SessionNotification, text string) {
+	chunk := *again.Update.UserMessageChunk
+	chunk.Content = acp.TextBlock(text)
+	again.Update.UserMessageChunk = &chunk
+	if params := r.encoded(again); !r.play(params) {
+		r.hub.Update(params)
+	}
+}
+
+func (r *runner) play(params json.RawMessage) bool {
+	known := r.wrote(r.played)
+	if known.Delivery == "" {
+		return false
+	}
+	r.hub.Again(params, acphub.Message{ID: known.Delivery, Actor: known.Actor}, known.At)
 	return true
 }
 

@@ -358,7 +358,8 @@ minute that was not stored.
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
+`notifications.envoy.github_rate.>`, those three forms, and of the other notification subjects only
+the projects' state and worker lanes, `notifications.legion.<token>.state` and `.worker`. A
 `daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
 whose grant the auth service narrows to the account's exchange projects, receives them on
 `_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
@@ -1398,6 +1399,24 @@ What each part is for:
   already runs. Pacing is off unless you set a positive rate. The rate is per daemon and is a
   ceiling, not the rate a wave keeps: each wake waits its turn, then waits a random part of an
   interval. A long wave sustains about two thirds of the configured rate.
+  With pacing on, three reported HTTP 429 or 529 turn ends from at least two claims in one
+  minute hold new admissions and paced wakes. A role already in a turn keeps running.
+  A report comes from the role's launcher or from the plugin of its session,
+  and the daemon counts it only after it has stored the turn that the report ends.
+  Each turn counts once:
+  a retry inside the turn, a second report of the same turn
+  and the prompt result of a turn already reported do not count.
+  The hold ends two minutes after the latest qualifying set of reports or when the daemon
+  restarts. Waiting wakes resume through the pacer without a burst. Only newly accepted
+  reports count after a restart.
+  The log line `provider capacity hold began` gives the deadline and the reports behind the hold.
+  The log line `provider capacity hold ended` gives the cause:
+  `deadline`, or `daemon stopped` when the daemon stops during the hold.
+  Each daemon start with pacing on logs that it holds nothing from an earlier process.
+  During a hold, `legion state` prints
+  `provider capacity hold until <deadline>: <n> wakes and <m> admissions held`,
+  then one line for each report behind the hold: its claim, its HTTP status and its time.
+  `legion state --json` gives the same facts in `capacityHold`.
   Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
@@ -1469,10 +1488,11 @@ What each part is for:
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
-  `worker_backends: {implementer: claude}`. Each key is an issue role, each value `omp` (the
+  `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
   default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
-  `reviewer` and `merger`) under either runtime; the loader refuses `claude` for the architect, naming
-  why, and refuses any other value. The controller always runs on Oh My Pi. A tmux daemon running a
+  `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
+  `acp_roles` names them. Else the loader refuses `claude` for these two, naming why. It refuses any
+  other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
   Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
   server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
   `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. A Kubernetes daemon
@@ -1681,7 +1701,7 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   `legion config check` and `legion probe-image` refuse the file, with:
 
   ```text
-  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane and each agent of a role in acp_roles presents, where every other Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
   ```
 
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
@@ -1837,7 +1857,9 @@ It launches the controller at boot as an Agent Sandbox pod, `legion-<project>-co
 same model access as the workers and a volume of its own, which its Sandbox owns, relaunches it when it
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
-default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
+default) when the daemon relaunches it: then the daemon starts a fresh session instead. The daemon
+reads the age from the session's ID. Where the ID tells no time, as with Claude Code, it counts from
+the session's first registration. The
 daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
@@ -2316,8 +2338,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later. A returned kept place can also move the estimate. A controller's or operator's
   stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
-  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
-  ordinary read has no such line.
+  An ordinary read has no such line unless a paced wake is waiting.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
   the pacing's estimate of when the last of that wave goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
@@ -2326,6 +2347,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
+
+  While provider capacity holds admissions and paced wakes, `legion state` also shows the
+  deadline, the reports behind the hold and the number of held wakes and admissions.
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -2520,6 +2544,11 @@ alerts for the first ten facts of each kind, using the same event key across boo
 (`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`) so the receiver can
 deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The ERROR lines
 name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
+
+A `conversation-unsaved` alert says that the conversation of the project's controller is not saved
+outside its pod, where `acp_roles` names the controller. The architect of an issue hears this for an
+agent of the issue, and the controller has no architect. Its key names the agent and the first save
+that failed. An agent causes at most one such alert an hour.
 
 A failure that is the store's and not the fact's is not one of these. One the store may clear (a
 failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows

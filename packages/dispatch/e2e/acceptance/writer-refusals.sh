@@ -260,9 +260,9 @@ check_whoami() {
     row_fail_http "$row"
     return 1
   fi
-  got="$(jq -c '{kind, owner, scopes: ((.scopes // []) | sort), session}' "$work/body")"
-  want="$(jq -cn --arg o "$dev_login" --argjson s "$2" --arg ses "$3" \
-    '{kind: "agent", owner: $o, scopes: ($s | sort), session: (if $ses == "" then null else $ses end)}')"
+  got="$(jq -c '{kind, person, scopes: ((.scopes // []) | sort), session}' "$work/body")"
+  want="$(jq -cn --arg p "$dev_login" --argjson s "$2" --arg ses "$3" \
+    '{kind: "agent", person: $p, scopes: ($s | sort), session: (if $ses == "" then null else $ses end)}')"
   if [[ "$got" != "$want" ]]; then
     row_fail "$row" "$status" "ASSERT_WHOAMI" "whoami ${got}, want ${want}"
     return 1
@@ -1456,7 +1456,7 @@ run_person_scope() {
   fi
 
   mint_personal_token person '["person"]'
-  request bearer:person GET "/api/v1/whoami"
+  request bearer:person GET "/api/v2/me"
   if check_whoami person-token-whoami '["person"]' ""; then
     row_pass person-token-whoami
   fi
@@ -1610,12 +1610,12 @@ run_own_post() {
   local cred kind op via
 
   mint_personal_token personal '[]'
-  request bearer:personal GET "/api/v1/whoami"
+  request bearer:personal GET "/api/v2/me"
   if check_whoami personal-whoami '[]' ""; then
     row_pass personal-whoami
   fi
   mint_personal_token personal-person '["person"]'
-  request bearer:personal-person GET "/api/v1/whoami"
+  request bearer:personal-person GET "/api/v2/me"
   if check_whoami personal-person-whoami '["person"]' ""; then
     row_pass personal-person-whoami
   fi
@@ -1623,7 +1623,7 @@ run_own_post() {
     >"$work/broker.token" 2>"$work/curl" || fixture_fail "mint a broker token of ${broker_session}" "$(<"$work/curl")"
   bun "$script_dir/writer-refusals-dpop-pem.ts" "$work/broker.key" "$work/broker.pem" 2>"$work/curl" ||
     fixture_fail "write the broker token's key as PEM" "$(<"$work/curl")"
-  request broker GET "/api/v1/whoami"
+  request broker GET "/api/v2/me"
   if check_whoami broker-whoami '["person"]' "$broker_session"; then
     row_pass broker-whoami
   fi

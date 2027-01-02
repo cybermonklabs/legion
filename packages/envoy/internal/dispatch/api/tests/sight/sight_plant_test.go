@@ -16,13 +16,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 type sightPlanter struct {
 	t      *testing.T
 	tour   *testserver.RouteTour
-	f      *testserver.SightFixture
+	f      *routedrives.SightFixture
 	kept   *[]sightKept
 	pins   map[string][]string
 	silent *sightSilent
@@ -54,7 +55,7 @@ type sightSeeded struct {
 	} `json:"recipients"`
 }
 
-func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (seeds sightSeeds) {
+func plantSight(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) (seeds sightSeeds) {
 	t.Helper()
 	nameSightRecipients(tour, f)
 	handler := tour.Handler
@@ -147,6 +148,7 @@ const (
 	sightCheckInList = "GET /api/v2/agents/{session_id}/check-ins"
 	sightIssueV2     = "/api/v2/issues/{key}"
 	sightReminder    = sightIssueV2 + "/check-in/reminders"
+	sightReport      = sightIssueV2 + "/check-in/reports"
 	sightCheckInWord = "plantedCheckInPrompt"
 )
 
@@ -291,6 +293,19 @@ func (p sightPlanter) exec(what, query string, args ...any) bool {
 		return false
 	}
 	return true
+}
+
+func (p sightPlanter) change(what, query string, args ...any) {
+	p.t.Helper()
+	var rows int64
+	var err error
+	p.turn.apart(func() {
+		changed, failure := p.tour.Database.Pool.Exec(context.Background(), query, args...)
+		rows, err = changed.RowsAffected(), failure
+	})
+	if err != nil || rows == 0 {
+		p.t.Errorf("seed %s: %d rows changed, %v", what, rows, err)
+	}
 }
 
 func (p sightPlanter) keep(kind string, ids ...string) {

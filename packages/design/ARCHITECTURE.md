@@ -34,8 +34,9 @@ This package has no `AGENTS.md`.
   Inside `TooltipsOff` a `Person` has no tooltip and its plain name takes no Tab stop; a `Time` whose value has no `full` date has neither anywhere.
   `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
   A `Person` and a `Time` take the size and the colour of the line they stand in.
-  `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
-  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker and its Artifacts tab with it.
+  `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/ui/kind-signs.ts`.
+  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker, its Artifacts tab and the files in an issue's details with it.
+  A `Chip` that is a choice on a page takes the name of a sign as `sign` and draws it before its words, as the box at the foot of an issue does.
   A sign without a class takes the size and the colour of its text.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
@@ -68,9 +69,9 @@ This package has no `AGENTS.md`.
   This package applies the same check to the consumer page's sources and leaves its library `src/` outside the check.
 
 - A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
-  A popup opened after this one counts as part of it, and so does a list inside it, such as an inline combobox's, also when the popup stays mounted while closed.
+  A popup opened after this one counts as part of it, and so does a list inside it, also when the popup stays mounted while closed.
   A modal dialog opened after this one does not: while it is open it keeps the focus, as Search does when its key opens it over an open menu.
-  A focus that is on the control that had it when the popup opened, such as a combobox's input or a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
+  A focus that is on the control that had it when the popup opened, such as a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
   A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
 
 - The row of an open `Menu` that has the focus is the row drawn grey.
@@ -87,7 +88,7 @@ This package has no `AGENTS.md`.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
   A ref or a function that gives `null` says that the button is missing.
   A place on the page, such as a rectangle, names a button only through its `contextElement`; without one, the popover opens at the place as it is.
-  A menu with `staysInWindow` does the same, but its change says no `anchorGone`, and a submenu does not look for its button.
+  A menu with `staysInWindow` does the same, but its change says no `anchorGone`.
   The rule is `useAnchorWatch` in `src/ui/popup-rules.ts`.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
@@ -109,13 +110,18 @@ This package has no `AGENTS.md`.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  Buttons, `ButtonLink`, fields, `InlineTextarea`, `Select`, `Combobox`, `PickerTrigger`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, segmented controls, tabs, menus, popovers, dialogs and `Skeleton` carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, `ButtonLink`, fields, `InlineTextarea`, `Select`, `PickerTrigger`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, segmented controls, tabs, menus, popovers, dialogs and `Skeleton` carry the name; another control draws in the theme's colours until it carries it too.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.
   Dispatch's pickers of labels, people, status and priority use it, and its Filter and View menus.
   `useListboxRows` holds the mark and the keys alone, for a list whose rows are found elsewhere, as in Search; there a marked row that leaves is forgotten.
   The `keys` of both answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
+  `useListbox` also builds the ids of the parts from the `id` of the list: a row takes `rowId(row)`, and the `Listbox` takes `optionsId`.
+  The text box spreads `searchProps`, which holds its id, its words, its keys and the names of the list and of the marked row.
+  The hook scrolls the panel until the marked row shows, unless the caller gives an `onMark` of its own.
+  A closed button that opens such a list asks `listboxOpeningWords(event)`: an arrow opens the list, a typed letter opens it with that letter in the text box, and `undefined` leaves the key alone.
+  `ListboxStatus` says aloud that no row matches; it stays drawn while it is empty, since a screen reader hears only a change in a region that is already there.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 

@@ -40,9 +40,10 @@ const servedFenceOrigin = "http://dispatch.fence.example"
 const servedFenceBucket = "example-fence-files"
 
 var servedFenceWriteTables = []string{
-	"artifact_versions", "artifacts", "doc_pending_authors", "doc_settlements_pending", "document_edit_notices",
-	"events", "issue_role_holder_revisions", "issue_role_session_holders", "issues", "legion_fences", "message_block_state",
-	"message_blocks", "messages", "projects", "request_keys",
+	"artifact_versions", "artifacts", "comment_block_state", "comment_blocks", "comment_deliveries", "comments", "delivery_rank_issue_revisions",
+	"delivery_rank_order_wakes", "delivery_rank_project_revisions", "doc_pending_authors",
+	"doc_settlements_pending", "document_edit_notices", "events", "issue_role_holder_revisions",
+	"issue_role_session_holders", "issues", "legion_fences", "projects", "request_keys",
 }
 
 type servedFence struct {
@@ -181,8 +182,8 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 	for _, table := range servedFenceWriteTables {
 		rows := pgx.Identifier{table}.Sanitize() + " t"
 		switch table {
-		case "message_block_state":
-			rows = `(select to_jsonb(s) - array['owed_at', 'windows_owed_at'] as written from message_block_state s) t`
+		case "comment_block_state":
+			rows = `(select to_jsonb(s) - array['owed_at', 'windows_owed_at'] as written from comment_block_state s) t`
 		case "artifact_versions":
 			rows = `(select to_jsonb(v) - 'search' as written from artifact_versions v) t`
 		}
@@ -206,6 +207,12 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 		t.Fatalf("fingerprint the writes' tables: %v", err)
 	}
 	return fingerprint
+}
+
+func (s *servedFence) fingerprintWithEveryOrderPublished(t *testing.T) map[string]string {
+	t.Helper()
+	waitForEveryOrderPublished(t, s.database)
+	return s.fingerprint(t)
 }
 
 func (s *servedFence) requireNothingStored(t *testing.T, what string, before map[string]string, puts int) {
@@ -291,18 +298,20 @@ type servedDaemonWrite struct {
 // nothing and a status PATCH of an issue of FENCEB, whose fence stands at 5, is sent at FENCEA/1
 // and with no header (409 STALE_EPOCH), at FENCEA/3 (409 EPOCH_NOT_RAISED), and at FENCEB/2,
 // FENCEA/0, FENCEA/-1, FENCEA/x and FENCEA2 (400 EPOCH_INPUT). After each refusal every row of each
-// table servedFenceWriteTables lists (the business rows, request_keys and the document versions
-// among them), less the two columns of message_block_state that the served process's block-index
-// pass sets and clears on its own schedule (owed_at, windows_owed_at) and the search words of a
-// document version, which the process makes after the save, is as it stood before the
-// write's first refusal, the bucket was asked to store no object, and each write's own rows, read
+// table servedFenceWriteTables lists (the business rows, request_keys, the document versions and the
+// project orders asked for among them), less the two columns of comment_block_state that the served
+// process's block-index pass sets and clears on its own schedule (owed_at, windows_owed_at) and the
+// search words of a document version, which the process makes after the save, is as it stood before
+// the write's first refusal, and the bucket was asked to store no object. The publisher stores the
+// event of a project's order after the write that moved it has answered, so the rows to compare with
+// are read once no order waits for it. Each write's own rows, read
 // by name, are absent: no tester, no status, no new version of the spec and its settlement still
 // owed, no row of the message's key, no object or version of the refused bytes. A control upload
 // first shows that an upload's object does reach the bucket. Then each is sent at FENCEA/2 and
 // answers 200 or 201, storing what it writes, the FENCEB issue's status among them: the writer's
 // fence decides, not the fence of the issue's project. A daemon of FENCEC, which has no fence, has
 // a write at FENCEC/1 refused 409 EPOCH_NOT_RAISED and its write with no header stored, a daemon
-// write that no route serves, the daemon's client's direct reply, answers 404 NO_ROUTE at FENCEA/2
+// write that no route serves answers 404 NO_ROUTE at FENCEA/2
 // and stores nothing, and a person's write that carries FENCEA/1 is stored. Around each request /metrics is read:
 // envoy_dispatch_legion_fence_checks_total moves by one under check="request" and the request's
 // outcome, by one under check="transaction" outcome="passed" for each transaction of a passed
@@ -511,7 +520,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 
 	for _, daemonWrite := range writes {
 		t.Run(daemonWrite.name, func(t *testing.T) {
-			before, puts := served.fingerprint(t), served.bucketRequests()
+			before, puts := served.fingerprintWithEveryOrderPublished(t), served.bucketRequests()
 			for _, refusal := range servedFenceRefusals {
 				what := daemonWrite.name + " at " + describeEpoch(refusal.epoch)
 				checks := served.fenceChecks(t)
@@ -538,7 +547,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 
 	t.Run("a daemon of FENCEC, which has no fence", func(t *testing.T) {
 		patch := encodedBody(t, map[string]any{"status": "in_progress", "actor": servedDaemonActor(servedFenceC)})
-		before, checks := served.fingerprint(t), served.fenceChecks(t)
+		before, checks := served.fingerprintWithEveryOrderPublished(t), served.fenceChecks(t)
 		if answer := served.daemonWrite(t, servedFenceC, http.MethodPatch, "/api/v1/issues/"+unfencedIssue, servedFenceC+"/1", nil, patch); answer.status != http.StatusConflict || answer.code() != contracts.EpochNotRaisedCode {
 			t.Errorf("FENCEC's daemon's write at FENCEC/1 answered %s, want 409 %s", answer, contracts.EpochNotRaisedCode)
 		}
@@ -553,10 +562,10 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	})
 
 	t.Run("a daemon write that no route serves", func(t *testing.T) {
-		const what = "FENCEA's daemon's direct reply at FENCEA/2"
-		before, puts, checks := served.fingerprint(t), served.bucketRequests(), served.fenceChecks(t)
+		const what = "FENCEA's daemon's write that no route serves at FENCEA/2"
+		before, puts, checks := served.fingerprintWithEveryOrderPublished(t), served.bucketRequests(), served.fenceChecks(t)
 		reply := encodedBody(t, map[string]any{"actor": actor, "attempt": 1, "target": "session:ses-a-deposed-tester", "body": "A reply of a deposed daemon."})
-		if answer := served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/comments/c-of-no-route/direct-replies", servedFenceA+"/2", nil, reply); answer.status != http.StatusNotFound || answer.code() != "NO_ROUTE" {
+		if answer := served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/comments/c-of-no-route/no-such-write", servedFenceA+"/2", nil, reply); answer.status != http.StatusNotFound || answer.code() != "NO_ROUTE" {
 			t.Errorf("%s answered %s, want 404 NO_ROUTE", what, answer)
 		}
 		served.requireChecksMoved(t, what, checks, map[string]int64{})

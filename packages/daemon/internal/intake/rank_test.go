@@ -1,7 +1,10 @@
 package intake
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -55,6 +58,26 @@ func TestAProjectUpdateDecodesDispatchsCommittedOrder(t *testing.T) {
 	}
 }
 
+func TestAProjectUpdateDecodesAnOrderThatWaitedForItsEvent(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-events", "project-rank-order-late.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct {
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	event := fmt.Sprintf(`{"id":206,"project":"ACME","seq":6,"type":%q,"payload":%s}`, recorded.Type, recorded.Payload)
+	decoded, err := decodeMessage("notifications.dispatch.project.ACME."+recorded.Type, "ACME", envelopeJSON(t, "dispatch-206", "dispatch", event), nil)
+	if want := (RankOrder{Project: "ACME", Seq: 6, Revision: 7, Keys: []string{"ACME-1", "ACME-2"}}); err != nil || !reflect.DeepEqual(decoded.Fact, want) {
+		t.Fatalf("decoded %#v, %v; want %#v", decoded.Fact, err, want)
+	}
+}
+
 func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 	t.Parallel()
 	update := ProjectUpdated{Project: "CAPTURE", Seq: 6}
@@ -70,6 +93,8 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 		{"older Dispatch", "project.updated", `{"key":"CAPTURE"}`, update},
 		{"unknown", "project.updated", `{"rank_order":"something_else"}`, update},
 		{"null", "project.updated", `{"rank_order":null}`, update},
+		{"a reread", "project.updated", `{"key":"CAPTURE","changed":["rank_order"],"rank_revision":7}`,
+			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(7)), AsksReread: true}},
 		{"visibility change", "project.access_changed", `{"project":"CAPTURE","change":"visibility","rank_revision":4}`,
 			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(4))}},
 		{"access change from an older Dispatch", "project.access_changed", `{"project":"CAPTURE","change":"owner"}`, update},

@@ -1,7 +1,7 @@
 # Alert rules
 
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on fan-out's.
-`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's and `cmd/fanout/README.md` fan-out's.
+`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, on the role service's, and on fan-out's.
+`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's, `cmd/role-service/README.md` the role service's, and `cmd/fanout/README.md` fan-out's.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -47,15 +47,21 @@ The render with the production values is committed beside the file as `delivery.
 
 | Rule | Expression | `for` | Parameter and production value | Reason |
 | --- | --- | --- | --- | --- |
-| `envoy_registration_refused` | `sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}` | `0s` | `count`: 100 | About twice the 55 refusals in 10 minutes (0.091 a second) of the one refusal cause measured on the in-cluster listener before this counter, until a 7-day reading of the counter by cause revises it |
+| `envoy_registration_refused` | `sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m])) > ${count}` | `0s` | `count`: 100 | About twice the 55 refusals in 10 minutes (0.091 a second) of the one refusal cause measured on the in-cluster listener before this counter, until a 7-day reading of the counter by cause revises it. The rule leaves out `path_elsewhere`, which is the right answer to a session that moves or has moved; `envoy_session_move_program_left_behind` watches those |
 | `envoy_session_without_consumer` | `sum(envoy_sessions_without_consumer) > ${sessions}` | `10m` | `sessions`: 0 | A session's next registration, about 103 s away by the same measurement, makes its consumer, so one still missing after 10 minutes is a fault |
 | `envoy_session_consumer_restart` | `sum(increase(envoy_session_consumer_restarts_total{reason=~"lost\|repair"}[10m])) > ${count}` | `0s` | `count`: 5 | The rule fires when the 10-minute increase that `increase()` estimates, with its extrapolation, is above 5; 5 is more than twice the busiest window of a 7-day reading of the production listeners' own log lines for these two events in Cloud Logging, from 2026-12-03T15:00Z to 2026-12-10T15:00Z, which held 25 in all (5 `lost`, 20 `repair`), never more than 2 in one 10-minute window, and none in 986 of the 1,008 windows; that maximum describes those seven days only; `lost` counts a consumer found after the relay, or a registration this listener served, had found none, and `repair` one that the listener's repair made; the `lost` line marks only the relay finding none, so the reading is a proxy of the counter's rate, not a bound on it; the counter of an earlier build, which counted `lost` only where a registration made the consumer, read from 2026-12-25T03:57Z to 2026-12-27T14:34Z, peaked at 47 and at 4, each during a fault of the consumer calls, and at 1 in every other minute; the rule leaves `other` out, which rose by 447 in one window of the larger fault and also takes each consumer that something else than this listener replaced; a 7-day reading of this build's counter revises the value; the rule leaves `redeliver` out, since it counts a consumer that a relay's own restart replaced while messages awaited an acknowledgement, because another pull request waited on it, as at a move between listeners, its filter changed, or it was past the stream's end |
 | `envoy_session_move_unfinished` | `time() - min(last_over_time(envoy_session_moves_oldest_unfinished_timestamp_seconds[5m]) > ${none}) > ${seconds}` | `0s` | `none`: 0; `seconds`: 1800 | A session's move that goes well takes about 13 minutes; the wait for old logins may take 15 minutes more, and so may the delete of the old consumer. The gauge is 0 while no record is open, says unknown, cannot be read or owes the end of the session's list on the new path |
 | `envoy_session_move_went_back` | `time() - max(last_over_time(envoy_session_moves_last_way_back_timestamp_seconds[5m]) > ${none}) < ${seconds}` | `0s` | `none`: 0; `seconds`: 3600 | A move to the new path did not hold, so a person looks at why. A move to the old path that an operator ordered does not count. The hour counts from the time in the record, so the alert clears by itself and does not fire again when a listener starts. The gauge is 0 while no record names a move that went back |
 | `envoy_session_move_scan_stopped` | `time() - min((envoy_session_moves_last_complete_scan_timestamp_seconds > ${none} or envoy_session_moves_listener_start_timestamp_seconds) unless (envoy_session_moves_bucket_missing > ${present} unless on() max(max_over_time(envoy_session_moves_last_complete_scan_timestamp_seconds[7d])) > ${none})) > ${seconds}` | `0s` | `none`: 0; `present`: 0; `seconds`: 600 | A listener looks every 20 seconds, so 10 minutes are 30 looks without a complete one, and until the next one a listener that starts anew can serve a session that has moved. A listener without a complete look counts from its start. On a hub without a bucket for the records it is silent, unless some listener has shown a complete look within seven days |
+| `envoy_session_move_program_left_behind` | `max(last_over_time(envoy_session_moves_late_old_path_sessions[5m])) > ${sessions}` | `0s` | `sessions`: 0 | The listener counts a session only where its program asked for the old path within the last 5 minutes, and more than 30 minutes after the hub stored the closed record of the session's move to the new path. So one such session is a fault, and a batch of any size in which each program changes over in time counts as none |
 | `envoy_probe_delivery_overdue` | `sum by (path) (increase(envoy_probe_overdue_messages_total[2m])) > ${messages}` | `0s` | `messages`: 0 | One probe message with no receipt 60 s after its send, by the probe's own clock, is a stop of delivery; the counter keeps a message whose receipt came at 62 s, which the gauge `envoy_probe_overdue_messages` would lower between two 10-second scrapes, and the probe serves it at 0 for each path from its start, so the first overdue message is an increase |
 | `envoy_probe_stopped` | `time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role\|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct\|role"}[10m])` | `0s` | `seconds`: 120 | The 2 minutes in which the probe may send nothing; the 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too; a probe without a third session serves no `native_session` series, so that path neither fires nor counts as absent; with one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire |
 | `envoy_probe_native_heartbeat_unanswered` | `time() - min(last_over_time(envoy_probe_native_heartbeat_missing_since_timestamp_seconds[30s]) > ${standing}) > ${seconds}` | `0s` | `standing`: 0; `seconds`: 80 | The gauge is 0 while the session's last heartbeat stands, and otherwise the send time of its first heartbeat with no answer, or the moment from which it could send none; 80 s and one evaluation of 30 s end 110 s after that heartbeat, inside 2 minutes, and leave the read service about 70 s to answer one of the session's next tries, which are at most 40 s apart; the 30-second range outlasts a failed scrape, and ends a series that has gone without a staleness marker |
+| `envoy_role_message_unplaced` | `sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}` | `0s` | `messages`: 0 | Such a message is a fault of the program that wrote it or of the rule that reads it; without the alert its sender hears of it only when it ends, after 72 hours |
+| `envoy_role_group_stores_differ` | `max(envoy_role_service_group_stores_differ) > ${differ}` | `5m` | `differ`: 0 | The minute pass writes the record that counts into the other store, and the next scrape comes within a minute, so a difference that still stands after 5 minutes needs a person; the roles go on with one store meanwhile, and only the loss of both stops them |
+| `envoy_role_no_listener` | `(max(last_over_time(envoy_listener_role_pass_subscribed[2m])) < ${listeners} or max(absent_over_time(envoy_listener_role_pass_subscribed[2m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-role-service"}) > ${wanted}` | `3m` | `listeners`: 1; `wanted`: 0 | One listener that takes the sends is enough, and the listener beside Dispatch never takes one; the 3 minutes pass over a listener that restarts or signs in again; the 2-minute range outlasts a failed scrape, and ends a series that has gone without a staleness marker; where the role service's Deployment asks for no replica, or there is none, nobody hands a send over |
+| `envoy_role_no_service` | The same with `envoy_role_service_ready` and `${copies}` | `3m` | `copies`: 1; `wanted`: 0 | One ready copy answers every caller, and the 3 minutes pass over a copy that restarts alone |
+| `envoy_role_sends_all_fail` | `sum by (caller_kind) (round(increase(envoy_role_service_sends_total[10m]))) > ${sends} unless on(caller_kind) sum by (caller_kind) (increase(envoy_role_service_sends_total{outcome!~"unavailable\|error",reason!="forbidden_caller"}[10m])) > ${results}` | `0s` | `sends`: 4; `results`: 0 | A few sends can fail while a listener or a store restarts, and the callers repeat them; five in 10 minutes without one result are a fault of the way that this kind of caller takes; a refusal is a result too, except `forbidden_caller`, which each send of a caller without the right to send gets |
 | `envoy_role_group_listeners_differ` | `max by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) - min by (group) (max by (group, pod, instance) (envoy_listener_role_group_number)) > ${differ}` | `1m` | `differ`: 0 | Each listener reads the record about every two seconds, so within a scrape or two all of them show one number; one that stays behind follows an old value |
 | `envoy_role_group_stopped` | `max by (group) (envoy_listener_role_group_stopped) > ${stopped}` | `1m` | `stopped`: 0 | The gauge is 1 while no record of the group counts for the listener; one scrape can meet a listener before its first read, and the minute passes over it |
 | `envoy_catchup_away` | `time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > ${replicas})) > ${seconds}` | `0s` | `seconds`: 90; `replicas`: 0 | A record that is older than 90 seconds counts as a break (`presence.ServiceRecord`), and each replica writes one every 15 seconds; with a scrape every 30 seconds it looks at most about 60 seconds old in good times, that is 15 until the next write, 30 until the scrape that shows it, and the rest for a slow write and the next evaluation; after a restart of the NATS server that all replicas are on it looks at most about 90 seconds old, since a replica attends for 41 seconds before it writes again; the 10-minute range keeps the samples from before a failed scrape, and without any sample in it, a Deployment that is meant to run counts as one whose last record is from the epoch, so the rule fires for as long as the service is away; a Deployment that asks for no replica, or none at all, is no fault |
@@ -83,7 +89,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_fanout_ownership_lost` | `sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none; the rounding takes away what `increase` adds to the true number where its counter starts above 0 |
 | `envoy_fanout_stopped` | `max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m])) > ${stands}` | `1m` | `stands`: 0 | A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves; the gauge shows the cause whether or not new mail comes; a refused build of a server has a rule of its own; a slice that changes hands leaves no value for some seconds, so the last value counts for a minute |
 | `envoy_fanout_late` | `max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > ${seconds}` | `2m` | `seconds`: 2 | A copy is due within 2 seconds of its message; a message that the slice has not read counts too, so a slice that stands still raises the value; the 2 minutes leave out a takeover, which is done within 15 seconds; the range of a minute outlasts a failed scrape, and ends the value of a process that no longer owns the slice |
-| `envoy_fanout_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `1m` | `slices`: 8; `wanted`: 0 | Each slice reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes; the range and the minute of the rule make 2 minutes; the absent clause fires where no slice reports, also where none ever has; a Deployment that asks for no replica, or none at all, is no fault |
+| `envoy_fanout_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or max(absent_over_time(envoy_fanout_partition_late_seconds[1m]))) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `1m` | `slices`: 8; `wanted`: 0 | Each slice reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes; the range and the minute of the rule make 2 minutes; the absent clause fires where no slice reports, also where none ever has; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_lag` | `max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}` | `0s` | `seconds`: 172800 | Mail ends after 72 hours, so a day is left to put right what holds it; the value counts the sessions whose copies wait, which the value of late copies leaves out |
 | `envoy_fanout_lag_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1d]))) < ${slices} or absent_over_time(envoy_fanout_partition_lag_seconds[1d])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `0s` | `slices`: 8; `wanted`: 0 | Mail that was not yet 48 hours old at a slice's last report ends 24 hours later, so after a day without a report some of it can be lost unseen; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_fault` | `sum by (partition, fault)` of `young_or_increase(envoy_fanout_partition_faults_total[10m]) > ${faults}` | `0s` | `faults`: 0 | None of these faults happens in good order, and some happen once and are over, as a lost place at a takeover, so a single one shows for 10 minutes |
@@ -170,6 +176,67 @@ The rule's silence is no proof that the read service answers:
 A heartbeat that stands says nothing of mail.
 `envoy_probe_delivery_overdue` with the `path` `native_session` watches the messages to this session.
 
+## The role service's rules
+
+### envoy_role_message_unplaced
+
+`envoy_role_message_unplaced` fires when the role service has stored a message whose projects it cannot read.
+No reader may see such a message, so it lies in its mailbox until it ends after 72 hours.
+The error line in the service's log, "a role message is stored whose projects cannot be read, so nobody gets it", names the role, the copy, the event and the caller, and never the text.
+Look at that caller's program and at `frameprojects.Read`, correct the one that is wrong, and have the caller send the message again under a new id.
+
+### envoy_role_group_stores_differ
+
+`envoy_role_group_stores_differ` fires when the buckets `envoy_role_groups` and `envoy_role_groups_copy` have not held the same good record of each group for 5 minutes, or nobody has served a group that long.
+Where one bucket is enough, the roles go on with it.
+The log of the role service names the bucket, the key and why, and `cmd/role-service/README.md` ("The two buckets of the groups' records") says what to do for each case.
+
+### envoy_role_no_listener
+
+`envoy_role_no_listener` fires when for 3 minutes no listener has taken the sends that the role service hands over.
+A message for a role that the listeners serve gets no further then: the service answers `unavailable` with the reason `no_listener`, and the caller repeats the send.
+Look at `envoy_listener_role_pass_subscribed` of each listener.
+One at 1 is enough, and the listener beside Dispatch and an edge listener are at 0 at all times.
+
+- Where another listener is at 0, the last line of its log that begins with `role pass` says why.
+  After `role pass refused`, bring the auth service to a release that gives the grant: the listener takes the sends within 15 minutes of that, or at once after a restart.
+
+- Where no listener serves the series, look at whether the scrape reaches them: the messages can still arrive then.
+
+The rule fires only where the Deployment of the role service, whose name ends in `-role-service`, asks for a replica.
+That number comes from kube-state-metrics, and without its series neither this rule nor `envoy_role_no_service` ever fires.
+
+### envoy_role_no_service
+
+`envoy_role_no_service` fires when for 3 minutes no copy of the role service has been ready.
+No call and no send is served then.
+The last value of a copy that has ended counts for 2 minutes, so after the end of every copy the alert comes about 5 minutes after the last scrape.
+The rule also fires in a first deploy whose first copy takes more than 3 minutes to get ready.
+
+- Where a pod does not start, its events name the reason.
+
+- Where it runs, the body of its `/readyz` names what it waits for: NATS, a subscription that NATS refused, the build of a NATS server, or a store.
+  `cmd/role-service/README.md`, "HTTP routes", says what to do.
+
+- Where a pod is ready, look at whether the scrape reaches it.
+
+A copy that has started stays ready when it loses its stores: `envoy_role_sends_all_fail` shows that.
+Like `envoy_role_no_listener`, the rule fires only where the Deployment asks for a replica.
+
+### envoy_role_sends_all_fail
+
+`envoy_role_sends_all_fail` fires when the role service has counted more than 4 sends of one `caller_kind` in 10 minutes, and none of them had a result.
+A send without a result is `unavailable`, is an `error`, or is refused with the reason `forbidden_caller`.
+Each other refusal is a result: the service read the role and decided.
+`sum by (outcome, reason) (increase(envoy_role_service_sends_total{caller_kind="<kind>"}[10m]))`, with the alert's kind, shows the reasons, and the table in `cmd/role-service/README.md`, "Metrics", says what to do for each.
+
+The rule reads each kind for itself, because the sends of one kind that succeed can hide that every send of another one fails.
+It does not see one caller whose sends all fail while another of the same kind has results.
+A kind that makes fewer than five sends in 10 minutes does not fire it either.
+`increase()` extrapolates, so it can take four sends for five just after a copy has started.
+The kind `unknown` has no result at all, so five requests whose subject names no caller fire the alert.
+A send that never reaches the service counts nowhere, so no rule here sees a caller whose sends the hub refuses.
+
 ## The read service's rules
 
 Each of these rules has the owner `catchup`.
@@ -185,6 +252,9 @@ A record under a higher number ends that: `cmd/role-service/README.md`, "The two
 Read `envoy_listener_role_group_store` of that listener, which names what each of the two buckets last said to it, and its lines `listener has no record that says who serves a group of roles`.
 A server that a listener is connected to and that no longer hears from the others answers with old values: compare `envoy_listener_role_group_read_age_seconds`, and restart that listener once the server is back.
 While a group is on the service and its stores are gone, restart no listener.
+
+The listener beside Dispatch reads these records too, and can run in a namespace of its own.
+A deployment that adds a matcher on `namespace` to the rules has to admit the namespace of each listener: otherwise neither this rule nor `envoy_role_group_stopped` sees that listener.
 
 The series of a listener that has ended also counts for 5 minutes, so a move right after a rollout can fire the alert until it has gone.
 
@@ -230,7 +300,7 @@ Look at `/readyz` of each replica, and in its log for `catch-up does not write i
 ### envoy_catchup_lists_uncompared
 
 After a new log, or a new store of the records, one replica compares the list of each session with the log.
-A session whose list it could not compare hears `unavailable` for each call that rests on this comparison, or on the value that cannot be read, and it asks again.
+A session whose list it could not compare, or whose name it could not give back to the session that replaced it, hears `unavailable` for each call that rests on this comparison, or on the value that cannot be read, and it asks again.
 The series counts these sessions.
 Look in the log of the replica that has `envoy_catchup_duty_held{duty="lists"}` at 1 for `catch-up could not compare the lists of some sessions and tries again`, which names their number and the first error.
 Up to 100 of them stand by name in the field `open` of the key `duty.lists` in `envoy_session_records`: those without a copy of their list as soon as `uncopied_for` there names the present stores, and all of them once `done_for` does.
@@ -607,6 +677,9 @@ Where it does not stand still, it is slow:
 - All slices at once point at the NATS servers: a full or slow disk, or a stream without a leader.
 - The slices of one process alone point at that process: whether it gets its CPU.
 
+A slow slice sets single sessions aside, so that it can go on for all others, and their mail comes later.
+`envoy_fanout_partition_sessions_set_aside_total` counts them by what made the slice do so ([the causes](../internal/fanout/metrics/README.md)).
+
 ### envoy_fanout_unreported
 
 Fewer than 8 slices report how late their copies are, and nobody can say whether the sessions of the missing ones get their mail.
@@ -661,7 +734,7 @@ Where no build is listed with it, or the roll has to wait, set `quietCopies` of 
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's, fan-out's and a Deployment's every 30 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's, fan-out's and a Deployment's every 30 s, and the listener's and the role service's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
 `fanout-day.rules.test.yaml` plays the whole day after a slice's last report with an `evaluation_interval` of 30 minutes, since promtool evaluates every rule at each step and has one step for a whole file.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, a list that could not be compared at 1 for 10 minutes and three of them that go back to 0 after nine and a half, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, a last send 150 s and 120 s old, and a heartbeat with no answer 110 s and 80 s old.
@@ -676,6 +749,9 @@ For each kind of the read service's calls it also gives answers that are no fail
 For each case that fires at once it gives the first case of a running replica, which ends the alert after 10 minutes, and one that a new replica has counted before its first scrape, beside another case that is counted all the time.
 For `place_wrong` it gives the same two, which fire a minute later, and receipts that come before their rows, which stay silent.
 For each of the two that have to last a minute it gives a single refusal, which stays silent, one session that is refused once a minute, and a new replica that refuses from before its first scrape.
+For the two rules on who takes a role send it gives: two listeners that end their hand-overs, and two copies of the service that are not ready, beside a Deployment that asks for two; two copies that end without a staleness marker, which fire 5 minutes after their last sample; and a Deployment whose processes serve no series, which the absent clause alone fires for.
+With no alert it gives one listener and one copy that restart and are back at the third minute, one of two listeners and one of two copies that stay away, and stacks without the Deployment or with one that asks for no replica, also beside a listener that takes no send.
+For the sends of one kind it gives five of Dispatch without a result beside agents that have some, which fire for Dispatch alone; five of daemons on two copies for three reasons; and, with no alert, ten failures with one result, and four sends of a copy that has counted before, which `increase()` alone would take for more than four.
 For fan-out it gives a count of ready replicas of 0, 1 and 2 where the Deployment asks for two, and a Deployment that asks for none; for a refused build and for a slice that nobody can take, one that lasts and one that ends within the minute; and four lost claims on a slice within two and a half minutes, by two processes and for two reasons, beside the three of a restart of three NATS servers.
 For a fault of a slice it gives the first one of a running process, which ends the alert after 10 minutes, and one that a new process has counted before its first scrape.
 For the quiet copies it gives one of two processes that keeps to a single copy for 10 minutes, and a limit that is lifted just before.
@@ -693,10 +769,10 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and fan-out serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `cmd/fanout`.
-`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheProgramCopiesOnTwoSetsOfServers` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service, the role service and fan-out serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup`, `internal/roleservice/server` and `cmd/fanout`.
+`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops`, `TestTheRoleServiceServesEverySeriesOfItsList` and `TestTheProgramCopiesOnTwoSetsOfServers` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe, the read service or fan-out, or is `kube_deployment_spec_replicas` or `kube_deployment_status_replicas_available`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe, the read service, the role service or fan-out, or is `kube_deployment_spec_replicas` or `kube_deployment_status_replicas_available`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
   Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `lost` and `repair` for `reason=~"lost|repair"`.
   A matcher on a label the scrape adds rather than the process (`project_id`, `location`, `cluster`, `namespace`, `job`, `instance` and `pod`, Managed Prometheus's target labels) is not read against the lists, which hold the process's own labels only.
   No list holds the labels of these two, which kube-state-metrics serves: a matcher of them may name `deployment` or a label that the scrape adds, whose values the test does not read, and the test refuses every other label.
@@ -706,6 +782,8 @@ They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the s
 
 - `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`.
   It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, and an operation of two such forms, whose result carries no label that neither side has), and refuses any other form as one it cannot show to drop them.
+  In a rule with a `for` it also refuses an `absent` or `absent_over_time` beside `or` that no aggregation takes the labels from.
+  A stack adds `project_id`, `cluster` and `namespace` to each selector, and such a function copies them into its result, so an alert that changes from one side of the `or` to the other would start its `for` again.
 
 - `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot`: the rule tests above, each group of one program's series at that program's interval; for each threshold a `promql_expr_test` of the compared expression past the production value where the alert fires, after an empty alert list at every evaluation before, and one at the production value where the alert list is empty.
 

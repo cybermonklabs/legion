@@ -17,10 +17,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
-			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +
-			"less an open ask on an open issue or a project document that waits on them, which GET /api/v2/asks?waiting_on=me " +
-			"lists; agent lists their direct messages to an agent session holding a reply, in conversations they can read, " +
-			"including those taken as a turn except / or ! commands taken as a turn; reply,agent lists " +
+			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them. " +
+			"It leaves out an open ask that GET /api/v2/asks?waiting_on=me lists, except that state=dismissed keeps its " +
+			"muted thread so the caller can restore it. agent lists their direct messages to an agent session holding a reply, in conversations they can read, including those taken as a turn " +
+			"except / or ! commands taken as a turn; reply,agent lists " +
 			"both in one order. state is unread (the default), the rows somebody else has written in since they read them, " +
 			"newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or " +
 			"dismissed, what they have dismissed out of it, newest dismissal first. Position, of state=dismissed alone: " +
@@ -31,6 +31,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"naming the parameter and dismissed_at,thread_id). " +
 			"issue=<key> or artifact=<document id> narrows to one owner, and an agent row, which has neither, is then in " +
 			"no answer; both, and an after or a before under a state other than dismissed, are 400 INVALID_QUERY. " +
+			"label=, repeatable, keeps the threads whose issue carries every label named, whatever its case, so an agent " +
+			"row or a thread of a document of no issue is then in no answer; an empty or too long label, or too many, is " +
+			"400 LABELS_INPUT. Each row carries labels, the labels its issue carries now, and an empty list on a row " +
+			"with no issue. " +
 			"limit 1 to 200 (default 50) and offset; total the exact " +
 			"count the filters keep, and null under state=dismissed, which is read a page at a time from a " +
 			"position, as the global event log is, rather than counted; as_of the database time of the one read-only " +
@@ -46,7 +50,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"daemon wrote reads as its session legion-daemon:<PROJECT>; an agent row carries none), the newest reply's " +
 			"author, first line and time, the caller's read mark, whether it is " +
 			"unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal " +
-			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies. " +
+			"mark when it has been dismissed, on a reply row muted, true where the caller muted the thread, and, on an agent row, the session " +
+			"and the ids of its unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
 			"request, otherwise question. A thread with a check-in that is not removed carries it as check_in.",
 		Handler:  (&Server{Server: s}).listMyThreadsV2,
@@ -57,6 +62,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
 				"listMyThreadsV2 calls).",
 		},
-		Refusals: core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal),
+		Refusals: core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal, core.LabelsInvalidRefusal),
 	}
 })

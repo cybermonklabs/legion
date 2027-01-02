@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -365,7 +365,7 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 	routing.CallerIssueCloser: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.Credential()
-		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
+		return callerExpect(credential.IsPerson() || call.provesReportSession() && (call.Project() == "" || call.Project() == project), true)
 	},
 	routing.CallerTaskRelease: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")

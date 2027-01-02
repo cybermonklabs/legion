@@ -14,6 +14,7 @@ import (
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -44,7 +45,9 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
-func (k AskKit) UnreadableBody(r *http.Request, err error) error { return core.UnreadableBody(r, err) }
+func (k AskKit) ReadBody(r *http.Request) ([]byte, error) {
+	return core.ReadBounded(r, core.BodyLimitOf(core.MaxJSONRequestBytes, core.ErrJSONTooLarge))
+}
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	actor, human, ok := core.AdmittedCallerOf(r)
@@ -102,6 +105,10 @@ func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
 	return core.PathSessionPersonRefusal(ctx, k.Database(), person, session)
+}
+
+func (k AskKit) MayFollow(r *http.Request, session string) error {
+	return RefuseUnreachedFollower(r, k.Database(), session, requestkit.Of(k.Server).ProjectOfAsk)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
@@ -194,7 +201,7 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		conversationkit.PartialWriteRecipients(ctx)
 		started := AskRewriteRun{Run: *run, model: with}
 		if asked := run.Waiting; asked != nil {
-			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
+			started.waiting = &waitingSideQuestion{post: asked.Post, question: asked.Question, deadline: asked.Until}
 		}
 		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(k.PostContext(), started) })
 	}
@@ -252,6 +259,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	// arch: receives id=web-conversations at="Dispatch server"
 	s.AskRoutes().Create(w, r, s.askIssue(r), conversationkit.KeepOpenedAsk(recovery))
 }
 

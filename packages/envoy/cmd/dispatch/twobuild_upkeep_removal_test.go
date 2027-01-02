@@ -122,6 +122,7 @@ type upkeepRemovalBuilds struct {
 	earlier, head *dispatchProcess
 	issue, beside model.Issue
 	seen          []removalProcess
+	allowRemoval  func()
 }
 
 type removalProcess struct {
@@ -177,6 +178,7 @@ func newUpkeepRemovalBuilds(t *testing.T, title string) *upkeepRemovalBuilds {
 		}
 	})
 	holdHeadUpkeepRecount(t, database)
+	_, run.allowRemoval = holdUpkeepSessionLock(t, database, "$1", store.IndexRetirementLockKey)
 	run.startEarlier(t, switchWithoutEmbedder())
 	waitForUpkeepGate(t, database, true)
 	requireUpkeepSwitchState(t, database, true)
@@ -236,16 +238,17 @@ func removeOlderUpkeepBesideEarlier(t *testing.T, run *upkeepRemovalBuilds) {
 	t.Helper()
 	migration := startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t), nil)
 	finishLaneMigrate(t, migration, 0)
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "this build's search indexes, whose build in its server would hold the removal off for a minute", func() (string, bool) {
-		_, err := run.database.BuildSearchIndexes(reading)
-		return fmt.Sprint(err), err == nil
-	})
 	got, err := standingOlderUpkeep(t.Context(), run.database)
 	upkeepRequire(t, err)
 	if want := slices.Sorted(slices.Values(olderUpkeepObjects)); !slices.Equal(got, want) {
 		t.Fatalf("before this build serves, the older search upkeep is\n%s\nwant all of\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	run.allowRemoval()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "this build's search indexes, whose build in its server would hold the removal off for a minute", func() (string, bool) {
+		_, err := run.database.BuildSearchIndexes(reading)
+		return fmt.Sprint(err), err == nil
+	})
 	done := make(chan struct{})
 	finish := sync.OnceFunc(func() { close(done) })
 	defer finish()
@@ -253,7 +256,7 @@ func removeOlderUpkeepBesideEarlier(t *testing.T, run *upkeepRemovalBuilds) {
 	earlier := run.earlier
 	go func() { failed <- writeThroughTheRemoval(earlier, run.beside.Key, done) }()
 	run.startHead(t, switchWithoutEmbedder())
-	testwait.Until(t, "this build to remove the older search upkeep", func() (olderUpkeepReading, bool) {
+	testwait.Until(t, "the removal of the older search upkeep while both builds serve", func() (olderUpkeepReading, bool) {
 		standing, err := standingOlderUpkeep(reading, run.database)
 		return olderUpkeepReading{standing, err}, err == nil && len(standing) == 0
 	})
@@ -300,9 +303,15 @@ func rollBackRemoval(t *testing.T, run *upkeepRemovalBuilds) {
 
 var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
 
-func rebuildsRetiredIndex(line string) bool {
-	return strings.Contains(line, "an index build failed") &&
-		(strings.Contains(line, "embeddings_window_") || strings.Contains(line, "embeddings_dead_model"))
+// missingObjectLines leaves out the failed build of an index that is none of this removal's: once a later migration drops a
+// table, the previous build still owes that table's index.
+func missingObjectLines(output string) []string {
+	return slices.DeleteFunc(missingObjectLine.FindAllString(output, -1), func(line string) bool {
+		return strings.Contains(line, indexBuildFailedLine) && !slices.ContainsFunc(olderUpkeepObjects, func(object string) bool {
+			relation, found := strings.CutPrefix(object, "relation ")
+			return found && strings.Contains(line, "public."+relation)
+		})
+	})
 }
 
 func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*dispatchProcess) {
@@ -314,8 +323,7 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 	requireUpkeepItemsMatchSource(t, run.database, headShape)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), serving...)
 	for _, p := range run.seen {
-		lines := slices.DeleteFunc(missingObjectLine.FindAllString(p.process.Output.String(), -1), rebuildsRetiredIndex)
-		if len(lines) != 0 {
+		if lines := missingObjectLines(p.process.Output.String()); len(lines) != 0 {
 			t.Errorf("the %s used an object the removal dropped:\n%s", p.build, strings.Join(lines, "\n"))
 		}
 	}
@@ -563,12 +571,14 @@ func requireRemovalDocumentStates(t *testing.T, run *upkeepRemovalBuilds, docume
 	states, err := refs.BlockEmbeddingStates(testwait.Context(t), run.database.Pool, refs.DocumentWindowKind, document)
 	upkeepRequire(t, err)
 	for _, p := range serving {
-		var blocks []model.ArtifactBlock
-		getJSON(t, p, "/api/v1/artifacts/"+document+"/blocks", &blocks)
-		if len(blocks) == 0 || len(blocks) != len(states) {
-			t.Fatalf("the %s returned %d blocks of document %s, whose windows cover %d", run.buildName(p), len(blocks), document, len(states))
+		var read struct {
+			Blocks []model.ArtifactBlock `json:"blocks"`
 		}
-		for _, block := range blocks {
+		getJSON(t, p, "/api/v2/artifacts/"+document+"?include=blocks", &read)
+		if len(read.Blocks) == 0 || len(read.Blocks) != len(states) {
+			t.Fatalf("the %s returned %d blocks of document %s, whose windows cover %d", run.buildName(p), len(read.Blocks), document, len(states))
+		}
+		for _, block := range read.Blocks {
 			want := model.BlockEmbedded
 			if slices.Contains(pending, block.ID) {
 				want = model.BlockEmbeddingPending
@@ -603,7 +613,7 @@ func changeRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 
 func returnRemovalDocument(t *testing.T, run *upkeepRemovalBuilds, writer *dispatchProcess, document, first, second, incoming string, serving ...*dispatchProcess) {
 	t.Helper()
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, []map[string]any{
+	waitForRemovalDocument(t, run.database, document, deleteFromExcerptDoc(t, writer, document, []map[string]any{
 		{"op": "delete", "block": second},
 		{"op": "replace", "find": "A newly indexed passage.", "with": "The returned passage."},
 	}, "Return the passage"))
@@ -630,12 +640,12 @@ func deleteRemovalSections(t *testing.T, run *upkeepRemovalBuilds, writer *dispa
 		deletes = append(deletes, map[string]any{"op": "delete", "block": passage}, map[string]any{"op": "delete", "block": heading})
 	}
 	requireRemovalStoredAndQueued(t, run.database, "document_block", windows[0], windows[1])
-	waitForRemovalDocument(t, run.database, document, editExcerptDoc(t, writer, document, deletes, "Delete both sections"))
+	waitForRemovalDocument(t, run.database, document, deleteFromExcerptDoc(t, writer, document, deletes, "Delete both sections"))
 	requireNoRemovalWindows(t, run.database, "document_block", windows...)
 	requireRemovalDocumentStates(t, run, document, nil, serving...)
 
 	empty := makeTypedDocument(t, writer, run.buildName(writer), run.issue.Key, "Deleted with section "+stored+".md")
-	writer.call(t, http.MethodDelete, "/api/v1/artifacts/"+empty.id, "", http.StatusNoContent)
+	writer.call(t, http.MethodDelete, "/api/v2/artifacts/"+empty.id, "", http.StatusNoContent)
 	requireRemovalSettled(t, run, serving...)
 }
 

@@ -21,10 +21,12 @@ import { documentListLines } from "../dispatch-commands/document-targets";
 import type { DispatchToolName } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
+  brokerCut,
   callsAtCutProblems,
   HOLDER_TITLE,
   leftOutParts,
   OWNER,
+  READ_COMMANDS,
   READ_FORMS,
   type Run,
   routesCalled,
@@ -60,6 +62,7 @@ async function readBothWays(
     readonly noHistory: readonly string[];
     readonly parts: readonly string[];
     readonly fields: readonly string[];
+    readonly atTheCutOnly?: readonly string[];
   }
 ): Promise<{ readonly present: Run; readonly past: Run }> {
   const present = await standIn.run(argv);
@@ -82,7 +85,10 @@ async function readBothWays(
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: sameRow(routesCalled(present, "answers")),
+    answersAtTheCut: sameRow([
+      ...routesCalled(present, "answers"),
+      ...(expected.atTheCutOnly ?? []),
+    ]),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });
@@ -134,11 +140,68 @@ const RESULTS_FIELDS = [
   "whether the words of a check moved after each result",
 ];
 
+const WHOAMI = "GET /api/v2/me";
+
+function seen(run: Run) {
+  return {
+    code: run.code,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    calls: run.calls.map((call) => call.text).sort(),
+  };
+}
+
+describe("a command asks whose token it holds only where the answer can change what it does", () => {
+  const { inbox: _inbox, ...reads } = READ_FORMS;
+  for (const form of Object.values(reads)) {
+    for (const argv of [form, [...form, "--as-of", CUT]]) {
+      test(`${argv.join(" ")} with a token traded for no past time sends its own reads alone`, async () => {
+        const asking = seen(await standIn.run(argv));
+        const traded = seen(await standIn.run(argv, { credential: "traded" }));
+        expect(asking.calls).toContain(WHOAMI);
+        expect(traded).toEqual({
+          ...asking,
+          code: 0,
+          calls: asking.calls.filter((call) => call !== WHOAMI),
+        });
+      });
+    }
+  }
+
+  test("open-asks with such a token is one request", async () => {
+    const run = await standIn.run(READ_FORMS.openAsks, { credential: "traded" });
+    expect(run.calls).toHaveLength(1);
+  });
+
+  test("inbox with such a token still asks, for the person it prints", async () => {
+    const asking = seen(await standIn.run(READ_FORMS.inbox));
+    const traded = seen(await standIn.run(READ_FORMS.inbox, { credential: "traded" }));
+    expect(asking.calls).toContain(WHOAMI);
+    expect(traded).toEqual({ ...asking, code: 0 });
+  });
+
+  for (const argv of READ_COMMANDS) {
+    test(`${argv.join(" ")} with a token that reads a past time prints what that time held`, async () => {
+      const whoamiCut = brokerCut(Date.parse(CUT));
+      const told = await standIn.run(argv, { whoamiCut });
+      expect(callsAtCutProblems(told, CUT)).toEqual([]);
+      expect(leftOutParts(`${told.stdout}${told.stderr}`, whoamiCut)).toBeDefined();
+      for (const credential of [{ tradedAt: CUT }, "token file"] as const) {
+        const run = await standIn.run(argv, {
+          credential,
+          ...(credential === "token file" ? { whoamiCut } : {}),
+        });
+        expect(seen(run)).toEqual({ ...seen(told), code: 0 });
+      }
+    });
+  }
+});
+
 describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
-        "GET /api/v1/issues/{key}/coverage",
+        "GET /api/v2/issues/{key}/coverage",
         "GET /api/v2/agents/states",
         "GET /api/v2/issues/{key}",
         "GET /api/v2/issues/{key}/reference-summary",
@@ -458,7 +521,8 @@ describe("each read command with and without --as-of", () => {
 
   test("results at a cut prints what GitHub says now, and a check version no index holds, as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.results, {
-      noHistory: [],
+      noHistory: ["GET /api/v2/issues/{key}/checks"],
+      atTheCutOnly: ["GET /api/v1/issues/{key}/results"],
       parts: [],
       fields: RESULTS_FIELDS,
     });

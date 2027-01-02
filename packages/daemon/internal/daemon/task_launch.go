@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -241,8 +242,9 @@ func (w *workflowRuntime) retroLostToCleanup(ctx context.Context, issue, attempt
 }
 
 type waitingRetro struct {
-	issue  string
-	worker claim.Token
+	issue   string
+	attempt string
+	worker  claim.Token
 }
 
 func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
@@ -251,9 +253,38 @@ func (w *workflowRuntime) keepWaitingRetro(retro waitingRetro, unpin func()) {
 	}
 }
 
-func (w *workflowRuntime) letWaitingRetrosGo(issue string) {
-	w.waitingRetros.Range(func(retro, _ any) bool {
-		if retro.(waitingRetro).issue != issue {
+func (w *workflowRuntime) letWithdrawnRetrosGo(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if snapshot.Open {
+		return nil
+	}
+	standing := make(map[string]bool)
+	for _, slot := range snapshot.Tasks {
+		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found {
+			standing[attempt.ID] = retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject)
+		}
+	}
+	withdrawn := func(attempt string) bool { return !standing[attempt] }
+	var unread error
+	w.waitingRetros.Range(func(key, _ any) bool {
+		retro := key.(waitingRetro)
+		if retro.issue != snapshot.Issue || !withdrawn(retro.attempt) {
+			return true
+		}
+		if machine, held := w.outbox.supervisor.Machine(retro.worker); held {
+			unread = errors.Join(unread, machine.Handle(ctx, supervise.OverMoved{Claim: retro.worker}))
+		}
+		return true
+	})
+	if unread == nil {
+		w.letWaitingRetrosGo(snapshot.Issue, withdrawn)
+	}
+	return unread
+}
+
+func (w *workflowRuntime) letWaitingRetrosGo(issue string, goes func(attempt string) bool) {
+	w.waitingRetros.Range(func(key, _ any) bool {
+		retro := key.(waitingRetro)
+		if retro.issue != issue || !goes(retro.attempt) {
 			return true
 		}
 		if unpin, kept := w.waitingRetros.LoadAndDelete(retro); kept {
@@ -265,7 +296,7 @@ func (w *workflowRuntime) letWaitingRetrosGo(issue string) {
 
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
-	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
+	return dispatch.Missing(err) || errors.As(err, &refused) && refused.Status == http.StatusConflict
 }
 
 func dispatchForbidden(err error) bool {
@@ -312,7 +343,11 @@ func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot
 
 func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
 	return !snapshot.Open && snapshot.Status == record.DoneStatus && ownRetro(snapshot, slot, attempt) && attempt.Current &&
-		(attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun))
+		teamHoldsPlan(snapshot, attempt, project)
+}
+
+func teamHoldsPlan(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, project string) bool {
+	return attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun)
 }
 
 func taskStartOf(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) supervise.TaskStart {
@@ -609,8 +644,6 @@ func taskAgentIdentity(key string) string {
 	return key
 }
 
-// taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
-// names a slot of the pod's own.
 func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
 	contributors := make(map[string]bool)
 	var collect func(string, bool)
@@ -666,10 +699,16 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 		report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
 }
 
+var generatedAgentKey = regexp.MustCompile(`^(task-[0-9a-f]{24}$|generated/)`)
+
+func taskDigest(of string) string {
+	sum := sha256.Sum256([]byte(of))
+	return fmt.Sprintf("task-%x", sum[:12])
+}
+
 func taskSlotName(agent string) string {
-	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
-		sum := sha256.Sum256([]byte(agent))
-		return fmt.Sprintf("task-%x", sum[:12])
+	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
+		return taskDigest(agent)
 	}
 	return agent
 }
@@ -677,17 +716,26 @@ func taskSlotName(agent string) string {
 // expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, taken or not,
 // as runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
 // planned task its slot, rather than one replacement for each new task agent.
-func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
+func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot, taken takenPodPlaces) {
 	if w.bootStore == nil {
 		return
 	}
+	agents := map[claim.Agent]claim.Role{}
+	for agent, role := range plannedTaskAgents(snapshot) {
+		agents[taken.slotOf(agent)] = role
+	}
+	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+}
+
+func plannedTaskAgents(snapshot dispatch.WorkflowSnapshot) map[string]claim.Role {
 	planned := map[string]dispatch.WorkflowTask{}
 	if snapshot.Plan != nil {
 		for _, task := range snapshot.Plan.Tasks {
 			planned[task.ID] = task
 		}
 	}
-	agents := map[claim.Agent]claim.Role{}
+	agents := map[string]claim.Role{}
 	for _, slot := range snapshot.Tasks {
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
 		if definition, ok := planned[slot.ID]; !found && ok {
@@ -703,10 +751,9 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 		if agent == string(claim.RoleArchitect) {
 			continue
 		}
-		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+		agents[agent] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	}
-	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
-	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+	return agents
 }
 
 func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
@@ -746,6 +793,9 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		return string(claim.RoleArchitect)
 	}
 	key := taskAgentIdentity(attempt.Definition.Agent)
+	if generatedAgentKey.MatchString(key) {
+		key = taskDigest("agent/" + key)
+	}
 	for prior := attempt.Previous; prior != ""; {
 		a, found := taskAttemptOf(snapshot, prior)
 		if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
@@ -763,8 +813,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	if key != "" {
 		return key
 	}
-	sum := sha256.Sum256([]byte(attempt.TaskKey))
-	return fmt.Sprintf("task-%x", sum[:12])
+	return taskDigest(attempt.TaskKey)
 }
 
 func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agent) claim.Agent {
@@ -775,8 +824,7 @@ func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agen
 	if podSlot != "" {
 		return podSlot
 	}
-	sum := sha256.Sum256([]byte(source + "/" + task + "/" + name))
-	return claim.Agent(fmt.Sprintf("task-%x", sum[:12]))
+	return claim.Agent(taskDigest(source + "/" + task + "/" + name))
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {
@@ -857,6 +905,23 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		worker = launch.Claim
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
+	} else if !outsideTask {
+		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
+		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {
+			w.log.Info("task launch: the start of an agent waits for the slots of its issue's new pod", "issue", snapshot.Issue, "task", slot.Key, "agent", agent)
+			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			return nil
+		}
+		if errors.Is(err, errPodPlacesBusy) {
+			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its agent has no place in the pod yet", err, "task", slot.Key, "agent", agent)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if worker, err = claim.AgentToken(w.projectID, issue, name); err != nil {
+			return err
+		}
 	}
 	s := &taskStart{
 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,
@@ -932,12 +997,16 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
 		return false
 	}
 	awaited, _ := m.AwaitsPod()
-	pods, ok := rt.(runtime.IssuePodReader)
-	if awaited == nil || !ok || m.AwaitsReports() {
+	if awaited == nil || m.AwaitsReports() {
 		return false
 	}
-	live, read := pods.IssuePod(c.Issue)
-	return read && live != "" && live == podOf(awaited)
+	pod := podOf(awaited)
+	if pods, ok := rt.(runtime.IssuePodReader); ok {
+		if live, read := pods.IssuePod(c.Issue); read {
+			return live != "" && live == pod
+		}
+	}
+	return pod != "" && c.UpdateRound == supervise.PodRound(pod)
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
@@ -1221,6 +1290,9 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	if err != nil {
 		return "", "", err
 	}
+	if worker.Role != role {
+		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, worker.Role), "", nil
+	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
@@ -1239,13 +1311,22 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		return "", roleType, nil
 	}
 	model := cmp.Or(answeredModel, worker.SessionRun.WorkerModel)
-	if model == requestedModel {
+	if sameModel(requestedModel, model) {
 		return "", roleType, nil
 	}
 	if model == "" || model == runtime.OhMyPiDefaultModel {
 		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
+}
+
+func sameModel(a, b string) bool {
+	full, bare := a, b
+	if !strings.Contains(full, "/") {
+		full, bare = b, a
+	}
+	_, id, _ := strings.Cut(full, "/")
+	return a == b || id == bare && !strings.Contains(bare, "/")
 }
 
 func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {

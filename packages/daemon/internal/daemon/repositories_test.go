@@ -385,15 +385,14 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 		d.installed = map[string]bool{}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		repo, read := strings.CutPrefix(r.URL.Path, "/api/v2/repositories/")
-		repo, check := strings.CutSuffix(repo, "/app-installation")
+		repo, read := strings.CutPrefix(r.URL.Path, "/api/internal/repositories/")
 		switch {
-		case r.Method == http.MethodGet && read && check:
+		case r.Method == http.MethodGet && read:
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			d.asked[repo]++
 			if !d.route {
-				http.NotFound(w, r)
+				answerNoRoute(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")

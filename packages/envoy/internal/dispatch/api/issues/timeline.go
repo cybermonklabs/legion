@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -30,20 +31,24 @@ import (
 )
 
 type issueTimeline struct {
-	IssueKey           string                 `json:"issue_key"`
-	AsOf               time.Time              `json:"as_of"`
-	DueDate            *string                `json:"due_date" format:"date"`
-	ClosedAt           *time.Time             `json:"closed_at" required:"true"`
-	Tasks              []timelineTask         `json:"tasks" nullable:"false"`
-	OmittedTasks       int                    `json:"omitted_tasks" required:"true"`
-	ChildIssues        []timelineChildIssue   `json:"child_issues" nullable:"false"`
-	OmittedChildIssues int                    `json:"omitted_child_issues" required:"true"`
-	EstimateRatio      *timelineEstimateRatio `json:"estimate_ratio" required:"true"`
-	SignsIncomplete    bool                   `json:"signs_incomplete,omitempty" description:"At least one estimate or early sign calculation failed or ran out of the shared read budget."`
-	Outputs            []timelineOutput       `json:"outputs" nullable:"false"`
-	FoldedAgentSpans   []timelineAgentSpan    `json:"folded_agent_spans" nullable:"true" required:"true" description:"The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read."`
-	OmittedAgentSpans  int                    `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, and one for each run of those children past its child's newest 200."`
-	childPlans         map[string]workflowstore.IssuePlans
+	IssueKey                   string                        `json:"issue_key"`
+	AsOf                       time.Time                     `json:"as_of"`
+	DueDate                    *string                       `json:"due_date" format:"date"`
+	ClosedAt                   *time.Time                    `json:"closed_at" required:"true"`
+	Tasks                      []timelineTask                `json:"tasks" nullable:"false"`
+	OmittedTasks               int                           `json:"omitted_tasks" required:"true"`
+	ChildIssues                []timelineChildIssue          `json:"child_issues" nullable:"false"`
+	OmittedChildIssues         int                           `json:"omitted_child_issues" required:"true"`
+	EstimateRatio              *timelineEstimateRatio        `json:"estimate_ratio" required:"true"`
+	SignsIncomplete            bool                          `json:"signs_incomplete,omitempty" description:"At least one estimate or early sign calculation failed or ran out of the shared read budget."`
+	Outputs                    []timelineOutput              `json:"outputs" nullable:"false"`
+	FoldedAgentSpans           []timelineAgentSpan           `json:"folded_agent_spans" nullable:"true" required:"true" description:"The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read."`
+	OmittedAgentSpans          int                           `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, one for each run of those children past its child's newest 200, and one for each of their runs that has a result and no end, whose time is not known."`
+	OutsideWrites              []timelineOutsideWrites       `json:"outside_writes" nullable:"true" required:"true" description:"When sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one span per session while its writes come less than 2 hours apart. A session is told as Legion's by a run in this answer, a role of one of its issues or the form of its title, and the title only where the reader sees the session: for another reader, a session that only its title marks as Legion's has spans. At most 200, the newest by from, in from order. null where the writes were not read."`
+	OmittedOutsideWrites       *int                          `json:"omitted_outside_writes" required:"true" description:"The older spans that the limit of outside_writes left out; null where outside_writes is null."`
+	FoldedOutsideWrites        []timelineFoldedOutsideWrites `json:"folded_outside_writes" nullable:"true" required:"true" description:"The spans of outside writes of the children that are not started, done or closed, joined as outside_writes joins them. At most 2000, the newest by from, in from order. null where the writes were not read."`
+	OmittedFoldedOutsideWrites *int                          `json:"omitted_folded_outside_writes" required:"true" description:"The older spans that the limit of folded_outside_writes left out; null where folded_outside_writes is null."`
+	childPlans                 map[string]workflowstore.IssuePlans
 }
 
 const issueTimelineOptionalBudget = time.Second
@@ -66,9 +71,25 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"omitted_folded_agent_spans also counts one for each such run of a child whose runs come as folded_agent_spans. "+
 	"The runs of every child are read first in plan order, and then the newest of a child past %[3]d: where that second read "+
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
-	"The estimate history, the children's spans and the children's runs share one read budget of %[5]s: "+
+	"outside_writes tells when sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one "+
+	"session's writes on one issue join into one span while each comes less than %[7]g hours after the one before, and a "+
+	"span tells that the session wrote, not how long it worked. The events that one request appends share its time and count "+
+	"as one write. No span comes from a write of a person or any other actor that "+
+	"is not a session, of Legion's daemon, or of a session that ran a run in this answer, holds a role of one of its issues or "+
+	"has a title in Legion's form, nor from an event that Dispatch adds for a write after it or on another issue (an anchor "+
+	"refresh, a check of an ask block, a child's change told on its parent, a stop told on a descendant, a deploy told on its "+
+	"issues), a delivery receipt, a record that Legion writes of its own work, an event that the issue's event log hides "+
+	"from this reader, or an event whose actor that log shows this reader as Dispatch. A span carries its session's title only where the reader "+
+	"sees the session, and only there is a session left out by the form of its title: for another reader such a session has "+
+	"spans with a null title. The issue and each started child carry at most %[8]d spans, the newest, with omitted_outside_writes "+
+	"counting the older ones left out, and the other children's come only as folded_outside_writes, at most %[9]d, with "+
+	"omitted_folded_outside_writes counting the older ones left out. "+
+	"The estimate history, the children's spans, the children's runs and the outside writes share one read budget of %[5]s: "+
 	"signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it, the latter with null runs and "+
 	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
+	"The outside writes are read last, and only where every read of the children's runs completed: otherwise, and where their "+
+	"own read fails or runs out of the budget, outside_writes, folded_outside_writes, each child's outside_writes and the "+
+	"counts of what their limits left out are null, and signs_incomplete is true. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
 	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+
@@ -76,8 +97,9 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"review when Dispatch reads the repository's reviews and holds no review row or first review time for it. No other "+
 	"member is read for timeline: with exclude=artifacts and include=timeline alone, the read adds the timeline's own "+
 	"statements to the issue row and its links. The timeline is read after every other member, under a bound of its own "+
-	"of %s counted from its start: past it the read answers 503 REQUEST_TIMEOUT, whose error names that bound.",
-	timelineTaskLimit, timelineChildIssueLimit, timelineChildRunLimit, timelineFoldedSpanLimit, issueTimelineOptionalBudget, IssueTimelineReadBound)
+	"of %[6]s counted from its start: past it the read answers 503 REQUEST_TIMEOUT, whose error names that bound.",
+	timelineTaskLimit, timelineChildIssueLimit, timelineChildRunLimit, timelineFoldedSpanLimit, issueTimelineOptionalBudget, IssueTimelineReadBound,
+	timelineOutsideWriteGap.Hours(), timelineOutsideWriteLimit, timelineFoldedOutsideWriteLimit)
 
 type timelineTask struct {
 	Key             string           `json:"key"`
@@ -91,6 +113,7 @@ type timelineTask struct {
 	InPlan          bool             `json:"in_plan"`
 	Done            *bool            `json:"done,omitempty" description:"Completion when task progress is known. A done task can have no visible completion time."`
 	DoneAt          *time.Time       `json:"done_at"`
+	UnderWay        bool             `json:"under_way" description:"Whether the task is under way: it is not done, and one of its runs past planning began. A check-in report gives each such task a line."`
 	Runs            []timelineRun    `json:"runs" nullable:"false"`
 	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
 	documentRef     string
@@ -144,7 +167,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		if len(answer.ChildIssues) != 0 {
 			answer.FoldedAgentSpans = nil
 		}
-		deadline := time.Now().Add(issueTimelineOptionalBudget)
+		deadline := time.Now().Add(s.Hooks.TimelineOptionalBudgetOf(issueTimelineOptionalBudget))
 		var ratio *timelineEstimateRatio
 		complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			estimate, readErr := readEstimateRatio(ctx, q, project, viewer, answer.AsOf)
@@ -159,7 +182,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 			answer.EstimateRatio = ratio
 		}
 		if len(answer.ChildIssues) == 0 {
-			return nil
+			return answer.readOutsideWrites(ctx, tx, deadline, s, viewer, nil)
 		}
 		var spans [][]timelineChildStatusSpan
 		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
@@ -182,24 +205,22 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 			return err
 		}
 		answer.setChildRuns(runs)
-		past := timelineChildrenPastTheLimit(runs)
-		if len(past) == 0 {
-			return nil
+		if past := timelineChildrenPastTheLimit(runs); len(past) != 0 {
+			before := answer.SignsIncomplete
+			answer.SignsIncomplete = true
+			var newest map[string]FirstStepRecords
+			if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
+				var err error
+				newest, err = readTimelineNewestChildRuns(ctx, q, past, answer.childPlans, runs)
+				return err
+			}); err != nil || !complete {
+				return err
+			}
+			maps.Copy(runs, newest)
+			answer.setChildRuns(runs)
+			answer.SignsIncomplete = before
 		}
-		before := answer.SignsIncomplete
-		answer.SignsIncomplete = true
-		var newest map[string]FirstStepRecords
-		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
-			var err error
-			newest, err = readTimelineNewestChildRuns(ctx, q, past, answer.childPlans, runs)
-			return err
-		}); err != nil || !complete {
-			return err
-		}
-		maps.Copy(runs, newest)
-		answer.setChildRuns(runs)
-		answer.SignsIncomplete = before
-		return nil
+		return answer.readOutsideWrites(ctx, tx, deadline, s, viewer, runs)
 	})
 	if err != nil {
 		if !factsRead {
@@ -207,7 +228,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		}
 		slog.WarnContext(r.Context(), "dispatch: issue timeline optional snapshot failed", "issue", key, "error", err)
 	}
-	if answer.FoldedAgentSpans == nil {
+	if answer.FoldedAgentSpans == nil || answer.OutsideWrites == nil {
 		answer.SignsIncomplete = true
 	}
 	into.Timeline = &answer
@@ -260,6 +281,33 @@ func (q timelineSignsQueryer) QueryRow(ctx context.Context, sql string, args ...
 		return core.RefusedRow{Err: err}
 	}
 	return q.tx.QueryRow(ctx, sql, args...)
+}
+
+// WithOwnerReads gives a read that needs the tables' owner, as the read of which sessions the
+// reader sees does, the same budget.
+func (q timelineSignsQueryer) WithOwnerReads(ctx context.Context, rule ownerrule.Rule, read func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, q.tx, rule, func(owner store.Queryer) error {
+		return read(timelineOwnerQueryer{owner: owner, budget: q})
+	})
+}
+
+type timelineOwnerQueryer struct {
+	owner  store.Queryer
+	budget timelineSignsQueryer
+}
+
+func (q timelineOwnerQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := q.budget.setTimeout(ctx); err != nil {
+		return nil, err
+	}
+	return q.owner.Query(ctx, sql, args...)
+}
+
+func (q timelineOwnerQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := q.budget.setTimeout(ctx); err != nil {
+		return core.RefusedRow{Err: err}
+	}
+	return q.owner.QueryRow(ctx, sql, args...)
 }
 
 func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer model.Viewer, reviewRepos []string, title string, issueDoneAt *time.Time) error {

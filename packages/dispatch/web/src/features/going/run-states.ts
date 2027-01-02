@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts/going";
 
 import { clockWords } from "../../lib/clock-words";
-import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
+import { MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
 
 export type RunState =
   | "idle"
@@ -91,7 +91,7 @@ const FAILURE_WORDS: Readonly<
 export type Withdrawal = "read_deleted" | "run_deleted";
 
 export const WITHDRAWN_WORDS: Readonly<Record<Withdrawal, string>> = {
-  read_deleted: ANSWER_WITHDRAWN_WORDS,
+  read_deleted: "Dispatch withdrew this answer because a comment or message it read was deleted.",
   run_deleted:
     "Dispatch withdrew this answer because this run deleted a comment or message it read.",
 };

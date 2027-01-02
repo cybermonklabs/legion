@@ -158,9 +158,15 @@ func TestASearchOfIssuesForOneKeyAnswersThatIssueAlone(t *testing.T) {
 
 				query.Add("kind", "message")
 				ranked := searchForIssueKey(t, w, "alice", issueKeySearchPath, query)
-				requireFullSearch(t, form+" among issues and messages", ranked)
+				if keywordsOnly == "false" && strings.Contains(form, "-") {
+					if ranked.record.Shape != searchkit.SearchShapeReferences {
+						t.Errorf("%s among issues and messages records the shape %q, want %q", form, ranked.record.Shape, searchkit.SearchShapeReferences)
+					}
+				} else {
+					requireFullSearch(t, form+" among issues and messages", ranked)
+				}
 				if len(alone.hits) == 0 || len(ranked.hits) == 0 || !reflect.DeepEqual(alone.hits[0], ranked.hits[0]) {
-					t.Errorf("%s among issues alone answers %+v, want the hit that heads the full search, %+v", form, alone.hits, ranked.hits)
+					t.Errorf("%s among issues alone answers %+v, want the hit that heads the list of issues and messages, %+v", form, alone.hits, ranked.hits)
 				}
 			})
 		}
@@ -180,7 +186,7 @@ func TestASearchOfEveryKindForOneKeyListsItsIssueThenItsMentions(t *testing.T) {
 	t.Parallel()
 	w, named, mention := newIssueKeyWorld(t)
 	comment := w.Comment(t, "The crane of INFRA-481 is back in service.")
-	for _, form := range []string{named, strings.ToLower(named)} {
+	for _, form := range []string{"INFRA 481", "infra 481"} {
 		answer := searchForIssueKey(t, w, "alice", issueKeySearchPath, url.Values{"q": {form}})
 		requireFullSearch(t, form+" among every kind", answer)
 		ids := answer.ids()
@@ -198,13 +204,13 @@ func TestASearchOfIssuesForAKeyThatNamesNoIssueAnswersNothing(t *testing.T) {
 	for _, form := range everyIssueKeyFormOf(absent) {
 		requireAnsweredByKeyAlone(t, form, searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form)), 0)
 	}
-	every := searchForIssueKey(t, w, "alice", issueKeySearchPath, url.Values{"q": {absent}})
+	every := searchForIssueKey(t, w, "alice", issueKeySearchPath, url.Values{"q": {"INFRA 999"}})
 	if !slices.Contains(every.ids(), mention) {
 		t.Errorf("control: %s among every kind answers %v, want its mention %s, which the search of issues leaves out", absent, every.ids(), mention)
 	}
 }
 
-func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testing.T) {
+func TestASearchOfIssuesAtAPastTimeAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	w, named, _ := newIssueKeyWorld(t)
 	testserver.SeedMember(t, w.database, w.served.Deps, "bob", "full", "")
@@ -217,19 +223,18 @@ func TestASearchOfIssuesAnswersAReservedIssuesKeyAsAKeyThatNamesNoIssue(t *testi
 
 	absentForms := everyIssueKeyFormOf("INFRA-999")
 	for index, form := range everyIssueKeyFormOf(named) {
-		for when, asOf := range map[string][]string{"now": nil, "at a past time": {core.AsOfParameterForTest, cut.String()}} {
-			t.Run(form+" "+when, func(t *testing.T) {
-				reserved := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(form, asOf...))
-				absent := searchForIssueKey(t, w, "bob", issueKeySearchPath, issuesAlone(absentForms[index], asOf...))
-				requireAnsweredByKeyAlone(t, "the reserved "+form, reserved, 0)
-				requireAnsweredByKeyAlone(t, "the absent "+absentForms[index], absent, 0)
-				if !reflect.DeepEqual(reserved.whole, absent.whole) {
-					t.Errorf("the reserved %s answers %v, want what the absent %s answers, %v", form, reserved.whole, absentForms[index], absent.whole)
-				}
-				author := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(form, asOf...))
-				requireAnsweredByKeyAlone(t, form+" as its author", author, 1, named)
-			})
-		}
+		t.Run(form, func(t *testing.T) {
+			pastIssues := func(key string) url.Values { return issuesAlone(key, core.AsOfParameterForTest, cut.String()) }
+			reserved := searchForIssueKey(t, w, "bob", issueKeySearchPath, pastIssues(form))
+			absent := searchForIssueKey(t, w, "bob", issueKeySearchPath, pastIssues(absentForms[index]))
+			requireAnsweredByKeyAlone(t, "the reserved "+form, reserved, 0)
+			requireAnsweredByKeyAlone(t, "the absent "+absentForms[index], absent, 0)
+			if !reflect.DeepEqual(reserved.whole, absent.whole) {
+				t.Errorf("the reserved %s answers %v, want what the absent %s answers, %v", form, reserved.whole, absentForms[index], absent.whole)
+			}
+			author := searchForIssueKey(t, w, "alice", issueKeySearchPath, pastIssues(form))
+			requireAnsweredByKeyAlone(t, form+" as its author", author, 1, named)
+		})
 	}
 }
 

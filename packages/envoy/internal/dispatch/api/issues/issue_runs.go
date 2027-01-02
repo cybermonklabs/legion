@@ -13,6 +13,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -143,7 +144,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
 			return err
 		}
-		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, read.answer.Holders); err != nil {
+		if read.answer.Holders, err = issuekit.SeenRoleHolders(ctx, s.Server, tx, read.answer.Holders); err != nil {
 			return err
 		}
 		viewer, _ := core.ViewerFrom(ctx)
@@ -178,13 +179,20 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 		return IssueRuns{}, err
 	}
 	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
+	steps, carried := workflowstore.WithNativeEnds(steps, nativeRecordsOf(native))
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
 		if task.Planned != nil {
 			read.Tasks = append(read.Tasks, IssueRunTask{Task: task.Task, Document: task.Document, Needs: task.Needs, Planned: task.Planned})
 		}
 	}
-	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), native)
+	undated := map[string][]string{}
+	for _, run := range native {
+		if carried[run.ID] {
+			undated[run.ID] = run.Undated
+		}
+	}
+	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), undated, native)
 	viewer, _ := core.ViewerFrom(ctx)
 	if !viewer.Restricted {
 		attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
@@ -211,17 +219,25 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	return read, nil
 }
 
-func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, native []workflowstore.NativeRun) []model.StepRecord {
+func nativeRecordsOf(native []workflowstore.NativeRun) []model.StepRecord {
+	records := make([]model.StepRecord, len(native))
+	for index, run := range native {
+		records[index] = run.StepRecord
+	}
+	return records
+}
+
+func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, undated map[string][]string, native []workflowstore.NativeRun) []model.StepRecord {
 	made := make(map[string]time.Time, len(steps))
 	for _, step := range steps {
 		made[step.ID] = step.MadeAt
 	}
 	runs := make([]madeRun, 0, len(positional)+len(native))
 	for _, record := range positional {
-		runs = append(runs, madeRun{record: record, made: made[record.ID]})
+		runs = append(runs, madeRun{record: record, made: made[record.ID], undated: undated[record.ID]})
 	}
 	for _, run := range native {
-		if _, recorded := made[run.ID]; !recorded {
+		if _, recorded := made[run.ID]; !recorded && !run.OfItsStep {
 			runs = append(runs, madeRun{record: run.StepRecord, made: *run.StartedAt, undated: run.Undated})
 		}
 	}

@@ -305,6 +305,8 @@ func TestDaemonPermissions(t *testing.T) {
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.>",
 			"notifications.envoy.github_rate.>",
+			"notifications.legion.*.state",
+			"notifications.legion.*.worker",
 		}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.github.repository_cache",

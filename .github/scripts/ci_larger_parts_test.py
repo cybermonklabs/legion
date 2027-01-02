@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -22,6 +23,10 @@ DAEMON = [f'{TEST}_shard_{shard}' for shard in range(1, 113)]
 OTHERS = ['//packages/daemon/cmd/legion:legion_test_shard_1', '//packages/daemon/internal/daemon:daemon_kept_property_test',
           f'{TEST}_shards_test']
 WARNING = f'::warning::Not judged: needs the build service: 112 shards of {TEST}.'
+JUDGED = f'::notice::Judged here: 112 shards of {TEST}. Build and test signs in to the build service'
+# Build and test signs in with its secret's switch and the job's OIDC request (build-service.sh).
+SIGN_IN = {'LEGION_TESTED_BUILD_SERVICE': 'true', 'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://token.example/request',
+           'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'request-token'}
 
 
 class RunnerBoundTest(unittest.TestCase):
@@ -39,16 +44,14 @@ class RunnerBoundTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIsNone(MODULE['bound_test'](label))
 
-    def test_hosted_parts_deal_the_sorted_labels_at_most_14_to_a_part(self):
+    def test_hosted_parts_deal_the_labels_in_shard_order_at_most_14_to_a_part(self):
         self.assertEqual(14, MODULE['HOSTED_LABELS_PER_WORKER'])
         for count in (0, 1, 14, 15, 28, 29, 112, 113):
             labels = DAEMON[:count] if count <= len(DAEMON) else DAEMON + [f'{TEST}_shard_{n}' for n in range(113, count + 1)]
             with self.subTest(count=count):
                 parts = MODULE['hosted_parts'](list(reversed(labels)))
                 self.assertEqual(math.ceil(count / 14), len(parts))
-                self.assertEqual(sorted(labels), sorted(label for part in parts for label in part))
-                for index, part in enumerate(parts):
-                    self.assertEqual(sorted(labels)[index::len(parts)], part)
+                self.assertEqual(labels, [label for part in parts for label in part])
                 if parts:
                     sizes = [len(part) for part in parts]
                     self.assertLessEqual(max(sizes), 14)
@@ -62,6 +65,9 @@ class HoldTest(unittest.TestCase):
         self.selection = self.root / 'affected-targets.txt'
         self.held = self.root / 'bazel-bep/not-judged.txt'
         self.held.parent.mkdir()
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in SIGN_IN:
+            os.environ.pop(name, None)
 
     def hold(self, labels):
         self.selection.write_text(''.join(f'{label}\n' for label in labels))
@@ -90,6 +96,31 @@ class HoldTest(unittest.TestCase):
                 self.assertEqual('', self.hold(labels))
                 self.assertEqual(''.join(f'{label}\n' for label in labels), self.selection.read_text())
                 self.assertFalse(self.held.exists())
+
+    def test_hold_keeps_the_shards_where_build_and_test_signs_in_to_the_build_service(self):
+        labels = sorted(DAEMON + OTHERS)
+        os.environ.update(SIGN_IN)
+        printed = self.hold(labels)
+        self.assertEqual(''.join(f'{label}\n' for label in labels), self.selection.read_text())
+        self.assertFalse(self.held.exists())
+        self.assertTrue(printed.startswith(JUDGED), printed)
+        self.assertNotIn('Not judged', printed)
+
+    def test_hold_holds_the_shards_where_build_and_test_cannot_sign_in(self):
+        labels = sorted(DAEMON + OTHERS)
+        for name, value in [('LEGION_TESTED_BUILD_SERVICE', 'false'), ('LEGION_TESTED_BUILD_SERVICE', None),
+                            ('ACTIONS_ID_TOKEN_REQUEST_URL', None), ('ACTIONS_ID_TOKEN_REQUEST_TOKEN', '')]:
+            with self.subTest(name=name, value=value):
+                os.environ.update(SIGN_IN)
+                if value is None:
+                    os.environ.pop(name)
+                else:
+                    os.environ[name] = value
+                self.held.unlink(missing_ok=True)
+                printed = self.hold(labels)
+                self.assertEqual(''.join(f'{label}\n' for label in labels if label not in DAEMON), self.selection.read_text())
+                self.assertEqual(''.join(f'{label}\n' for label in labels if label in DAEMON), self.held.read_text())
+                self.assertTrue(printed.startswith(WARNING), printed)
 
     def test_the_command_takes_hold_and_two_paths(self):
         for args in ([], ['hold', str(self.selection)], ['take', str(self.selection), str(self.held)]):
@@ -127,7 +158,8 @@ class SelectionStepTest(unittest.TestCase):
         runner = Path(tempfile.mkdtemp(dir=self.root))
         (runner / 'bazel-bep').mkdir()
         (runner / 'labels').write_text(''.join(f'{label}\n' for label in labels))
-        env = dict(os.environ, LABELS=str(runner / 'labels'), GITHUB_WORKSPACE=str(self.root / 'base'),
+        inherited = {name: value for name, value in os.environ.items() if name not in SIGN_IN}
+        env = dict(inherited, LABELS=str(runner / 'labels'), GITHUB_WORKSPACE=str(self.root / 'base'),
                    RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'), BEP_DIR=str(runner / 'bazel-bep'),
                    LEGION_PACKAGE_TESTS=mode, LEGION_PACKAGE_PARTS='["web"]' if mode == 'required' else '',
                    **dict(dict(LEGION_BASE_SHA='b' * 40, TESTED_SHA='c' * 40), **given))
@@ -145,6 +177,16 @@ class SelectionStepTest(unittest.TestCase):
                 self.assertEqual([label for label in labels if label not in DAEMON], selected)
                 self.assertEqual(sorted(DAEMON), held)
                 self.assertIn(WARNING, printed)
+
+    def test_full_ci_judges_the_runner_bound_shards_where_build_and_test_signs_in(self):
+        labels = sorted(DAEMON + OTHERS)
+        for workflow, step in self.steps():
+            with self.subTest(workflow=workflow):
+                printed, selected, held = self.run_step(step, labels, 'larger', **SIGN_IN)
+                self.assertEqual(labels, selected)
+                self.assertIsNone(held)
+                self.assertIn(JUDGED, printed)
+                self.assertNotIn('Not judged', printed)
 
     def test_full_ci_without_runner_bound_shards_keeps_its_selection(self):
         for workflow, step in self.steps():

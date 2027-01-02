@@ -16,7 +16,7 @@ import (
 func (s *Start) readLists(ctx context.Context, cfg Config, d Takeover) error {
 	s.NotReadable = nil
 	var err error
-	s.Lists, err = d.Entries.Entries(ctx, cfg.Slice, s.Place.LogID, lookStart(s.Place).Seq)
+	s.Lists, err = d.Entries.Entries(ctx, cfg.Slice, s.Place.LogID, look.StartOf(s.Place).Seq)
 	if err = s.withoutUnread(ctx, cfg, err); err != nil {
 		return fmt.Errorf("slice: the list entries of slice %d: %w", cfg.Slice, err)
 	}
@@ -53,9 +53,10 @@ func decodeList(lists ListDecoder, m route.Message) (StoredList, error) {
 }
 
 func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judge Look) (*native.FanoutSign, error) {
+	read := readEntries{of: s}
 	for session, row := range s.Rows {
 		named := row.Row.List
-		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
+		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || read.holds(session, *named) {
 			continue
 		}
 		known := knownList(*named)
@@ -96,7 +97,7 @@ func (s *Start) followNamed(ctx context.Context, cfg Config, d Takeover, entry r
 	if entry.Kind != route.EntryHandover || d.History == nil {
 		return nil
 	}
-	behind := max(entry.Seq, lookStart(s.Place).Seq) + 1
+	behind := max(entry.Seq, look.StartOf(s.Place).Seq) + 1
 	entries, err := d.History.At(ctx, entry.Session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: behind})
 	if err = s.withoutUnread(ctx, cfg, err); err != nil {
 		return fmt.Errorf("slice: the lists to which %s leads at message %d: %w", entry.Session, behind, err)
@@ -109,10 +110,27 @@ func (s *Start) followNamed(ctx context.Context, cfg Config, d Takeover, entry r
 	return nil
 }
 
-func (s *Start) reads(session string, named native.FanoutListEntry) bool {
-	return slices.ContainsFunc(s.Lists, func(list StoredList) bool {
-		return list.Entry.Session == session && list.Entry.Seq == named.LogSeq && list.Entry.WriteID == named.WriteID
-	})
+type entryName struct {
+	session, write string
+	seq            uint64
+}
+
+// readEntries finds an entry in the lists of a start by its name, also one that the start reads later.
+type readEntries struct {
+	of    *Start
+	named map[entryName]bool
+	lists int
+}
+
+func (r *readEntries) holds(session string, entry native.FanoutListEntry) bool {
+	if r.named == nil {
+		r.named = make(map[entryName]bool, len(r.of.Lists))
+	}
+	for ; r.lists < len(r.of.Lists); r.lists++ {
+		list := r.of.Lists[r.lists]
+		r.named[entryName{session: list.Entry.Session, write: list.Entry.WriteID, seq: list.ownSeq()}] = true
+	}
+	return r.named[entryName{session: session, write: entry.WriteID, seq: entry.LogSeq}]
 }
 
 func (c *core) tellNotReadable(sessions []string) {

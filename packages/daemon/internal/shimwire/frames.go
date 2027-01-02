@@ -166,6 +166,9 @@ type LauncherHello struct {
 	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
 	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
 	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
+	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
+	EnvoyProgram bool `json:"envoyProgram,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -366,12 +369,13 @@ const (
 )
 
 type LauncherVolumeSize struct {
-	Path          string `json:"path"`
-	Bytes         int64  `json:"bytes"`
-	BytesOverHour int64  `json:"bytesOverHour"`
-	BytesOverDay  int64  `json:"bytesOverDay"`
-	Refused       string `json:"refused,omitempty"`
-	Refusals      int    `json:"refusals,omitempty"`
+	Path                 string `json:"path"`
+	Bytes                int64  `json:"bytes"`
+	BytesOverHour        int64  `json:"bytesOverHour"`
+	BytesOverDay         int64  `json:"bytesOverDay"`
+	Refused              string `json:"refused,omitempty"`
+	Refusals             int    `json:"refusals,omitempty"`
+	HardLinkLimitReached bool   `json:"hardLinkLimitReached,omitempty"`
 }
 
 type LauncherVolumeMissing struct {
@@ -408,6 +412,10 @@ const (
 // largest of the others as it goes, fifty in all, still in the order it measured them, and counts
 // the rest, and the report carries those fifty and that count (`walkResult.keep`,
 // `packages/daemon/internal/launcher/volumewalk.go`).
+//
+// Sizes count allocated bytes. Within a size, the walk counts each hard-linked inode
+// with at least 1 MiB allocated once, up to 4096 inodes. If the walk encounters more eligible
+// inodes, it counts their links separately and marks that size with HardLinkLimitReached.
 //
 // Only a walk that its one-minute budget or the container's stop ended before it reached every path
 // is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the
@@ -455,6 +463,7 @@ type LauncherChild struct {
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {
@@ -469,7 +478,8 @@ const LauncherExitMissingCheckout = -3
 
 // LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
 // saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
-// UnansweredReports counts those of them about which Dispatch has not said anything yet.
+// UnansweredReports counts those of them about which Dispatch has not said anything yet, and, when no agent runs, the
+// declared waits of its last launch of which the same is true.
 type LauncherState struct {
 	Child                *LauncherChild `json:"child,omitempty"`
 	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
@@ -516,6 +526,10 @@ type LauncherGitHubCredential struct {
 func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(generation, 10) }
 
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
+
+// ProcessKeyFileVariable names the private key with which the agent of a pane signs its requests to the daemon.
+// It is not AGENT_SECRETS_KEY_DIR, because on a box that has a sign-in of its own that one promises an enrolment.
+const ProcessKeyFileVariable = "LEGION_PROCESS_KEY_FILE"
 
 type SessionRefusal string
 
@@ -1288,6 +1302,9 @@ func (f LauncherState) Validate() error {
 	if f.Child == nil {
 		return nil
 	}
+	if key := f.Child.ProcessKey; key != "" && !thumbprintShape.MatchString(key) {
+		return fmt.Errorf("%w: launcher_state child processKey is not a base64url SHA-256", ErrMalformedFrame)
+	}
 	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
 }
 
@@ -1665,6 +1682,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdmission](trimmed)
 	case TypeLauncherAdmissionAnswer:
 		return decodeInto[LauncherAdmissionAnswer](trimmed)
+	case TypeLauncherTaskWaits:
+		return decodeInto[LauncherTaskWaits](trimmed)
+	case TypeLauncherTaskWaitsAnswer:
+		return decodeInto[LauncherTaskWaitsAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

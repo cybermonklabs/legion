@@ -4,9 +4,15 @@ import { devices, type Locator, type Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
-import { issueCheckIn, moveCheckInClock, recordReminder, turnOnCheckIn } from "./check-ins";
+import {
+  issueCheckIn,
+  moveCheckInClock,
+  recordReminder,
+  turnOnCheckIn,
+  writeCheckIn,
+} from "./check-ins";
 import { control, controlRow } from "./filters";
-import { backToList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { backToList, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {
   holdReadMarks,
   OTHER_SESSION,
@@ -16,17 +22,11 @@ import {
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { threadsView } from "./issue-page-threads";
+import { threadsAt } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const question = "Which package is ready to ship, and what still needs review?";
-
-async function openMore(pane: Locator): Promise<Locator> {
-  await pane.locator("[data-ask-more]").first().click();
-  const menu = pane.locator("[data-ask-more-menu]").first();
-  await expect(menu).toBeVisible();
-  return menu;
-}
 
 async function openSettings(page: Page, foot: Locator): Promise<Locator> {
   await foot.getByRole("button").click();
@@ -165,7 +165,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         const pane = inboxPane(page);
         const foot = pane.locator("[data-check-in-foot-line]");
         await expect(foot).toHaveCount(0);
-        const more = await openMore(pane);
+        const more = await openCardMore(pane);
         const offer = more.getByRole("group", {
           exact: true,
           name: "Get a check-in from Release bot",
@@ -257,7 +257,7 @@ for (const colorScheme of ["light", "dark"] as const) {
           status: 409,
         });
         await selectRow(page, replyRowId(destination));
-        const moving = await openMore(inboxPane(page));
+        const moving = await openCardMore(inboxPane(page));
         await moving.getByRole("menuitem", { name: "Move it here", exact: true }).click();
         await expect(foot).toContainText("Check-in paused, every 4 hours");
         const moved = (await issueCheckIn(issue.key)).check_in;
@@ -360,6 +360,58 @@ test("Check-ins lists the reader's quiet thread and the issue links to an exact 
   }
 });
 
+test(
+  "the Threads tab marks the thread of a paused check-in as the Inbox does, and no other thread",
+  { tag: "@phone" },
+  async ({ browser }, info) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const watched = await createIssue({ project: "CORE", title: "Release calendar imports" });
+    const own = await createIssue({ project: "CORE", title: "Review calendar imports" });
+    const bob = { login: "bob" };
+    const checked = (await createComment(watched.key, { body: "Report on the release here." }, bob))
+      .id;
+    const plain = (
+      await createComment(watched.key, { body: "Does the importer keep time zones?" }, bob)
+    ).id;
+    const listed = await seedCommentThread(own.key, "Report on the review here.", "It starts.");
+    for (const [login, key, thread] of [
+      ["bob", watched.key, checked],
+      ["alice", own.key, listed],
+    ] as const) {
+      await turnOnCheckIn(login, key, thread, THREAD_SESSION.session_id);
+      await writeCheckIn(login, key, { state: "paused" });
+    }
+
+    const phone = info.project.name === "iphone";
+    const context = await asUser(browser, "alice", phone ? devices["iPhone 13"] : undefined);
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize(
+        phone ? { height: 844, width: 390 } : { height: 900, width: 1440 }
+      );
+      const markOf = (thread: string) =>
+        inboxRow(page, replyRowId(thread)).locator("[data-check-in-mark]");
+      const look = (mark: Locator) =>
+        mark.evaluate((element) => {
+          const style = getComputedStyle(element);
+          return [element.textContent, style.color, style.fontSize, style.fontWeight];
+        });
+      await page.goto("/");
+      await expect(markOf(listed)).toHaveText("Paused");
+      const inInbox = await look(markOf(listed));
+
+      await page.goto(threadsAt(watched.key));
+      await expect(inboxRow(page, replyRowId(plain))).toBeVisible();
+      await expect(markOf(checked)).toHaveText("Paused");
+      await expect(markOf(plain)).toHaveCount(0);
+      expect(await look(markOf(checked))).toEqual(inInbox);
+    } finally {
+      await context.close();
+    }
+  }
+);
+
 test("hiding Check-ins persists and Mark all read preserves their unread status", async ({
   browser,
 }) => {
@@ -445,11 +497,19 @@ test("an ordinary thread reads check-in settings only when its More menu opens",
     await expect(pane.getByText("All calendar fields.", { exact: true })).toBeVisible();
     expect(reads).toEqual([]);
 
-    const more = await openMore(pane);
-    await more.getByRole("menuitem", { name: "Get a check-in…" }).click();
+    const choose = async () =>
+      (await openCardMore(pane)).getByRole("menuitem", { name: "Get a check-in…" }).click();
+    await choose();
     const dialog = page.getByRole("dialog", { name: "The agent for this check-in" });
     await expect(dialog).toBeVisible();
     expect(reads).toEqual([`/api/v2/issues/${issue.key}?include=check_in&exclude=artifacts`]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      pane.locator("[data-ask-more]").first(),
+      "the shut dialog gives More the focus"
+    ).toBeFocused();
+    await choose();
     await dialog.getByRole("button", { name: "Get a check-in", exact: true }).click();
     await expect(pane.locator("[data-check-in-foot-line]")).toBeVisible();
   } finally {

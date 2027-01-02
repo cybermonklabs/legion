@@ -35,7 +35,7 @@ import {
 } from "./records";
 import type { RecordsOutage } from "./records-outage";
 import { createFollowWriter, type FollowWriter, type Removal } from "./removals";
-import { relayPosition, savedFollows } from "./saved-follows";
+import { type AskedAt, relayPosition, savedFollows } from "./saved-follows";
 import { answeredByListener } from "./session-mail-news";
 
 const ROW_WAIT_FIRST_MS = 25;
@@ -46,7 +46,10 @@ const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const
 type RuntimeDelivery = Omit<DeliveryRequest<ConfirmedOutcome>, "binding">;
 
 const timesIn = (position: ConsumerDeliverySnapshot): string =>
-  JSON.stringify({ ...position, resume: undefined });
+  JSON.stringify({
+    ...position,
+    resume: position.gap_pending ? position.resume?.stream_id : undefined,
+  });
 
 const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
   JSON.stringify([stream_id, sequence]);
@@ -123,7 +126,7 @@ export interface RecordRuntime {
   readonly claimRemoval: FollowWriter["claim"];
   saveRemoval(removal: Removal): Promise<void>;
   followsAnswered(topics: readonly string[]): Promise<void>;
-  savePosition(position: ConsumerDeliverySnapshot): void;
+  savePosition(position: ConsumerDeliverySnapshot): Promise<void>;
   timesSaving(): Promise<void> | undefined;
   confirmLateRows(): Promise<void>;
   branchMoved(): void;
@@ -134,6 +137,7 @@ export interface RecordRuntimeOptions {
   readonly journal: RecordJournal;
   readonly log: (message: string, detail: Readonly<Record<string, unknown>>) => void;
   readonly outage: RecordsOutage;
+  readonly lastAskAt: AskedAt;
 }
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
@@ -259,28 +263,27 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     return run;
   };
   let position: ConsumerDeliverySnapshot | undefined;
+  let positionWrite: Promise<void> | undefined;
   let savedTimes = "";
   let givenTimes = "";
   let timesSaving: Promise<void> | undefined;
-  const follows = createFollowWriter({
-    binding,
-    now: Date.now,
-    inOrder,
-    saved: async () => savedFollows(await view()).state,
-    current: async () => savedFollows(await view()),
-    append: (lines) =>
-      saveAll(
-        lines.map(({ change, askedAt = Date.now() }) =>
-          hostRecord(binding, "follow-change", change, askedAt)
-        )
-      ),
-    async appendIf(batch, may) {
-      const { kind } = await settled<{ readonly kind: string }>(() =>
-        store.appendIf(binding, batch, may)
-      );
-      return kind !== "refused";
+  const follows = createFollowWriter(
+    {
+      binding,
+      now: Date.now,
+      inOrder,
+      saved: async () => savedFollows(await view()).state,
+      current: async () => savedFollows(await view()),
+      append: saveAll,
+      async appendIf(batch, may) {
+        const { kind } = await settled<{ readonly kind: string }>(() =>
+          store.appendIf(binding, batch, may)
+        );
+        return kind !== "refused";
+      },
     },
-  });
+    options.lastAskAt
+  );
 
   return {
     binding,
@@ -373,7 +376,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       }),
     savePosition(next) {
       position = next;
-      const saving: Promise<void> = inOrder(async () => {
+      positionWrite ??= inOrder(async () => {
+        positionWrite = undefined;
         const newest = position;
         if (newest === undefined) return;
         position = undefined;
@@ -382,7 +386,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         const unchanged = newest.resume !== undefined && times === savedTimes;
         await save("relay-position", { consumer, sequence, ...(unchanged ? {} : rest) });
         savedTimes = times;
-      })
+      });
+      const written = positionWrite;
+      const saving: Promise<void> = written
         .catch((error: unknown) => {
           if (signal.aborted) return;
           log("envoy: the relay position was not saved", {
@@ -394,9 +400,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
           if (timesSaving === saving) timesSaving = undefined;
         });
       const times = timesIn(next);
-      if (times === givenTimes) return;
-      givenTimes = times;
-      timesSaving = saving;
+      if (times !== givenTimes) {
+        givenTimes = times;
+        timesSaving = saving;
+      }
+      return written;
     },
     timesSaving: () => timesSaving,
     async confirmLateRows() {

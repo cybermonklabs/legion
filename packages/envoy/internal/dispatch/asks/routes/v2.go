@@ -89,14 +89,18 @@ func (i including) showing() asking.Showing { return asking.Showing{Threads: i.t
 
 func (h *Routes) heldAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := r.PathValue("id")
+	return id, h.holds(w, r, id, NoAsk(id))
+}
+
+func (h *Routes) holds(w http.ResponseWriter, r *http.Request, id string, missing error) bool {
 	held, err := h.Asks.Reads.Held(r.Context(), id)
 	switch {
 	case err != nil:
 		h.Kit.Refuse(w, r, fmt.Errorf("read whether the ask exists: %w", err))
 	case !held:
-		h.Kit.Refuse(w, r, NoAsk(id))
+		h.Kit.Refuse(w, r, missing)
 	}
-	return id, held
+	return held
 }
 
 func (h *Routes) readableAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -219,8 +223,9 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	if err != nil {
 		return asking.Source{}, err
 	}
+	person, _ := refs.DirectPostReader(caller.Actor)
 	source.ID, err = h.Asks.Reads.SourceID(ctx, kind, id, caller.Actor.Recorded(), refs.Viewer{
-		Human: caller.Human, Origins: h.Asks.Origins, Projects: viewer,
+		Human: person, Origins: h.Asks.Origins, Projects: viewer,
 	})
 	return source, err
 }
@@ -241,7 +246,14 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), include.showing())
+	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	show := include.showing()
+	show.MovedTo = &viewer
+	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -257,7 +269,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusOK, rows[0])
+	h.Kit.Answer(w, http.StatusOK, displaymodel.AskReadV2{AskV2: rows[0], MovedTo: found.MovedTo[found.Asks[0].ID]})
 }
 
 func (h *Routes) one(ctx context.Context, reader asks.Reader, id string, showing asking.Showing) (asking.Shown, error) {

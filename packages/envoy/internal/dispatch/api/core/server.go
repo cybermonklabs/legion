@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -41,8 +42,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -92,6 +93,9 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
+//
+// JoinOpenAPI is the served document of root, /api/v2 or /api/internal, with the modules' operations
+// in it, given the one of the server's own rows; nil serves the rows' alone.
 type Deps struct {
 	ProcessRoles roles.Set
 
@@ -125,7 +129,7 @@ type Deps struct {
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	Routes              []Route
 	Reads               func(name string) routing.Read
-	BoundHandlers       map[HandlerKey]http.HandlerFunc
+	JoinOpenAPI         func(root string, rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1497,7 +1501,7 @@ func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, l
 //
 // A value uuid.Parse reads in one of its other spellings reaches here already rewritten to the
 // canonical one: the prefix layer canonicalizes the {id} of every route that takes one
-// (canonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
+// (CanonicalizeUUIDPath), so this parse only decides whether the value is an id at all.
 func RequireUUIDPath(w http.ResponseWriter, r *http.Request, kind string, code apicode.Code) bool {
 	if _, err := uuid.Parse(r.PathValue("id")); err != nil {
 		WriteError(w, r, code, apiform.IDPathProblem(kind))
@@ -1514,10 +1518,7 @@ func (MaxBytesDiscarder) Write(value []byte) (int, error) { return len(value), n
 
 func (MaxBytesDiscarder) WriteHeader(int) {}
 
-// actorInput is the body of every route whose only input is who acts.
-type ActorInput struct {
-	Actor *model.Actor `json:"actor"`
-}
+type ActorInput = resource.ActorInput
 
 func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
@@ -1576,14 +1577,12 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		return nil, refusal
 	}
 	r.Body = http.MaxBytesReader(MaxBytesDiscarder{}, r.Body, limit)
-	body, err := DecodeJSONValue(r.Body, value, tooLarge)
-	if _, unread := errors.AsType[BodyReadFailure](err); unread {
-		return nil, UnreadableBody(r, err)
+	source := &endedBody{Reader: r.Body}
+	body, err := DecodeJSONValue(source, value, tooLarge)
+	if unread, ok := errors.AsType[BodyReadFailure](source.end); ok {
+		return nil, UnreadableBody(r, unread)
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := CheckCommentAfterBody(r); err != nil {
 		return nil, err
 	}
 	return body, nil
@@ -1593,9 +1592,6 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 	read, decoder, err := ReadWholeJSON(body)
 	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
 		return nil, tooLarge
-	}
-	if _, unread := errors.AsType[BodyReadFailure](err); unread {
-		return nil, err
 	}
 	if err != nil {
 		return nil, InvalidJSONBody(err)
@@ -1618,14 +1614,11 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 }
 
 // ReadWholeJSON reads body to its end before any of it is decoded, since a request waits for room
-// for a large body at the body's end (LargeBodies). A body past its limit, one the server refused, or
-// one whose read failed on a route in the problem form (BodyReadFailure) is not decoded. The decoder
-// of a body that another error cut meets that error where the bytes end.
+// for a large body at the body's end (LargeBodies). A body past its limit, or one the server refused,
+// is not decoded. The decoder of a body that another error cut meets that error where the bytes end.
 func ReadWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, err error) {
 	read, err = io.ReadAll(body)
-	_, tooLong := errors.AsType[*http.MaxBytesError](err)
-	_, unread := errors.AsType[BodyReadFailure](err)
-	if tooLong || unread || BodyRefused(err) {
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong || BodyRefused(err) {
 		return nil, nil, err
 	}
 	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), nil
@@ -1691,7 +1684,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
+	apirefusal.Write(w, r, RequestRefusalForm(r), messageRouteCode(r, code), message)
 }
 
 // writeErrorAt is writeError for a code whose status is the call's (apicode.AnswerNotKept takes
@@ -1701,14 +1694,14 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
+	apirefusal.WriteAt(w, r, RequestRefusalForm(r), messageRouteCode(r, code), status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
 	if writeFenceRefusal(w, r, code) {
 		return
 	}
-	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
+	apirefusal.WriteBody(w, r, RequestRefusalForm(r), messageRouteCode(r, code), callStatus, build)
 }
 
 func EncodeJSON(value any) ([]byte, error) {
@@ -1816,7 +1809,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
+// Begin opens a transaction of the store that the request's statements use (StoreOf). Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -1824,10 +1817,11 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+	held := s.StoreOf(ctx)
+	if held == nil || held.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
+	tx, err := held.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -1838,10 +1832,11 @@ func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
-// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn), on the store that the
+// request's statements use (StoreOf). Under WithTransactionBound each transaction that it opens has Postgres's limits from
+// before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1861,7 +1856,7 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 // BeginInTurnLoading is BeginInTurn for a write that loads something first
 // (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
 func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1875,13 +1870,20 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 func (s *Server) BeginInTurnAt(
 	ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
 		return pool.BeginInTurnAt(ctx, level, opening)
 	})
+}
+
+func (s *Server) openingPool(ctx context.Context) (*store.Pool, error) {
+	if _, err := s.ReadyPool(); err != nil {
+		return nil, err
+	}
+	return s.StoreOf(ctx).Pool, nil
 }
 
 type turnOpening = func(ctx context.Context, tx pgx.Tx) error

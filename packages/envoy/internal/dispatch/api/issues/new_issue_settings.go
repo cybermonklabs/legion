@@ -20,17 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string) {
-	set := core.NewIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
+// NewIssueSettingsFrom is the pair that label and session write, without the blanks around them. Where
+// one of them is refused, field names it.
+func NewIssueSettingsFrom(label, session string) (set core.NewIssueSettings, field string, err error) {
+	set = core.NewIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
 	if text.Units16(set.Label) > contracts.IssueLabelMax {
-		return set, "label"
+		return set, "label", core.Errorf(apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
 	}
 	if set.Session != "" {
-		if _, err := model.ParseRoute("session:" + set.Session); err != nil {
-			return set, "session"
+		if _, err := core.WrittenRoute("session:"+set.Session, apicode.InvalidBody, "session must be a session id, or empty for no conversation"); err != nil {
+			return set, "session", err
 		}
 	}
-	return set, ""
+	return set, "", nil
 }
 
 func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
@@ -38,12 +40,11 @@ func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, err
 }
 
 func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return core.NewIssueSettings{}, err
 	}
 	var set core.NewIssueSettings
-	err = store.AsOwnerIn(r.Context(), pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
+	err := store.AsOwnerIn(r.Context(), s.StoreOf(r.Context()).Pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
 		return q.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -62,8 +63,9 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"),
-		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"), set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	})
 	stop()
 	if err != nil {
 		return core.NewIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
@@ -138,13 +140,9 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "label and session are required; send an empty string to clear either")
 		return
 	}
-	set, problem := NewIssueSettingsFrom(input.Label, input.Session)
-	switch problem {
-	case "label":
-		core.WriteError(w, r, apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
-		return
-	case "session":
-		core.WriteError(w, r, apicode.InvalidBody, "session must be a session id, or empty for no conversation")
+	set, _, err := NewIssueSettingsFrom(input.Label, input.Session)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	by, err := json.Marshal(actor)

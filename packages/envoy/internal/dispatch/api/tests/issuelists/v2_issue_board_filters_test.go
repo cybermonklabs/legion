@@ -12,8 +12,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 )
 
@@ -52,29 +54,38 @@ func loadBoardIssues(t *testing.T, issues map[string]apitest.StoredIssueMeta, qu
 	return out
 }
 
-// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds q=, roots=, open_asks=, unread=,
+// TestEachBoardFilterAnswersPBsMemberOnlyWhatItMayRead and
+// TestEachBoardFilterAnswersTheOutsiderOnlyWhatItMayRead hold q=, roots=, open_asks=, unread=,
 // claim=takeable, claim=unclaimed and roots=, claim=unclaimed and unread= together to the access
-// rule on both /api/v2 issue-list routes, in both sorts and beside ancestor=, over
-// issuelistseed.AccessTree with the board's asks and read marks (issuelistseed.WriteBoard), one
-// claiming session the listener lists and one issue a person claims: as PB's member and as the
-// outsider PB is hidden from, every page joined is exactly the oracle's issues of the projects the
-// reader may read, with the oracle's count as total, and the first page with continuation=true keeps
-// the same keys in the same order. A row whose parent the reader may not read
+// rule on both /api/v2 issue-list routes, in both sorts and beside ancestor=, over a clone of
+// issuelistseed.AccessTree with the board's rows (apitest.IssueListCorpus), one
+// claiming session the listener lists and one issue a person claims: as PB's member in one test and
+// as the outsider PB is hidden from in the other, every page joined is exactly the oracle's issues of
+// the projects the reader may read, with the oracle's count as total, and the first page with
+// continuation=true keeps the same keys in the same order. A row whose parent the reader may not read
 // reads as a root, so roots=true answers PA's issues under PB's for the outsider and not for the
 // member; the outsider's PB route answers 404 under each filter. The member's marks read every
 // issue it marks, where the outsider's leave half of them unread, so unread=true answers each
 // reader by its own marks alone.
-func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
+func TestEachBoardFilterAnswersPBsMemberOnlyWhatItMayRead(t *testing.T) {
 	t.Parallel()
+	eachBoardFilterAnswersOnlyWhatItsReaderMayRead(t, true)
+}
+
+func TestEachBoardFilterAnswersTheOutsiderOnlyWhatItMayRead(t *testing.T) {
+	t.Parallel()
+	eachBoardFilterAnswersOnlyWhatItsReaderMayRead(t, false)
+}
+
+func eachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T, member bool) {
 	ctx := t.Context()
 	roster := &apitest.FakeRoster{}
-	handler, database := testserver.RouteStatusServer(t, roster)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
-		t.Fatalf("write the board: %v", err)
+	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
+	handler, _, served := testserver.CachedRouteStatusServerOn(t, roster, database)
+	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	login := corpus.Outsider
+	if member {
+		login = corpus.Member
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		update user_issue_state m set last_read_seq = i.last_seq
@@ -144,77 +155,74 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 			return (b.Parent == nil || !sees(issues[*b.Parent].StoredIssueMeta)) && b.claimKind == nil && b.lastSeq > b.readThrough[login]
 		}},
 	}
-	counts := map[string]map[string]int{corpus.Member: {}, corpus.Outsider: {}}
-	roots := map[string]map[string]bool{}
+	counts := map[string]int{}
+	var roots map[string]bool
 	var kept sync.Mutex
-	t.Run("each reader", func(t *testing.T) {
+	t.Run("each filter", func(t *testing.T) {
 		run, wait := apitest.SideBySide(t)
 		defer wait()
-		for _, login := range []string{corpus.Member, corpus.Outsider} {
-			sees := readerSees(t, database, login)
-			subtree := oracleReadableSubtree(stored, corpus.Root, sees)
-			send := func(target string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
-			}
-			for _, f := range filters {
-				run(login+" reads "+f.name, func(t *testing.T) {
-					for _, read := range []struct {
-						name, target string
-						in           func(b boardIssue) bool
-					}{
-						{"every project", "/api/v2/issues?" + f.query, func(boardIssue) bool { return true }},
-						{"every project by rank", "/api/v2/issues?sort=rank&" + f.query, func(boardIssue) bool { return true }},
-						{"PA's route", "/api/v2/projects/" + corpus.PublicProject + "/issues?" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
-						{"PA's route by reversed status", "/api/v2/projects/" + corpus.PublicProject + "/issues?sort=-status&" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
-						{"below the root", "/api/v2/issues?ancestor=" + corpus.Root + "&" + f.query, func(b boardIssue) bool { return subtree[b.Key] }},
-					} {
-						want := map[string]bool{}
-						for key, b := range issues {
-							if sees(b.StoredIssueMeta) && read.in(b) && f.keeps(b, login, sees) {
-								want[key] = true
-							}
-						}
-						items, total := apitest.FetchAllV2IssuePages(t, send, read.target, 50)
-						got := map[string]bool{}
-						for _, item := range items {
-							got[item.Key] = true
-						}
-						if total != len(want) || !maps.Equal(got, want) {
-							t.Errorf("%s reads %s as %s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", login, read.target, read.name,
-								len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
-						}
-						if paged, continued := v2ItemKeys(items), continuedKeys(t, database, send, read.target+"&continuation=true&limit=50"); !slices.Equal(paged, continued) {
-							t.Errorf("%s reads %s as %s with continuation=true: %d keys, want the %d of the same list paged by offset, in its order", login, read.target, read.name, len(continued), len(paged))
-						}
-						if read.name == "every project" {
-							kept.Lock()
-							counts[login][f.name] = len(want)
-							if f.name == "roots" {
-								roots[login] = got
-							}
-							kept.Unlock()
+		sees := readerSees(t, database, login)
+		subtree := oracleReadableSubtree(stored, corpus.Root, sees)
+		send := func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		}
+		for _, f := range filters {
+			run(login+" reads "+f.name, func(t *testing.T) {
+				for _, read := range []struct {
+					name, target string
+					in           func(b boardIssue) bool
+				}{
+					{"every project", "/api/v2/issues?" + f.query, func(boardIssue) bool { return true }},
+					{"every project by rank", "/api/v2/issues?sort=rank&" + f.query, func(boardIssue) bool { return true }},
+					{"PA's route", "/api/v2/projects/" + corpus.PublicProject + "/issues?" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
+					{"PA's route by reversed status", "/api/v2/projects/" + corpus.PublicProject + "/issues?sort=-status&" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
+					{"below the root", "/api/v2/issues?ancestor=" + corpus.Root + "&" + f.query, func(b boardIssue) bool { return subtree[b.Key] }},
+				} {
+					want := map[string]bool{}
+					for key, b := range issues {
+						if sees(b.StoredIssueMeta) && read.in(b) && f.keeps(b, login, sees) {
+							want[key] = true
 						}
 					}
-					hidden := send("/api/v2/projects/" + corpus.PrivateProject + "/issues?" + f.query)
-					if member := login == corpus.Member; member != (hidden.Code == http.StatusOK) {
-						t.Errorf("%s reads PB's route with %s: %d %s, want 200 for the member alone and 404 for the outsider", login, f.query, hidden.Code, hidden.Body.String())
+					items, total := apitest.FetchAllV2IssuePages(t, send, read.target, 50)
+					got := map[string]bool{}
+					for _, item := range items {
+						got[item.Key] = true
 					}
-				})
-			}
+					if total != len(want) || !maps.Equal(got, want) {
+						t.Errorf("%s reads %s as %s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", login, read.target, read.name,
+							len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
+					}
+					if paged, continued := v2ItemKeys(items), continuedKeys(t, database, send, read.target+"&continuation=true&limit=50"); !slices.Equal(paged, continued) {
+						t.Errorf("%s reads %s as %s with continuation=true: %d keys, want the %d of the same list paged by offset, in its order", login, read.target, read.name, len(continued), len(paged))
+					}
+					if read.name == "every project" {
+						kept.Lock()
+						counts[f.name] = len(want)
+						if f.name == "roots" {
+							roots = got
+						}
+						kept.Unlock()
+					}
+				}
+				hidden := send("/api/v2/projects/" + corpus.PrivateProject + "/issues?" + f.query)
+				if member != (hidden.Code == http.StatusOK) {
+					t.Errorf("%s reads PB's route with %s: %d %s, want 200 for the member alone and 404 for the outsider", login, f.query, hidden.Code, hidden.Body.String())
+				}
+			})
 		}
 	})
 	for _, f := range filters {
-		t.Logf("%s: the member reads %d, the outsider %d", f.name, counts[corpus.Member][f.name], counts[corpus.Outsider][f.name])
-		if counts[corpus.Outsider][f.name] == 0 {
+		t.Logf("%s: %s reads %d", f.name, login, counts[f.name])
+		if !member && counts[f.name] == 0 {
 			t.Errorf("%s keeps none of the outsider's issues, so the read proves nothing of its filter", f.name)
 		}
 	}
 	if parent := issues[corpus.VisibleChild].Parent; parent == nil || issues[*parent].Project != corpus.PrivateProject {
 		t.Fatalf("AccessTree's visible child %s hangs under %v, want an issue of %s", corpus.VisibleChild, parent, corpus.PrivateProject)
 	}
-	if !roots[corpus.Outsider][corpus.VisibleChild] || roots[corpus.Member][corpus.VisibleChild] {
-		t.Errorf("roots=true answers %s, whose parent is PB's, to the outsider %t and to the member %t; want the outsider alone",
-			corpus.VisibleChild, roots[corpus.Outsider][corpus.VisibleChild], roots[corpus.Member][corpus.VisibleChild])
+	if roots[corpus.VisibleChild] == member {
+		t.Errorf("roots=true answers %s, whose parent is PB's, to %s %t; want the outsider alone", corpus.VisibleChild, login, roots[corpus.VisibleChild])
 	}
 }
 
@@ -238,7 +246,7 @@ func keysOnlyIn(a, b map[string]bool) []string {
 // issues_never_appended, whose row the insert's trigger writes and the append's trigger deletes
 // before the commit. unread=true leaves that table's keys out (issueBoardIndexArmsV2), so an issue a
 // create left there would read as unread to no one. Every issue here is created through /api/v2: the
-// create routes of both versions run CreateIssueFrom.
+// create routes of both versions run issuekit.CreateIssue.
 func TestACreatedIssueHoldsItsCreatedEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)

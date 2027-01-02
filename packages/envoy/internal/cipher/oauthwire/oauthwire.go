@@ -74,6 +74,11 @@ const (
 	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
 	// member who signs in themselves and names no project. No other answer has it.
 	ExtraProjectsRequired = "projects_required"
+	// ExtraIssuedProjects holds the projects that the trade of a machine login, or of a person's pod,
+	// named, and ExtraProjects, beside it, those that its token names: the public ones among them. Only
+	// the answer to such a trade that named a project has them.
+	ExtraIssuedProjects = "issued_projects"
+	ExtraProjects       = "projects"
 )
 
 // AccountLacksPower is the code of the broker's 403 to an account whose name does not let it do what
@@ -520,20 +525,23 @@ type Introspection struct {
 	// project, or none for an account entry that names a person and no project or for one that
 	// names neither a person nor a project (<account>== of BROKER_EXCHANGE_ACCOUNTS), whose token
 	// acts as the account, always one for a job's token, and the one project a restricted
-	// member's machine login asked for; for a ProjectScopePerson token, the 0 to MaxProjects
-	// projects its trade asked for, each one its person could see then, and none for a token that
+	// member's machine login asked for, a public one; for a ProjectScopePerson token, the 0 to
+	// MaxProjects projects its trade asked for, each one its person could see then, for a machine
+	// login's token and a person's pod's those of them that were public then, and none for one that
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
 	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
 	Projects []string `json:"projects,omitzero"`
-	// IssuedProjects is every project that the token's trade named, also one that the broker left
-	// out of Projects at the trade already, since the token's person or service may not reach it. It
-	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
-	// explicit empty list where no project is left. A project here that Projects leaves out is one
-	// that the token lost. The listener gets the member by asking for the effective projects. No
-	// answer to another reader has it yet: it is for one whose token's trade left a project out.
+	// IssuedProjects is every project that the token was asked for, also one that the broker left out
+	// of Projects at the trade already, since the token's person or service may not reach it. One
+	// kind of project is not in it: what the trade of a machine login or of a person's pod left out,
+	// since that token lost nothing. It says who the token is and grants nothing: Projects alone does
+	// that, and stands beside it as an explicit empty list where no project is left. A project here
+	// that Projects leaves out is one that the token lost. The listener gets the member by asking for
+	// the effective projects. No answer to another reader has it yet: it is for one whose token's
+	// trade left a project out.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
@@ -641,9 +649,12 @@ type SessionPath struct {
 // rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
 // sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
 // session's registration for its pod, by the pod's uid and the session, or for its pane, by the
-// machine and the session.
+// machine and the session. Pod or Account is whose platform token was traded for the token, where an
+// end of the operator can name it, and Issued is the second in which Google made the account's.
 type TokenRecords struct {
 	Request, Credential, SignIn, Registration string
+	Pod, Account                              string
+	Issued                                    int64
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

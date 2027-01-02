@@ -33,7 +33,9 @@ const gapText = "The notification stream no longer holds some messages published
 // MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
 // the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
 // message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
-// of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
+// of the bus.RelayReply words. Run does what a sender asks beside the conversation, and answers false when the
+// program ends before the sender has the result; without it, each message goes into the conversation. Shell reports
+// whether the launcher runs a person's command. Names is the file in which the names of the messages stay, or empty.
 type MailConfig struct {
 	Session    string
 	Names      string
@@ -42,6 +44,9 @@ type MailConfig struct {
 	Reply      func(subject, word string)
 	Pictures   func(text string) []acp.ContentBlock
 	Unfollowed func(topics []string)
+	EveryEvent bool
+	Run        func(Errand) bool
+	Shell      func() bool
 	Log        *slog.Logger
 }
 
@@ -205,15 +210,19 @@ func (m *Mail) take(d *delivery, data []byte) {
 	e := d.envelope
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
-		if d.event.notFor(m.cfg.Session, d.topic) {
+		if d.event.Type == "check_in.changed" || !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
 			m.close(d)
 			return
 		}
-		if d.event.Type == "subscription.removed" {
+		if d.event.Type == "subscription.removed" && d.event.Payload.SessionID == m.cfg.Session {
 			m.cfg.Unfollowed(d.event.Payload.Topics)
 		}
 		if d.event.personsMessage() {
 			m.fromPerson(d)
+			return
+		}
+		if m.asksBeside(d) {
+			m.run(d, d.event.errand())
 			return
 		}
 	}
@@ -227,8 +236,20 @@ func (m *Mail) take(d *delivery, data []byte) {
 	m.put(d, message)
 }
 
+func (m *Mail) asksBeside(d *delivery) bool { return m.cfg.Run != nil && d.event.sideQuestion() }
+
+func (m *Mail) run(d *delivery, errand Errand) {
+	go func() {
+		if m.cfg.Run(errand) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.close(d)
+		}
+	}()
+}
+
 func (m *Mail) put(d *delivery, message Message) {
-	message.Key = d.envelope.DedupeKey
+	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
@@ -249,6 +270,18 @@ func (m *Mail) put(d *delivery, message Message) {
 		defer m.mu.Unlock()
 		m.close(d)
 	})
+}
+
+func roleOf(e listenerwire.Envelope) string {
+	role := e.Role
+	if topic, ok := strings.CutPrefix(e.Topic, contracts.RoleTopicPrefix); ok {
+		role = topic
+	}
+	if role == "" {
+		return ""
+	}
+	claim, _ := contracts.RoleClaimOf(role)
+	return claim.Key
 }
 
 func (m *Mail) close(d *delivery) {
@@ -281,12 +314,23 @@ func (m *Mail) holding() {
 }
 
 func (m *Mail) fromPerson(d *delivery) {
+	if m.asksBeside(d) {
+		m.run(d, d.event.errand())
+		return
+	}
+	byPerson := d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope))
+	if command := commandOf(d.event.Payload.Body); m.cfg.Run != nil && byPerson && command != "" && !d.event.cut() && m.cfg.Shell() {
+		errand := d.event.errand()
+		errand.Command, errand.ID, errand.Writer = command, d.event.version(), "person:"+d.event.Payload.Author.ID
+		m.run(d, errand)
+		return
+	}
 	before, handed := m.person, make(chan struct{})
 	m.person = handed
 	go func() {
 		defer close(handed)
 		message := Message{ID: d.event.version(), Blocks: textBlocks(cardText(d.envelope, d.topic))}
-		if d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope)) {
+		if byPerson {
 			message.Writer = "person:" + d.event.Payload.Author.ID
 			message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)
 		}

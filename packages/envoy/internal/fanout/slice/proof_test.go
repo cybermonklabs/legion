@@ -9,12 +9,12 @@ import (
 )
 
 func TestWhatAMailboxProvesOfACopy(t *testing.T) {
-	const ms = int64(1e6)
+	const ms, us = int64(1e6), int64(1e3)
 	entry := func(seq uint64, header native.CopyHeader, gap native.FanoutGap, at int64) copywrite.Result {
 		return copywrite.Result{Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: seq}, At: at * ms, Header: header, Gap: gap}
 	}
 	of := func(seq, logSeq uint64, at int64, change uint64, id string) copywrite.Result {
-		return entry(seq, native.CopyHeader{LogSeq: logSeq, LogTime: at * ms, Change: change, MessageID: id, Kind: native.SessionMailCopyKindMessage}, native.FanoutGap{}, at+1)
+		return entry(seq, native.CopyHeader{LogSeq: logSeq, LogTime: at*ms + us, Change: change, MessageID: id, Kind: native.SessionMailCopyKindMessage}, native.FanoutGap{}, at+1)
 	}
 	gap := func(seq uint64, gap native.FanoutGap, at int64, change uint64, id string) copywrite.Result {
 		return entry(seq, native.CopyHeader{Change: change, MessageID: id, Kind: native.SessionLiveGap}, gap, at)
@@ -30,11 +30,12 @@ func TestWhatAMailboxProvesOfACopy(t *testing.T) {
 		p.take(r, bound)
 		return p
 	}
-	served := func(p *proof, r copywrite.Result) *proof {
-		p.take(r, everyEntry)
-		p.takeServed(r, everyEntry)
+	servedUnder := func(p *proof, r copywrite.Result, bound uint64) *proof {
+		p.take(r, bound)
+		p.takeServed(r, bound)
 		return p
 	}
+	served := func(p *proof, r copywrite.Result) *proof { return servedUnder(p, r, everyEntry) }
 	message := route.Copy{Kind: native.SessionMailCopyKindMessage, MessageID: "own", Change: 2}
 	word := route.Copy{Kind: native.SessionMailCopyKindProjectRemoved, MessageID: "word", Change: 2}
 	tooLarge := message
@@ -76,13 +77,15 @@ func TestWhatAMailboxProvesOfACopy(t *testing.T) {
 		{"an-earlier-stay-under-that-copy", served(stands(0), of(7, 21, 210, 2, "above")), earlierStay, false, given},
 		{"a-copy-under-an-earlier-log-stored-later", earlier(stands(0), of(7, 90, 200, 2, "old"), 10), message, false, given},
 		{"a-copy-under-an-earlier-log-stored-before", earlier(stands(0), of(7, 90, 199, 2, "old"), 10), message, false, absent},
+		{"a-copy-under-an-earlier-log-stored-before-in-the-same-millisecond", earlier(stands(0), entry(7, native.CopyHeader{LogSeq: 90, LogTime: 200 * ms, Change: 2, MessageID: "old", Kind: native.SessionMailCopyKindMessage}, native.FanoutGap{}, 201), 10), message, false, absent},
 		{"the-message-under-an-earlier-log", earlier(stands(0), of(7, 20, 200, 2, "old"), 50), message, false, given},
 		{"another-time-under-an-earlier-log", earlier(stands(0), of(7, 20, 199, 2, "old"), 50), message, false, absent},
+		{"the-next-message-of-the-millisecond-of-one-served-under-an-earlier-log", servedUnder(stands(0), of(7, 19, 200, 2, "old"), 50), message, false, absent},
 		{"a-word-below-a-message", stands(0, of(7, 21, 210, 2, "above")), word, false, absent},
 		{"the-word-itself", stands(0, of(7, 21, 210, 2, "above"), entry(8, native.CopyHeader{LogSeq: 20, LogTime: 200 * ms, Change: 2, MessageID: "word", Kind: native.SessionMailCopyKindProjectRemoved}, native.FanoutGap{}, 220)), word, false, given},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.proof.of(c.copy, route.Message{Seq: 20, StoredAt: 200 * ms}, c.missing); got != c.want {
+			if got := c.proof.of(c.copy, route.Message{Seq: 20, StoredAt: 200*ms + us}, c.missing); got != c.want {
 				t.Fatalf("%s: a copy of message 20 is found %d, want %d", c.name, got, c.want)
 			}
 		})

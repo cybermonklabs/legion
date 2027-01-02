@@ -135,6 +135,12 @@ const SCOPED_BODY = [
     match: routes([["PATCH", "/api/v2/issues/{key}"]]),
     fields: exclusions(
       ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
+      ["milestones.map_key.expected_at", "RFC 3339 time or null"],
+      [
+        "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
+        "references to other records",
+      ],
+      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -165,6 +171,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["agent_key role_type", "agent and role selectors"],
       ["repository revision", "references to code, deployments or attachments"],
+      ["worker_key_thumbprint", "the broker-confirmed process key fingerprint"],
       ["task_text.plan_id", "the ID of the plan the task text was written from"],
       [
         "task_text.review_base task_text.review_comparison.base task_text.review_comparison.head task_text.review_comparison.merge_base task_text.review_comparison.previous task_text.review_comparison.repository",
@@ -188,6 +195,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      ["saved_at", "timestamps and cursors"],
       [
         "pull_request.merge_commit pull_request.repository",
         "references to code, deployments or attachments",
@@ -383,6 +391,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
@@ -674,6 +683,16 @@ const SCOPED_BODY = [
     fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reports"]]),
+    fields: exclusions(
+      [
+        "check_in_id fields.tasks.[].task",
+        "references to other records (the check-in the report answers and a task of the issue's plan)",
+      ],
+      ["due_at", "timestamps and cursors"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       [
@@ -748,6 +767,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions([
       "first_handling",
@@ -777,6 +797,10 @@ const SCOPED_QUERY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/reply"],
       ["POST", "/api/v2/messages/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/reply"],
+      ["POST", "/api/v2/comments/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/direct-replies"],
+      ["POST", "/api/v2/comments/{id}/direct-replies"],
     ]),
     fields: exclusions(["follow_up", "reply routing flag"]),
   },

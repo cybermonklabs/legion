@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import type { Ask, AskAnswer } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,6 +11,7 @@ import { ApiError, api, type MyInboxRead } from "../../api/client";
 import { inboxQuery, issueQuery } from "../../api/queries";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { replyRow } from "../threads/replies-fixture";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { AskCard, type AskCardProps } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
@@ -25,6 +26,7 @@ import {
   rewrittenAt,
   thread,
 } from "./ask-card-fixture";
+import { RowDismissContext } from "./DismissControl";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SNOOZE_INDEFINITE } from "./snooze";
 import { AskSnoozeWritesProvider } from "./useAskSnooze";
@@ -262,12 +264,15 @@ test("on a phone More stays open and says Assigning until the assign settles, th
   try {
     const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the card drew no head band");
+    const inHead = head.querySelector<HTMLElement>("[data-head-assign]");
+    if (inHead === null) throw new Error("the head drew no place for Assign to me");
+    spyOn(inHead, "getClientRects").mockReturnValue([] as unknown as DOMRectList);
     const more = within(head).getByRole("button", { name: /^More/u });
     await user.click(more);
-    await user.click(within(head).getByRole("menuitem", { name: "Assign CORE-1 to me" }));
-    expect(
-      await within(head).findByRole("menuitem", { name: "Assigning CORE-1 to you…" })
-    ).toBeVisible();
+    const assign = screen.getByRole("menuitem", { name: "Assign CORE-1 to me" });
+    await user.click(assign);
+    expect(await screen.findByRole("menuitem", { name: "Assigning CORE-1 to you…" })).toBe(assign);
+    expect(assign).toHaveFocus();
     expect(more).toHaveAttribute("aria-expanded", "true");
 
     save.reject(new ApiError(409, { code: "CONFLICT", error: "CORE-1 holds another assignee" }));
@@ -361,9 +366,34 @@ test("the card head's open More menu hangs over the card and takes no room in th
   const { head, view } = openHead();
   try {
     await user.click(within(head).getByRole("button", { name: /^More/u }));
-    const menu = within(head).getByRole("menu");
-    expect(menu).toHaveAttribute("data-ask-more-menu");
-    expect(menu).toHaveClass("absolute", "top-full", "right-0", "z-30");
+    expect(head).not.toContainElement(screen.getByRole("menu", { name: /^More/u }));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a question's card draws no Mute in its head and offers Mute as a row of its More", async () => {
+  const user = userEvent.setup();
+  const open = openAsk();
+  const thread = replyRow(open.id, { kind: "ask", muted: false, subject: "Flag rollout" });
+  const dismiss = mock((_row: unknown, _mute?: boolean) => {});
+  const client = signedInHolding([inboxQuery().queryKey, [open]]);
+  const { view } = renderCard(
+    <RowDismissContext.Provider value={{ dismiss, pending: new Map(), show: "inbox" }}>
+      {headCard(open, "todo", { dismissThread: thread, snoozes: true })}
+    </RowDismissContext.Provider>,
+    client
+  );
+  try {
+    const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the card drew no head band");
+    await within(head).findByRole("button", { name: "Dismiss: Flag rollout" });
+    expect(head.querySelector("[data-head-mute], [data-inbox-mute]")).toBeNull();
+    await user.click(within(head).getByRole("button", { name: /^More/u }));
+    const menu = await screen.findByRole("menu", { name: /^More/u });
+    await user.click(await within(menu).findByRole("menuitem", { name: "Mute: Flag rollout" }));
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(dismiss.mock.calls[0]?.[1]).toBe(true);
   } finally {
     view.unmount();
   }
@@ -383,10 +413,10 @@ test("pressed as Safari presses it, More's menu stays open for its row and a sec
   try {
     const more = within(head).getByRole("button", { name: /^More/u });
     await user.click(more);
-    const menu = within(head).getByRole("menu");
+    const menu = screen.getByRole("menu");
     const row = within(menu).getByRole("menuitem", { name: /^Copy session ID/u });
     const hiddenAtPress: boolean[] = [];
-    row.addEventListener("click", () => hiddenAtPress.push(menu.hasAttribute("hidden")));
+    row.addEventListener("click", () => hiddenAtPress.push(!menu.isConnected));
     await user.click(row);
     expect(hiddenAtPress).toEqual([false]);
     expect(more).toHaveAttribute("aria-expanded", "true");

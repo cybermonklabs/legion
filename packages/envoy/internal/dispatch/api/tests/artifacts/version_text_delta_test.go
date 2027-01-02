@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -395,6 +396,8 @@ type deltaRead struct {
 
 const deltaListText = "/artifacts?include=text"
 
+func deltaFiles(session string) string { return "/api/v2/agents/" + session + "/artifacts" }
+
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -428,7 +431,8 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the issue's documents", issue+"/artifacts", false, "")
 	add("the project's documents", project+"/artifacts", false, "")
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
-	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
+	add("the agent session's files", deltaFiles(w.session), false, "")
+	add("the agent session's files", deltaFiles(w.session)+"?slug="+w.brief.slug, false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
 	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
 	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
@@ -500,7 +504,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			switch {
 			case later[read.version]:
 				atCut.want = http.StatusNotFound
-			case strings.HasSuffix(read.target, deltaListText):
+			case strings.HasSuffix(read.target, deltaListText), read.target == deltaFiles(w.session):
 				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)
@@ -526,6 +530,23 @@ func (w *deltaWorld) Read(t *testing.T, rig *deltaRig, read deltaRead) apitest.A
 		target = testserver.WithAsOf(t, target, w.cut)
 	}
 	return rig.get(t, target, read.trees)
+}
+
+const deltaReadsAtOnce = 4
+
+func (w *deltaWorld) ReadAll(t *testing.T, rig *deltaRig, reads []deltaRead) []apitest.AsOfAnswer {
+	t.Helper()
+	answers := make([]apitest.AsOfAnswer, len(reads))
+	var reading sync.WaitGroup
+	for first := range deltaReadsAtOnce {
+		reading.Go(func() {
+			for index := first; index < len(reads); index += deltaReadsAtOnce {
+				answers[index] = w.Read(t, rig, reads[index])
+			}
+		})
+	}
+	reading.Wait()
+	return answers
 }
 
 type deltaVolatile struct {
@@ -692,10 +713,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	reads := world.Reads(t, mux)
 
 	rig.Settle(t)
-	whole := make([]apitest.AsOfAnswer, len(reads))
-	for index, read := range reads {
-		whole[index] = world.Read(t, rig, read)
-	}
+	whole := world.ReadAll(t, rig, reads)
 	rig.Settle(t)
 	ids := make([]string, 0, len(world.artifacts))
 	for _, artifact := range world.artifacts {
@@ -821,7 +839,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	})
 
 	t.Run("the cut falls strictly inside the chain", func(t *testing.T) {
-		target := testserver.WithAsOf(t, "/api/v1/artifacts/"+world.chain.id+"/text", world.cut)
+		target := testserver.WithAsOf(t, "/api/v2/artifacts/"+world.chain.id+"?include=text", world.cut)
 		answer := rig.get(t, target, false)
 		markdown, ok := deltaVersionMarkdown(answer)
 		if !ok || markdown != *world.chain.version(t, deltaChainAtTheCut).text || strings.Contains(markdown, deltaLaterWord) {
@@ -854,6 +872,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	})
 
+	delta := world.ReadAll(t, rig, reads)
 	byRoute := map[string][]int{}
 	for index, read := range reads {
 		route := deltaRouteOf(mux, read.target)
@@ -876,7 +895,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 						read.row, name, whole[index].Status, apitest.AbbreviateAnswer(whole[index].Body), read.want)
 					continue
 				}
-				if difference := deltaDifference(route, whole[index], world.Read(t, rig, read)); difference != "" {
+				if difference := deltaDifference(route, whole[index], delta[index]); difference != "" {
 					t.Errorf("%s: %s %s", read.row, name, difference)
 				}
 			}

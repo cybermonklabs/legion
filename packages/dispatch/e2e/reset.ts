@@ -48,7 +48,6 @@ const tables = [
   "applied_deliveries",
   "delivery_owed_envelopes",
   "branch_commits",
-  "ci_merged_head_runs",
   "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
@@ -80,6 +79,7 @@ const tables = [
   "user_agent_read",
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
+  "user_agent_comment_thread_dismissed",
   "user_threads",
   "events",
   "session_titles",
@@ -205,8 +205,6 @@ const tables = [
   "merge_window_merge_groups",
   "merge_window_base_force_pushes",
   "merge_window_base_moves_owed",
-  "merge_window_file_bootstrap_budget",
-  "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",
@@ -214,7 +212,6 @@ const tables = [
   "merge_window_event_positions",
   "merge_window_event_stream",
   "merge_window_events",
-  "merge_window_file_failures",
   "merge_window_label_writes",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
@@ -233,6 +230,8 @@ const tables = [
   "workflow_task_return_refusals",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "check_run_verdicts",
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
@@ -259,7 +258,6 @@ const tablesIfPresent = [
   "user_agent_unread",
   "question_document_removals",
   "session_tuple_marks",
-  "graph_copies_run",
   "github_repository_observations",
   "pull_request_item_claim_marks",
   "pull_request_item_heads",
@@ -351,6 +349,10 @@ const storeDeletes = [
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
   {
+    table: "comment_parties_cursor",
+    set: "direct_session_id = DEFAULT, created_at = DEFAULT, id = DEFAULT",
+  },
+  {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
@@ -412,11 +414,6 @@ const kept: Readonly<Record<string, Kept>> = {
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
-  event_delivery_rollout: {
-    class: "restored",
-    reason:
-      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
-  },
   server_processes: {
     class: "server",
     reason:
@@ -565,16 +562,16 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
+  moved_posts_copy: {
+    class: "server",
+    reason:
+      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
+  },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
   table_copies: {
     class: "server",
     reason:
       "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101055100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
-  },
-  task_run_starts_fill_unreadable: {
-    class: "server",
-    reason:
-      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
   },
   text_tree_rebuild: {
     class: "server",

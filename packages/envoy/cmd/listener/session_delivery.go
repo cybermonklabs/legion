@@ -113,6 +113,7 @@ type sessionDelivery struct {
 	gaps                   *gapNotices
 	moves                  *relayMoveMarks
 	looks                  *consumerLooks
+	newPath                newPathLooks
 	heldStream             atomic.Pointer[heldStreamFront]
 	registrationsUnderWay  *relayRegistrations
 	marks                  atomic.Uint64
@@ -749,11 +750,12 @@ func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body li
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
-	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
+	outcome, refused, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
+	if refused == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
-	return outcome, refusal, unlock
+	m.countRefusedPath(body.SessionID, refused)
+	return outcome, refused, unlock
 }
 
 func noUnlock() {}
@@ -1772,7 +1774,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 	case err == nil:
 		m.granted()
 		return true, nil
-	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run and whether the durable may hold and read a message for a session's consumer", "", err):
+	case m.grantRefusal("list session consumers, to learn whether a takeover pass may run, whether the durable may hold and read a message for a session's consumer, and whether the role claim reaper may look at what a holder left unread", "", err):
 		return false, nil
 	}
 	return false, fmt.Errorf("read the session consumers' grant: %w", err)
@@ -1878,13 +1880,16 @@ func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID stri
 	return before, unread
 }
 
-func (d *listenerDeps) restoredTopics(sessionID string, topics []string, before session.KnownSession, unread error, logger *logging.Logger) *session.RestoredTopics {
-	if len(topics) == 0 {
-		return nil
-	}
-	if unread != nil {
+func warnStartsFromCopy(logger *logging.Logger, sessionID string, topics []string, unread error) {
+	if len(topics) > 0 && unread != nil {
 		logger.Warn("listener gives topics back to a known-session record with the starts that its own copy holds, because the bucket's leader did not answer before they were taken off",
 			slog.String("session_id", sessionID), slog.Any("topics", topics), slog.String("error", unread.Error()))
+	}
+}
+
+func (d *listenerDeps) restoredTopics(topics []string, before session.KnownSession) *session.RestoredTopics {
+	if len(topics) == 0 {
+		return nil
 	}
 	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Before: before}
 }

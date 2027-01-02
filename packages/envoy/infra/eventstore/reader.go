@@ -5,13 +5,14 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/reader"
 )
 
 func ReaderConfig() string {
-	return string(reader.NkeyConfig)
+	// arch: sends id=copier-ch-events in="Event copier (Redpanda Connect)" to="ClickHouse" via="ClickHouse native protocol" crosses="NATS stream names, subjects and raw event bodies inserted into events.bus_in" direction="two-way"
+	return string(eventstoreaccess.ReaderNkeyConfig)
 }
 
 func ReaderArgs() []string {

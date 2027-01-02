@@ -161,10 +161,15 @@ func parseWritten(markdown string, live, held *Node) (*Node, *StandIns, WrittenR
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
+	return provenUpload(doc, stands)
+}
+
+func provenUpload(doc *Node, stands *StandIns) (*Node, *StandIns, WrittenReadBack, error) {
 	doc, read, err := withWrittenReadBack(doc, nil)
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
+	stands.givePageIDs()
 	return doc, stands, read, nil
 }
 
@@ -181,11 +186,7 @@ func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, *StandIn
 	if err != nil {
 		return nil, nil, WrittenReadBack{}, err
 	}
-	doc, read, err := withWrittenReadBack(doc, nil)
-	if err != nil {
-		return nil, nil, WrittenReadBack{}, err
-	}
-	return doc, stands, read, nil
+	return provenUpload(doc, stands)
 }
 
 // ParseWrittenAsReplacement reads markdown as the text of a document that already stands. The caller
@@ -1248,7 +1249,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.AutoLink:
 			label, href := autolinkText(current, source)
 			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
-			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
+			children = appendTextPiece(children, label, append(withoutMark(active, "link"), link))
 		case *extensionast.Strikethrough:
 			content, err := within(current, Mark{Type: "strike_through"})
 			if err != nil {

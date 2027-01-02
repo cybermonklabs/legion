@@ -67,7 +67,11 @@ import {
 } from "@legion/pi-shared/session-activity";
 import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
-import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import {
+  liveSessionBackgroundCompacting,
+  liveSessionCompacting,
+  subagentSessionCheck,
+} from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -95,7 +99,7 @@ import {
   createCapabilitySchedule,
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
-import { classifySession, requiredEnvironment } from "../src/classify";
+import { classifySession, launcherRunsProcess, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
 import { firstReflection, hasMemoryArm, reflectionContext } from "../src/first-reflection";
@@ -222,10 +226,13 @@ export default function legionExtension(pi: PiApi): void {
   }
 
   const checkSubagentSession = subagentSessionCheck();
+  const launcherRuns = launcherRunsProcess(process.env);
 
   let paneContext: SessionContext | undefined;
-  const reminderSession = (context: SessionContext): boolean =>
+  const roleSession = (context: SessionContext): boolean =>
     claimSession.capability(context.sessionManager.getSessionId()) !== undefined;
+  const reminderSession = (context: SessionContext): boolean =>
+    !launcherRuns && roleSession(context);
   const legionClaimSession = (context: CommandContext | SessionContext): boolean => {
     const sessionID = context.sessionManager.getSessionId();
     return (
@@ -444,7 +451,7 @@ export default function legionExtension(pi: PiApi): void {
   const subagentEvent = (context: SessionContext): boolean => context.agent?.kind === "sub";
   let stallNotice: StallNoticeObserver | undefined;
   const stallNoticeFor = (context: SessionContext) => {
-    if (subagentEvent(context) || !reminderSession(context)) return undefined;
+    if (subagentEvent(context) || !roleSession(context)) return undefined;
     if (context.sessionManager.getSessionId() !== paneContext?.sessionManager.getSessionId()) {
       return undefined;
     }
@@ -564,8 +571,7 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
-    registerLegionTool();
-    await activateLegionTool();
+    await offerLegionTool();
     if (session.kind === "phase-worker") {
       const callLimits = stallCallLimits(process.env, logger, process.env.LEGION_ROLE);
       if (callLimits.callBoundMs !== 0) {
@@ -832,7 +838,7 @@ export default function legionExtension(pi: PiApi): void {
   if (memoryArm) {
     const reflect = firstReflection();
     pi.on("before_agent_start", async (event, context) => {
-      if (event.reason !== "prompt" || subagentEvent(context) || !reminderSession(context)) {
+      if (event.reason !== "prompt" || subagentEvent(context) || !roleSession(context)) {
         return undefined;
       }
       return reflect(event.prompt, context);
@@ -903,6 +909,13 @@ export default function legionExtension(pi: PiApi): void {
       return false;
     }
   };
+  const hostCompactionPending = (sessionID: string): boolean => {
+    try {
+      return liveSessionBackgroundCompacting(sessionID);
+    } catch {
+      return false;
+    }
+  };
 
   const rereadArchitectGoal = async (
     messages: readonly unknown[],
@@ -918,6 +931,7 @@ export default function legionExtension(pi: PiApi): void {
       messages,
       branch,
       compacting: await hostCompacting(sessionID),
+      compactionPending: hostCompactionPending(sessionID),
       read: () =>
         withBound(async (signal) => {
           const { claimToken, secret, tree: root } = claim;
@@ -929,7 +943,13 @@ export default function legionExtension(pi: PiApi): void {
             signal,
           });
           if (dispatch === undefined) throw new Error("this session has no Dispatch configuration");
-          return await readGoalContext({ root, ...goal, dispatch, now: Date.now });
+          return await readGoalContext({
+            root,
+            ...goal,
+            dispatch,
+            now: Date.now,
+            byCommand: launcherRuns,
+          });
         }, GOAL_CONTEXT_DEADLINE_MS),
     });
     return context.sessionManager.getSessionId() === sessionID ? result : undefined;
@@ -1105,6 +1125,12 @@ export default function legionExtension(pi: PiApi): void {
     if (reminderSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
+  const offerLegionTool = async (): Promise<void> => {
+    if (launcherRuns) return;
+    registerLegionTool();
+    await activateLegionTool();
+  };
+
   const activateLegionTool = async (): Promise<void> => {
     const activeTools = pi.getActiveTools();
     if (activeTools.includes("legion")) return;
@@ -1154,8 +1180,7 @@ export default function legionExtension(pi: PiApi): void {
       const refusal = envoyPluginRefusal();
       if (refusal !== undefined) throw new Error(refusal);
       await controllerSession.claim(context);
-      registerLegionTool();
-      await activateLegionTool();
+      await offerLegionTool();
     },
   });
 

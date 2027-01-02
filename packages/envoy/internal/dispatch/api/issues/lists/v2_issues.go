@@ -83,7 +83,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return core.ListRefusals(slices.Concat(core.EnvoyListenerRefusals(
-		apiissues.PriorityInvalidRefusal, apiissues.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
+		apiissues.PriorityInvalidRefusal, core.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
@@ -285,12 +285,13 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		if advances, noAdvances, anyAdvances, err := ParseAdvancesFilter(filters.Advances); err == nil {
 			accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 		}
-		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
+		s.answerLaterIssueListV2(w, r, filters, owner)
 		return
 	}
 	include := apiissues.IssueListIncludesOf(filters.Include)
 	var refKeys []string
-	if ref != nil && !include.InSnapshot() {
+	cut, atCut := asof.CutFrom(r.Context())
+	if ref != nil && !include.InSnapshot() && (filters.Continuation || filters.ChangedAfter != nil || filters.RouteStatus != "" || atCut) {
 		named, err := apiissues.Of(s.Server).IssueRefKeys(r.Context(), *ref)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -338,15 +339,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
-	labels, err := issuekit.NormalizeLabels(filters.Label, LabelFilterLimit)
+	picks, err := core.LabelFilter(filters.Label)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKey(label)
-	}
-	labelsFrom, labelsTo := LabelFoldMap(labels)
+	labels, labelsFrom, labelsTo := picks.Keys, picks.From, picks.To
 	if filters.UpdatedFrom != nil && filters.UpdatedTo != nil && !filters.UpdatedFrom.Before(*filters.UpdatedTo) {
 		core.WriteError(w, r, apicode.InvalidQuery, "updated_from must be before updated_to")
 		return
@@ -375,7 +373,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	var claimRoster *core.RouteRoster
 	var blockingClaimHolders []string
 	if takeable {
-		roster, ok := s.boardClaimRoster(w, r, routeStatus != "" || !viewer.Open)
+		roster, ok := s.boardClaimRoster(w, r, routeStatus != "")
 		if !ok {
 			return
 		}
@@ -425,7 +423,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = checkIns
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if !include.InSnapshot() && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !include.InSnapshot() && ref == nil && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery, nil))
 		return
 	}
@@ -441,7 +439,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			viewerArg,
 		}
 	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+	if atCut {
 		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery, window)
 		return
 	}
@@ -494,10 +492,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && apiissues.Of(s.Server).PrioritySideDrops(r.Context(), priorities, unsetPriority)
-	if !include.InSnapshot() && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
-		projects = slices.Clone(viewer.Sees)
-		common[0] = projects
-	}
 	walkCounted := index && (q != "" || filters.Roots)
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	plain := v2PlainRead{

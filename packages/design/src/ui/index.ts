@@ -20,35 +20,6 @@ export {
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
-export {
-  Combobox,
-  type ComboboxActions,
-  ComboboxChip,
-  type ComboboxChipProps,
-  ComboboxChipRemove,
-  type ComboboxChipRemoveProps,
-  ComboboxChips,
-  type ComboboxChipsProps,
-  ComboboxClear,
-  type ComboboxClearProps,
-  ComboboxEmpty,
-  type ComboboxEmptyProps,
-  ComboboxInput,
-  type ComboboxInputProps,
-  ComboboxItem,
-  type ComboboxItemProps,
-  ComboboxList,
-  type ComboboxListProps,
-  ComboboxPopup,
-  type ComboboxPopupProps,
-  type ComboboxProps,
-  ComboboxStatus,
-  type ComboboxStatusProps,
-  ComboboxTextarea,
-  type ComboboxTextareaProps,
-  ComboboxTrigger,
-  type ComboboxTriggerProps,
-} from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
@@ -67,12 +38,6 @@ export {
   XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
-  AlertDialog,
-  AlertDialogPopup,
-  type AlertDialogPopupProps,
-  type AlertDialogProps,
-  AlertDialogTrigger,
-  type AlertDialogTriggerProps,
   Dialog,
   DialogClose,
   type DialogCloseProps,
@@ -125,6 +90,7 @@ export {
   type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
+  ListboxStatus,
 } from "./Listbox";
 export {
   isPopupStop,
@@ -154,10 +120,6 @@ export {
   type MenuRadioItemProps,
   MenuSeparator,
   type MenuSeparatorProps,
-  MenuSub,
-  type MenuSubProps,
-  MenuSubTrigger,
-  type MenuSubTriggerProps,
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
@@ -189,7 +151,13 @@ export {
 export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
-export { SearchField, type SearchFieldProps } from "./SearchField";
+export {
+  SEARCH_HINT_ROOM,
+  SEARCH_ROW_SIDES,
+  SearchField,
+  type SearchFieldPlace,
+  type SearchFieldProps,
+} from "./SearchField";
 export { type Segment, SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 export {
   Select,
@@ -236,6 +204,7 @@ export {
   type ListboxReach,
   type ListboxRowsState,
   type ListboxState,
+  listboxOpeningWords,
   type UseListboxOptions,
   type UseListboxRowsOptions,
   useListbox,

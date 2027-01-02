@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { api, type WriteRequest } from "../../api/client";
-import "../writes/kinds";
+import "../../writes.generated";
 import { conflictWords } from "../writes/conflicts";
 import { plainWrite, writeDraft } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
@@ -47,6 +47,14 @@ const WRITES: readonly {
       { node: NODE, op: "text", revision: "4", text: "Old words." },
     ]),
     what: "the words of a requirement",
+  },
+  {
+    again: false,
+    label: "Save the words",
+    request: nodeOperationsRequest("ACME-1", [
+      { node: `dispatch://check/${IDS.c1}`, op: "text", revision: "4", text: "Old words." },
+    ]),
+    what: "the words of a check",
   },
   {
     again: false,
@@ -108,6 +116,7 @@ for (const { again, label, request, what } of WRITES) {
 
 const ROWS: Readonly<Record<string, { readonly row: string; readonly kind: Line["kind"] }>> = {
   "the undo of the words of a post": { kind: "post", row: "comment/c1" },
+  "the words of a check": { kind: "check", row: `check/${IDS.c1}` },
   "the words of a post": { kind: "post", row: "comment/c1" },
   "the words of a question": { kind: "question", row: "ask/a1" },
   "the words of a requirement": { kind: "requirement", row: `requirement/${IDS.r1}` },

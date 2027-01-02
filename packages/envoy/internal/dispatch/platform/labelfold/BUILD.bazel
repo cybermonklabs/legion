@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "labelfold",
+    srcs = ["labelfold.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/labelfold",
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+)

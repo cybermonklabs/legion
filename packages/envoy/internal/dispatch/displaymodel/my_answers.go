@@ -16,7 +16,10 @@ type MyAnswerReply struct {
 	model.NamedDocument
 }
 
-type MyAnswerItem struct {
+// MyAnswerAsk is what an item of the caller's answer history says whatever its kind: the kind,
+// when the answer or reply was made, and the ask's id, link, question, kind, state, last edit and
+// owner.
+type MyAnswerAsk struct {
 	Kind         string             `json:"kind"`
 	At           time.Time          `json:"at"`
 	AskID        string             `json:"ask_id"`
@@ -27,28 +30,17 @@ type MyAnswerItem struct {
 	AskState     string             `json:"ask_state" closedset:"ask_state"`
 	EditedAt     *string            `json:"edited_at"`
 	Owner        model.OpenAskOwner `json:"owner"`
-	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
-	Current      bool               `json:"current"`
-	Reply        *MyAnswerReply     `json:"reply,omitempty"`
-	model.NamedDocument
 }
 
 type MyAnswerRow struct {
-	MyAnswerItem
+	MyAnswerAsk
+	Answer  *AskAnswerWithTree `json:"answer,omitempty"`
+	Current bool               `json:"current"`
+	Reply   *MyAnswerReply     `json:"reply,omitempty"`
+	model.NamedDocument
 	Project         string               `json:"project,omitempty"`
 	Root            string               `json:"root,omitempty"`
 	EventID         *int64               `json:"event_id,omitempty"`
-	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
-	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
-}
-
-// MyAnswerV2 is what a person said to an ask, as /api/v2 lists it. Each member of its own is left out
-// where the item has none.
-type MyAnswerV2 struct {
-	MyAnswerItem
-	Project         string               `json:"project,omitempty"`
-	Root            string               `json:"root,omitempty"`
-	EventID         *int64               `json:"answer_event_id,omitempty"`
 	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
 	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
 }

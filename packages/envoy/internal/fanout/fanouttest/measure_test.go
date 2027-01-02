@@ -801,6 +801,85 @@ func TestTheFirstCopiesThatTheServerRefusedAreCounted(t *testing.T) {
 	}
 }
 
+func (m *measuredRun) besideServices() {
+	given := func(seq uint64) uint64 { return 500 + 3*seq }
+	m.loaded.Shared, m.loaded.Seqs, m.loaded.FirstSeq, m.loaded.LastSeq = true, nil, given(1), given(2*measuredMessages)
+	times := m.run.LogTimes
+	m.run.Writes, m.run.Slices, m.run.LogTimes, m.run.TimesFrom = nil, nil, make([]int64, given(2*measuredMessages)-given(1)+1), given(1)
+	for i, at := range times {
+		seq := given(uint64(i + 1))
+		m.loaded.Seqs = append(m.loaded.Seqs, seq)
+		m.run.LogTimes[seq-given(1)] = at
+	}
+	for i := range m.stored {
+		m.stored[i].LogSeq = given(m.stored[i].LogSeq)
+	}
+	m.known, m.window.Arrangement.ReadBar = nil, 0
+}
+
+func TestAPlayBesideServicesIsJudgedByTheNumbersThatTheLogGave(t *testing.T) {
+	sliceOf := func(session string) string { return fmt.Sprintf("slice %d ", topology.FanoutSliceOf(session)) }
+	m := newMeasuredRun()
+	m.besideServices()
+	ofAnother := m.stored[0]
+	ofAnother.LogSeq, ofAnother.Seq = m.loaded.Seqs[0]+1, 1000
+	m.stored = append(m.stored, ofAnother)
+	judged := m.judge()
+	if len(judged.missed()) != 0 || judged.SentLate != "" || judged.LoggedLate != "" || judged.Copies.Owed != 2*measuredMessages || judged.Copies.Stored != 2*measuredMessages || judged.OfOthers != 1 {
+		t.Fatalf("a play that kept every bar: missed %q, sent late %q, logged late %q, copies %+v and %d of another's message; want nothing missed and one of another's", judged.missed(), judged.SentLate, judged.LoggedLate, judged.Copies, judged.OfOthers)
+	}
+	if len(judged.Slices) != native.FanoutSlices || judged.Slices[0].Reads != (Reads{}) || judged.Slices[0].Apart != nil || judged.CopiesPerSecond == 0 {
+		t.Errorf("slices %+v with %.1f copies a second; want all eight, none with a read, and the copies' rate", judged.Slices, judged.CopiesPerSecond)
+	}
+	for _, c := range []struct {
+		name  string
+		spoil func(*measuredRun)
+		want  string
+	}{
+		{"a copy that is not stored", func(m *measuredRun) { m.stored = slices.Delete(m.stored, 7, 8) }, "1 of 400 copies were not stored"},
+		{"a copy stored twice", func(m *measuredRun) {
+			again := m.stored[7]
+			again.Seq = 1000
+			m.stored = append(m.stored, again)
+		}, "1 of 400 copies were stored twice"},
+		{"a copy in the mailbox of another session", (*measuredRun).misplaceOne, "1 of 401 stored copies are owed to nobody"},
+		{"too many late copies", func(m *measuredRun) {
+			for i := range m.stored {
+				if m.stored[i].Session == "a-0" {
+					m.stored[i].StoredAt += (3 * time.Second).Nanoseconds()
+				}
+			}
+		}, sliceOf("a-0") + "stored 100 of"},
+	} {
+		m := newMeasuredRun()
+		m.besideServices()
+		c.spoil(m)
+		if judged := m.judge(); !slices.ContainsFunc(judged.missed(), func(f string) bool { return strings.HasPrefix(f, c.want) }) {
+			t.Errorf("%s: missed %q, want one that starts %q", c.name, judged.missed(), c.want)
+		}
+	}
+	m = newMeasuredRun()
+	m.besideServices()
+	gone := m.stored[7]
+	m.stored = slices.Delete(m.stored, 7, 8)
+	if judged, want := m.judge(), fmt.Sprintf("%s of %shas no copy of %d", gone.Session, sliceOf(gone.Session), gone.LogSeq); !slices.Equal(judged.Copies.Examples, []string{want}) {
+		t.Errorf("the missing copy is named %q, want %q", judged.Copies.Examples, want)
+	}
+}
+
+func TestALoadWithoutATimeBarAsksForEachCopyAndNotWhenItCame(t *testing.T) {
+	m := newMeasuredRun()
+	m.window.Arrangement.Bars, m.window.Arrangement.ReadBar, m.window.Arrangement.NoTimeBar = NoBars, 0, "fan-out was stopped"
+	m.delay("a-0", 50, 2*LostAfter)
+	if judged := m.judge(); len(judged.missed()) != 0 {
+		t.Fatalf("copies that came after ten minutes: missed %q, want nothing", judged.missed())
+	}
+	m.stored = m.stored[1:]
+	if judged := m.judge(); !slices.Equal(judged.missed(), []string{"1 of 400 copies were not stored"}) {
+		t.Fatalf("without its first copy: missed %q, want that copy", judged.missed())
+	}
+}
+
 func TestTheRowsWritesAreTimedApartFromTheCopies(t *testing.T) {
 	m := newMeasuredRun()
 	m.run.RowWrites = []RowWrite{

@@ -338,7 +338,7 @@ func (d *launchers) volumeReported(s *launcherconn.Session, report shimwire.Laun
 	}
 }
 
-func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []claim.Role, uid string) error {
+func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []claim.Role, written map[claim.Role]*corev1.Secret, uid string) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
@@ -352,16 +352,19 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 			}
 			return secret, nil
 		}
-		secret, err := read()
-		if err != nil {
-			return err
+		secret := written[role]
+		if secret == nil || !ownedBySandbox(secret.OwnerReferences, s.UID) {
+			var err error
+			if secret, err = read(); err != nil {
+				return err
+			}
 		}
 		for retried := false; ; retried = true {
 			if secret.Annotations == nil {
 				secret.Annotations = map[string]string{}
 			}
 			secret.Annotations[launcherPodUIDAnnotation] = uid
-			_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+			_, err := secrets.Update(ctx, secret, metav1.UpdateOptions{})
 			if err == nil {
 				break
 			}
@@ -389,6 +392,11 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 	}
 	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
+		if slot := claim.Agent(role); claim.IsPodPlace(slot) && slot != l.slot() {
+			if held, ok := r.launcherAuth.lookup(name, s.UID); ok && held.podUID == string(pod.UID) {
+				continue
+			}
+		}
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
@@ -410,8 +418,10 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 	return "", nil
 }
 
-var agentAdapterArgv = []string{"/usr/local/bin/node",
-	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
+var agentAdapters = map[string][]string{
+	shimwire.AgentProgramClaudeCode: {"/usr/local/bin/node", "/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"},
+	shimwire.AgentProgramCodex:      {"/usr/local/bin/node", "/opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"},
+}
 
 const skillInstaller = "/opt/legion/bin/activate-role"
 
@@ -422,9 +432,12 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
 		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
 	}
-	if l.runsOMP() {
+	switch {
+	case l.runsOMP():
 		order.Executable, order.Model, order.Conversation = r.agent[0], l.spec.OhMyPiModel(), l.omp.session
-	} else {
+	case l.runsCodex():
+		orderCodex(l, &order)
+	default:
 		order.Executable, order.Model = rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), l.spec.Model
 		order.PluginDirs = []string{claudePluginDir}
 		if l.claude.resume {
@@ -440,6 +453,37 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: server.Env})
 	}
 	return &order
+}
+
+func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
+	order.Executable, order.Model, order.Effort = codexInstall.Binary, l.codex.model.ID, l.codex.model.Effort
+	order.ModelGateway = &shimwire.LauncherModelGateway{URL: l.codex.base, CommandFile: l.codex.commandFile}
+	if l.codex.commandFile == "" {
+		order.ModelGateway.TokenFile = runtime.CodexPodTokenFile
+	}
+	order.Conversation = cmp.Or(l.spec.ResumeSession, l.spec.ResumeSessionID)
+}
+
+func takesEnvoyProgram(l launch, env []string) bool {
+	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi && l.spec.AgentProgram != shimwire.AgentProgramCodex ||
+		shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
+		return false
+	}
+	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {
+		if shimwire.EnvValue(env, name) == "" {
+			return false
+		}
+	}
+	return shimwire.EnvValue(env, "NATS_AUTH") == "broker"
+}
+
+func runEnvoyProgram(command *shimwire.LauncherStart, l launch, stateHome string) {
+	program := []string{launcher.EnvoyProgram, "-role", string(l.spec.Claim), "-title", strings.TrimSpace(l.spec.Issue + " " + string(l.spec.Role))}
+	if l.spec.Role == claim.RoleController {
+		program = append(program, "-every-event")
+	}
+	command.Agent.Beside = append(command.Agent.Beside, program)
+	command.Env = append(command.Env, "ENVOY_INBOUND=off", "ENVOY_AGENT_SOCKET="+launcher.BesideSocket(stateHome))
 }
 
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
@@ -502,8 +546,8 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
-	if l.spec.AgentProgram != "" && !l.runsOMP() {
-		agent = slices.Clone(agentAdapterArgv)
+	if adapter := agentAdapters[l.spec.AgentProgram]; adapter != nil {
+		agent = slices.Clone(adapter)
 	}
 	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
@@ -516,6 +560,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
+		if takesEnvoyProgram(l, values) {
+			runEnvoyProgram(&command, l, stateHome)
+		}
 		if l.spec.Role != claim.RoleController {
 			command.Env = append(command.Env, shimwire.WarmCodegraphEnv+"=1")
 		}

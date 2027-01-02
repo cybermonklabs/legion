@@ -42,6 +42,8 @@
 --   changed_after          a null total, which a count would read each change after the cursor
 --                          to give, so its row is null;
 --   key, ref               the issues named: the 100 keys, and the one issue a native key names;
+--   check_in               the issues with a check-in of the named session that is not removed, a
+--                          paused one and one of a closed issue among them;
 --   q                      the issues whose title or key holds "cursor" in any case: the seed's
 --                          titles and keys are ASCII, which lower() folds as the server's ICU
 --                          lower does;
@@ -89,11 +91,11 @@
 -- ({il_big_project}), parent_20 ({il_parent_20}), leaf ({il_leaf}), largest_subtree
 -- ({il_largest_subtree}), largest_priority ({il_largest_priority}), updated_from, updated_to,
 -- closed_from and closed_to (each moment in RFC 3339 to the second), pinned_by (pinned_by),
--- private_project (private_project) and keys (the 100 keys as one text[] literal); and from the
--- listener's roster, reached_sessions (the ids of the sessions it lists live or unresponsive),
--- held_roles (the roles whose holder is one of them) and blocking_sessions (those of the sessions
--- whose claims cannot be taken: live, or unresponsive and last seen within
--- contracts.IssueClaimUnresponsiveGrace of the read), each one text[] literal.
+-- private_project (private_project), check_in_session ({il_check_in_session}) and keys (the 100 keys
+-- as one text[] literal); and from the listener's roster, reached_sessions (the ids of the sessions
+-- it lists live or unresponsive), held_roles (the roles whose holder is one of them) and
+-- blocking_sessions (those of the sessions whose claims cannot be taken: live, or unresponsive and
+-- last seen within contracts.IssueClaimUnresponsiveGrace of the read), each one text[] literal.
 
 select 'check:private-projects' as form, count(*) filter (where (p.visibility <> 'public') <> (p.key = :'private_project'))
 	+ 1 - least(count(*) filter (where p.key = :'private_project'), 1) as total
@@ -287,6 +289,11 @@ select 'v2-keys' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r) and i.key = any(:'keys'::text[]);
 
 with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-check-in' as form, count(*) as total from issues i
+where i.project_key in (select r.key from readable r)
+	and exists (select 1 from check_ins c where c.issue_key = i.key and c.session_id = :'check_in_session' and c.state <> 'removed');
+
+with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-ref' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r) and i.key = :'leaf';
 
@@ -457,6 +464,11 @@ select 'v2-project-changed-after' as form, null::bigint as total;
 with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-project-keys' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r) and i.key = any(:'keys'::text[]);
+
+with readable as (select p.key from projects p where p.visibility = 'public')
+select 'v2-project-check-in' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	and exists (select 1 from check_ins c where c.issue_key = i.key and c.session_id = :'check_in_session' and c.state <> 'removed');
 
 -- The changed_after, priority, every priority level, four-level, priority=3 and advances forms as person-7, who sees every project
 

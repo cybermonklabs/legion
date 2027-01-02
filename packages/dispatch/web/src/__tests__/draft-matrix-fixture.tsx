@@ -1,14 +1,4 @@
 import { expect, spyOn } from "bun:test";
-import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { ApiError, api } from "../api/client";
-import { userStateQuery } from "../api/queries";
-import { DispatchQueryClient } from "../api/query-client";
 import type {
   Actor,
   Agent,
@@ -20,9 +10,19 @@ import type {
   MessageRead,
   MyReplyRow,
   UserState,
-} from "../api/types";
+} from "@legion/contracts";
+import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useEffect } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { ApiError, api } from "../api/client";
+import { userStateQuery } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
+import { KeymapProvider } from "../components/KeymapProvider";
+import { DRAFT_STORES } from "../drafts.generated";
 import { ConversationTab } from "../features/conversation/ConversationTab";
-import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { ReadingPane } from "../features/inbox/ReadingPane";
 import { Margin } from "../features/margin/Margin";
@@ -35,7 +35,6 @@ import {
 } from "../features/margin/margin-fixture";
 import { issueMarginCommentsKey } from "../features/margin/useMarginItems";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/useWrites";
@@ -201,7 +200,6 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
     spyOn(api, "listCommentThreads").mockImplementation(async () =>
       commentThreadPage(lists.comments ?? [])
     ),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
       const found = lists.handoffs?.find((row) => row.id === id);
@@ -256,7 +254,7 @@ const READER_LOGIN = "alice";
 export function signedInAsReader(queryClient: QueryClient): QueryClient {
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER_LOGIN });
   writesOf(queryClient).signedIn(READER_LOGIN);
-  draftStoresSignedIn(queryClient, READER_LOGIN);
+  for (const store of DRAFT_STORES) store.signedIn?.(queryClient, READER_LOGIN);
   writesOf(queryClient).resume(READER_LOGIN);
   return queryClient;
 }
@@ -269,7 +267,7 @@ export function endAsAReload(end: () => void): void {
     (name) => [name, sessionStorage.getItem(name) ?? ""] as const
   );
   end();
-  draftStoresReloaded();
+  for (const store of DRAFT_STORES) store.reload?.();
   for (const name of entryNames(sessionStorage, "")) removeEntry(sessionStorage, name);
   for (const [name, value] of left) sessionStorage.setItem(name, value);
 }

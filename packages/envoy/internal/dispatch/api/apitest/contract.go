@@ -7,34 +7,28 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
-	"io"
 	"net/http"
-	"net/url"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	ContractApprover = "sami@example.com"
 
-	ContractOther           = "mallory@example.com"
-	ContractDispatchAccount = "system:serviceaccount:example-ns:example-dispatch"
-	ContractDaemonAccount   = "system:serviceaccount:legion-system:legion-daemon-contract"
-	ContractTokenAudience   = "agent-secrets"
+	ContractOther         = "mallory@example.com"
+	ContractDaemonAccount = "system:serviceaccount:legion-system:legion-daemon-contract"
 )
 
+// ContractRig is Dispatch in front of the secrets broker's fake, which holds what a test puts in it.
 type ContractRig struct {
 	Dispatch      http.Handler
+	Broker        *cipherfake.Broker `json:"-"`
 	BrokerURL     string
-	Broker        *ciphertest.ContractBroker `json:"-"`
-	DispatchStore *dispatchstore.Store       `json:"-"`
-	DispatchToken string                     `json:"-"`
+	DispatchStore *dispatchstore.Store `json:"-"`
 }
 
 func ContractSigningKey(t *testing.T) *ecdsa.PrivateKey {
@@ -46,132 +40,28 @@ func ContractSigningKey(t *testing.T) *ecdsa.PrivateKey {
 	return key
 }
 
-func (rig *ContractRig) BrokerReq(t *testing.T, method, path string, headers map[string]string, body any) (int, []byte) {
-	t.Helper()
-	request, err := http.NewRequest(method, rig.BrokerURL+path, nil)
-	if body != nil {
-		encoded, marshalErr := json.Marshal(body)
-		if marshalErr != nil {
-			t.Fatalf("marshal request body: %v", marshalErr)
-		}
-		request, err = http.NewRequest(method, rig.BrokerURL+path, strings.NewReader(string(encoded)))
-		if err == nil {
-			request.Header.Set("Content-Type", "application/json")
-		}
-	}
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-	for k, v := range headers {
-		request.Header.Set(k, v)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	defer response.Body.Close()
-	respBody, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read %s %s response: %v", method, path, err)
-	}
-	return response.StatusCode, respBody
+// SecretRequest is a request for the secret name, for Broker.SetPending: it waits on approver until
+// expiresAt and is decided on a page of the broker's.
+func (rig *ContractRig) SecretRequest(approver, name string, expiresAt time.Time) cipherfake.PendingRow {
+	return cipherfake.NewSecretRequest(rig.BrokerURL, approver, name, expiresAt)
 }
 
-type ContractSession struct {
-	RequestID    string
-	RecordID     string
-	EnrollmentID string
-	Key          *ecdsa.PrivateKey
+// ContractMachineLogin is host's login, which waits on ContractApprover until expiresAt: a machine's,
+// or with scopes a Dispatch sign-in that asks for them.
+func ContractMachineLogin(host string, expiresAt time.Time, scopes ...string) cipherfake.MachineLogin {
+	return cipherfake.NewMachineLogin(ContractApprover, host, expiresAt, scopes...)
 }
 
-type contractRequested struct {
-	RequestID string  `json:"request_id"`
-	State     string  `json:"state"`
-	GrantID   *string `json:"grant_id"`
-	RecordID  *string `json:"record_id"`
+// ContractBox is ContractApprover's sign-in from a box under machineAccount, for Broker.SetSignIns,
+// and its request to approve as that person.
+func ContractBox(machineAccount string) (cipherfake.SignInRow, cipherfake.MachineLogin) {
+	return cipherfake.NewBox(ContractApprover, machineAccount, rand.Text(), time.Now().Add(PastTheRun))
 }
 
-func (rig *ContractRig) NewSession(t *testing.T, operator string) ContractSession {
-	t.Helper()
-	enrollmentID, key := rig.Broker.NewSessionEnrollment(t, operator)
-	return ContractSession{EnrollmentID: enrollmentID, Key: key}
-}
-
-func (rig *ContractRig) Request(t *testing.T, session ContractSession, reason string, names ...string) contractRequested {
-	t.Helper()
-	details := make([]ciphertest.AuthorizationDetail, len(names))
-	for i, name := range names {
-		details[i] = ciphertest.AuthorizationDetail{Type: "agent_secret", Identifier: name, Actions: []string{"inject"}}
-	}
-	compact, err := ciphertest.SignRequest(session.Key, rig.BrokerURL, details, reason, "", nil, time.Now())
-	if err != nil {
-		t.Fatalf("ciphertest.SignRequest: %v", err)
-	}
-	p, err := ciphertest.SignProof(session.Key, session.EnrollmentID, http.MethodPost, rig.BrokerURL+"/v1/requests", time.Now())
-	if err != nil {
-		t.Fatalf("ciphertest.SignProof: %v", err)
-	}
-	status, body := rig.BrokerReq(t, http.MethodPost, "/v1/requests", map[string]string{"Proof": p},
-		map[string]any{"request": compact, "session_id": nil})
-	if status != http.StatusOK {
-		t.Fatalf("POST /v1/requests = %d: %s", status, body)
-	}
-	var created contractRequested
-	if err := json.Unmarshal(body, &created); err != nil {
-		t.Fatalf("decode create-request response: %v (body: %s)", err, body)
-	}
-	return created
-}
-
-func (rig *ContractRig) CreatePendingAgentSecretRecord(t *testing.T, reason string, names ...string) ContractSession {
-	t.Helper()
-	session := rig.NewSession(t, ContractApprover)
-	created := rig.Request(t, session, reason, names...)
-	if created.State != "pending" || created.RecordID == nil {
-		t.Fatalf("create-request = %+v, want pending with a record", created)
-	}
-	session.RequestID, session.RecordID = created.RequestID, *created.RecordID
-	return session
-}
-
-func (rig *ContractRig) ApproveOnBrokerPage(t *testing.T, login, recordID string) {
-	t.Helper()
-	rig.Broker.Approve(t, login, recordID)
-}
-
-func (rig *ContractRig) ApproveOnBrokerPageRefused(t *testing.T, login, recordID, code string) {
-	t.Helper()
-	rig.Broker.ApproveRefused(t, login, recordID, code)
-}
-
-func (rig *ContractRig) GrantOf(t *testing.T, session ContractSession, requestID string) string {
-	t.Helper()
-	path := "/v1/requests/" + requestID
-	p, err := ciphertest.SignProof(session.Key, session.EnrollmentID, http.MethodGet, rig.BrokerURL+path, time.Now())
-	if err != nil {
-		t.Fatalf("ciphertest.SignProof: %v", err)
-	}
-	status, body := rig.BrokerReq(t, http.MethodGet, path, map[string]string{"Proof": p}, nil)
-	var read contractRequested
-	if err := json.Unmarshal(body, &read); status != http.StatusOK || err != nil || read.State != "granted" || read.GrantID == nil {
-		t.Fatalf("GET %s = %d %s (%v), want a granted request with a grant_id", path, status, body, err)
-	}
-	return *read.GrantID
-}
-
-func (rig *ContractRig) Values(t *testing.T, pending ContractSession, grantID string) (int, map[string]string) {
-	t.Helper()
-	path := "/v1/grants/" + grantID + "/values"
-	p, err := ciphertest.SignProof(pending.Key, pending.EnrollmentID, http.MethodPost, rig.BrokerURL+path, time.Now())
-	if err != nil {
-		t.Fatalf("ciphertest.SignProof: %v", err)
-	}
-	status, body := rig.BrokerReq(t, http.MethodPost, path, map[string]string{"Proof": p}, nil)
-	var released struct {
-		Values map[string]string `json:"values"`
-	}
-	_ = json.Unmarshal(body, &released)
-	return status, released.Values
+// PutLogins replaces the broker's logins, and its Inbox rows with those of the logins.
+func (rig *ContractRig) PutLogins(logins ...cipherfake.MachineLogin) {
+	rig.Broker.SetMachineLogins(logins...)
+	rig.Broker.SetPending(cipherfake.InboxRows(logins...)...)
 }
 
 type ContractRecord struct {
@@ -183,11 +73,6 @@ type ContractRecord struct {
 type ContractError struct {
 	Code       string `json:"code"`
 	ApproveURL string `json:"approve_url"`
-}
-
-func (rig *ContractRig) DecisionEvents(t *testing.T, recordID string) int {
-	t.Helper()
-	return rig.Broker.DecisionEvents(t, recordID)
 }
 
 type contractPending struct {
@@ -242,16 +127,10 @@ func AsJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-func (rig *ContractRig) ApproveMachineLogin(t *testing.T, approver, host string) (string, *ecdsa.PrivateKey) {
+func (rig *ContractRig) ApproveMachineLogin(t *testing.T, login cipherfake.MachineLogin) (credentialID string) {
 	t.Helper()
-	machineKey := ContractSigningKey(t)
-	compact, err := ciphertest.SignRequest(machineKey, rig.BrokerURL,
-		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: host}}, "", approver, nil, time.Now())
-	if err != nil {
-		t.Fatalf("ciphertest.SignRequest: %v", err)
-	}
-	code, recordID := rig.StartMachineLogin(t, machineKey, compact, approver)
-	statePath := CredentialRequestStatePath(recordID)
+	approver, code := login.Record.Approver, login.Code
+	statePath := CredentialRequestStatePath(rig.PendingMachineLogin(t, code, approver))
 	noCode := DispatchRequest(t, rig.Dispatch, http.MethodPut, statePath, map[string]any{"state": "approved"}, approver)
 	if noCode.Code != http.StatusBadRequest || DecodeBody[ContractError](t, noCode).Code != "CODE_REQUIRED" {
 		t.Fatalf("machine approve without its code = %d %s, want 400 CODE_REQUIRED", noCode.Code, noCode.Body.String())
@@ -270,45 +149,18 @@ func (rig *ContractRig) ApproveMachineLogin(t *testing.T, approver, host string)
 	if approveResp.Code != http.StatusOK || approved.State != "approved" || approved.Decided.CredentialID == "" {
 		t.Fatalf("approve the machine login = %d %s, want 200 approved with a credential_id", approveResp.Code, approveResp.Body.String())
 	}
-	return approved.Decided.CredentialID, machineKey
+	return approved.Decided.CredentialID
 }
 
-func (rig *ContractRig) StartMachineLogin(t *testing.T, key *ecdsa.PrivateKey, compact, looker string) (code, recordID string) {
+// PendingMachineLogin is the record of the login that code names, which Dispatch must show looker
+// pending.
+func (rig *ContractRig) PendingMachineLogin(t *testing.T, code, looker string) (recordID string) {
 	t.Helper()
-	status, body := rig.DeviceAuthorize(t, key, compact)
-	var created struct {
-		UserCode string `json:"user_code"`
-	}
-	if err := json.Unmarshal(body, &created); status != http.StatusOK || err != nil || created.UserCode == "" {
-		t.Fatalf("POST /v1/oauth/device_authorization = %d %s (%v), want a user code", status, body, err)
-	}
-	looked := rig.LookupMachineLogin(t, created.UserCode, looker)
+	looked := rig.LookupMachineLogin(t, code, looker)
 	if looked.Kind != "launcher_credential" || looked.State != "pending" {
 		t.Fatalf("machine login lookup = %+v, want a pending launcher_credential record", looked)
 	}
-	return created.UserCode, looked.RecordID
-}
-
-func (rig *ContractRig) DeviceAuthorize(t *testing.T, key *ecdsa.PrivateKey, compact string, scopes ...string) (int, []byte) {
-	t.Helper()
-	jkt, err := ciphertest.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(scopes) == 0 {
-		scopes = []string{cipheroauth.Scope}
-	}
-	form := url.Values{"client_id": {cipheroauth.ClientID}, "scope": {strings.Join(scopes, " ")}, "request": {compact}, "dpop_jkt": {jkt}}
-	response, err := http.Post(rig.BrokerURL+"/v1/oauth/device_authorization", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatalf("POST /v1/oauth/device_authorization: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response.StatusCode, body
+	return looked.RecordID
 }
 
 func (rig *ContractRig) LookupMachineLogin(t *testing.T, code, looker string) ContractRecord {
@@ -319,26 +171,6 @@ func (rig *ContractRig) LookupMachineLogin(t *testing.T, code, looker string) Co
 		t.Fatalf("machine login lookup = %d: %s", lookupResp.Code, lookupResp.Body.String())
 	}
 	return DecodeBody[ContractRecord](t, lookupResp)
-}
-
-func (rig *ContractRig) EnrollWithLauncher(t *testing.T, machineKey *ecdsa.PrivateKey, credentialID, runtimeID string) (int, []byte, ContractSession) {
-	t.Helper()
-	key := ContractSigningKey(t)
-	thumbprint, err := ciphertest.Thumbprint(&key.PublicKey)
-	if err != nil {
-		t.Fatalf("thumbprint: %v", err)
-	}
-	p, err := ciphertest.SignLauncherProof(machineKey, credentialID, http.MethodPost, rig.BrokerURL+"/v1/enrollments", time.Now())
-	if err != nil {
-		t.Fatalf("ciphertest.SignLauncherProof: %v", err)
-	}
-	status, body := rig.BrokerReq(t, http.MethodPost, "/v1/enrollments", map[string]string{"Proof": p},
-		map[string]any{"kind": "session", "runtime_id": runtimeID, "thumbprint": thumbprint})
-	var enrolled struct {
-		EnrollmentID string `json:"enrollment_id"`
-	}
-	_ = json.Unmarshal(body, &enrolled)
-	return status, body, ContractSession{EnrollmentID: enrolled.EnrollmentID, Key: key}
 }
 
 type contractMachineLogin struct {
@@ -354,25 +186,6 @@ type contractMachineLogin struct {
 func (rig *ContractRig) MachineLoginsOf(t *testing.T, login string) []contractMachineLogin {
 	t.Helper()
 	return contractItems[contractMachineLogin](t, rig, "machine-logins", login)
-}
-
-func (rig *ContractRig) TokenLogin(t *testing.T) (string, *ecdsa.PrivateKey) {
-	t.Helper()
-	key := ContractSigningKey(t)
-	compact, err := ciphertest.SignRequest(key, rig.BrokerURL,
-		[]ciphertest.AuthorizationDetail{{Type: "launcher_credential", Identifier: "legion-daemon", Service: "legion-daemon"}}, "", "", nil, time.Now())
-	if err != nil {
-		t.Fatalf("ciphertest.SignRequest: %v", err)
-	}
-	status, body := rig.BrokerReq(t, http.MethodPost, "/v1/launcher-credentials/token", nil,
-		map[string]any{"token": rig.Broker.MintAccountToken(t, ContractDaemonAccount), "request": compact})
-	var login struct {
-		CredentialID string `json:"credential_id"`
-	}
-	if err := json.Unmarshal(body, &login); status != http.StatusOK || err != nil || login.CredentialID == "" {
-		t.Fatalf("POST /v1/launcher-credentials/token = %d %s (%v), want a credential", status, body, err)
-	}
-	return login.CredentialID, key
 }
 
 type contractDismissal struct {
@@ -394,16 +207,6 @@ func (rig *ContractRig) InboxFor(t *testing.T, login string, want ...string) []c
 	return rows
 }
 
-func (rig *ContractRig) Overdue(t *testing.T, requestID string) time.Time {
-	t.Helper()
-	return rig.Broker.Overdue(t, requestID)
-}
-
-func (rig *ContractRig) ExpiredMachineLogin(t *testing.T, host, code string) (string, time.Time) {
-	t.Helper()
-	return rig.Broker.ExpiredMachineLogin(t, host, code)
-}
-
 func (rig *ContractRig) DismissThroughDispatch(t *testing.T, recordID, login string, body any) {
 	t.Helper()
 	resp := DispatchRequest(t, rig.Dispatch, http.MethodPut, CredentialRequestStatePath(recordID), body, login)
@@ -411,12 +214,4 @@ func (rig *ContractRig) DismissThroughDispatch(t *testing.T, recordID, login str
 	if resp.Code != http.StatusOK || dismissal.RecordID != recordID || dismissal.DismissedBy != login || dismissal.DismissedAt.IsZero() {
 		t.Fatalf("dismiss %s as %s = %d %s, want 200 naming it, dismissed by %s, with its time", recordID, login, resp.Code, resp.Body.String(), login)
 	}
-}
-
-type contractBoxApprove struct{ ID, Code string }
-
-func (rig *ContractRig) OpenBoxApprove(t *testing.T, machineAccount string) (contractBoxApprove, string) {
-	t.Helper()
-	id, code, thumbprint := rig.Broker.OpenBoxApprove(t, ContractApprover, machineAccount)
-	return contractBoxApprove{ID: id, Code: code}, thumbprint
 }

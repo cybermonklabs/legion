@@ -46,6 +46,15 @@ func (a *agentLive) routeOrder(t *testing.T, generation uint64, keyCommand strin
 	return order, seen
 }
 
+func (a *agentLive) codexRouteOrder(t *testing.T, generation uint64, keyCommand string, env ...string) (order shimwire.LauncherStart, seen string) {
+	t.Helper()
+	order, seen = a.routeOrder(t, generation, keyCommand, env...)
+	order.Agent.Program = shimwire.AgentProgramCodex
+	order.Agent.ModelGateway = &shimwire.LauncherModelGateway{
+		URL: "https://models.example/v1", CommandFile: shimwire.EnvValue(order.Env, runtime.ClaudeModelKeyCommandFileVariable)}
+	return order, seen
+}
+
 type conversationMeta struct {
 	SystemPrompt struct{ Append string }
 	Claude       struct {
@@ -150,6 +159,57 @@ func TestAnAgentProgramTakesItsModelKeyFromTheCommand(t *testing.T) {
 	}
 }
 
+func TestCodexTakesItsModelKeyFromTheCommand(t *testing.T) {
+	t.Parallel()
+	for name, rig := range map[string]func(*testing.T) *agentLive{
+		"beside the launcher":         newAgentLive,
+		"in namespaces of the role's": newNamespacedAgentLive,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const generation = 7
+			a := rig(t)
+			order, seen := a.codexRouteOrder(t, generation, "echo run >>\"$SEEN/runs\"\nprintf '%s\\n' "+modelKeyFixture)
+			if result := a.conn.start(order); !result.OK {
+				t.Fatalf("the start with a key command: %s; the launcher's log:\n%s", result.Error, a.log.String())
+			}
+			a.conversation(t)
+			env, err := os.ReadFile(filepath.Join(seen, "env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(string(env), "\n")
+			var config struct {
+				Providers map[string]struct {
+					Auth struct {
+						Command string
+						Args    []string
+					}
+				} `json:"model_providers"`
+			}
+			if err := json.Unmarshal([]byte(shimwire.EnvValue(lines, "CODEX_CONFIG")), &config); err != nil {
+				t.Fatal(err)
+			}
+			auth := config.Providers["legion"].Auth
+			if auth.Command != "/bin/sh" || !slices.Equal(auth.Args, []string{order.Agent.ModelGateway.CommandFile}) {
+				t.Errorf("Codex gets its key with %s %q, want a shell that runs the private file of this start", auth.Command, auth.Args)
+			}
+			if shimwire.EnvValue(lines, runtime.ClaudeModelKeyCommandFileVariable) != "" {
+				t.Error("the program's environment still names the file of the command")
+			}
+			if runs, err := os.ReadFile(filepath.Join(seen, "runs")); err != nil || !strings.HasPrefix(string(runs), "run\n") {
+				t.Errorf("the command did not run in the role before the program started: %q (%v)", runs, err)
+			}
+			for where, text := range map[string]string{"the program's environment": string(env), "the launcher's log": a.log.String()} {
+				if strings.Contains(text, modelKeyFixture) {
+					t.Errorf("%s holds the key that the command printed", where)
+				}
+			}
+			a.conn.stop(generation)
+		})
+	}
+}
+
 func TestAModelKeyInTheEnvironmentGoesBeforeTheCommand(t *testing.T) {
 	t.Parallel()
 	for name, command := range map[string]string{
@@ -185,16 +245,60 @@ func TestAModelKeyInTheEnvironmentGoesBeforeTheCommand(t *testing.T) {
 	}
 }
 
+// TestAnAgentProgramOnTheModelKeyRouteSendsTheTagsOfItsIssue starts the agent program as an actor's
+// launcher does, with the model key command in a file of the start and the issue in LEGION_ISSUE,
+// and reads the environment that Claude Code gets: ANTHROPIC_CUSTOM_HEADERS holds one x-litellm-tags
+// line with legion-project and legion-issue of that issue. The start of issue A and the start of
+// issue B each carry their own issue, so a launcher that drops the route's environment, or one fixed
+// issue, fails.
+func TestAnAgentProgramOnTheModelKeyRouteSendsTheTagsOfItsIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ issue, want string }{
+		{"ABC-12", "ANTHROPIC_CUSTOM_HEADERS=x-litellm-tags: legion-project:ABC,legion-issue:ABC-12"},
+		{"INFRA-9380", "ANTHROPIC_CUSTOM_HEADERS=x-litellm-tags: legion-project:INFRA,legion-issue:INFRA-9380"},
+	} {
+		t.Run(tc.issue, func(t *testing.T) {
+			t.Parallel()
+			const generation = 7
+			a := newAgentLive(t)
+			order, seen := a.routeOrder(t, generation, "printf '%s\\n' "+modelKeyFixture, "LEGION_ISSUE="+tc.issue)
+			if result := a.conn.start(order); !result.OK {
+				t.Fatalf("the start of %s with a key command: %s; the launcher's log:\n%s", tc.issue, result.Error, a.log.String())
+			}
+			a.conversation(t)
+			env, err := os.ReadFile(filepath.Join(seen, "env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, line := range strings.Split(string(env), "\n") {
+				if strings.HasPrefix(line, "ANTHROPIC_CUSTOM_HEADERS=") {
+					got = append(got, line)
+				}
+			}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Errorf("the start of %s gave the program %q, want %q", tc.issue, got, tc.want)
+			}
+			a.conn.stop(generation)
+		})
+	}
+}
+
 func TestAModelKeyCommandThatGivesNoKeyRefusesTheStart(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ command, want string }{
-		"it fails":        {"echo " + modelKeyFixture + "; echo " + modelKeyFixture + " >&2; exit 17", "model_key_command failed (exit status 17)"},
-		"it says nothing": {"printf ' \\n '", "model_key_command produced empty output"},
+	for name, tc := range map[string]struct {
+		order         func(*agentLive, *testing.T, uint64, string, ...string) (shimwire.LauncherStart, string)
+		command, want string
+	}{
+		"it fails":                 {(*agentLive).routeOrder, "echo " + modelKeyFixture + "; echo " + modelKeyFixture + " >&2; exit 17", "model_key_command failed (exit status 17)"},
+		"it says nothing":          {(*agentLive).routeOrder, "printf ' \\n '", "model_key_command produced empty output"},
+		"it fails for Codex":       {(*agentLive).codexRouteOrder, "echo " + modelKeyFixture + "; echo " + modelKeyFixture + " >&2; exit 17", "model_key_command failed (exit status 17)"},
+		"it says nothing to Codex": {(*agentLive).codexRouteOrder, "printf ' \\n '", "model_key_command produced empty output"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := newAgentLive(t)
-			order, seen := a.routeOrder(t, 7, tc.command)
+			order, seen := tc.order(a, t, 7, tc.command)
 			result := a.conn.start(order)
 			if result.OK || !strings.Contains(result.Error, tc.want) {
 				t.Errorf("the start answered %t with %q, want a refusal that says %q", result.OK, result.Error, tc.want)

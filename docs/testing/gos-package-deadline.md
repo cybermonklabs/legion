@@ -140,7 +140,7 @@ When you add, remove, rename or move a package of `packages/daemon` or `packages
 
 Daemon packages run in CI as the `go_test` targets Gazelle writes.
 On a pull request, `.github/workflows/ci.yaml` selects them by the Bazel package of each changed file (`.github/scripts/ci-required.py`): the required `ci` job and its `package-part` jobs run the small tests.
-Full CI runs the medium, large and enormous ones, except the shards of `daemon_test`, which wait for the merge (`.github/scripts/ci-larger-parts.py`); [`CONTRIBUTING.md`](../../CONTRIBUTING.md) says when it runs.
+Full CI runs the medium, large and enormous ones; without the build service it leaves out the shards of `daemon_test`, which then wait for the merge (`.github/scripts/ci-larger-parts.py`); [`CONTRIBUTING.md`](../../CONTRIBUTING.md) says when it runs.
 So a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
 
 Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which CI selects the same way, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
@@ -168,12 +168,15 @@ Set `owner` to the login or team responsible for the run.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart:
-`daemon_test` sets `race = "on"` and `shards`, so `daemon_test_shard_1` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
+`daemon_test` is a `go_sliced_test` (`bazel/go/slices.bzl`) with `race = "on"`: its shards, `daemon_test_shard_1` to `daemon_test_shard_<N>`, run from several test binaries, and the test job of their class runs each.
+Each binary is compiled from the test files cut down to one slice of the tests and what these reach, so an edit to a test file reruns the shards of the slices that use what it edits, and Bazel reuses the results of the others.
+The tests of one file are in one slice, unless some of them start a server program of another package: those are in a slice whose shards have these programs.
 `//packages/daemon:go_vet_e2e` still checks it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list.
+A helper that the cut leaves out of a slice by mistake fails that slice's compile, and `daemon_test_slices_test` checks that each test is in one slice.
 [Find the shard for a daemon case in an unfiltered run's test outputs](running-tests-with-bazel.md#case-time-caps).
 Each shard has its own PostgreSQL and NATS servers.
-`daemon_project_move_test` runs the serial cross-cluster move on its own with that same binary.
+`daemon_project_move_test` runs the serial cross-cluster move on its own, from the binary `daemon_test_inner`, which holds every test of the package.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
 Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`;
 without them each of those tests fails naming the services and the variables:

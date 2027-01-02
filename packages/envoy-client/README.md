@@ -97,6 +97,11 @@ listener's relay socket rather than NATS, so an agent on a machine outside the d
 reaches Envoy over HTTPS alone.
 The socket carries neither the connection probe nor the agent stream, so a host opens no live view over it, and the start notice says so.
 
+## Messages through Envoy's program
+
+With `ENVOY_INBOUND=off` or `"inbound": "off"`, `envoySettings` answers `chosen: true`: Envoy's program beside the agent receives the session's messages.
+`view` then holds the NATS servers and the credential for the live view, or why there is none.
+
 ## Session mail
 
 `openSessionMail` receives a session's messages over one NATS connection, follows topics for it, and holds its roles.
@@ -262,6 +267,13 @@ export async function clear(
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
 What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-relies-on).
 
+### Messages that a session sends
+
+`sends.send` stores a message to an agent, a team's topic or a role, on a stack that lets its sessions do so (`sends.isAllowed`).
+Its answer is `stored`, `refused` with a reason, or `kept`.
+A kept message needs nothing more from the agent: the library sends it again until it is stored, and `later` resolves with the last word.
+Before the program ends, call `sends.close` with the time that it can wait, and show the messages that it returns, since nobody knows whether those are stored.
+
 ### A session that moves between the two mail paths
 
 The session's token says on which path its mail is, and `openSessionMail` opens a connection on the new one alone.
@@ -329,7 +341,7 @@ The command sends your session actor with the status write and with the cascade 
 
 If a direct `PATCH /api/v2/issues/{key}` that sends `include_children` or `unlink_children` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.
 Dispatch records that session as unproved and takes its owner from the token.
-If your credential proves a session, omit `actor` or name the session from `GET /api/v1/whoami`.
+If your credential proves a session, omit `actor` or name the session from `GET /api/v2/me`.
 For a status move that requires a person's authority, use a signed-in browser or an authorized personal credential.
 A person's pod token uses the session's authority.
 

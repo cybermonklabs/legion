@@ -30,7 +30,7 @@ type IssueWorkflowSnapshot struct {
 	People               workflowstore.WorkflowPeople      `json:"people"`
 	Asks                 []workflowIssueAsk                `json:"asks" nullable:"false"`
 	Approval             documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
-	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
+	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request"`
 	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
 	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
 }
@@ -125,6 +125,13 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 	if err != nil {
 		return nil, err
 	}
+	return s.SettleReadHeldCI(ctx, tx, workflow, actor, announced, ends...)
+}
+
+// SettleReadHeldCI is SettleHeldCI on workflow, which the caller read after its write as
+// TaskDependencyContext shows the caller's dependencies.
+func (s *Server) SettleReadHeldCI(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, actor model.Actor, announced string, ends ...report.LaunchEnd) ([]model.Event, error) {
+	issue := workflow.Issue
 	basis := workflow.TaskNoticeBasis()
 	tasks, err := workflow.SettleHeldCI(ctx, tx, ends...)
 	if err != nil || len(tasks) == 0 {
@@ -169,21 +176,28 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 	return nil
 }
 
+// AuthorizeTaskLaunchWorker admits the worker of one launch of attempt, and says nothing of whether the
+// launch is current.
+func AuthorizeTaskLaunchWorker(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
+	attempt *workflowstore.TaskAttempt) error {
+	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
+		return core.ErrReportSession
+	}
+	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.Issue, attempt.ID, number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrReportMissing
+	}
+	if err != nil {
+		return err
+	}
+	return core.AuthorizeTaskWorker(writer, attempt.TeamProject, launch.Session, launch.WorkerKey)
+}
+
 func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
 	attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, launchReady bool, headers http.Header) error {
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
-		return core.ErrReportSession
-	}
-	if session == "" && team == "" && binding == "" {
-		// The bound worker can still receive a notice that its inputs changed.
-		if latest.Session == "" || latest.Session != writer.Caller.ID {
-			return core.ErrReportSession
-		}
-		return nil
-	}
 	if !writer.ProvesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
 		session == "" || latest.Session != session || binding == "" {
 		return core.ErrReportSession

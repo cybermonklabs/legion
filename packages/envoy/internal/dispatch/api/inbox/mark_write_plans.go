@@ -51,6 +51,7 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
+		dismissals.cutoffs = append(dismissals.cutoffs, parsed.clearedBefore, parsed.readThrough)
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
 			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
 			if err != nil || !announced {
@@ -80,40 +81,72 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 }
 
 func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor model.Actor, id string, input threadMarkV2Input, dismissals *markDismissals) (markStep, bool) {
-	if input.ReadThrough == nil && input.Dismissed == nil {
-		core.WriteError(w, r, apicode.InvalidState, "read_through or dismissed is required")
+	if input.ReadThrough == nil && input.Dismissed == nil && input.Muted == nil {
+		core.WriteError(w, r, apicode.InvalidState, "read_through, dismissed or muted is required")
 		return nil, false
 	}
 	if input.ReadThrough != nil {
-		if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+		if err := checkAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
 	}
+	muting := input.Muted != nil && *input.Muted
 	switch {
+	case muting && input.Dismissed != nil && !*input.Dismissed:
+		core.WriteError(w, r, apicode.InvalidState, "muted true keeps the thread dismissed: dismissed false beside it is refused")
+		return nil, false
+	case (muting || input.Dismissed != nil && *input.Dismissed) && (input.Version == nil || *input.Version < 0):
+		core.WriteError(w, r, apicode.InvalidState, "dismissed true and muted true take version, the thread's version as GET "+
+			"/api/v2/me/threads answered it, a non-negative integer: a dismissal is written only while the thread still holds it")
+		return nil, false
+	case muting:
+		dismissals.mute.threads = append(dismissals.mute.threads, id)
+		dismissals.mute.seenVersions[id] = *input.Version
 	case input.Dismissed == nil:
 	case !*input.Dismissed:
 		dismissals.restore.threads = append(dismissals.restore.threads, id)
-	case input.Version == nil || *input.Version < 0:
-		core.WriteError(w, r, apicode.InvalidState, "dismissed true takes version, the thread's version as GET "+
-			"/api/v2/me/threads answered it, a non-negative integer: a dismissal is written only while the thread still holds it")
-		return nil, false
 	default:
 		dismissals.dismiss.threads = append(dismissals.dismiss.threads, id)
 		dismissals.dismiss.seenVersions[id] = *input.Version
 	}
-	if input.ReadThrough == nil {
+	unmute := input.Muted != nil && !*input.Muted
+	if unmute {
+		dismissals.unmute = append(dismissals.unmute, id)
+	}
+	if input.ReadThrough != nil {
+		dismissals.read = append(dismissals.read, id)
+		dismissals.cutoffs = append(dismissals.cutoffs, input.ReadThrough)
+	}
+	if input.ReadThrough == nil && !unmute {
 		return nil, true
 	}
-	dismissals.read = append(dismissals.read, id)
 	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error) {
 		project, taken := held[id]
 		if !taken {
 			return 0, nil, nil
 		}
-		event, err := writeThreadReadIn(ctx, tx, actor, id, project, *input.ReadThrough)
-		changed, events := markEvents(event)
-		return changed, events, err
+		var written []*model.Event
+		if unmute {
+			event, err := writeThreadUnmuteIn(ctx, tx, actor, id, project)
+			if err != nil {
+				return 0, nil, err
+			}
+			written = append(written, event)
+		}
+		if input.ReadThrough != nil {
+			event, err := writeThreadReadIn(ctx, tx, actor, id, project, *input.ReadThrough)
+			if err != nil {
+				return 0, nil, err
+			}
+			written = append(written, event)
+		}
+		changed, events := 0, []model.Event(nil)
+		for _, event := range written {
+			one, announced := markEvents(event)
+			changed, events = changed+one, append(events, announced...)
+		}
+		return changed, events, nil
 	}, true
 }
 
@@ -188,7 +221,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		return 0, false
 	}
 	checked := func(name string, mark *string) bool {
-		if _, err := parseAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
+		if err := checkAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}

@@ -9,6 +9,7 @@ go_library(
     name = "architecture",
     srcs = [
         "ci_checks_map.go",
+        "components.go",
         "doc.go",
         "flight.go",
         "importer.go",
@@ -19,7 +20,10 @@ go_library(
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/accesslog",

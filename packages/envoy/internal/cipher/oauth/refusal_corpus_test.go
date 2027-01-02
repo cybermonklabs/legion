@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"authelia.com/provider/oauth2"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -37,10 +38,13 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant, "The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The machine login the subject token belongs to has ended.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The machine login has ended.", nil, "provider.go"},
+	{oauth2.ErrInvalidGrant, "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since.", nil, "origin.go"},
+	{oauth2.ErrInvalidRequest, "The actor token was refused: %s.", []any{"the Google token names no issue time (iat)"}, "origin.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A machine makes a key of its own.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "A live read token is bound to the key this proof was signed with. Make a new key.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The token names a project its person cannot see: %s.", []any{corpusProject}, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "The token names the private project %s, and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on.", []any{corpusProject}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
@@ -171,6 +175,10 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}, policySource},
 	{"%w: %s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead", []any{exchange.ErrRestrictedSignIn, corpusPerson}, policySource},
 	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
+	{"the Google token names no issue time (iat)", nil, "origin.go"},
+	{"the Google token names no expiry (exp)", nil, "origin.go"},
+	{"the Google token's issue time (iat) is still to come", nil, "origin.go"},
+	{"the Google token lives %s from its issue, and Google issues tokens for %s at most", []any{95 * time.Minute, time.Hour}, "origin.go"},
 }
 
 var corpusCodes = map[string]*oauth2.RFC6749Error{

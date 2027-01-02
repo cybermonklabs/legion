@@ -317,7 +317,6 @@ describe("readInboundCard", () => {
     const direct = readInboundCard(commentCard({ direct_session_id: reader }));
     expect(direct).toMatchObject({ dispatch: true, words: { text: "Look at the build." } });
     expect(direct?.dispatchOwner).toBeUndefined();
-    expect(readInboundCard(commentCard({}))?.words?.text).toBe("Look at the build.");
 
     const onIssue = readInboundCard(commentCard({ issue_key: "ACME-1" }));
     expect(onIssue).toMatchObject({ dispatch: true, dispatchOwner: "ACME-1", words: undefined });
@@ -358,6 +357,17 @@ describe("readInboundCard", () => {
     const text = `${storedText(card({ source_session: sender, payload_summary: "Hi." }), "2026-11-22T13:00:00Z")}\n[picture: image/png]`;
 
     expect(readInboundCard(text)?.words?.text).toBe("Hi.");
+  });
+
+  test.each([
+    ["the card of a post", "attempt: 1\n    payload:\n      id: post-1", "post-1"],
+    ["the short card of a reply on an ask", "attempt: 1\n    comment: post-1", "post-1"],
+    ["a card that shows no payload", "attempt: 1\n    message: post-1", "post-1"],
+    ["an ordinary copy of a post", "payload:\n      id: post-1", undefined],
+  ])("reads the post that a targeted delivery names: %s", (_, fields, postId) => {
+    const text = `envoy:\n  from: dispatch\n  id: event-1\n  dispatch:\n    ${fields}`;
+
+    expect(readInboundCard(text)?.postId).toBe(postId);
   });
 
   test("reads nothing from text that is no card", () => {

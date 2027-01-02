@@ -10,6 +10,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -71,6 +72,14 @@ func owedCalls(open []journal.Call) (owed calls) {
 		owed = append(owed, call{id: acp.ToolCallId(known.ID), title: known.Title, owed: true})
 	}
 	return owed
+}
+
+func (c *calls) add(open []journal.Call) {
+	for _, known := range owedCalls(open) {
+		if !slices.ContainsFunc(*c, func(other call) bool { return other.id == known.id }) {
+			*c = append(*c, known)
+		}
+	}
 }
 
 func (c calls) open() []journal.Call {
@@ -187,6 +196,36 @@ func missingBlock(block acp.ContentBlock) acp.ContentBlock {
 		kind, detail = "a file", block.Resource.Resource.TextResourceContents.Uri
 	}
 	return acp.TextBlock(fmt.Sprintf("[The message had %s here (%s), which this program does not take. Ask the sender for it in another form if you need it.]", kind, detail))
+}
+
+func shellReport(run *shellRun) string {
+	parts := []string{
+		"This shell command was run in your directory, by a person. Nothing is asked of you: this is the command and what it printed.",
+		"!" + run.Command,
+	}
+	if run.Result.Output == "" {
+		parts = append(parts, "The command printed nothing.")
+	} else {
+		fence := "```"
+		for strings.Contains(run.Result.Output, fence) {
+			fence += "`"
+		}
+		parts = append(parts, fence+"\n"+run.Result.Output+"\n"+fence)
+	}
+	if run.Cut {
+		parts = append(parts, fmt.Sprintf("The output was cut at %d characters.", shellCharacters))
+	}
+	switch code := run.Result.ExitCode; {
+	case run.Result.Ended == legionacp.ShellLimit:
+		parts = append(parts, fmt.Sprintf("The command was ended after %v, the longest that one can run.", shellLimit))
+	case run.Result.Ended == legionacp.ShellClosing:
+		parts = append(parts, "The command was ended with the program that runs you.")
+	case run.Result.Ended == legionacp.ShellUnknown:
+		parts = append(parts, "How the command ended is not known, so it can have had its effect or not.")
+	case code != nil && *code != 0:
+		parts = append(parts, fmt.Sprintf("The command ended with exit status %d.", *code))
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func refusedPrompt(request savedRequest) []acp.ContentBlock {

@@ -57,13 +57,17 @@ const longestEscape = len(`\u0000`)
 
 const noClocks = 1000 * 24 * time.Hour
 
-// Terms are what the rules ask of a run beside its times.
+// Terms are what the rules ask of a run beside its times. Hosts is the driver's record of a play beside services: each
+// session's rights, and when its host had each copy. Without it the rights in such a play are not known, and those in
+// a run are FixtureContext's. Stop is a server's stop during the load, which changes no rule.
 type Terms struct {
 	Apart     time.Duration
 	NoClocks  bool
 	OneLeader bool
 	ByHand    time.Time
 	LogRead   bool
+	Hosts     *Hosts
+	Stop      *ServerStop
 }
 
 func (t Terms) slack(oneClock bool) time.Duration {
@@ -114,13 +118,13 @@ type Reads struct {
 // SliceJudged is one slice over the window.
 type SliceJudged struct {
 	Slice               int       `json:"slice"`
-	Reads               Reads     `json:"reads"`
-	PlaceSeconds        float64   `json:"place_seconds"`
+	Reads               Reads     `json:"reads,omitzero"`
+	PlaceSeconds        float64   `json:"place_seconds,omitempty"`
 	Judged              Lateness  `json:"judged"`
 	LeftOut             Lateness  `json:"left_out"`
 	Whole               Lateness  `json:"whole"`
 	Flooded             Lateness  `json:"flooded"`
-	Apart               []Apart   `json:"apart"`
+	Apart               []Apart   `json:"apart,omitempty"`
 	Held                int64     `json:"held"`
 	HeldJudged          int64     `json:"held_judged"`
 	Omitted             int64     `json:"omitted"`
@@ -190,6 +194,7 @@ type Copies struct {
 	Unowed       int64    `json:"unowed"`
 	OtherContext int64    `json:"other_context"`
 	NoContext    int64    `json:"no_context,omitempty"`
+	OtherTime    int64    `json:"other_time,omitempty"`
 	Examples     []string `json:"examples"`
 }
 
@@ -203,7 +208,8 @@ type QuietCopies struct {
 	Unanswered int64    `json:"unanswered,omitempty"`
 }
 
-// Judged is a run measured from its stores and its replica's record.
+// Judged is a run measured from its stores and its replica's record. OfOthers are the stored copies of messages
+// that the load did not write, in a log that is Shared: nothing is said of them.
 type Judged struct {
 	Copies           Copies          `json:"copies"`
 	Slices           []SliceJudged   `json:"slices"`
@@ -225,6 +231,13 @@ type Judged struct {
 	Quiet            QuietCopies     `json:"quiet"`
 	Named            []SessionJudged `json:"named"`
 	EndedBefore      EndedBefore     `json:"ended_before"`
+	OfOthers         int64           `json:"of_others,omitempty"`
+	Away             Away            `json:"away,omitzero"`
+	Lists            ListsStood      `json:"lists,omitzero"`
+	Hosts            HostsJudged     `json:"hosts,omitzero"`
+	HostTimes        *HostTimes      `json:"host_times,omitempty"`
+	Returns          *Returns        `json:"returns,omitempty"`
+	Stop             *ServerStop     `json:"server_stop,omitempty"`
 	Lost             []string        `json:"lost"`
 	Failures         []string        `json:"failures"`
 	FailuresFromSent []string        `json:"failures_from_sent,omitempty"`
@@ -240,6 +253,8 @@ type JudgedCopy struct {
 	HadAt, WrittenAt, AnsweredAt                 int64
 	Lead, Flooded, Quiet, LeftOut, Omitted, Held bool
 	BehindQuiet, unknown                         [len(BehindReadings)]bool
+	HostAt                                       int64
+	Gone                                         bool
 }
 
 func percentile(sorted []float64, share float64) float64 {
@@ -293,11 +308,15 @@ func (j *judge) copySlack(fromSent bool) time.Duration {
 
 func (j *judge) readSlack(fromSent bool) time.Duration { return j.terms.slack(fromSent) }
 
+func isLate(seconds float64, within, slack time.Duration) bool {
+	return seconds-within.Seconds() > -slack.Seconds()
+}
+
 func latenessOf(took []float64, within, slack time.Duration) Lateness {
 	slices.Sort(took)
 	l := Lateness{Copies: int64(len(took)), Median: percentile(took, 0.5), P99: percentile(took, 1-LateShare), Most: percentile(took, 1)}
 	for _, seconds := range took {
-		read, counted := seconds > within.Seconds(), seconds-within.Seconds() > -slack.Seconds()
+		read, counted := seconds > within.Seconds(), isLate(seconds, within, slack)
 		if counted {
 			l.Late++
 		}
@@ -321,17 +340,22 @@ func (o *owedCopies) isRested(seq uint64) bool { return o != nil && o.rested[seq
 func owedTo(w *Window) (copies map[string]*owedCopies, flooded map[string]bool) {
 	copies, flooded = map[string]*owedCopies{}, map[string]bool{}
 	first, _ := w.Bounds()
-	w.each(func(r WindowRecord, at uint64) {
-		fault := at >= first && FaultEvent(r.Message.Subject)
+	byLog := w.byLog()
+	of := func(session string) *owedCopies {
+		if copies[session] == nil {
+			copies[session] = &owedCopies{rested: map[uint64]bool{}, omitted: map[uint64]bool{}}
+		}
+		return copies[session]
+	}
+	w.each(func(r WindowRecord, at []uint64) {
+		fault := at[0] >= first && FaultEvent(r.Message.Subject)
 		for i, to := range r.Message.To {
 			for set := range w.Arrangement.Sets {
 				session := SetName(w.Sessions[to], set, w.Arrangement.Sets)
-				owed := copies[session]
-				if owed == nil {
-					owed = &owedCopies{rested: map[uint64]bool{}, omitted: map[uint64]bool{}}
-					copies[session] = owed
+				owed, seq := of(session), at[set]
+				if _, differs := byLog[session][seq]; differs {
+					continue
 				}
-				seq := at + uint64(set)
 				owed.seqs = append(owed.seqs, seq)
 				if r.Rested[i] {
 					owed.rested[seq] = true
@@ -345,12 +369,21 @@ func owedTo(w *Window) (copies map[string]*owedCopies, flooded map[string]bool) 
 			}
 		}
 	})
+	for session, differs := range byLog {
+		owed := of(session)
+		for seq, owes := range differs {
+			if owes {
+				owed.seqs = append(owed.seqs, seq)
+			}
+		}
+		slices.Sort(owed.seqs)
+	}
 	return copies, flooded
 }
 
 func tooLarge(w *Window) map[uint64]bool {
 	large := map[uint64]bool{}
-	w.each(func(r WindowRecord, at uint64) {
+	w.each(func(r WindowRecord, at []uint64) {
 		m := *r.Message
 		if longestEscape*m.DataBytes+len(`""`) <= MostBodyBytes {
 			return
@@ -363,8 +396,8 @@ func tooLarge(w *Window) map[uint64]bool {
 		if err != nil || len(body) <= MostBodyBytes {
 			return
 		}
-		for set := range uint64(w.Arrangement.Sets) {
-			large[at+set] = true
+		for _, seq := range at {
+			large[seq] = true
 		}
 	})
 	return large
@@ -412,6 +445,7 @@ type sliceCopies struct {
 // is not stored is then lost only where its time was over. A run that a signal stopped has missed a bar where
 // the messages of UpToStop alone missed it.
 func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[string]int64, terms Terms) (Judged, []JudgedCopy) {
+	w = w.As(l)
 	j := &judge{w: w, l: l, run: run, terms: terms, by: make([]sliceCopies, native.FanoutSlices), sent: map[uint64]int64{}, ready: map[uint64]int64{}, writes: map[copyKey][2]int64{}}
 	j.first, j.last = w.Bounds()
 	j.out.Messages = (w.Messages - w.LeadMessages) * int64(w.Arrangement.Sets)
@@ -426,13 +460,11 @@ func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[
 	j.owed, j.flooded = owedTo(w)
 	j.tooLarge, j.out.EndedBefore = tooLarge(w), w.EndedBefore
 	j.recorded = slices.ContainsFunc(run.Slices, func(s SliceRun) bool { return s.Read > 0 || len(s.Reads) > 0 })
-	for i, first := range l.Seqs {
-		for set := range uint64(w.Arrangement.Sets) {
-			if i < len(l.Sent) {
-				j.sent[first+set] = l.Began.UnixNano() + l.Sent[i]
-			}
+	l.EachSeq(w.Arrangement.Sets, func(i, _ int, seq uint64) {
+		if i < len(l.Sent) {
+			j.sent[seq] = l.Began.UnixNano() + l.Sent[i]
 		}
-	}
+	})
 	from, isLogged := j.loggedAt(j.first)
 	var took []float64
 	first := map[string]CopyWrite{}
@@ -468,10 +500,21 @@ func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[
 	}
 	j.out.RowWrites = latenessOf(took, CopyWithin, 0)
 	j.judgePace()
+	j.judgeLists()
 	j.judgeSessions(stored, known)
+	if j.out.Away = w.Away; w.Arrangement.Away {
+		j.out.Away.Waiting = j.out.Copies.Stored + j.out.Lead.Stored
+	}
 	var all []JudgedCopy
 	began, ended := int64(math.MaxInt64), int64(0)
-	for _, s := range run.Slices {
+	runs := run.Slices
+	if l.Shared {
+		runs = make([]SliceRun, native.FanoutSlices)
+		for i := range runs {
+			runs[i].Slice = i
+		}
+	}
+	for _, s := range runs {
 		o, from, to := j.judgeSlice(s, false)
 		j.out.Slices = append(j.out.Slices, o)
 		j.out.Failures = append(j.out.Failures, j.misses(o, s, false)...)
@@ -484,10 +527,12 @@ func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[
 			j.out.FailuresFromSent = append(j.out.FailuresFromSent, j.misses(o, s, true)...)
 		}
 	}
+	j.judgeHosts()
 	for _, by := range j.by {
 		all = append(all, by.stored...)
 	}
 	j.out.Quiet = j.quietCopies(all)
+	j.out.Stop = j.judgeStop(all)
 	if ended > began {
 		j.out.CopiesPerSecond = float64(j.out.Copies.Stored) / time.Duration(ended-began).Seconds()
 	}
@@ -529,7 +574,7 @@ func (j *judge) judgePace() {
 	var sentAfter, ownAfter, loggedAfter []float64
 	index, before, own, held := 0, int64(0), int64(0), j.l.Held
 	due, unstored, slack := int64(0), int64(0), j.terms.slack(false)
-	j.w.each(func(r WindowRecord, at uint64) {
+	j.w.each(func(r WindowRecord, at []uint64) {
 		i := index
 		index++
 		dueAt := j.l.Began.Add(r.Message.Time.Sub(j.w.Start)).UnixNano()
@@ -545,10 +590,10 @@ func (j *judge) judgePace() {
 		busy := sent - max(dueAt, before)
 		own = min(sent, max(dueAt, own)+busy-min(busy, blocked))
 		before = sent
-		for set := range uint64(a.Sets) {
-			j.ready[at+set] = own
+		for _, seq := range at {
+			j.ready[seq] = own
 		}
-		if at < j.first {
+		if at[0] < j.first {
 			return
 		}
 		if stop == 0 || dueAt < stop {
@@ -558,9 +603,9 @@ func (j *judge) judgePace() {
 		if stop != 0 && dueAt >= stop-LoggedWithin.Nanoseconds() {
 			return
 		}
-		for set := range uint64(a.Sets) {
+		for _, seq := range at {
 			due++
-			logged, ok := j.loggedAt(at + set)
+			logged, ok := j.loggedAt(seq)
 			switch {
 			case stop != 0 && (ok && logged+slack.Nanoseconds() > stop || !ok && j.terms.LogRead && !j.terms.NoClocks):
 				unstored++
@@ -588,6 +633,7 @@ func (j *judge) judgePace() {
 
 func (j *judge) deadline(slice int) int64 {
 	switch {
+	case j.w.Arrangement.NoTimeBar != "":
 	case j.w.Arrangement.Bars == RateBars:
 		for _, s := range j.run.Slices {
 			if had := passOf(s, j.first).Had; s.Slice == slice && had >= 0 {
@@ -603,11 +649,27 @@ func (j *judge) deadline(slice int) int64 {
 	return 0
 }
 
+func (j *judge) ownContext(c StoredCopy) (own, known bool) {
+	switch {
+	case j.terms.Hosts != nil:
+		return j.terms.Hosts.ownContext(c)
+	case j.l.Shared:
+		return false, false
+	}
+	return c.Context == FixtureContext(c.Session), c.Context != ""
+}
+
 func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 	a := j.w.Arrangement
 	want, flooded := j.owed, j.flooded
 	bySession := map[string][]StoredCopy{}
 	for _, c := range stored {
+		if j.l.Shared && c.LogSeq != 0 {
+			if _, ours := slices.BinarySearch(j.l.Seqs, c.LogSeq); !ours {
+				j.out.OfOthers++
+				continue
+			}
+		}
 		bySession[c.Session] = append(bySession[c.Session], c)
 	}
 	marked := map[string]int64{}
@@ -637,6 +699,10 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 		newest, before := uint64(0), known[session]
 		var copies []JudgedCopy
 		for _, c := range bySession[session] {
+			byHeader := c.LogTime
+			if logged, isLogged := j.loggedAt(c.LogSeq); isLogged {
+				c.LogTime = logged
+			}
 			_, isOwed := slices.BinarySearch(owed.seqs, c.LogSeq)
 			of, kind := count(c.LogSeq), native.SessionMailCopyKindMessage
 			if j.tooLarge[c.LogSeq] {
@@ -657,9 +723,9 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 				late.OutOfOrder++
 				late.example("%s of slice %d holds the copy of %d at %d, after that of %d", session, slice, c.LogSeq, c.Seq, newest)
 			}
-			switch c.Context {
-			case FixtureContext(session):
-			case "":
+			switch own, known := j.ownContext(c); {
+			case own:
+			case !known:
 				of.NoContext++
 			default:
 				of.OtherContext++
@@ -668,6 +734,10 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			if deadline != 0 && c.StoredAt > deadline {
 				of.TooLate++
 				of.example("%s of slice %d got the copy of %d at %d, %.1f s after the last time for one", session, slice, c.LogSeq, c.Seq, time.Duration(c.StoredAt-deadline).Seconds())
+			}
+			if c.LogTime != byHeader {
+				of.OtherTime++
+				of.example("%s of slice %d holds the copy of %d at %d, whose header has a time of the log that is %s from the log's own", session, slice, c.LogSeq, c.Seq, time.Duration(byHeader-c.LogTime))
 			}
 			of.Stored++
 			seen[c.LogSeq], newest = true, max(newest, c.LogSeq)
@@ -718,7 +788,7 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 				continue
 			}
 			of.Missing++
-			if seq >= j.first && (j.stop == 0 || deadline != 0 && j.stop > deadline) {
+			if (seq >= j.first || j.l.Shared) && (j.stop == 0 || deadline != 0 && j.stop > deadline) {
 				lost++
 			}
 			of.example("%s of slice %d has no copy of %d", session, slice, seq)
@@ -753,18 +823,25 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			j.out.Named = append(j.out.Named, of)
 		}
 	}
+	held := j.out.Copies
+	if lead := j.out.Lead; j.l.Shared {
+		held.Owed, held.Stored, held.TooLate, held.Doubled = held.Owed+lead.Owed, held.Stored+lead.Stored, held.TooLate+lead.TooLate, held.Doubled+lead.Doubled
+		held.OutOfOrder, held.OtherContext, held.Unowed = held.OutOfOrder+lead.OutOfOrder, held.OtherContext+lead.OtherContext, held.Unowed+lead.Unowed
+	}
 	for _, missed := range []struct {
 		n    int64
 		what string
-	}{{lost, "were not stored"}, {j.out.Copies.TooLate, "were stored too late"}, {j.out.Copies.Doubled, "were stored twice"}, {j.out.Copies.OutOfOrder, "were stored out of order"}, {j.out.Copies.OtherContext, "were stored under another session's rights"}} {
+	}{{lost, "were not stored"}, {held.TooLate, "were stored too late"}, {held.Doubled, "were stored twice"}, {held.OutOfOrder, "were stored out of order"}, {held.OtherContext, "were stored under another session's rights"}} {
 		if missed.n > 0 {
-			j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d copies %s", missed.n, j.out.Copies.Owed, missed.what))
+			j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d copies %s", missed.n, held.Owed, missed.what))
 		}
 	}
-	if held := j.out.Copies; held.Unowed > 0 {
+	if held.Unowed > 0 {
 		j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d stored copies are owed to nobody", held.Unowed, held.Stored+held.Doubled+held.Unowed))
 	}
 }
+
+func (j *judge) outside(c JudgedCopy) bool { return j.w.Arrangement.Bars == BurstBars && c.Flooded }
 
 func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to int64) {
 	a, by := j.w.Arrangement, j.by[s.Slice]
@@ -773,10 +850,9 @@ func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to i
 		o.Waiting = by.waitingFromSent
 	}
 	j.measureReads(&o, s, fromSent)
-	outside := func(c JudgedCopy) bool { return a.Bars == BurstBars && c.Flooded }
-	o.Judged = j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return !outside(c) && !c.LeftOut })
-	o.LeftOut = j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return !outside(c) && c.LeftOut })
-	o.Whole = j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return !outside(c) })
+	o.Judged = j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return !j.outside(c) && !c.LeftOut })
+	o.LeftOut = j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return !j.outside(c) && c.LeftOut })
+	o.Whole = j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return !j.outside(c) })
 	o.Flooded = j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return c.Flooded })
 	if !j.terms.ByHand.IsZero() {
 		o.UpToStop.Copies, o.UpToStop.CopiesLate = o.Waiting, o.Waiting
@@ -785,7 +861,7 @@ func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to i
 			if fromSent {
 				from, slack = c.ReadyAt, 0
 			}
-			if c.Lead || c.LeftOut || outside(c) || j.stop-from <= (CopyWithin-slack).Nanoseconds() {
+			if c.Lead || c.LeftOut || j.outside(c) || j.stop-from <= (CopyWithin-slack).Nanoseconds() {
 				continue
 			}
 			o.UpToStop.Copies++
@@ -794,7 +870,7 @@ func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to i
 			}
 		}
 	}
-	timed := func(c JudgedCopy) bool { return !outside(c) && !c.LeftOut && c.HadAt != 0 && c.WrittenAt != 0 }
+	timed := func(c JudgedCopy) bool { return !j.outside(c) && !c.LeftOut && c.HadAt != 0 && c.WrittenAt != 0 }
 	for r, reading := range BehindReadings {
 		apart := Apart{Reading: reading,
 			BehindQuiet: j.lateness(by.stored, fromSent, func(c JudgedCopy) bool { return timed(c) && c.BehindQuiet[r] }),
@@ -824,13 +900,16 @@ func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to i
 		}
 		o.Apart = append(o.Apart, apart)
 	}
+	if j.l.Shared {
+		o.Reads, o.Apart = Reads{}, nil
+	}
 	var times []int64
 	for _, c := range by.stored {
 		if c.Lead {
 			continue
 		}
 		times = append(times, c.StoredAt)
-		if outside(c) {
+		if j.outside(c) {
 			continue
 		}
 		if c.Omitted {
@@ -847,7 +926,11 @@ func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to i
 	if first.Seconds >= 0 && last.Seconds >= 0 {
 		o.PlaceSeconds = last.Seconds - first.Seconds
 	}
-	if first.Had < 0 || len(times) == 0 {
+	from, begun := j.run.Started.Add(time.Duration(first.Had*float64(time.Second))).UnixNano(), first.Had >= 0
+	if j.l.Shared {
+		from, begun = j.loggedAt(j.first)
+	}
+	if !begun || len(times) == 0 {
 		return o, 0, 0
 	}
 	slices.Sort(times)
@@ -858,7 +941,6 @@ func (j *judge) judgeSlice(s SliceRun, fromSent bool) (o SliceJudged, from, to i
 	for _, copies := range minutes {
 		o.BusiestMinute = max(o.BusiestMinute, copies)
 	}
-	from = j.run.Started.Add(time.Duration(first.Had * float64(time.Second))).UnixNano()
 	to = times[len(times)-1]
 	o.CopiesPerSecond = float64(len(times)) / max(time.Duration(to-from).Seconds(), 1e-6)
 	return o, from, to
@@ -899,7 +981,7 @@ func (j *judge) misses(o SliceJudged, s SliceRun, fromSent bool) []string {
 	if (a.Bars == CopyBars || a.Bars == BurstBars) && float64(lateCopies) > LateShare*float64(copies) {
 		miss("stored %d of %d judged copies more than %s after their messages were %s, want at most %.0f%%", lateCopies, copies, CopyWithin, since, 100*LateShare)
 	}
-	if j.stop == 0 && (!s.Done || s.Err != "") {
+	if j.stop == 0 && !j.l.Shared && (!s.Done || s.Err != "") {
 		miss("did not pass the log's end in %.0f s: %s", s.Seconds, s.Err)
 	}
 	return failures
@@ -959,12 +1041,12 @@ func (j *judge) measureReads(o *SliceJudged, s SliceRun, fromSent bool) {
 }
 
 func (j *judge) eachOfWindow(do func(seq uint64)) {
-	j.w.each(func(_ WindowRecord, at uint64) {
-		if at < j.first {
+	j.w.each(func(_ WindowRecord, at []uint64) {
+		if at[0] < j.first {
 			return
 		}
-		for set := range uint64(j.w.Arrangement.Sets) {
-			do(at + set)
+		for _, seq := range at {
+			do(seq)
 		}
 	})
 }

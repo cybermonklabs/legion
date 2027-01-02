@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -20,6 +22,11 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 	if err != nil {
 		return err
 	}
+	for i, launch := range launches {
+		if launches[i], err = w.saveReportedSession(ctx, snapshot, launch); err != nil {
+			return err
+		}
+	}
 	w.taskEnds.read(snapshot, launches)
 	for _, launch := range launches {
 		if err := w.markSettledTask(ctx, snapshot, launch); err != nil {
@@ -30,6 +37,26 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		}
 	}
 	return nil
+}
+
+// saveReportedSession saves the session, and where it is missing the process, of a launch that Dispatch confirmed
+// and has the report of. A daemon that ended after the confirmation saved neither, and no start comes back to a
+// task that has its report.
+func (w *workflowRuntime) saveReportedSession(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) (store.SavedTaskLaunch, error) {
+	a, _ := taskAttemptOf(snapshot, launch.Attempt)
+	if launch.Session != "" || a.Report == nil || isOutsideTaskLaunch(launch) && outsideTaskNeverStarted(launch) {
+		return launch, nil
+	}
+	for _, bound := range a.Launches {
+		if bound.Session == "" || bound.BindingID != launch.BindingID || !a.Report.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, bound.Session) {
+			continue
+		}
+		if err := w.bootStore.RecordTaskSession(ctx, launch, bound.Session); err != nil {
+			return launch, err
+		}
+		return w.bootStore.FollowTaskSession(ctx, launch)
+	}
+	return launch, nil
 }
 
 func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
@@ -98,6 +125,57 @@ func taskLeftPlan(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaun
 	})
 }
 
+func (w *workflowRuntime) endMergersOfDroppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if !snapshot.Open {
+		return nil
+	}
+	var failures []error
+	for _, slot := range snapshot.Tasks {
+		if slot.LaunchReady || !mergerOwesReport(snapshot, slot) || !slices.ContainsFunc(snapshot.Tasks, func(served dispatch.WorkflowTaskSlot) bool {
+			return served.Key == *slot.Serves && served.Cancelled
+		}) {
+			continue
+		}
+		failures = append(failures, w.endMergerWithoutProcess(ctx, snapshot, slot))
+	}
+	return errors.Join(failures...)
+}
+
+func (w *workflowRuntime) endMergerWithoutProcess(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) error {
+	launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+	if err != nil || !found {
+		return err
+	}
+	if ended, err := store.TaskProcessEnded(ctx, w.pool, launch); err != nil || !ended {
+		return err
+	}
+	team, _ := launch.Claim.Issue()
+	if allowed, err := w.taskLaunchAllowed(ctx, team); err != nil || !allowed {
+		return err
+	}
+	byCommand, err := w.ranByCommand(ctx, launch)
+	if err != nil {
+		return err
+	}
+	if why := w.awaitsReport(launch, byCommand); why != "" {
+		w.log.Info("the ended merger of a dropped task stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
+			"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
+		s := &taskStart{w: w, snapshot: snapshot, launch: launch, byCommand: byCommand}
+		return s.wait(ctx, taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingReports})
+	}
+	if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+		return err
+	}
+	if _, err := w.endTaskLaunch(ctx, launch); err != nil {
+		return err
+	}
+	w.formerWaits.Delete(reportWait{launch.TaskLaunch})
+	w.log.Info("the ended merger of a dropped task is retired in Dispatch", "issue", launch.Issue, "task", launch.Task,
+		"attempt", launch.Attempt, "launch", launch.Launch)
+	w.readTaskIssueAgain(snapshot.Issue)
+	return nil
+}
+
 // taskEnds keeps what the task reconcile last read about the open task launches of each issue: the
 // process and session each one is bound to, and whether its task has ended. A task ends when Dispatch
 // took the launch's report, when another attempt replaced the launch's attempt, or when the task left
@@ -117,6 +195,7 @@ type taskEnd struct {
 	session    string
 	ended      bool
 	waiting    bool
+	ownJob     bool
 }
 
 func taskEndOfLaunch(launch store.SavedTaskLaunch) taskEnd {
@@ -156,9 +235,11 @@ func (e *taskEnds) read(snapshot dispatch.WorkflowSnapshot, launches []store.Sav
 		if a, found := taskAttemptOf(snapshot, launch.Attempt); found && !end.ended {
 			end.ended = !a.Current || taskReportReceipted(a, launch)
 		}
-		end.waiting = slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
-			return wait.Current && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session
-		})
+		for _, wait := range snapshot.TaskWaits() {
+			if wait.Current && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch && wait.Session == launch.Session {
+				end.waiting, end.ownJob = true, wait.OwnJob != nil && *wait.OwnJob
+			}
+		}
 		read = append(read, end)
 	}
 	e.mu.Lock()
@@ -185,6 +266,23 @@ func (e *taskEnds) ended(launch claim.TaskLaunch) bool {
 	}
 	at := slices.IndexFunc(read, func(end taskEnd) bool { return end.launch == launch })
 	return at < 0 || read[at].ended
+}
+
+func (e *taskEnds) waitsForOthers(issue string) bool {
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, read := range e.issues {
+		if slices.ContainsFunc(read, func(end taskEnd) bool {
+			of, _ := end.claim.Issue()
+			return of == issue && end.waiting && !end.ownJob && !end.ended
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *taskEnds) boundOpen(c supervise.Claim) bool {

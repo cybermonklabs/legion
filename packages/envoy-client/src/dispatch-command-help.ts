@@ -54,6 +54,10 @@ export function renderCommandHelp(
   ].join("\n");
 }
 
+export function firstSentence(description: string): string {
+  return /^.*?[.!?](?=\s|$)/s.exec(description)?.[0] ?? description;
+}
+
 export function renderCommandsHelp(
   outside: readonly { readonly name: string; readonly sentence: string }[],
   commandName: (tool: string) => string,
@@ -65,7 +69,7 @@ export function renderCommandsHelp(
   const rows = [
     ...dispatchToolSpecs.map((spec) => ({
       name: commandName(spec.name),
-      sentence: /^.*?[.!?](?=\s|$)/s.exec(spec.description)?.[0] ?? spec.description,
+      sentence: firstSentence(spec.description),
     })),
     ...outside,
   ];
@@ -99,7 +103,7 @@ export function renderCommandsHelp(
     "These commands read their settings from the environment. Early errors can write a result record for a named session.",
     "Successful calls without a host leave no session record.",
     "Set DISPATCH_SESSION_ID for artifact and doc-edit, including dry runs. Without it, they exit 2.",
-    "Without DISPATCH_SESSION_ID, whoami exits 1 without a request. Without that ID, read --message makes a whoami request, then exits 1.",
+    "Without DISPATCH_SESSION_ID, whoami and read --message exit 1. With DISPATCH_TOKEN, a token file or a token that reads a past time, read --message makes a whoami request first.",
     "The whoami and read --message dry runs do not need DISPATCH_SESSION_ID.",
     "Login and envoy-credential use their own settings and need no Dispatch host or session.",
     "",

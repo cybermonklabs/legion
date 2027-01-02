@@ -1,7 +1,14 @@
-import type { IssueReferenceSummary, IssueReferenceSummaryDocument } from "@legion/contracts";
+import { spyOn } from "bun:test";
+import type {
+  Artifact,
+  IssueReferenceSummary,
+  IssueReferenceSummaryDocument,
+  Version,
+} from "@legion/contracts";
+import type { ArtifactReadV2, ArtifactV2, PageOfVersion } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
-
-import type { Artifact, ArtifactV2 } from "../api/types";
+import { versionsNewestFirst } from "../api/artifact-version";
+import { ApiError, api } from "../api/client";
 
 export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
   const newest = [...(versions ?? [])].sort((left, right) => left.number - right.number).at(-1);
@@ -15,6 +22,53 @@ export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
   };
 }
 
+const VERSIONS_PAGE = 50;
+
+export function versionsPage(document: Artifact, offset: number): PageOfVersion {
+  const versions = versionsNewestFirst(document.versions);
+  return {
+    items: versions.slice(offset, offset + VERSIONS_PAGE),
+    limit: VERSIONS_PAGE,
+    offset,
+    total: versions.length,
+  };
+}
+
+/** Answers the page of a project's document: the row at the address's slug, and that document's
+ *  versions, newest first, a page at a time. */
+export function answerProjectDocuments(...documents: readonly Artifact[]) {
+  const found = (is: (document: Artifact) => boolean): Artifact => {
+    const document = documents.find(is);
+    if (document !== undefined) return document;
+    throw new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "no such document" });
+  };
+  return [
+    spyOn(api, "getProjectArtifact").mockImplementation(async (_project, slug) =>
+      documentRow(found((document) => document.slug === slug))
+    ),
+    spyOn(api, "listArtifactVersions").mockImplementation(async (id, offset) =>
+      versionsPage(
+        found((document) => document.id === id),
+        offset
+      )
+    ),
+  ];
+}
+
+function versionRecord(number: number): Version {
+  return {
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    named: false,
+    number,
+    summary: null,
+  };
+}
+
+export function fileVersion(number: number, mime = "application/json"): Version {
+  return { ...versionRecord(number), mime, sha256: "sha256:file", size: 4 };
+}
+
 export function documentReadHandler(
   recordOf: (id: string) => Artifact | undefined
 ): RequestHandler {
@@ -26,12 +80,19 @@ export function documentReadHandler(
         { status: 404 }
       );
     }
-    const include = new URL(request.url).searchParams.getAll("include");
+    const query = new URL(request.url).searchParams;
+    const include = query.getAll("include");
+    const version = query.has("version") ? Number(query.get("version")) : undefined;
+    const text =
+      version === undefined
+        ? { markdown: "", token: "sha256:empty", unsettled: true }
+        : { markdown: "", unsettled: false, version };
     return Response.json({
       ...documentRow(record),
-      ...(include.includes("text") ? { markdown: "", token: "sha256:empty", unsettled: true } : {}),
+      ...(version === undefined ? {} : { selected_version: versionRecord(version) }),
+      ...(include.includes("text") ? text : {}),
       ...(include.includes("blocks") ? { blocks: [] } : {}),
-    } satisfies ArtifactV2);
+    } satisfies ArtifactReadV2);
   });
 }
 

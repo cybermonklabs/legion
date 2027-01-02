@@ -11,7 +11,7 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { place } from "@legion/envoy-client/host/placed";
 import type { BeginCommand } from "@legion/envoy-client/host/record-delivery";
 import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
-import type { DurableEffect } from "@legion/envoy-client/host/records";
+import type { DurableEffect, RowReference } from "@legion/envoy-client/host/records";
 import {
   type Acceptance,
   type HostMessage,
@@ -30,6 +30,7 @@ import {
   STOP_WITHDREW,
   type StoppedUserTurn,
 } from "@legion/pi-shared/stop-told";
+import { dispatchByPerson } from "./card-room";
 import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
 
 type Content = string | readonly ContentBlock[];
@@ -59,6 +60,7 @@ export interface MailHarnessHost {
   >;
   readonly showsEveryEvent: () => boolean;
   readonly requireHere: () => void;
+  readonly isUnread: (row: RowReference) => boolean;
   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
   readonly post: SessionMailHarness["post"];
   readonly stillHandling: SessionMailHarness["stillHandling"];
@@ -118,7 +120,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     deliverAs: CardDelivery,
     prepare: () => PreparedContent | Promise<PreparedContent>,
     delivery?: DispatchDelivery,
-    begin?: () => Promise<void>
+    begin?: () => Promise<void>,
+    origin?: { readonly topic: string; readonly byPerson: boolean }
   ): Placed<DurableEffect> => {
     let tag: string = randomUUID();
     return place(
@@ -143,7 +146,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           claim,
           delivery,
           false,
-          { tag }
+          { tag, ...origin }
         );
         if (sent === "closed") return;
         work.hand();
@@ -173,7 +176,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         return { content: withLines(content, lines), pictures };
       },
       rendered.delivery,
-      begin
+      begin,
+      { topic: message.subject, byPerson: dispatchByPerson(rendered) }
     );
   };
 
@@ -336,6 +340,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
     post: host.post,
     mayHaveSeen: (identity) => records.mayOwnLine(identity),
+    isUnread: async ({ row }) => host.isUnread(row),
     stillHandling: host.stillHandling,
   };
 }

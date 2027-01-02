@@ -3,12 +3,14 @@ import {
   type DispatchToolSpec,
   dispatchToolSchema,
   dispatchToolSpecs,
+  ISSUE_KEY_PATTERN,
   zodSchemaApi,
 } from "@legion/contracts";
 import { z } from "zod";
 import { shellWords } from "../../test/shell-words";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
+  type CommandOutsideTheSpecs,
   commandFlags,
   commandHelp,
   commandLine,
@@ -18,6 +20,7 @@ import {
   parseCommand,
   toolForCommand,
 } from "../dispatch-command";
+import { firstSentence } from "../dispatch-command-help";
 import { hostlessTools } from "../dispatch-commands/table";
 import { noFiles, run } from "./dispatch-command-test-run";
 
@@ -119,11 +122,83 @@ describe("the dispatch command surface", () => {
 
   test("milestone set help names the task flags accepted by the CLI", () => {
     const help = commandHelp("dispatch_milestone");
+    expect(help).toContain("While Legion holds the plan, only its architect can change milestones");
     const usage = help.split("\n").find((line) => line.includes("dispatch milestone set"));
     expect(usage).toContain("[--task TASK ... | --clear-tasks]");
     expect(commandFlags("dispatch_milestone")).toContain("--task");
     expect(commandFlags("dispatch_milestone")).toContain("--clear-tasks");
     expect(help).toContain("The list replaces the previous tasks.");
+  });
+
+  test("milestone set takes ordered issue keys, waits and an expected delivery time", () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
+    const argv = [
+      ...target,
+      "--issue-member",
+      "OPEN-9",
+      "--issue-member",
+      "ACME-14",
+      "--wait-for-milestone",
+      "prototype",
+      "--wait-for-issue",
+      "OPEN-8",
+      "--wait-for-ask",
+      "86529d41-f4dd-4981-8498-758675c04298",
+      "--wait-for-ask",
+      "850c7871-66ed-45c4-bcc5-798c07db6891",
+      "--expected-at",
+      "2030-04-05T12:00:00Z",
+    ];
+    const parsed = parseCommand(argv, noFiles);
+    expect(parsed).toMatchObject({
+      kind: "call",
+      tool: "dispatch_milestone",
+      args: {
+        action: "set",
+        issue: "ACME-12",
+        id: "first-eval",
+        issues: ["OPEN-9", "ACME-14"],
+        wait_for_milestones: ["prototype"],
+        wait_for_issues: ["OPEN-8"],
+        wait_for_asks: [
+          "86529d41-f4dd-4981-8498-758675c04298",
+          "850c7871-66ed-45c4-bcc5-798c07db6891",
+        ],
+        expected_at: "2030-04-05T12:00:00Z",
+      },
+    });
+    expect(
+      parseCommand([...target, "--clear-issues", "--clear-waits", "--clear-expected"], noFiles)
+    ).toMatchObject({
+      kind: "call",
+      args: { issues: [], clear_waits: true, clear_expected: true },
+    });
+  });
+
+  test("milestone status takes a blocked reason and an explicit clear flag", async () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
+    expect(
+      parseCommand(
+        [...target, "--status", "blocked", "--status-note", "Waiting for review"],
+        noFiles
+      )
+    ).toMatchObject({
+      kind: "call",
+      args: { status: "blocked", status_note: "Waiting for review" },
+    });
+    expect(parseCommand([...target, "--clear-status"], noFiles)).toMatchObject({
+      kind: "call",
+      args: { status: null },
+    });
+    for (const invalid of ["done", "null"]) {
+      const parsed = parseCommand([...target, "--status", invalid], noFiles);
+      if (parsed.kind !== "call") throw new Error(`the CLI did not parse --status ${invalid}`);
+      const { result, requests } = run(parsed.tool, parsed.args, () => {
+        throw new Error("invalid status reached Dispatch");
+      });
+      await expect(result).rejects.toThrow("status");
+      expect(requests).toEqual([]);
+    }
   });
 
   test("a split milestone name names the extra word and shows how to quote it", () => {
@@ -377,9 +452,74 @@ describe("the dispatch command surface", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
-    const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual([
+  test("dispatch --help lists every command with its whole statement, and an unknown command's refusal names each", () => {
+    const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name, sentence }) => [name, sentence]);
+    const declared = dispatchToolSpecs.map(({ name, description }) => [
+      commandName(name),
+      description.split(/(?<=[.!?])\s/)[0],
+    ]);
+    const rows = commandsHelp(hostlessTools)
+      .split("\n")
+      .flatMap((line) => {
+        const row = /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}(\S.*)$/.exec(line);
+        return row === null ? [] : [row.slice(1)];
+      });
+    expect(rows).toEqual([...declared, ...outside]);
+    for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS)
+      expect(help().split("\n\n")[1], name).toStartWith(sentence);
+    const refused = parseCommand(["isue"], noFiles);
+    if (refused.kind !== "refused") throw new Error(`isue was not refused: ${refused.kind}`);
+    expect(refused.problems.join("\n")).toContain(
+      `the commands are: ${rows.map(([name]) => name).join(", ")}`
+    );
+  });
+
+  test("each command without a declaration does a job that no other command does, but the one that it replaces", () => {
+    type Stated = Pick<CommandOutsideTheSpecs, "name" | "sentence" | "replaces">;
+    const declared = dispatchToolSpecs.map(
+      ({ name, description }): Stated => ({ name: commandName(name), sentence: description })
+    );
+    const sharedJobs = (outside: readonly Stated[], specs: readonly Stated[]): string[] => {
+      const jobs = [...specs, ...outside].map(({ name, sentence, replaces }) => ({
+        name,
+        replaces,
+        job: firstSentence(sentence)
+          .trim()
+          .replace(/[.!?]+$/, "")
+          .split(/\s+/)
+          .join(" ")
+          .toLowerCase(),
+      }));
+      return jobs.slice(specs.length).flatMap(({ name, job, replaces }, at) =>
+        jobs
+          .slice(0, specs.length + at)
+          .filter(
+            (other) => other.job === job && other.name !== replaces && other.replaces !== name
+          )
+          .map((other) => `${name} and ${other.name} do the same job: ${job}`)
+      );
+    };
+    expect(sharedJobs(COMMANDS_OUTSIDE_THE_SPECS, declared)).toEqual([]);
+
+    const pin = { name: "pin", sentence: "Pin a thread. It sends nothing." };
+    const again = { name: "login", sentence: "Pin  a thread" };
+    const shared = ["login and pin do the same job: pin a thread"];
+    expect(sharedJobs([again], [pin])).toEqual(shared);
+    expect(sharedJobs([pin, again], [])).toEqual(shared);
+
+    const taking = { ...again, replaces: "pin" };
+    expect(sharedJobs([taking], [pin])).toEqual([]);
+    expect(sharedJobs([pin, taking], [])).toEqual([]);
+    expect(sharedJobs([taking, pin], [])).toEqual([]);
+    const third = { name: "proxy", sentence: "Pin a thread!" };
+    expect(sharedJobs([taking, third], [pin])).toEqual([
+      "proxy and pin do the same job: pin a thread",
+      "proxy and login do the same job: pin a thread",
+    ]);
+  });
+
+  test("a new command without a declaration names the nearest one, or the one that it replaces, which has an end", () => {
+    const beforeTheRule = [
       "proxy",
       "login",
       "envoy-credential",
@@ -390,21 +530,76 @@ describe("the dispatch command surface", () => {
       "plan register",
       "task take",
       "issue close",
+    ];
+    const neverGrows =
+      "The list beforeTheRule of this test never grows: if this is the new path of a command in it, write the path there in place of the old one.";
+    type Entry = Omit<CommandOutsideTheSpecs, "sentence" | "help">;
+    const nearestForm = '`nearest: { name: "<command>", why: "<why>" }`';
+    const untilForm = '`until: { ends: "<end>", deletedBy: "<issue>" }`';
+    const refusals = (
+      { name, nearest, replaces, until }: Entry,
+      commands: ReadonlyMap<string, Pick<Entry, "until">>
+    ) => {
+      const problems: string[] = [];
+      if (!beforeTheRule.includes(name) && nearest === undefined && replaces === undefined)
+        problems.push(
+          `${name} is a new command: in its entry of COMMANDS_OUTSIDE_THE_SPECS, name the nearest command that exists and why that one cannot do it, ${nearestForm}, or the one that it replaces, \`replaces: "<command>"\`. Write <command> as \`dispatch --help\` prints it. ${neverGrows}`
+        );
+      if (nearest?.why.trim() === "")
+        problems.push(`${name} does not say why ${nearest.name} cannot do it: ${nearestForm}`);
+      if (
+        until !== undefined &&
+        (until.ends.trim() === "" || !ISSUE_KEY_PATTERN.test(until.deletedBy))
+      )
+        problems.push(
+          `${name} is temporary: say what ends it and which issue deletes it, ${untilForm}`
+        );
+      for (const named of [nearest?.name, replaces])
+        if (named === name) problems.push(`${name} names itself: name another command`);
+        else if (named !== undefined && !commands.has(named))
+          problems.push(
+            `${name} names ${named}, and there is no such command: name one as \`dispatch --help\` prints it`
+          );
+        else if (named !== undefined && named === replaces && !commands.get(named)?.until)
+          problems.push(`${name} replaces ${named}, which has no end: give ${named} ${untilForm}`);
+      return problems;
+    };
+    const commands = new Map<string, Pick<Entry, "until">>([
+      ...dispatchToolSpecs.map((spec: DispatchToolSpec) => [commandName(spec.name), spec] as const),
+      ...COMMANDS_OUTSIDE_THE_SPECS.map((command) => [command.name, command] as const),
     ]);
-    const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
-    const rows = commandsHelp(hostlessTools)
-      .split("\n")
-      .flatMap(
-        (line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []
+    expect(COMMANDS_OUTSIDE_THE_SPECS.flatMap((command) => refusals(command, commands))).toEqual(
+      []
+    );
+
+    const why = "it only reads";
+    const until = { ends: "no session calls it", deletedBy: "ACME-1" };
+    const stand = new Map<string, Pick<Entry, "until">>([
+      ["login", {}],
+      ["read", {}],
+      ["follow", { until }],
+      ["agent", { until }],
+    ]);
+    const cases: [Omit<Entry, "name">, string[]][] = [
+      [{}, ["pin is a new command: in its entry"]],
+      [{ until }, ["pin is a new command: in its entry"]],
+      [{ nearest: { name: "login", why: " " } }, ["does not say why login cannot do it"]],
+      [{ nearest: { name: "logon", why } }, ["names logon, and there is no such command"]],
+      [{ nearest: { name: "pin", why } }, ["pin names itself"]],
+      [{ replaces: "dispatch_read" }, ["names dispatch_read, and there is no such command"]],
+      [{ replaces: "login" }, ["replaces login, which has no end: give login"]],
+      [{ replaces: "read" }, ["replaces read, which has no end: give read"]],
+      [{ replaces: "agent", until: { ...until, ends: " " } }, ["pin is temporary"]],
+      [{ replaces: "agent", until: { ...until, deletedBy: "soon" } }, ["pin is temporary"]],
+      [{ nearest: { name: "login", why } }, []],
+      [{ nearest: { name: "read", why }, until }, []],
+      [{ replaces: "agent" }, []],
+      [{ replaces: "follow" }, []],
+    ];
+    for (const [parts, expected] of cases)
+      expect(refusals({ name: "pin", ...parts }, stand), JSON.stringify(parts)).toEqual(
+        expected.map((refusal) => expect.stringContaining(refusal))
       );
-    expect(rows).toEqual(names);
-    for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS) {
-      expect(commandsHelp(hostlessTools)).toContain(`  ${sentence}\n`);
-      expect(help().split("\n\n")[1], name).toStartWith(sentence);
-    }
-    const refused = parseCommand(["isue"], noFiles);
-    if (refused.kind !== "refused") throw new Error(`isue was not refused: ${refused.kind}`);
-    expect(refused.problems.join("\n")).toContain(`the commands are: ${names.join(", ")}`);
   });
 
   test("issue blocker add and issue blocker remove are commands of three words, and issue with any other words is the create", () => {

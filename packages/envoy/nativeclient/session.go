@@ -26,6 +26,10 @@ import (
 // sets the two ids. It is called for each heartbeat and returns at once: while it does not, no heartbeat goes
 // out. Clock and Log are clock.Real and slog.Default where they are nil. Mail is what the host has stored of the
 // session's own mail, and Host is a SessionMailHost then. Where it is nil, the session takes no mail of its own.
+//
+// NewerWanted is for a program of which one process at a time does the work under the session: each heartbeat
+// then asks whether a newer process of the session runs, and NewerCopy says it. ClientInstanceID is a UUID of
+// version 7 then (native.OrderedInstanceID).
 type Config struct {
 	Session          string
 	ClientInstanceID string
@@ -39,6 +43,7 @@ type Config struct {
 	Clock            clock.Clock
 	Log              *slog.Logger
 	Mail             *SessionMail
+	NewerWanted      bool
 }
 
 // ErrNoEnd says that End did not end the list of the session's topics, since a Stop or a Close came before it.
@@ -91,6 +96,7 @@ type Session struct {
 	mailUntil   time.Time
 	repairs     map[string]bool
 	lastShown   *native.Presence
+	copies      copies
 }
 
 // Start starts a session. It refuses an id that the contracts do not allow before it sends anything.
@@ -100,6 +106,8 @@ func Start(cfg Config) (*Session, error) {
 		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.PreviousSession)
 	case cfg.ClientInstanceID == "":
 		return nil, errors.New("nativeclient: a session needs an id of its process")
+	case cfg.NewerWanted && !native.OrderedInstanceID(cfg.ClientInstanceID):
+		return nil, fmt.Errorf("nativeclient: %q is no UUID of version 7, so nobody can say which process of the session is newer", cfg.ClientInstanceID)
 	case cfg.Host == nil || cfg.Dial == nil || cfg.Presence == nil:
 		return nil, errors.New("nativeclient: a session needs a host, a dial and a presence")
 	}
@@ -121,7 +129,7 @@ func Start(cfg Config) (*Session, error) {
 	s := &Session{
 		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), linked: make(chan struct{}, 1), said: make(chan struct{}, 1),
 		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}), shortened: make(chan struct{}, 1), back: make(chan struct{}, 1),
-		repairs: map[string]bool{},
+		repairs: map[string]bool{}, copies: newCopies(),
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
@@ -389,7 +397,13 @@ func (s *Session) stayConnected() {
 				default:
 				}
 			},
-			Failed: func(err error) { l.warnOnce("NATS reports an error", err) },
+			Failed: func(err error) {
+				if errors.Is(err, nats.ErrAuthExpired) {
+					s.log.Info("the session's sign-in has ended, so the session signs in again")
+					return
+				}
+				l.warnOnce("NATS reports an error", err)
+			},
 		}
 		if s.mail != nil {
 			events.Live = func(header nats.Header, body []byte) {

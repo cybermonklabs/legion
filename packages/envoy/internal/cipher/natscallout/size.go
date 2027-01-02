@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/program"
 )
 
 const answerLimit = 838_860
@@ -28,11 +29,15 @@ const measuredSession = "00000000-0000-7000-8000-000000000000"
 
 var measuredContext = strings.Repeat("0", sha256.Size*2)
 
-// A label is as long whatever its record's id is, so any id measures it.
-const measuredID = "measured"
+// A label is as long whatever its record's id is, so any id measures it. Two equal records get one label,
+// so an account that is measured beside a service's name has an id of its own.
+const (
+	measuredID      = "measured"
+	measuredAccount = "measured-account"
+)
 
 var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
-	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID,
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Account: measuredAccount,
 }}
 
 type answerSubject struct {
@@ -186,6 +191,15 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, labels(clickHouseRecord), func(layout natslayout.Layout) (Decision, bool, error) {
 			decision, placed := clickHouseDecision(userKey, layout)
 			return decision, placed, nil
+		}})
+	}
+	if settings.Programs != nil {
+		clients = append(clients, admittedClient{answerSubject{kind: credentialProgram}, labels(serviceRecords(measuredID, measuredID)...), func(layout natslayout.Layout) (Decision, bool, error) {
+			name, err := program.Name(measuredID, longestProgramAccount)
+			if err != nil {
+				return Decision{}, false, err
+			}
+			return programDecision(name, layout)
 		}})
 	}
 	for _, entry := range settings.Services {
