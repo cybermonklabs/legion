@@ -19,6 +19,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -31,19 +32,24 @@ import (
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
-// does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
+// does, for WriteError. Page is the page that the decoder opened for a list that declares its orders
+// (Policy.Orders), and OpenPage opens it where Huma read the query, for Chain.Page. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
 // typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
 // request's Idempotency-Key, with no answer kept under it, where the request was refused before its
 // handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
-// LeaveOut.
+// LeaveOut. DryRun says that the chain admitted the request as a dry run (Policy.DryRunKey): a handler
+// takes it from here alone, since a request that only its own input calls a dry run was admitted as the
+// write, and its answer is kept as the write's.
 type Request struct {
 	Query       any
 	Values      map[string][]string
 	Body        any
 	Members     map[string]json.RawMessage
 	Raw         []byte
+	Page        *keyset.Page
+	OpenPage    func(own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error)
 	File        *UploadFile
 	MediaType   string
 	PathValue   func(name string) string
@@ -56,6 +62,7 @@ type Request struct {
 	Refused     func(refusal *Problem)
 	DropAnswer  func()
 	LeaveOut    func(members ...string)
+	DryRun      bool
 
 	writer            http.ResponseWriter
 	address           *url.URL
@@ -201,6 +208,14 @@ func (binding Binding) AtServedAddress() Binding {
 	return binding
 }
 
+// HumaReadsV2 is binding at a served address, whose /api/v2 requests Huma reads from now on, with the
+// codes of a new address, while the decoder goes on reading those of /api/v1. So an operation of both
+// versions need not wait for the end of /api/v1.
+func (binding Binding) HumaReadsV2() Binding {
+	binding.facts.ServedBefore, binding.facts.HumaReadsV2 = true, true
+	return binding
+}
+
 // Bind binds a typed operation to its handler, which reads only its input and returns its output or an
 // error. The handler does not see who read the input (OperationFacts.Reader).
 func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
@@ -230,8 +245,17 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		return output, err
 	}
 	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+		picked := pickedBodyOf(api, facts)
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
-			return handle(ctx, input, shape.complete)
+			return handle(ctx, input, func(value reflect.Value, request *Request) error {
+				if err := shape.complete(value, request, picked); err != nil {
+					return err
+				}
+				if err := shape.boundRenderedPage(facts.Policy, value, request); err != nil {
+					return err
+				}
+				return shape.openPage(facts.Policy, value, request)
+			})
 		}, func(ctx context.Context) (*O, error) {
 			return handle(ctx, new(I), shape.fill)
 		})
@@ -256,8 +280,11 @@ func register[I, O any](api huma.API, facts OperationFacts, shape inputShape, re
 		huma.Register(api, facts.Huma, func(ctx context.Context, _ *struct{}) (*O, error) { return given(ctx) })
 		return
 	}
+	if facts.Body.Arms != nil {
+		facts.Huma.RequestBody = anyBody(facts.Body.Optional)
+	}
 	huma.Register(api, facts.Huma, read)
-	shape.finishParameters(RegisteredOperation(api, facts.Huma))
+	shape.finishParameters(RegisteredOperation(api, facts.Huma), facts.Policy.List)
 }
 
 // RegisteredOperation is the operation that Huma registered on api for registered.
@@ -367,15 +394,15 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	if facts.Reader == ReadByHuma {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
-		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
 			next(ctx)
-		}}, registered.Huma.Middlewares...)
+		}}
 	}
-	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
+	binding.register(layeredAPI{API: api, textChecked: facts.Body.TextChecked, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
 	}}, registered)
 }
@@ -449,7 +476,16 @@ func (readContext) SetReadDeadline(time.Time) error { return nil }
 // layeredAPI mounts an operation behind the chain that chain builds around Huma's own work on it.
 type layeredAPI struct {
 	huma.API
-	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+	textChecked bool
+	chain       func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+// Unmarshal is the wrapped API's, which is not told the operation whose body it reads.
+func (api layeredAPI) Unmarshal(contentType string, data []byte, into any) error {
+	if api.textChecked {
+		return ReadJSONWithNUL(data, into)
+	}
+	return api.API.Unmarshal(contentType, data, into)
 }
 
 // Config is the wrapped API's, which Huma asks an API for outside the huma.API interface.
@@ -483,8 +519,8 @@ type Raw struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               []byte
 }
 
@@ -495,8 +531,8 @@ type RawOrJSON[T any] struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               any
 }
 
