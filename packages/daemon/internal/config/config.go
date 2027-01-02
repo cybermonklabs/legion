@@ -129,6 +129,7 @@ type Config struct {
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	AgentPrograms               map[runtime.Backend]AgentProgram
 	ACPRoles                    []claim.Role
 	CodexIssues                 []string
 	Answers                     *Answers
@@ -265,6 +266,7 @@ type fileConfig struct {
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	AgentPrograms               map[runtime.Backend]string
 	ACPRoles                    []claim.Role
 	CodexIssues                 []string
 	Answers                     *answersFile
@@ -1108,6 +1110,14 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	cfg.WorkerBackends = file.WorkerBackends
 	cfg.ACPRoles = file.ACPRoles
 	cfg.CodexIssues = file.CodexIssues
+	programs, err := resolveAgentPrograms(file.AgentPrograms, configDir)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.AgentPrograms = programs
+	if err := checkAgentPrograms(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := checkACPRoles(cfg); err != nil {
 		return Config{}, err
 	}

@@ -272,6 +272,7 @@ go_test(
         "probe_virtual_test.go",
         "prober_test.go",
         "production_workspace_replacement_test.go",
+        "programfile_test.go",
         "project_release_test.go",
         "reap_guard_test.go",
         "refresh_overtaken_test.go",

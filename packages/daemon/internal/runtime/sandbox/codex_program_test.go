@@ -158,8 +158,8 @@ func TestCodexStartsOnlyWhereEnvoysProgramBringsItsMessages(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, errCodexMessages) {
-				t.Fatalf("the spawn = %v, want %v", err, errCodexMessages)
+			if !errors.Is(err, errNoEnvoyProgram) {
+				t.Fatalf("the spawn = %v, want %v", err, errNoEnvoyProgram)
 			}
 			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
 				t.Errorf("a refused start sent commands %q", commands)

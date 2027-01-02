@@ -811,11 +811,13 @@ func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runt
 		if moves == nil || !moves(role) {
 			return ""
 		}
-		return runtime.Backends[runtime.Of(backendFor(role))].AgentProgram
+		return runtime.BackendOf(backendFor(role)).AgentProgram
 	}
 }
 
-func hasOldWay(program string) bool { return program != shimwire.AgentProgramCodex }
+func hasOldWay(program string) bool {
+	return program != shimwire.AgentProgramCodex && program != shimwire.AgentProgramFromFile
+}
 
 func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token claim.Token, role claim.Role) agentWay {
 	if programOf == nil {

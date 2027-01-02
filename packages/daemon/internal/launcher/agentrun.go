@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/fromfile"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -34,7 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex, shimwire.AgentProgramOhMyPi}
+var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex, shimwire.AgentProgramFromFile, shimwire.AgentProgramOhMyPi}
 
 func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error {
 	if m.cfg.runAgent != nil {
@@ -764,6 +765,17 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 			Sessions:    sessions,
 			SeesFiles:   m.inPane(),
+		})
+	case shimwire.AgentProgramFromFile:
+		program, err = fromfile.Prepare(fromfile.Settings{
+			Command:     command.Argv,
+			File:        order.File,
+			Environment: env,
+			Directory:   order.Directory,
+			Socket:      roleSocket,
+			RoleText:    order.RoleTextFile,
+			Model:       order.Model,
+			ToolServers: servers,
 		})
 	default:
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)

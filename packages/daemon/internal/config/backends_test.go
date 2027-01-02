@@ -411,7 +411,7 @@ func TestWorkerBackendsRefusals(t *testing.T) {
 				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
 				"The architect and the controller run on it where acp_roles names them"},
 		{"an unknown backend", "worker_backends: {implementer: unknown}",
-			`worker_backends.implementer must be one of claude, codex, omp (got "unknown")`},
+			`worker_backends.implementer must be one of claude, codex, omp, or a program that agent_programs names (got "unknown")`},
 		{"a backend that is not a scalar", "worker_backends: {implementer: [claude]}",
 			"worker_backends.implementer must be one of claude, codex, omp"},
 		{"a role named twice", "worker_backends: {implementer: claude, implementer: omp}",

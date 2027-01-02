@@ -303,6 +303,13 @@ type Forker interface {
 	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
+// Unmarked is a Program that keeps the runner's ID of a message nowhere, so its conversation shows no message of the
+// runner. The model has the message of a turn once the program sends a word, a thought, a plan or a tool call in that
+// turn, or completes it. No message goes into a turn that runs: nobody could tell whether the model read it.
+type Unmarked interface {
+	Unmarked()
+}
+
 // ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update
 // said still holds.
 //

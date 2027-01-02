@@ -42,6 +42,7 @@ type turn struct {
 	settled      bool
 	overdue      *journal.Overdue
 	replied      bool
+	worked       bool
 	busy         bool
 	shown        bool
 	resulted     bool
@@ -429,6 +430,8 @@ func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 func (r *runner) hadPrompt(t *turn, late bool) bool {
 	name := commandIn(t.blocks)
 	switch {
+	case r.unmarked() && (t.worked || t.ending != nil && t.answered()):
+		return true
 	case !t.sent || t.ending == nil || t.ending.Reason == launcherwire.EndReasonInterrupted:
 		return false
 	case r.commands[name]:

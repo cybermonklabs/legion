@@ -429,6 +429,9 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		order.Executable, order.Model, order.Conversation = r.agent[0], l.spec.OhMyPiModel(), l.omp.session
 	case l.runsCodex():
 		orderCodex(l, &order)
+	case l.spec.ProgramFile != nil:
+		order.File, order.Model = &l.spec.ProgramFile.Launch, l.spec.Model
+		order.Conversation = cmp.Or(l.spec.ResumeSession, l.spec.ResumeSessionID)
 	default:
 		order.Executable, order.Model = rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), l.spec.Model
 		order.PluginDirs = []string{claudePluginDir}
@@ -457,7 +460,7 @@ func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 }
 
 func takesEnvoyProgram(l launch, env []string) bool {
-	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi && l.spec.AgentProgram != shimwire.AgentProgramCodex ||
+	if !l.envoyProgram || l.spec.AgentProgram == "" || l.spec.AgentProgram == shimwire.AgentProgramClaudeCode ||
 		shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
 		return false
 	}
@@ -540,6 +543,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	agent := l.agentArgv(r.agent)
 	if adapter := agentAdapters[l.spec.AgentProgram]; adapter != nil {
 		agent = slices.Clone(adapter)
+	}
+	if file := l.spec.ProgramFile; file != nil {
+		agent = slices.Clone(file.Command)
 	}
 	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))

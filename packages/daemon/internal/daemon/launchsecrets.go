@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -75,6 +77,9 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	if broker := cfg.Runtime.Kubernetes.AgentSecrets; broker != nil {
 		audience = broker.ExchangeAudience
 	}
+	if err := checkProgramVariables(cfg.AgentPrograms); err != nil {
+		return nil, err
+	}
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
 	roles := slices.Clone(claim.Roles)
 	microVM := cfg.Runtime.Kubernetes.Sandbox.MicroVM
@@ -84,6 +89,19 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 		return nil, err
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil
+}
+
+func checkProgramVariables(programs map[runtime.Backend]config.AgentProgram) error {
+	owned := rolestart.RuntimeOwned()
+	for _, name := range slices.Sorted(maps.Keys(programs)) {
+		program := programs[name]
+		for _, variable := range append(slices.Sorted(maps.Keys(program.Launch.Environment)), program.Launch.RoleText) {
+			if owned[variable] {
+				return fmt.Errorf("agent_programs.%s: the file %s sets %s, which Legion's runtime sets in every pod", name, program.File, variable)
+			}
+		}
+	}
+	return nil
 }
 
 func environLookup(environ []string) func(string) (string, bool) {

@@ -230,9 +230,7 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 		switch {
 		case !ok && !keyShape(name):
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
-		case !ok:
-			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
-		case (claim.IsRole(role) || claim.ByCommand(role)) && !info.RunsOrdered(role):
+		case ok && (claim.IsRole(role) || claim.ByCommand(role)) && !info.RunsOrdered(role):
 			return nil, roleNotRun(key, role, backend, info)
 		}
 		backends[role] = backend

@@ -20,6 +20,7 @@ go_library(
         "omp_worker_settings.go",
         "outcome.go",
         "paneenv.go",
+        "programfile.go",
         "runtime.go",
         "secretfiles.go",
         "secretname.go",
