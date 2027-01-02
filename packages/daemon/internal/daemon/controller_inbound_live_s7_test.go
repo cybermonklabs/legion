@@ -65,14 +65,21 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 	if got := r.registered("controller-registration-after-resume", controller); got != session {
 		t.Fatalf("resume: controller registered session %s, want its kept session %s", got, session)
 	}
-	r.boardQuietDrain(record.ProjectPausedNotice)
-	r.boardQuietDrain(record.ProjectResumedNotice)
+	r.boardQuietDrain(retiredProjectPausedNotice)
+	r.boardQuietDrain(retiredProjectResumedNotice)
 	r.boardQuietBarrier(controller, session, marker+"-after-resume")
 
-	r.boardQuietAssert(controller, session, record.ProjectPausedNotice)
-	r.boardQuietAssert(controller, session, record.ProjectResumedNotice)
+	r.boardQuietAssert(controller, session, retiredProjectPausedNotice)
+	r.boardQuietAssert(controller, session, retiredProjectResumedNotice)
 	t.Logf("completed both audience checks for controller session %s", session)
 }
+
+// The daemon no longer sends these notices (#18622 removed their kinds from record), so the
+// rig names the retired kinds itself to watch that neither reaches the controller.
+const (
+	retiredProjectPausedNotice  record.NoticeKind = "project-paused"
+	retiredProjectResumedNotice record.NoticeKind = "project-resumed"
+)
 
 func (r *rig) boardQuietTranscript(token claim.Token, session string) string {
 	r.t.Helper()
