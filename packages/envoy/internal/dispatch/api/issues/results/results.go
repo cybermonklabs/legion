@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -621,10 +622,12 @@ func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, req
 		return "", nil
 	}
 	var before int
-	if err := tx.QueryRow(ctx, `
-		select count(*) from check_results
-		where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
-	`, check.ArtifactID, check.BlockID, request).Scan(&before); err != nil {
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select count(*) from check_results
+			where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
+		`, check.ArtifactID, check.BlockID, request).Scan(&before)
+	}); err != nil {
 		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
 	}
 	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, before+1), nil
@@ -806,7 +809,11 @@ func IsCIResultCheck(ctx context.Context, q core.Queryer, check ResolvedCheck) (
 	if !docs.CarriesCICheck(check.Attributes) {
 		return false, nil
 	}
-	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
+	var rule string
+	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		rule, err = docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes, func() string { return check.SHA256 })
+		return err
+	})
 	return rule == "" && err == nil, err
 }
 

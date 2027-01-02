@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -180,7 +180,7 @@ async function cli(argv: readonly string[], answer: MergeBotShadowV2) {
         async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           const url = new URL(new Request(input, init).url);
           requests.push(`${url.pathname}${url.search}`);
-          if (url.pathname !== "/api/v2/merge-bot/shadow")
+          if (url.pathname !== "/api/internal/merge-bot/shadow")
             return Response.json({ error: "unexpected route" }, { status: 500 });
           return Response.json(answer);
         },
@@ -198,7 +198,7 @@ test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-gr
   );
   expect(result.code, result.output).toBe(0);
   expect(result.requests).toEqual([
-    "/api/v2/merge-bot/shadow?repo=cybermonklabs%2Flegion&day=2026-12-07",
+    "/api/internal/merge-bot/shadow?repo=cybermonklabs%2Flegion&day=2026-12-07",
   ]);
   for (const line of [
     "Groups the bot recorded: 1",
@@ -259,7 +259,7 @@ test("dispatch merge-bot-shadow refuses a day that is no UTC date", async () => 
   );
   expect(result.code).not.toBe(0);
   expect(result.requests).toEqual([]);
-  expect(result.output + result.requests.join("")).not.toContain("/api/v2/merge-bot/shadow");
+  expect(result.output + result.requests.join("")).not.toContain("/api/internal/merge-bot/shadow");
 });
 
 test("dispatch merge-bot-shadow prints each comparison difference with its reason", async () => {

@@ -48,6 +48,11 @@ func blobOf(commit, text string) map[string]any {
 
 func answerOf(t *testing.T, repository any, errs []any) string {
 	t.Helper()
+	if fields, found := repository.(map[string]any); found {
+		if _, named := fields["databaseId"]; !named {
+			fields["databaseId"] = 3130
+		}
+	}
 	answer := map[string]any{"data": map[string]any{"repository": repository}}
 	if errs != nil {
 		answer["errors"] = errs
@@ -244,6 +249,33 @@ func TestFileAtRefsSendsEveryCandidateInItsExactBody(t *testing.T) {
 	})
 	if _, got, _ := strings.Cut(body, `,"variables":`); got != twelve {
 		t.Errorf("FileAtRefs of twelve candidates sent the variables %s, want exactly %s", got, twelve)
+	}
+}
+
+func TestAnAnswerWithoutTheRepositorysIDConfirmsNoRepository(t *testing.T) {
+	t.Parallel()
+	as := InstallationCredential("ghs_installation")
+	for _, row := range []struct {
+		name, body string
+		read       func(*Client) (Repository, error)
+	}{
+		{"FileAtRefs", answerOf(t, map[string]any{"databaseId": nil, "visibility": "PUBLIC", "c0": blobOf(fileAtCommit, "package main\n")}, nil),
+			func(c *Client) (Repository, error) {
+				found, err := c.FileAtRefs(t.Context(), as, "acme", "web", []RefFile{{Ref: "main", Path: "main.go"}})
+				return found.Repository, err
+			}},
+		{"RepositoryAuthority", `{"data":{"repository":{"databaseId":null,"visibility":"PUBLIC"}}}`,
+			func(c *Client) (Repository, error) { return c.RepositoryAuthority(t.Context(), as, "acme", "web") }},
+		{"RepositoryAuthorityREST", `{"visibility":"public"}`,
+			func(c *Client) (Repository, error) { return c.RepositoryAuthorityREST(t.Context(), as, "acme", "web") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, row.body) })
+			if got, err := row.read(client); !errors.Is(err, ErrNoRepositoryID) || !errors.Is(err, ErrRepositoryUnreadable) {
+				t.Errorf("%s = %+v, %v; want ErrNoRepositoryID, which is an ErrRepositoryUnreadable", row.name, got, err)
+			}
+		})
 	}
 }
 

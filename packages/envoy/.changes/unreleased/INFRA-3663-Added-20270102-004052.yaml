@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A record of `events.authoritative_reads` can keep each run or job it lists as GitHub returned it,
+  every field included (`returned`, the JSON text of each object at its place in `objects`); an
+  insert whose returned objects are not the listed ones is refused. The ledger's views carry the
+  object to a reader, and `events.delivery_record_answers` says, for a reader, whether it may take
+  each object: only an object of a complete record that holds every field that reader's code reads,
+  of a kind the reader reads, answers it. Any other record is no answer for it, and the reader sends
+  its main read. No check and no coverage changes (migration
+  `20270102000552_authoritative_read_objects`; `internal/dispatch/telemetry/REFERENCE.md`).
+time: 2027-01-02T00:40:52Z
+custom:
+  Issue: INFRA-3663

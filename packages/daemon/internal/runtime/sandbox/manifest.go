@@ -216,6 +216,7 @@ type launch struct {
 	codexArms        rolestart.Overlays
 	omp              ompInputs
 	ompRules         bool
+	envoyProgram     bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -252,7 +253,7 @@ func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
 		return err
 	}
 	l.workspace = located.Dir
-	if l.runsCodex() && !l.kept.virtual {
+	if l.runsCodexBridge() && !l.kept.virtual {
 		l.codex.writableRoots = codexCheckoutRoots(located, l.codex.work)
 	}
 	return nil
@@ -1256,12 +1257,14 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)
 	}
 	env = append(env, r.providersPointers()...)
-	if r.sessionStore.Kind.InDatabase() && !l.runsCodex() {
+	if r.sessionStore.Kind.InDatabase() && !l.runsCodexBridge() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
 	if l.runsCodex() {
 		env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool { return runtime.ReplacedByCodex(v.Name) })
+	}
+	if l.runsCodexBridge() {
 		for _, pair := range codexInstall.Environment(l.codex.home, systemPromptPath(spec.Generation), spec) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)

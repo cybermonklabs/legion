@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1777,6 +1778,29 @@ func TestPodUpdateAnOpenRoundKeepsANewTaskForTheNewPod(t *testing.T) {
 		h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 		if got := h.wantPrompts(sent + 1)[sent]; got.Message != task {
 			t.Errorf("the prompt after the round's end carried %q, want the held task %q", got.Message, task)
+		}
+	})
+
+	t.Run("a task its agent has not begun starts once another agent waits in a begun task", func(t *testing.T) {
+		c := queuedClaim()
+		var waits atomic.Bool
+		h := newBareHarness(t)
+		h.deps.PluginContract = podUpdateContract
+		h.deps.PodRoundYields = func(issue string) bool { return issue == c.Issue && waits.Load() }
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(c)
+		h.inPod(testRoundPod)
+		h.openUpdate(testRound, testReasons)
+		sent := len(h.prompts())
+		h.must(RequestDeliver{Claim: h.token, ID: delivery, Task: task, TaskLaunch: &launch})
+		h.wantPrompts(sent)
+
+		waits.Store(true)
+		h.must(ProjectReleaseCleared{Claim: h.token})
+		if got := h.wantPrompts(sent + 1)[sent]; got.Message != task || !h.claim().InOpenPodRound() {
+			t.Errorf("in the open round (open %t) the prompt carried %q, want the task %q", h.claim().InOpenPodRound(), got.Message, task)
 		}
 	})
 

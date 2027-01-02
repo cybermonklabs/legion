@@ -39,12 +39,12 @@ func (p sightPlanter) plantConversation() {
 	p.t.Helper()
 	session := p.f.HiddenSession
 	message, sent := p.wrote("alice's message to the hidden agent", p.as("alice", http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
-		"body": "To the agent." + p.f.Plant("planted01message", "a direct message by alice to the hidden agent", "messages, session "+session), "delivery": "btw",
+		"body": "To the agent." + p.f.Plant("planted01message", "a direct message by alice to the hidden agent", "comments, session "+session), "delivery": "btw",
 	}), http.StatusCreated, "planted01message")
 	if sent {
 		p.keep("message", message.ID)
 		reply, _ := p.wrote("the hidden agent's reply", p.agent(http.MethodPost, "/api/v1/messages/"+message.ID+"/reply", map[string]any{
-			"attempt": 1, "body": "From the agent." + p.f.Plant("planted01reply", "the hidden agent's reply to it", "messages, session "+session),
+			"attempt": 1, "body": "From the agent." + p.f.Plant("planted01reply", "the hidden agent's reply to it", "comments, session "+session),
 		}), http.StatusCreated, "planted01reply")
 		p.keep("message", reply.ID)
 	}
@@ -59,7 +59,7 @@ func (p sightPlanter) plantConversation() {
 		} else {
 			p.keep("message", broadcast.Recipients[0].Message.ID)
 			p.wrote("the hidden agent's reply to the broadcast", p.agent(http.MethodPost, "/api/v1/messages/"+broadcast.Recipients[0].Message.ID+"/reply", map[string]any{
-				"attempt": 1, "body": "To the broadcast." + p.f.Plant("planted02broadcastreply", "the hidden agent's reply to the broadcast", "messages, session "+session),
+				"attempt": 1, "body": "To the broadcast." + p.f.Plant("planted02broadcastreply", "the hidden agent's reply to the broadcast", "comments, session "+session),
 			}), http.StatusCreated, "planted02broadcastreply")
 		}
 	}
@@ -352,11 +352,15 @@ func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectF
 		undone.Ask = of.ID
 	}
 
-	if message := act("planted80messaged", "posted a message", http.MethodPost, on+"/messages", map[string]any{"body": "A note."}, created); message.ID != "" {
+	note := func(body string) map[string]any {
+		return map[string]any{"body": body, "target": "session:" + testserver.SightSeenAgentSession, "delivery": "btw"}
+	}
+	if message := act("planted80messaged", "posted a message", http.MethodPost, on+"/messages", note("A note."), created); message.ID != "" {
 		act("planted81correctedmessage", "corrected its message", http.MethodPatch, "/api/v1/messages/"+message.ID, map[string]any{"body": "A note, corrected."}, http.StatusOK)
 		acted.Message = message.ID
 	}
-	if gone := act("planted82wrotethedeletedmessage", "posted a message it later deleted", http.MethodPost, on+"/messages", map[string]any{"body": "A note too many."}, created); gone.ID != "" {
+	if gone := act("planted82wrotethedeletedmessage", "posted a message it later deleted", http.MethodPost, on+"/messages", note("A note too many."), created); gone.ID != "" {
+		p.delivered()
 		act("planted83deletedmessage", "deleted a message", http.MethodDelete, "/api/v1/messages/"+gone.ID, nil, http.StatusOK)
 		undone.Message = gone.ID
 	}

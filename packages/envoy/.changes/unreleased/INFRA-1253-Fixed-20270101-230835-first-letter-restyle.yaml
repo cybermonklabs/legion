@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The first letter typed in the blank line of a long conversation tree no longer restyles every button
+  and paragraph of the page. The editor box of a document and the checkbox, switch and radio of the
+  design package now carry an attribute that their rules read.
+time: 2027-01-01T23:08:35Z
+custom:
+    Issue: INFRA-1253
