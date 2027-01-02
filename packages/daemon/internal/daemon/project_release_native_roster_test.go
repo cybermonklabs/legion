@@ -43,7 +43,8 @@ const (
 // The roster's side runs as the next boot does: the boot ends the project's releases (EndProjectReleasesAtBoot), and
 // the issue's reconcile opens again each task grant a project release closed (resumeProjectTaskReleases) before its
 // pass over the snapshot it read. A take goes to a fake Dispatch that opens the slot's next attempt by Dispatch's own
-// rule, and the roster's second pass reads the snapshot Dispatch returns after the first.
+// rule and refuses a stale take with Dispatch's conflict status, and the roster's second pass reads the snapshot
+// Dispatch returns after the first.
 func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.T) {
 	t.Parallel()
 	const repository = "acme/widgets"
@@ -70,6 +71,7 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 	for _, tc := range []struct {
 		name          string
 		stopMark      bool
+		staleTake     bool
 		releaseClosed bool
 		wantBoots     bool
 		wantUnknown   bool
@@ -153,6 +155,17 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			},
 		},
 		{
+			name:      "ready_slot_whose_take_from_before_a_persons_stop_is_stale",
+			stopMark:  true,
+			staleTake: true,
+			wantBoots: true,
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				slot := ready
+				slot.ReadinessRevision = 2
+				return plan(task), []dispatch.WorkflowTaskSlot{slot}, []dispatch.WorkflowAttempt{reopened(team)}
+			},
+		},
+		{
 			name:        "ready_slot_whose_task_has_two_newest_attempts",
 			wantUnknown: true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
@@ -191,6 +204,20 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 				select $1, 'build', $2::uuid, 1, $3, $4, $5, now(), team_run from owner_team
 				returning team_run::text`, owner.Issue, rosterParityNative, owner.Token, owner.Session, owner.Generation).Scan(&team); err != nil {
 				t.Fatalf("store the ended native launch of %s: %v", owner.Token, err)
+			}
+			if tc.staleTake {
+				var stop int64
+				if err := st.Pool().QueryRow(ctx, `with take as (insert into task_take_requests
+						(issue, task_key, team_run, readiness_revision, reserved_outbox_row) values ($1, 'build', $2::uuid, 1, 5))
+					select setval(pg_get_serial_sequence('outbox', 'id'), greatest($3, nextval(pg_get_serial_sequence('outbox', 'id'))))`,
+					owner.Issue, team, owner.StoppedStartRow).Scan(&stop); err != nil {
+					t.Fatalf("store the take of %s reserved before the person's stop: %v", owner.Issue, err)
+				}
+				take, pending, err := st.PendingTaskTake(ctx, owner.Issue, "build")
+				if err != nil || !pending || take.ReadinessRevision != 1 || !owner.StopHoldsTake(take.ReservedOutboxRow) || stop < owner.StoppedStartRow {
+					t.Fatalf("the premise: a pending take at readiness revision 1 that the stop at row %d holds, and the outbox past the stop; take %+v, pending %t, outbox at %d, %v",
+						owner.StoppedStartRow, take, pending, stop, err)
+				}
 			}
 			stored, found, err := st.ReadClaim(ctx, owner.Token)
 			if held := machine.Claim(); err != nil || !found || !stored.ProjectReleased() || !held.ProjectReleased() ||
@@ -368,7 +395,8 @@ func (d *rosterParityDispatch) TakeTask(_ context.Context, issue, task string, t
 	slot := &s.Tasks[at]
 	planned := slices.IndexFunc(s.Plan.Tasks, func(t dispatch.WorkflowTask) bool { return t.ID == slot.ID })
 	if planned == -1 || !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision || take.TeamRun == "" {
-		return dispatch.TaskGrant{}, fmt.Errorf("the fake Dispatch refuses the stale take of %s task %s: %+v", issue, task, take)
+		return dispatch.TaskGrant{}, &dispatch.Error{Status: http.StatusConflict,
+			Message: fmt.Sprintf("the fake Dispatch refuses the stale take of %s task %s: %+v", issue, task, take)}
 	}
 	previous := slot.Attempt
 	if previous == "" {

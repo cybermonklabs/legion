@@ -236,7 +236,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	rig := newReleaseDeliveryRig(t)
 	rig.runner.taskStore = rig.st
 	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212", "LEGION-213", "LEGION-214", "LEGION-215",
-		"LEGION-216", "LEGION-217", "LEGION-218"}
+		"LEGION-216", "LEGION-217", "LEGION-218", "LEGION-219"}
 	board := releaseBootDispatch{
 		bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}},
 		work:              map[string]dispatch.WorkflowSnapshot{},
@@ -259,7 +259,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		board.shown[key] = dispatch.Issue{Key: key, Project: root.Project, Status: root.Status, HandedOver: true, LastSeq: 1}
 		owner := stoppedByRelease(t, claim.RoleArchitect)
 		owner.Token, owner.Issue, owner.Tree = mustClaimToken(t, key, claim.RoleArchitect), key, key
-		if 7 <= i && i <= 9 {
+		if 7 <= i && i <= 9 || i == 11 {
 			owner.LastStartRow, owner.StoppedStartRow = 3, 7
 		}
 		if _, err := rig.st.PutClaim(ctx, owner); err != nil {
@@ -307,14 +307,17 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 					attempts = []dispatch.WorkflowAttempt{earlier, native}
 				case 6:
 					slot.TeamRun = "9c4f5d6e-7081-4293-a4b5-c6d7e8f90a1b"
-				case 8, 9:
+				case 8, 9, 11:
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					native.Current, native.Launches[0].Retired = false, true
-					if i == 8 {
+					if i == 8 || i == 11 {
 						if _, err := rig.pool.Exec(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, reserved_outbox_row)
 							values ($1, 'build', $2::uuid, 1, 5)`, key, team); err != nil {
 							t.Fatalf("store the take of %s reserved before the stop: %v", key, err)
 						}
+					}
+					if i == 11 {
+						slot.ReadinessRevision = 2
 					}
 					attempts = []dispatch.WorkflowAttempt{native}
 				case 10:
@@ -334,7 +337,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 		}
 	}
 	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false, keys[4]: false, keys[5]: true,
-		keys[6]: false, keys[7]: false, keys[8]: false, keys[9]: true, keys[10]: false}
+		keys[6]: false, keys[7]: false, keys[8]: false, keys[9]: true, keys[10]: false, keys[11]: true}
 	unknown := keys[10]
 
 	checkForecast := func(t *testing.T, lines []api.ReleasedClaim) {
