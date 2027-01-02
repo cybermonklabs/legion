@@ -332,6 +332,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.FanoutOwner()
 	case config.NATSCatchupStore:
 		return natsgrant.CatchupStoreOwner()
+	case config.NATSLogMove:
+		return natsgrant.LogMoveOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -465,8 +467,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // unless its pod or its account has ended (Deps.Ended). While that cannot be read every other
 // service is refused but the operator's; the connection-cut login gets in too then, since an
 // unread end would else keep ended connections. Both last a minute at most then (loginEnd).
-// While Deps.StreamsOperatorMade is true, every answer but the operator's and the topology
-// service's is the grant so decided less any stream create, update, delete or restore
+// While Deps.StreamsOperatorMade is true, every answer but the operator's, the topology service's
+// and that of the login that moves the log is the grant so decided less any stream create, update, delete or restore
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
@@ -871,7 +873,6 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {
 	var account string
-	owner := ownerOf(entry)
 	switch entry.Kind {
 	case config.NATSConnectionCut:
 		account, placed = natslayout.SystemAccount, true
@@ -881,16 +882,13 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 		if grant, placed = layout.LogMove(user); placed {
 			account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindLogMove, User: user})
 		}
-		if layout.Step == natslayout.StepNative {
-			owner = natsgrant.LogMoveOwner()
-		}
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	}
 	if layout.Step == natslayout.StepNative {
 		grant = natslayout.AtNative(string(entry.Kind), grant)
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: owner, Families: familiesOf(entry.Kind), Drawn: !operatesStreams(entry.Kind), Account: account}, placed
+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: !operatesStreams(entry.Kind), Account: account}, placed
 }
 
 func operatesStreams(kind config.NATSServiceKind) bool {

@@ -3,6 +3,8 @@
 package natscallout
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,6 +52,8 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 		require.False(t, placed, "%s on servers with no step", user)
 	}
 
+	const list = "$JS.API.CONSUMER.LIST."
+	require.True(t, may(list+bus.Stream), "the login moves no log without the readers of the servers that it leaves")
 	native := layouts[natslayout.StepNative]
 	for account, streams := range stores {
 		user := natslayout.OperatorUser(account)
@@ -60,6 +64,8 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 			for _, call := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream, "$JS.API.STREAM.DELETE." + stream, "$JS.API.STREAM.PURGE." + stream, read + stream} {
 				require.True(t, may(call), "%s moves no store without %s", user, call)
 			}
+			require.True(t, may(create+stream) && may(pull+stream+".own") && may(remove+stream+".own"), "%s compares no message of %s", user, stream)
+			require.False(t, may(list+stream), "%s lists the readers of %s", user, stream)
 		}
 		for other, held := range stores {
 			for _, stream := range held {
@@ -78,8 +84,8 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 	may, _, _ = asked(native, natslayout.OperatorUser(natslayout.JetStreamAccount))
 	for _, durable := range []string{bus.DispatchCIDurable, "legion-go-INFRA-dispatch", bus.ClickHouseDurable} {
 		reader := bus.Stream + "." + durable
-		require.True(t, may(create+reader) && may(reset+reader) && may(remove+reader), "the login can't bring the reader %s along", durable)
-		require.False(t, may(pull+reader), "the login pulls for the reader %s", durable)
+		require.True(t, may(create+reader) && may(reset+reader), "the login can't bring the reader %s along", durable)
+		require.False(t, may(pull+reader) || may(remove+reader), "the login pulls for the reader %s, or deletes it", durable)
 	}
 	for _, user := range []string{natscred.ServiceUser, natslayout.OperatorUser(natslayout.MailboxesAccount)} {
 		_, _, placed = asked(native, user)
@@ -89,6 +95,46 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 		for _, user := range natslayout.LogMoveUsers() {
 			_, _, placed = asked(layouts[step], user)
 			require.False(t, placed, "%s at %s", user, step)
+		}
+	}
+}
+
+// Each login of an account hears what comes to the addresses that its own grant names. The answers to the move hold
+// every message of the log and the names of the private projects, so they come to an address that no other grant names.
+func TestNoOtherLoginHearsTheAnswersOfTheLoginThatMovesTheLog(t *testing.T) {
+	t.Parallel()
+	const answers = natsgrant.LogMoveInbox + ".>"
+	hears := func(grant natsgrant.Permissions) bool {
+		return slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], answers) })
+	}
+	layouts, err := stepLayouts()
+	require.NoError(t, err)
+	native := layouts[natslayout.StepNative]
+	movers := 0
+	for _, layout := range []natslayout.Layout{{}, native} {
+		for _, user := range natslayout.LogMoveUsers() {
+			if grant, placed := layout.LogMove(user); placed {
+				require.Equal(t, []string{answers}, grant.Subscribe, "%s at %q", user, layout.Step)
+				movers++
+			}
+		}
+	}
+	require.Equal(t, len(natslayout.LogMoveUsers()), movers)
+	for _, admitted := range everyAdmittedGrant(t) {
+		if !strings.HasPrefix(admitted.name, string(config.NATSLogMove)+" ") {
+			require.False(t, hears(admitted.grant), "%s hears the answers to the move", admitted.name)
+		}
+	}
+	for _, phase := range operatorPhases {
+		operators := []string{natscred.ServiceUser}
+		for _, store := range native.StoreAccounts() {
+			operators = append(operators, natslayout.OperatorUser(store.Name))
+		}
+		for _, user := range operators {
+			operator, admitted, err := operatorDecision(operatorEntry, user, native, phase)
+			require.NoError(t, err)
+			require.True(t, admitted, "%s while the hold is %s", user, phase)
+			require.False(t, hears(operator.Grant), "the operator %s hears the answers to the move while the hold is %s", user, phase)
 		}
 	}
 }

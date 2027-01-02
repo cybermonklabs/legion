@@ -111,7 +111,7 @@ leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
 `, section, auth, oldAPI, user("mover", "mover", natsgrant.LogMoveSource([]string{"*"})), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
-	h.source, h.target = connect(t, h.old, "mover", natsgrant.OperatorInbox), connect(t, h.new, "mover", natsgrant.OperatorInbox)
+	h.source, h.target = connect(t, h.old, "mover", natsgrant.LogMoveInbox), connect(t, h.new, "mover", natsgrant.LogMoveInbox)
 	testwait.Until(t, "each of the old servers to link with the new ones", func() (string, bool) {
 		var links []int
 		linked := true

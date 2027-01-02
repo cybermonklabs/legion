@@ -151,6 +151,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSFanout:
 				owner = natsgrant.FanoutOwner()
 			case config.NATSLogMove:
+				owner = natsgrant.LogMoveOwner()
 				denied = []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events"}
 				unchanged = false
 			case config.NATSDaemon:

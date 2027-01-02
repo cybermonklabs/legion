@@ -1291,6 +1291,12 @@ type Config struct {
 	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
+	// log-move, envoy-infra log-move, which a deployment lists for the time of a move alone: on servers with no
+	// layout step, those that the log leaves, its grant reads the stores that move and changes their settings
+	// (natsgrant.LogMoveSource), and on those of the step native it makes, fills, deletes and purges them in the
+	// account that holds them (natsgrant.LogMoveTarget), as the CONNECT user of that account's operator
+	// (natslayout.LogMoveUsers). It hears its answers below _INBOX_envoy._log_move alone. It takes no machine id,
+	// requires * and a Kubernetes ServiceAccount, and a deployment lists one;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
 	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
@@ -1369,9 +1375,9 @@ type Config struct {
 	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
 	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
-	// sends; true, only the operator and the topology Job, which keeps the create and update of the
+	// sends; true, only the operator, that login and the topology Job, which keeps the create and update of the
 	// topology table's streams by name and the update of the log (natsgrant.Topology), make or
-	// change a stream, and only the operator removes one, but for topology.LeftoverStream, which the
+	// change a stream, and only the operator and that login remove one, but for topology.LeftoverStream, which the
 	// Job may, for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
 	// them does and the hub holds every store they need: the operator's grant holds those calls only

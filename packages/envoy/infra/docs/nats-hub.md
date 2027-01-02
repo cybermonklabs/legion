@@ -622,7 +622,8 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
-whole, and of the logins that the auth service answers, only it and the operator can create or update
+whole, and of the logins that the auth service answers, only it, the operator and, while its entry stands,
+[the command that moves the log](#moving-the-log-to-the-new-servers) can create or update
 a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
 which it can update and not create. It can delete `ENVOY_CI_REVISIONS` and no other stream. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
@@ -1397,9 +1398,10 @@ take nothing, and each sender sends again. Use it once every session is on the p
   Two entries of `BROKER_NATS_SERVICES` name that account: `log-move/-/*=<account>` and `connection-cut/-/*=<account>`.
   With the first the command may do what `natsgrant.LogMoveSource` permits on the old servers, and what `natsgrant.LogMoveTarget` permits in each account on the new ones.
   That includes deleting the log, so add both entries for the move and take them out after it.
-  The operator's login gets none of these rights.
-  The promise of [the login level](#the-login-level) does not cover this login: on the new servers it may make, place and delete the reader of each program.
-  So take no answer of `envoy-infra barrier-read` about such a call as proof while the entry stands.
+  The operator's login gets none of these rights, and hears no answer to the command: these come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names.
+  The promise of [the login level](#the-login-level) does not cover this login: on the new servers it may make the reader of each program and set its place.
+  A login that is in keeps its grant until it ends, after 15 minutes at most.
+  So take no answer of `envoy-infra barrier-read` about such a call as proof until the last copy of the broker with the entry has been gone for 15 minutes, or until the command's connections have ended.
 
   Before you add them:
 
@@ -3520,7 +3522,8 @@ So change both together.
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
 level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
-in at that level can publish on a subject of the list, except one with an exempt grant.
+in at that level can publish on a subject of the list, except one with an exempt grant, and
+[the command that moves the log](#moving-the-log-to-the-new-servers) while its entry stands.
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers, unless
 [the judge's queue](#the-judges-queue) is on.

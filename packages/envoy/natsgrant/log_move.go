@@ -1,15 +1,23 @@
 package natsgrant
 
+// LogMoveInbox is the inbox prefix (nats.CustomInboxPrefix) of envoy-infra log-move, whose answers hold the
+// messages of the log. So no other login may subscribe below it.
+const LogMoveInbox = ReplyRoot + "._log_move"
+
 // LogMoveSource is the grant by which envoy-infra log-move works on the servers that the log leaves. Of each
 // of streams it reads the state, the messages and the readers, and changes the settings. It deletes no
 // stream and no message there.
 func LogMoveSource(streams []string) Permissions {
-	return operatorGrant(OperatorPhaseReleased, logMoveCalls(streams))
+	calls := logMoveCalls(streams)
+	for _, stream := range streams {
+		calls = append(calls, jsAPI+"CONSUMER.LIST."+stream)
+	}
+	return logMove(calls)
 }
 
 // LogMoveTarget is the grant by which envoy-infra log-move works on the servers that the log goes to, in the
-// account of streams: LogMoveSource, and the making, the delete and the purge of each stream, and the making
-// and the place of its readers.
+// account of streams: it reads and changes each stream as LogMoveSource does, makes, deletes and purges it, and
+// makes its readers and sets their place.
 func LogMoveTarget(streams []string) Permissions {
 	calls := logMoveCalls(streams)
 	for _, stream := range streams {
@@ -18,14 +26,18 @@ func LogMoveTarget(streams []string) Permissions {
 			jsAPI+"CONSUMER.CREATE."+stream+".>", jsAPI+"CONSUMER.RESET."+stream+".*",
 		)
 	}
-	return operatorGrant(OperatorPhaseReleased, calls)
+	return logMove(calls)
+}
+
+func logMove(calls []string) Permissions {
+	return built(Permissions{Publish: calls, Subscribe: []string{LogMoveInbox + ".>"}})
 }
 
 func logMoveCalls(streams []string) []string {
 	var calls []string
 	for _, stream := range streams {
 		calls = append(calls,
-			jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.UPDATE."+stream, jsAPI+"STREAM.MSG.GET."+stream, jsAPI+"CONSUMER.LIST."+stream,
+			jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.UPDATE."+stream, jsAPI+"STREAM.MSG.GET."+stream,
 			jsAPI+"CONSUMER.CREATE."+stream, jsAPI+"CONSUMER.MSG.NEXT."+stream+".*", jsAPI+"CONSUMER.DELETE."+stream+".*",
 		)
 	}

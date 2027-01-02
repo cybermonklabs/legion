@@ -918,7 +918,7 @@ func TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade(t
 		owner   natsgrant.ConsumerOwner
 	}{
 		{config.NATSTopology, "system:serviceaccount:envoy:topology", natsgrant.Topology(), natsgrant.TopologyOwner()},
-		{config.NATSLogMove, "system:serviceaccount:envoy:log-move", moves, natsgrant.ConsumerOwner{}},
+		{config.NATSLogMove, "system:serviceaccount:envoy:log-move", moves, natsgrant.LogMoveOwner()},
 	} {
 		require.NotEmpty(t, streamWriters(row.grant), "the grant of %s holds no stream call, so the setting could change nothing of it", row.kind)
 		for _, operatorMade := range []bool{false, true} {

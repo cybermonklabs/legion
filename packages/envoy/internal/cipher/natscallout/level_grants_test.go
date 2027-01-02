@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -50,14 +49,15 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	type grant struct {
 		builder string
 		natsgrant.Permissions
+		moved []string
 	}
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	sends, err := natsgrant.RoleSession("ses_a", measuredContext)
 	require.NoError(t, err)
 	grants := []grant{
-		{"Session", issued(inventory, Decision{Grant: joined(session, sends)})},
-		{"ClickHouse", issued(inventory, Decision{Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner()})},
+		{"Session", issued(inventory, Decision{Grant: joined(session, sends)}), nil},
+		{"ClickHouse", issued(inventory, Decision{Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner()}), nil},
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, phase)
 		require.NoError(t, err)
 		require.True(t, admitted, "%s at %q", user, layout.Step)
-		grants = append(grants, grant{builder, issued(inventory, decision)})
+		grants = append(grants, grant{builder, issued(inventory, decision), nil})
 	}
 	operator := func(builder, user string, layout natslayout.Layout) {
 		operatorIn(natsgrant.OperatorPhaseHeld, builder, user, layout)
@@ -92,7 +92,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		entry := config.NATSService{Kind: config.NATSLogMove, AllProjects: true}
 		decision, placed := serviceDecision(entry, user, serviceGrant(entry), layouts[natslayout.StepNative])
 		require.True(t, placed, user)
-		grants = append(grants, grant{"LogMoveTarget", issued(inventory, decision)})
+		grants = append(grants, grant{"LogMoveTarget", issued(inventory, decision), natslayout.LogMoveStores()[decision.Account]})
 	}
 	for _, kind := range config.NATSServiceKinds() {
 		phases := []natsgrant.OperatorPhase{""}
@@ -106,7 +106,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 			}
 			admitted := admittedGrantsOf(t, inventory, kind, "EXAMPLE", []natsgrant.OperatorPhase{phase})
 			require.Len(t, admitted, 1, "the grants of %s %s", kind, phase)
-			grants = append(grants, grant{builder, admitted[0]})
+			grants = append(grants, grant{builder, admitted[0], nil})
 		}
 	}
 	const project = "EXAMPLE"
@@ -115,7 +115,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	permissions, err := entryGrant(held, daemon, "")
 	require.NoError(t, err)
 	scoped, _ := serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{})
-	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, scoped)})
+	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, scoped), nil})
 
 	var signed, declared []string
 	for _, grant := range grants {
@@ -148,8 +148,8 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 				require.False(t, denied[index][deny.Subject], "%s takes the deny of %s, which the level exempts it from: that adds a level", grant.builder, deny.Subject)
 				continue
 			}
-			if grant.builder == "LogMoveTarget" && slices.ContainsFunc([]string{"CREATE.", "RESET.", "DELETE."}, func(call string) bool {
-				return strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER."+call+bus.Stream+".") || strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER."+call+"ENVOY_CI_")
+			if slices.ContainsFunc(grant.moved, func(stream string) bool {
+				return strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER.CREATE."+stream+".") || strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER.RESET."+stream+".")
 			}) {
 				continue
 			}

@@ -63,7 +63,7 @@ func programsOnNewServers() []program {
 			program{kind: config.NATSJSRead, user: natscred.ReaderUserPrefix + word, account: "READER_" + account, inbox: natsgrant.JSReadInbox, describes: storesOf(account)},
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 		if moved := natslayout.LogMoveStores()[account]; len(moved) > 0 {
-			programs = append(programs, program{kind: config.NATSLogMove, user: natslayout.OperatorUser(account), account: account, inbox: natsgrant.OperatorInbox,
+			programs = append(programs, program{kind: config.NATSLogMove, user: natslayout.OperatorUser(account), account: account, inbox: natsgrant.LogMoveInbox,
 				describes: moved, reads: moved})
 		}
 	}

@@ -171,8 +171,8 @@ func SessionWatchOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerSessionWatch}
 }
 
-// LogMoveOwner is envoy-infra log-move on the servers that the log goes to. It makes the reader of each
-// program there, sets its place and, on the way back, deletes it. It pulls and acknowledges for none.
+// LogMoveOwner is envoy-infra log-move. It makes the reader of each program on the servers that the log goes to, and
+// sets its place. It deletes none, and it pulls and acknowledges for none.
 func LogMoveOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerLogMove}
 }
@@ -413,7 +413,7 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 			return consumerReaderCalls
 		}
 	case ownerLogMove:
-		return consumerCreate | consumerReset | consumerDelete
+		return consumerCreate | consumerReset
 	}
 	return 0
 }

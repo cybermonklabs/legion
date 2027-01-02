@@ -207,7 +207,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 		opened = append(opened, conn)
 		return Conn{conn}, nil
 	}
-	old, err := connect("old", o.oldServers, natscred.ServiceUser, natsgrant.OperatorInbox)
+	old, err := connect("old", o.oldServers, natscred.ServiceUser, natsgrant.LogMoveInbox)
 	if err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 		account := accountOf(stream)
 		to, held := sides[account]
 		if !held {
-			if to, err = connect("new", o.newServers, natslayout.OperatorUser(account), natsgrant.OperatorInbox); err != nil {
+			if to, err = connect("new", o.newServers, natslayout.OperatorUser(account), natsgrant.LogMoveInbox); err != nil {
 				return err
 			}
 			sides[account] = to
