@@ -18,7 +18,10 @@ go_library(
 go_binary(
     name = "storestate",
     embed = [":storestate_lib"],
-    visibility = ["//bazel/clickhouse:__pkg__"],
+    visibility = [
+        "//bazel/clickhouse:__pkg__",
+        "//packages/envoy/infra/eventstore:__pkg__",
+    ],
 )
 
 go_test(

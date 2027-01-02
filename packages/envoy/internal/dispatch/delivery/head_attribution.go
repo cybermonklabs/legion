@@ -75,7 +75,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, locked []string,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, held []store.Owner,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -93,8 +93,8 @@ func writeHeadAttributionAndLinkRead(
 		}
 		changes = append(changes, finalized...)
 	}
-	if locked != nil && slices.ContainsFunc(changes, func(change model.Event) bool { return !slices.Contains(locked, *change.IssueKey) }) {
-		return nil, ErrIssueNotLocked
+	if err := requireFinalizationOwners(held, changes); err != nil {
+		return nil, err
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		if keys := head.commitKeys; keys != nil {
@@ -105,11 +105,6 @@ func writeHeadAttributionAndLinkRead(
 		}
 		if recordMove {
 			queueAttributionEffect(ctx, batch)
-		}
-		if len(changes) > 0 {
-			if err := broker.QueueLockOwners(batch, fmt.Sprintf("record the attribution of %s#%d", head.Repo, head.Number), changes...); err != nil {
-				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
-			}
 		}
 		for i, event := range changes {
 			if err := broker.QueueAppend(batch, event, func(written model.Event) {
@@ -128,17 +123,18 @@ func writeHeadAttributionAndLinkRead(
 }
 
 var followHeadIssue = `
+	with moved as materialized (
+		select stored.repo, stored.number
+		from delivery_pull_requests stored
+		` + followedHeadJoin("stored") + `
+		where lower(stored.repo) = lower($1) and stored.number = $2 and h.repo = $1
+			and stored.issue_key is distinct from $3::text
+	)` + rowsAheadOfDeliveries + `
 	update delivery_pull_requests pr
 	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
 		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	from (
-		select stored.repo, stored.number, h.repo as head_repo
-		from delivery_pull_requests stored
-		` + followedHeadJoin("stored") + `
-		where lower(stored.repo) = lower($1) and stored.number = $2
-	) followed
-	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
-		and pr.issue_key is distinct from $3::text`
+	from moved, (select count(*) from runs) held
+	where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`
 
 type creditBefore struct {
 	issue  *string
@@ -185,10 +181,12 @@ type headAttributionResult struct {
 	named                bool
 	messages             []string
 	commits              *commitKeys
+	whole                bool
 	ownHead              bool
 	complete             bool
 	commitReadRefused    bool
 	commitReadUnanswered bool
+	wordsRefused         bool
 	inputsDigest         string
 	kept                 *keptRead
 	keptForID            bool
@@ -334,8 +332,8 @@ type headCommitRead struct {
 	bound  func(context.Context) (context.Context, context.CancelFunc)
 }
 
-func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func(context.Context) (string, error), messages *CommitMessageReads, read headCommitRead, facts attributionFacts, headRepo, pullRepo string, number int) (headAttributionResult, error) {
-	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
+func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, q store.Queryer, client *githubapp.Client, token func(context.Context) (string, error), messages *CommitMessageReads, read headCommitRead, facts attributionFacts, headRepo, pullRepo string, number int) (headAttributionResult, error) {
+	attributed, err := a.headAttribution(ctx, logger, q, facts, headRepo)
 	if err != nil || !attributed.commitMessagesCanDecide() {
 		return attributed, err
 	}
@@ -344,7 +342,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	// stays complete, crediting nobody, and reads no commit list. A pull naming no id reads it. The
 	// id is the one attributionHeld holds the pull by (pullIdentity.heldID), a parent's pull
 	// request's head repository's.
-	unrecorded, err := repositoryIDUnrecorded(ctx, pool, facts.ids.heldID())
+	unrecorded, err := repositoryIDUnrecorded(ctx, q, facts.ids.heldID())
 	if err != nil {
 		return headAttributionResult{source: string(sourceNone)}, err
 	}
@@ -358,8 +356,8 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		}
 		if keys != nil {
 			facts.commits = keys
-			attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
-			attributed.commits = keys
+			attributed, err = a.headAttribution(ctx, logger, q, facts, headRepo)
+			attributed.commits, attributed.whole = keys, keys.whole
 			return attributed, err
 		}
 	}
@@ -389,7 +387,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		readCtx, cancel = read.bound(ctx)
 		defer cancel()
 	}
-	messagesRead, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
+	messagesRead, whole, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
@@ -399,11 +397,12 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", pullRepo, number, readErr)
 		attributed.refuseCommitRead()
 		attributed.commitReadUnanswered = !commitReadRefusedForGood(readErr)
+		attributed.wordsRefused = observedItemReadRefused(readErr)
 		return attributed, nil
 	}
 	facts.CommitMessages = messagesRead
-	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
-	attributed.messages = messagesRead
+	attributed, err = a.headAttribution(ctx, logger, q, facts, headRepo)
+	attributed.messages, attributed.whole = messagesRead, whole
 	return attributed, err
 }
 

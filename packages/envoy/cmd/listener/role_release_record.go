@@ -21,9 +21,6 @@ func (e releaseUnrecordedError) Is(target error) bool {
 }
 
 func recordFreedRoles(registry *store.Registry, cfg listenerDeliveryHandlerConfig) {
-	if cfg.edge != nil {
-		return
-	}
 	record := func(ctx context.Context, role, holder string) error {
 		if err := publishTakeover(ctx, cfg, role, holder); err != nil && !errors.Is(err, bus.ErrTooLarge) {
 			return releaseUnrecordedError{err}

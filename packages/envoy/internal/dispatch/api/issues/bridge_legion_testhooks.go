@@ -8,5 +8,3 @@ package issues
 var IsReportAnswerKeyForTest = IsReportAnswerKey
 
 type IssueDesignGateInputForTest = issueDesignGateInput
-
-type ParentApprovalResponseForTest = parentApprovalResponse
