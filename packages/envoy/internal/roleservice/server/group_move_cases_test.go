@@ -344,35 +344,41 @@ func (f *traffic) ends() {
 }
 
 // requireEachOnce holds that each agent got each message that was accepted for its role, once and in the order of its
-// sender. It ends once nothing is left in the log that an agent can still get.
+// sender. It ends at the first wrong message, or once nothing is left in the log that an agent can still get.
 func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	t.Helper()
-	sent, got := map[string]int64{}, map[*agent]reading{}
+	sent := map[string]int64{}
+	for _, l := range f.lines {
+		sent[l.name] = l.accepted.Load()
+	}
+	read := testwait.Until(t, "each agent to get each message to its role", func() (map[string]reading, bool) {
+		all, complete, wrong := map[string]reading{}, true, false
+		for _, a := range m.agents {
+			r := a.reads(t, f.wanted(a))
+			all[a.identity], complete, wrong = r, complete && len(r.Missing) == 0, wrong || len(r.Twice)+len(r.Late) > 0
+		}
+		return all, complete || wrong
+	})
+	requireOnceInOrder(t, read)
+	m.awaitNothingUnread(t)
 	for _, a := range m.agents {
-		want := map[string]bool{}
-		for _, l := range f.lines {
-			if l.role == a.role {
-				sent[l.name] = l.accepted.Load()
-				for n := range l.accepted.Load() {
-					want[l.words(n)] = true
-				}
+		read[a.identity] = a.reads(t, f.wanted(a))
+	}
+	requireOnceInOrder(t, read)
+	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
+}
+
+// wanted are the messages that were accepted for the role of an agent.
+func (f *traffic) wanted(a *agent) map[string]bool {
+	want := map[string]bool{}
+	for _, l := range f.lines {
+		if l.role == a.role {
+			for n := range l.accepted.Load() {
+				want[l.words(n)] = true
 			}
 		}
-		got[a] = testwait.Until(t, a.identity+" to get each message to "+a.role, func() (reading, bool) {
-			read := a.reads(t, want)
-			return read, len(read.Missing) == 0 || len(read.Twice)+len(read.Late) > 0
-		})
-		got[a].requireOnceInOrder(t, a)
 	}
-	m.awaitNothingUnread(t)
-	for a := range got {
-		want := map[string]bool{}
-		for _, frame := range a.mail() {
-			want[frame.item.PayloadSummary] = true
-		}
-		a.reads(t, want).requireOnceInOrder(t, a)
-	}
-	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
+	return want
 }
 
 // reading is what became of the messages that an agent had to get. Late are those behind a later one of their sender.
@@ -410,8 +416,10 @@ func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 	return read
 }
 
-func (r reading) requireOnceInOrder(t *testing.T, a *agent) {
+func requireOnceInOrder(t *testing.T, read map[string]reading) {
 	t.Helper()
-	require.Empty(t, r.Twice, "the messages that %s got twice", a.identity)
-	require.Empty(t, r.Late, "the messages that %s got behind a later one of the same sender", a.identity)
+	for agent, r := range read {
+		require.Empty(t, r.Twice, "the messages that %s got twice", agent)
+		require.Empty(t, r.Late, "the messages that %s got behind a later one of the same sender", agent)
+	}
 }
