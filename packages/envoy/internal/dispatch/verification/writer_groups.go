@@ -185,7 +185,85 @@ func jsonEqual(a, b any) bool {
 // changed and goes to the publisher at its commit with no pull request, once per repository; a post
 // that GitHub took ends the mark, and a failed one keeps it with a back-off.
 func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, error) {
-	return false, nil
+	if len(w.Repos) == 0 {
+		return false, nil
+	}
+	rows, err := lease.Query(ctx, `
+		select repo, head_sha, mark, failures from verification_owed_groups
+		where lower(repo) = any($1::text[]) and due_at <= $2
+		order by due_at, mark limit $3`, w.repos(), w.now(), groupsPerRound)
+	if err != nil {
+		return false, fmt.Errorf("read the owed merge groups: %w", err)
+	}
+	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (groupMark, error) {
+		var m groupMark
+		return m, row.Scan(&m.repo, &m.head, &m.mark, &m.failures)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read the owed merge groups: %w", err)
+	}
+	if len(marks) == 0 {
+		return false, nil
+	}
+	var order []string
+	posts := map[string][]headPost{}
+	works := map[string][]*groupWork{}
+	var ended []int64
+	for _, m := range marks {
+		decided, err := readGroup(ctx, lease, m.repo, m.head)
+		if err != nil {
+			return false, err
+		}
+		switch decided.Outcome {
+		case GroupEnded:
+			ended = append(ended, m.mark)
+			continue
+		case GroupOwed:
+			w.log().Info("dispatch: verification: the merge group waits", "repository", m.repo, "head", m.head, "reason", decided.Waiting)
+			ended = append(ended, m.mark)
+			continue
+		}
+		revision, err := storeGroupDecision(ctx, lease, m.repo, m.head, decided)
+		if err != nil {
+			return false, err
+		}
+		post := mergewindow.HeadPost{Head: m.head, Conclusion: decided.Conclusion(), Title: decided.Title(), Summary: decided.Summary(),
+			Revision: revision, Current: groupCurrent(m.repo, m.head, revision)}
+		unchanged, err := w.posted(ctx, lease, m.repo, post)
+		if err != nil {
+			return false, err
+		}
+		if unchanged {
+			ended = append(ended, m.mark)
+			continue
+		}
+		if _, seen := posts[m.repo]; !seen {
+			order = append(order, m.repo)
+		}
+		posts[m.repo] = append(posts[m.repo], headPost{HeadPost: post})
+		works[m.repo] = append(works[m.repo], &groupWork{groupMark: m})
+	}
+	var again []*groupWork
+	for _, repo := range order {
+		out, err := w.publish(ctx, lease, repo, posts[repo])
+		if err != nil {
+			w.log().Warn("dispatch: verification: publish the merge groups", "repository", repo, "error", err)
+		}
+		for _, work := range works[repo] {
+			if err != nil || !out.Complete || !out.RetryAt.IsZero() {
+				work.failed, work.retryAt = true, out.RetryAt
+				continue
+			}
+			ended = append(ended, work.mark)
+			if out.Superseded > 0 {
+				again = append(again, work)
+			}
+		}
+	}
+	if err := w.settleGroups(ctx, lease, ended, works, again); err != nil {
+		return false, err
+	}
+	return len(marks) == groupsPerRound, nil
 }
 
 // settleGroups ends the marks a round served, keeps each failed one until the later of the
@@ -226,6 +304,33 @@ func (w *Writer) settleGroups(ctx context.Context, q *pgxpool.Conn, ended []int6
 // whose write a restart cut off, is decided (spec R28 (5)). A group whose newest decision this App's
 // confirmed run already carries gets no mark.
 func (w *Writer) catchUpGroups(ctx context.Context, tx pgx.Tx) error {
-	_ = checknames.DispatchVerificationCheck
+	rows, err := tx.Query(ctx, `
+		select g.repo, array_agg(g.head_sha order by g.head_sha) from merge_window_merge_groups g
+		where g.destroyed_at is null and lower(g.repo) = any($1::text[])
+		  and not exists (
+			select 1 from check_run_verdicts v
+			where v.repo = g.repo and v.head_sha = g.head_sha and v.check_name = $2 and v.app_id = $3 and v.confirmed
+			  and v.decision_revision = (
+				select max(d.revision) from verification_group_decisions d where d.repo = g.repo and d.head_sha = g.head_sha))
+		group by g.repo`, w.repos(), checknames.DispatchVerificationCheck, w.AppID)
+	if err != nil {
+		return fmt.Errorf("read the live merge groups: %w", err)
+	}
+	type owed struct {
+		repo  string
+		heads []string
+	}
+	groups, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owed, error) {
+		var o owed
+		return o, row.Scan(&o.repo, &o.heads)
+	})
+	if err != nil {
+		return fmt.Errorf("read the live merge groups: %w", err)
+	}
+	for _, o := range groups {
+		if _, err := tx.Exec(ctx, `select verification_owe_group($1, $2::text[])`, o.repo, o.heads); err != nil {
+			return fmt.Errorf("mark the live merge groups of %s: %w", o.repo, err)
+		}
+	}
 	return nil
 }

@@ -71,15 +71,18 @@ type GroupDecision struct {
 	Waiting string        `json:"-"`
 }
 
-// DecideGroup decides the merge group commit in.Head (spec R28 (4)). Its members are the entries of
-// the merge queue up to the group's last entry, at the heads the queue listed them at when Dispatch
-// first read the group, and each member's Dispatch verification must pass at that head: a stored
-// decision of every issue that decides it passes there, and the pull request has not moved since. A
-// record at any other commit, the group commit or a later head of the member among them, counts
-// nothing. A member that fails, or that moved, fails the group, whatever the others hold. Where no
-// member fails but one has no stored decision at its queued head, or the queue has not listed the
-// group with all of its members, the group is owed: Dispatch writes nothing there, since a failure
-// makes GitHub drop the queue entry. A group that is not live has no decision.
+// DecideGroup decides the merge group commit in.Head (spec R28 (4)).
+// Its members are the entries of the merge queue up to the group's last entry, at the heads the
+// queue listed them at when Dispatch first read the group.
+// Each member must pass at that head: the stored decision of the issue that owns it passes there,
+// and the pull request has not moved since.
+// A record at any other commit, the group commit or a later head of the member among them, counts
+// nothing.
+// A member that fails, that moved or that no issue owns fails the group, whatever the others hold.
+// Where no member fails but one has no stored decision at its queued head, or the queue has not
+// listed the group with all of its members, the group is owed: Dispatch writes nothing there, since
+// a failure makes GitHub drop the queue entry.
+// A group that is not live has no decision.
 func DecideGroup(in GroupInput) GroupDecision {
 	if !in.Live {
 		return GroupDecision{Outcome: GroupEnded}
@@ -97,6 +100,8 @@ func DecideGroup(in GroupInput) GroupDecision {
 		switch {
 		case m.Current != "" && m.Current != m.Head:
 			decision.miss(m, fmt.Sprintf("#%d moved to %s after the merge queue listed it at %s", m.Number, short(m.Current), short(m.Head)))
+		case m.NoIssue:
+			decision.miss(m, fmt.Sprintf("#%d has no issue", m.Number))
 		case len(m.Decisions) == 0:
 			undecided = append(undecided, fmt.Sprintf("#%d at %s", m.Number, short(m.Head)))
 		default:

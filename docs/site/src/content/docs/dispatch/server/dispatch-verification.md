@@ -58,6 +58,25 @@ Each missing item names what is missing, such as `the plan records no attesters 
 To a caller who cannot see the issue's project, `issue` is null, each item gives its kind alone, and a counted item also its commit.
 A decision that fails to read answers that caller `500 INTERNAL` and no detail of the failure.
 
+## Merge group commits
+
+On a repository that keeps GitHub's merge queue, GitHub requires each required check on each merge group commit, so the writer also writes `Dispatch verification` there.
+It reads only the merge groups that the merge window records from the listener's `merge_group` events and from its own reads of the queue (`merge_window_merge_groups`); it takes no queue membership from a `gh-readonly-queue/` branch name.
+A group's members are the queue entries up to the group's last entry, at the heads the queue lists them at.
+The first read of the queue that lists the group with each of those entries naming its pull request and head binds the group to them (`verification_group_members`), and a later read changes nothing bound: the group commit merges those heads.
+
+The group commit's run passes when each member passes at its bound head: the newest stored decision of the issue that owns the member (`verification_pr_issue`) at that head passes, and the member still has that head.
+A member that moved after the queue listed it, that fails at its bound head, or that no issue owns fails the group, and the run's title names it, such as `#7 of this merge group does not pass`.
+A decision stored at any other commit, the group commit or a later head of the member among them, counts for nothing.
+While no member fails but one has no stored decision at its bound head, or no read of the queue has bound the group yet, the writer writes nothing there, since a failure makes GitHub drop the queue entry.
+A destroyed group gets no write, and its mark ends.
+
+Each change that can change a group's answer marks the group owed in the same transaction (`verification_owed_groups`) and wakes the writer: the window recording a live group, a changed read of the queue, a member's new head, and a new decision of a member at its bound head.
+A read of the queue equal to the last one marks nothing.
+The writer stores each changed decision of a group (`verification_group_decisions`), whose revision its run names, and posts it through the window's publisher, which keeps the journal row of the run in `check_run_verdicts`.
+Just before it posts a success, the publisher asks whether the group is still live, the decision is still the group's newest, and a new read decides the same pass with the same members.
+At boot, the writer marks each live group whose newest decision no confirmed run of its App carries.
+
 ## Checks that prove no check
 
 A Verification check's `ci_check` never names a check that Dispatch's or Legion's own processes post: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot`, whichever App posted the run.
