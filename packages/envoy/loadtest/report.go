@@ -82,6 +82,7 @@ type reportRun struct {
 	Uploads               *mixUploadCounts           `json:"uploads,omitempty"`
 	WriteKinds            map[string][]mixWriteKind  `json:"write_kinds,omitempty"`
 	EditDocuments         *editDocumentsRecord       `json:"edit_documents,omitempty"`
+	ItemPolls             *mixItemPolls              `json:"item_polls,omitempty"`
 	Differences           *mixDifferences            `json:"differences,omitempty"`
 	CopyRecordSHA256      string                     `json:"copy_record_sha256"`
 	Multiples             reportMultiples            `json:"multiples"`

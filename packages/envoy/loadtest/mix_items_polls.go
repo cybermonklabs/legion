@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"time"
@@ -27,6 +28,23 @@ type mixItemPolls struct {
 	AnsweredShare    float64 `json:"answered_share"`
 	AnsweredSessions int     `json:"answered_sessions"`
 	EmptySessions    int     `json:"empty_sessions"`
+}
+
+// markdown gives the share of the run's polls that went to sessions with an answer beside the hour's. They differ
+// where the copy holds sessions of one group alone.
+func (p *mixItemPolls) markdown() string {
+	if p == nil {
+		return ""
+	}
+	sent := p.AnsweredShare
+	switch {
+	case p.AnsweredSessions == 0:
+		sent = 0
+	case p.EmptySessions == 0:
+		sent = 1
+	}
+	return fmt.Sprintf("\nAnswers polls: %.1f%% of production's in the replayed hour found an answer. The run sent %.1f%% of its own for the %d of its %d sessions that people wrote to in the %.0f hours before the load's end.\n",
+		100*p.AnsweredShare, 100*sent, p.AnsweredSessions, p.AnsweredSessions+p.EmptySessions, sessionanswers.Window.Hours())
 }
 
 const mixListedEventSQL = `(e.type <> 'ask.resolved' or e.payload->'resolution'->>'kind' = '` + model.AskResolutionDeclined + `')`

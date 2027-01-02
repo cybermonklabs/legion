@@ -66,6 +66,37 @@ func judgedMixLine(t *testing.T, change func(*mixRecord)) (report, string) {
 	return rep, ""
 }
 
+// TestTheReportNamesTheShareOfThePollsWithAnAnswer: on a copy whose sessions nobody wrote to lately no poll finds an answer,
+// whatever share the list asks for, and the report must not give the list's share as the run's.
+func TestTheReportNamesTheShareOfThePollsWithAnAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		polls *mixItemPolls
+		says  string
+	}{
+		{"sessions with and without an answer", &mixItemPolls{AnsweredShare: 0.5424, AnsweredSessions: 300, EmptySessions: 900}, "The run sent 54.2% of its own for the 300 of its 1200 sessions that people wrote to in the 72 hours"},
+		{"no session with an answer", &mixItemPolls{AnsweredShare: 0.5424, EmptySessions: 1200}, "The run sent 0.0% of its own for the 0 of its 1200 sessions"},
+		{"no session without one", &mixItemPolls{AnsweredShare: 0.5424, AnsweredSessions: 1200}, "The run sent 100.0% of its own for the 1200 of its 1200 sessions"},
+		{"a run without the share", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rep, _ := judgedMixLine(t, func(m *mixRecord) { m.ItemPolls = tc.polls })
+			md := renderReportMarkdown(rep)
+			if tc.polls == nil {
+				if strings.Contains(md, "Answers polls: ") {
+					t.Error("REPORT.md names the answers polls of a run whose list held no share")
+				}
+				return
+			}
+			if !strings.Contains(md, "Answers polls: 54.2% of production's in the replayed hour found an answer. "+tc.says) {
+				t.Errorf("REPORT.md does not say %q", tc.says)
+			}
+		})
+	}
+}
+
 // TestTheReportNamesItsWindow: REPORT.md's head gives the start, the end and the length of the window that the run was
 // judged in, so that a reader of the servers' own logs cuts them at the same times.
 func TestTheReportNamesItsWindow(t *testing.T) {
