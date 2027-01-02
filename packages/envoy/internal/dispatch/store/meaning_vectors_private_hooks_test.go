@@ -208,6 +208,8 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 			for _, kind := range MeaningGraphKinds {
 				want = append(want, MeaningGraphName(public.partition, kind.Key))
 			}
+			slices.Sort(got.built)
+			slices.Sort(want)
 			if got.err != nil || !slices.Equal(got.built, want) {
 				t.Errorf("the pass built %q (%v), want %q", got.built, got.err, want)
 			}
