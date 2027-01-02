@@ -841,7 +841,12 @@ func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.
 func TestTheVerificationRouteRedactsAStoredRevisionAfterItsIssueIsDeleted(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
-	issue := testserver.IssueInRepository(t, r.handler, "DELETED", r.repo, "The issue is removed after the decision").Key
+	const issue = "GATE-100"
+	pool := api.ServerDepsForTest(r.served).Store.Pool
+	if _, err := pool.Exec(t.Context(), `insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'GATE', 100, 'Remove the issue after storing a decision', '{"kind":"user","id":"alice"}', 'Z')`, issue); err != nil {
+		t.Fatal(err)
+	}
 	revision := storeVerification(t, r, storedVerification{
 		repo: r.repo, number: 70, head: apitest.HeadCommit, issue: issue,
 		counted: []verificationCounted{{Kind: "check", ID: "k-private", Commit: apitest.HeadCommit, Source: "session private", Detail: "pass"}},
@@ -852,8 +857,7 @@ func TestTheVerificationRouteRedactsAStoredRevisionAfterItsIssueIsDeleted(t *tes
 	if before.Issue == nil || *before.Issue != issue || len(before.Counted) != 1 || before.Counted[0].Source != "session private" {
 		t.Fatalf("before deleting %s, bob read %+v; want the issue and the stored check's source", issue, before)
 	}
-	pool := api.ServerDepsForTest(r.served).Store.Pool
-	if _, err := pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'DELETED'`); err != nil {
+	if _, err := pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`); err != nil {
 		t.Fatal(err)
 	}
 	tag, err := pool.Exec(t.Context(), `delete from issues where key = $1`, issue)

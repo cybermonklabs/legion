@@ -138,14 +138,13 @@ func requireVerificationHeadAtBoot(t *testing.T, warm bool) {
 		t.Fatalf("before boot, #%d has a head row: %t (%v)", 7, held, err)
 	}
 	var priorRead time.Time
-	var natsURL string
 	if warm {
 		if err := pool.QueryRow(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, complete_read_at)
 			values ($1, 'main', $2, '{}', now(), now()) returning complete_read_at`, branchBootRepo, windowOffBase).Scan(&priorRead); err != nil {
 			t.Fatalf("seed the recent window read: %v", err)
 		}
-		_, natsURL = testnats.Start(t)
 	}
+	_, natsURL := testnats.Start(t)
 
 	github := verificationBootGitHub(t)
 	env := githubAppEnv(t, github)

@@ -366,6 +366,7 @@ func TestTheWriterRequiresAManualResultAtARealMergeOfMain(t *testing.T) {
 		t.Fatalf("at the merge, with k1 recorded at %s alone, #70's run is %+v; want a failure that names k1", parent, run)
 	}
 	r.Pass(t, "k1", merge)
+	verificationCheckStates(t, r)()
 	w.pass()
 	if run, _ := w.run(merge); run.Conclusion != "success" {
 		t.Fatalf("at the merge, after recording k1 at %s, #70's run is %+v; want success", merge, run)
@@ -437,17 +438,35 @@ func TestARequiredCheckResultArrivingAtTheHeadTurnsTheRunToSuccess(t *testing.T)
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
 	w := newAPIWriter(t, r.served, "GATE")
+	settle := verificationCheckStates(t, r)
 	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
+	settle()
 	w.pass()
 	before := w.revision(70)
 	if run, _ := w.run(apitest.HeadCommit); before == 0 || run.Conclusion != "failure" || !strings.Contains(run.Summary, "missing check: k1 ") {
 		t.Fatalf("with #70 accepted and no result at its head, revision %d and run %+v; want a stored failure naming k1", before, run)
 	}
 	r.Pass(t, "k1", apitest.HeadCommit)
+	settle()
 	w.pass()
 	after := w.revision(70)
 	if run, _ := w.run(apitest.HeadCommit); after <= before || run.Conclusion != "success" {
 		t.Fatalf("after recording k1 at #70's head, revision %d (was %d) and run %+v; want a new revision and success", after, before, run)
+	}
+}
+
+func verificationCheckStates(t *testing.T, r gateRig) func() {
+	t.Helper()
+	database := api.ServerDepsForTest(r.served).Store
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := &testserver.CheckStatesRig{Database: database, Served: r.served, Callers: callers}
+	rig.Settler = rig.NewSettler(t, "check states")
+	return func() {
+		t.Helper()
+		testserver.SettleOwed(t, rig)
 	}
 }
 

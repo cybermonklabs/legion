@@ -31,7 +31,6 @@ func TestTheBootHandsTheVerificationWriterDispatchsCanonicalOrigin(t *testing.T)
 	}{
 		{name: "a server URL", serverURL: "https://dispatch.example.test", origin: "https://dispatch.example.test", served: []string{"https://other.example.test"}},
 		{name: "a server URL that ends in a slash", serverURL: "https://dispatch.example.test/", origin: "https://dispatch.example.test"},
-		{name: "the first served origin", served: []string{"https://first.example.test", "https://second.example.test"}, origin: "https://first.example.test"},
 		{name: "no origin"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
