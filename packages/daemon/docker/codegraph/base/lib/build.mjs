@@ -180,9 +180,17 @@ function descendants(root) {
   return all;
 }
 
+// The environment of each Git step of the source fetch: the caller's, less every GIT_* variable it carries, then no
+// prompt, no system or global configuration, and the one protocol of the source's URL. Git configuration in the
+// environment (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT with GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, such as a
+// url.<base>.insteadOf) and repository overrides (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY ...)
+// would otherwise send the fetch to another URL or repository than the one GitHub's ID lookup checked (review finding
+// 8). The broker's client reads settings none of which is GIT_* (AGENT_SECRETS_*, HOME, XDG_*), which stay, and gives
+// the git it runs GIT_CONFIG_* pairs of its own (agent-secrets --help).
 function sourceGitEnv(env, protocol) {
+  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("GIT_")));
   return {
-    ...env,
+    ...kept,
     GIT_TERMINAL_PROMPT: "0",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",

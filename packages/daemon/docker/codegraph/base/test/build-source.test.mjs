@@ -345,3 +345,42 @@ test("a failed fetch or checkout prints its exit status and line counts, never G
     assert.ok(!result.stderr.includes(marker), "stderr names no path of the repository");
   }
 });
+
+test("the fetch reads the listed source's URL: Git configuration the caller's environment carries cannot rewrite it (review finding 8)", () => {
+  const { dir: source, commits } = repo(HISTORY);
+  git(source, "update-ref", "refs/heads/main", commits[1]);
+  // A mirror: another repository, whose main names a commit the source does not hold.
+  const mirror = repo([{ "m.ts": "mirror\n" }]);
+  const listed = `file://${source}`;
+  const other = `file://${mirror.dir}`;
+  for (const [shape, extra] of [
+    [
+      "GIT_CONFIG_COUNT",
+      {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: `url.${other}.insteadOf`,
+        GIT_CONFIG_VALUE_0: listed,
+      },
+    ],
+    ["GIT_CONFIG_PARAMETERS", { GIT_CONFIG_PARAMETERS: `'url.${other}.insteadOf'='${listed}'` }],
+  ]) {
+    const e = env(extra);
+    const url = execFileSync("git", ["ls-remote", "--get-url", listed], {
+      cwd: tmpdir(),
+      env: e,
+      encoding: "utf8",
+    }).trim();
+    assert.equal(
+      url,
+      other,
+      `CONTROL: ${shape} sends Git itself from the listed source to the mirror`
+    );
+    const result = run(buildArgs(e, { source: listed }), e);
+    assert.equal(result.code, 0, `${shape}: ${result.stderr}`);
+    assert.equal(
+      result.json.commit,
+      commits[1],
+      `${shape}: the build fetched the listed source's main, not the mirror's (the mirror's is ${mirror.commits[0]})`
+    );
+  }
+});
