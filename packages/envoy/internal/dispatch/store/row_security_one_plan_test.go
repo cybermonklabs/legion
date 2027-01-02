@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -170,6 +171,8 @@ func readOnePlanTableColumns(t *testing.T, database *Store, tables []string) map
 // onePlanTables are every second table that has a stamp with onePlanSettings, from the first or the second on.
 func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 	t.Helper()
+	started := time.Now()
+	var identityTime, protectionTime, changesTime time.Duration
 	sources := map[string]map[string]string{}
 	for _, source := range onePlanSources() {
 		sources[source.relation] = source.row
@@ -181,7 +184,9 @@ func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 			names = append(names, name)
 		}
 	}
+	t.Logf("PLAN_PHASE discovery roster %s", time.Since(started))
 	catalog := readOnePlanTableColumns(t, database, names)
+	t.Logf("PLAN_PHASE discovery catalog %s", time.Since(started))
 	var tables []onePlanTable
 	for _, name := range names {
 		at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.over == name && fill.progress == name })
@@ -204,8 +209,12 @@ func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 			table.fill, table.follows = onePlanFillStatement(t, fill)
 		}
 		if !fixture.inPlace {
+			query := time.Now()
 			table.plain = keyFillIdentity(t, database, fills[at], fixture.row)
+			identityTime += time.Since(query)
+			query = time.Now()
 			_, stripped := rowSecurityStoredProtection(t, database, name)
+			protectionTime += time.Since(query)
 			for _, column := range stripped {
 				table.plain[column] = `null`
 			}
@@ -238,9 +247,13 @@ func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 				}
 			}
 		}
+		query := time.Now()
 		table.changes = keyChanges(t, database, name, columns, attributes.kinds)
+		changesTime += time.Since(query)
 		tables = append(tables, table)
 	}
+	t.Logf("PLAN_PHASE discovery total %s", time.Since(started))
+	t.Logf("PLAN_DISCOVERY tables %d identity %s protection %s changes %s", len(tables), identityTime, protectionTime, changesTime)
 	return tables
 }
 
@@ -259,6 +272,8 @@ func (o onePlanTable) skewed(rows func(string) int, common string) map[string]st
 // the rows that it accepts, and its later writes have the same form.
 func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown int, rows func(string) int) {
 	t.Helper()
+	started := time.Now()
+	defer func() { t.Logf("PLAN_PHASE growth-%d committed %s", grown, time.Since(started)) }()
 	ctx := testwait.Context(t)
 	clone := func(tx pgx.Tx, relation string, row map[string]string, last int, names []string) error {
 		return pgx.BeginFunc(ctx, tx, func(try pgx.Tx) error {
@@ -269,6 +284,7 @@ func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown 
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
+		t.Logf("PLAN_PHASE growth-%d transaction %s", grown, time.Since(started))
 		for _, source := range onePlanSources() {
 			if err := clone(tx, source.relation, source.row, rows(source.relation), nil); err != nil {
 				return err
@@ -279,6 +295,7 @@ func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown 
 				}
 			}
 		}
+		t.Logf("PLAN_PHASE growth-%d sources %s", grown, time.Since(started))
 		for index := range tables {
 			table := &tables[index]
 			if table.inPlace {
@@ -301,6 +318,7 @@ func growForOnePlan(t *testing.T, database *Store, tables []onePlanTable, grown 
 				table.inPlace = true
 			}
 		}
+		t.Logf("PLAN_PHASE growth-%d tables %s", grown, time.Since(started))
 		return clone(tx, "events", map[string]string{
 			"id": `100000000 + n`, "seq": `100000000 + n`, "type": `'user_agent_state.updated'`, "issue_key": `null`, "artifact_id": `null`, "project_key": `null`,
 			"actor": `'{"kind":"session","id":"catalog-session"}'::jsonb`, "payload": `'{"login":"carol","session_id":"catalog-session"}'::jsonb`}, min(rows("events"), onePlanRows), nil)
@@ -438,18 +456,25 @@ func readsOfWrites(t *testing.T, tx pgx.Tx, writes []onePlanWrite) []planReads {
 	ctx := testwait.Context(t)
 	taken := errors.New("the write is taken back")
 	reads := make([]planReads, len(writes))
+	var writesTime time.Duration
+	query := time.Now()
 	before, err := readsOf(ctx, tx)
+	countersTime := time.Since(query)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for index, write := range writes {
+		writeStarted := time.Now()
 		written := pgx.BeginFunc(ctx, tx, func(try pgx.Tx) error {
 			if err := write.run(ctx, try); err != nil {
 				return err
 			}
 			return taken
 		})
+		writesTime += time.Since(writeStarted)
+		query = time.Now()
 		after, err := readsOf(ctx, tx)
+		countersTime += time.Since(query)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -461,6 +486,7 @@ func readsOfWrites(t *testing.T, tx pgx.Tx, writes []onePlanWrite) []planReads {
 		}
 		before = after
 	}
+	t.Logf("PLAN_COUNTERS writes %d transactions %s counters %s", len(writes), writesTime, countersTime)
 	return reads
 }
 
@@ -549,8 +575,11 @@ func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes
 // functions that it calls.
 func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 	t.Helper()
+	started := time.Now()
 	database := openTestStore(t)
+	t.Logf("PLAN_PHASE opening clone %s", time.Since(started))
 	seedStampSources(t, database)
+	t.Logf("PLAN_PHASE opening seed %s", time.Since(started))
 	changeRow(t, database, `do $$ declare held regclass; begin
 		for held in select c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' loop
 			execute format('alter table %s set (autovacuum_enabled = false)', held);
@@ -559,6 +588,7 @@ func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 		for held in select g.tgrelid from pg_trigger g where g.tgname = 'zz_row_security_stamp' loop
 			execute format('alter table %s enable trigger zz_row_security_stamp', held);
 		end loop; end $$`)
+	t.Logf("PLAN_PHASE opening triggers %s", time.Since(started))
 	return database, onePlanTables(t, database, part)
 }
 
@@ -574,10 +604,15 @@ func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart2(t *testing.T) {
 
 func judgeOnePlanOfAnalyzedTables(t *testing.T, part int) {
 	t.Parallel()
+	started := time.Now()
 	database, tables := openOnePlanStore(t, part)
+	t.Logf("PLAN_PHASE case open %s", time.Since(started))
 	growForOnePlan(t, database, tables, 0, eachTable(onePlanRows))
+	t.Logf("PLAN_PHASE case grown %s", time.Since(started))
 	changeRow(t, database, `analyze`)
+	t.Logf("PLAN_PHASE case analyzed %s", time.Since(started))
 	judgeOnePlan(t, "SKEWED", database, onePlanSession(t, database), tables)
+	t.Logf("PLAN_PHASE case judged %s", time.Since(started))
 }
 
 // Every row of the table below has one word when it is analyzed, so a plan for every word expects all rows and reads the
@@ -634,18 +669,25 @@ func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T
 // does after 50 new rows and a tenth of the table.
 func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
+	started := time.Now()
 	const few = 4
 	database, tables := openOnePlanStore(t, part)
+	t.Logf("PLAN_PHASE case open %s", time.Since(started))
 	growForOnePlan(t, database, tables, 0, eachTable(few))
+	t.Logf("PLAN_PHASE case small %s", time.Since(started))
 	if analyzed {
 		changeRow(t, database, `analyze`)
 	}
+	t.Logf("PLAN_PHASE case analyzed %s", time.Since(started))
 	fixed := onePlanSession(t, database)
 	inOnePlanSession(t, fixed, func(tx pgx.Tx) {
 		for _, table := range tables {
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
 		}
 	})
+	t.Logf("PLAN_PHASE case primed %s", time.Since(started))
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	t.Logf("PLAN_PHASE case grown %s", time.Since(started))
 	judgeOnePlan(t, state, database, fixed, tables)
+	t.Logf("PLAN_PHASE case judged %s", time.Since(started))
 }
