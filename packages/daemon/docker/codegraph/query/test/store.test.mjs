@@ -170,8 +170,8 @@ test("eviction does nothing while 20% or more is free", () => {
   assert.equal(store.listReady(ID).length, 1);
 });
 
-// A process that ended leaves a checkout in staging for each build it had in flight or queued (about 2 s of rmSync
-// each for legion's 64,773 files; 30 of them held the server for 90 s before it listened). cleanWork must only move
+// A process that ended leaves a checkout in staging for each build it had in flight (about 2 s of rmSync each for
+// legion's 64,773 files; 30 of them, when queued builds held checkouts too, held the server for 90 s before it listened). cleanWork must only move
 // them aside; they are removed in the background, and eviction waits for that removal, which frees the space.
 test("cleanWork moves leftovers into trash at once and removes them in the background; eviction waits for that", async () => {
   const root = tmpdir();

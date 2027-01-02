@@ -155,15 +155,15 @@ test("4 successive default-branch heads leave one queued build per repository; t
   );
   assert.ok(kube.jobs.has(jobName(ID, c3)), "the running build of c3 was not cancelled");
   assert.equal(service.status().builds.running, 1);
-  // A dropped head's checkout is removed: staging keeps only the running build's and the queued head's.
+  // A queued build holds no checkout, and a dropped head never had one: staging keeps only the running build's.
   const staged = () =>
     fs
       .readdirSync(service.store.dirs.staging)
       .map((n) => n.split(".")[0])
       .sort();
-  const kept = [`${ID}-${c3}`, `${ID}-${heads.at(-1)}`].sort();
+  const kept = [`${ID}-${c3}`];
   for (let i = 0; i < 200 && staged().length > kept.length; i++) await sleep(50);
-  assert.deepEqual(staged(), kept, "the checkouts of superseded heads are removed");
+  assert.deepEqual(staged(), kept, "only the running build has a checkout");
   const built = new Set([...kube.jobs.keys()]);
   for (const old of heads.slice(0, -1))
     assert.ok(!built.has(jobName(ID, old)), `no build of superseded head ${old}`);

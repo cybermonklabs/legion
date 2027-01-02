@@ -258,7 +258,6 @@ export function createService(settings, deps = {}) {
             if (preps.get(key) === prep) preps.delete(key);
             return result;
           }
-          prep.state = "checkout";
           void runPreparation(prep);
           return { ok: true };
         },
@@ -270,21 +269,28 @@ export function createService(settings, deps = {}) {
     return prep.fetched;
   }
 
+  // After the fetch: a bucket base of the commit, when one passes its checks (fromBucket), else the queue. A queued build
+  // has no checkout: startBuild makes it when the build takes a slot.
   async function runPreparation(prep) {
-    const { info, commit } = prep;
     try {
-      prep.staging = store.newStaging(info.repositoryId, commit);
-      await trees.makeCheckout({
-        repositoryId: info.repositoryId,
-        commit,
-        staging: prep.staging,
-        name: info.name,
-      });
       if (await fromBucket(prep)) return;
       enqueue(prep);
     } catch {
       fail(prep, "checkout-failed");
     }
+  }
+
+  // The commit's checkout in a new directory of staging/ (prep.staging), made with no token from the object store that
+  // the request fetched the commit into.
+  async function checkout(prep) {
+    const { info, commit } = prep;
+    prep.staging = store.newStaging(info.repositoryId, commit);
+    await trees.makeCheckout({
+      repositoryId: info.repositoryId,
+      commit,
+      staging: prep.staging,
+      name: info.name,
+    });
   }
 
   // The queue holds at most one catch-up build per repository: the default branch's current head.
@@ -341,7 +347,6 @@ export function createService(settings, deps = {}) {
     const id = info.repositoryId;
     const key = chainOf(info);
     prep.state = "bucket";
-    const dbFile = path.join(prep.staging, "base.db");
     const cachedDir = path.join(store.dirs.bases, String(id), commit);
     const cached = readJson(path.join(cachedDir, "base.json"));
     let candidates = [];
@@ -378,6 +383,11 @@ export function createService(settings, deps = {}) {
       return true;
     };
     try {
+      if (!candidates.length) return false;
+      // A base is installed beside the commit's checkout. A checkout that no base used goes before the commit is queued:
+      // a queued build holds none (startBuild makes the build's own).
+      await checkout(prep);
+      const dbFile = path.join(prep.staging, "base.db");
       for (const found of candidates) {
         if (refusedByMarks(found)) continue;
         try {
@@ -418,6 +428,8 @@ export function createService(settings, deps = {}) {
           logRefusal("bucket", id, commit, error);
         }
       }
+      fs.rm(prep.staging, { recursive: true, force: true }, () => {});
+      prep.staging = undefined;
       return false;
     } finally {
       fs.rmSync(cachedDir, { recursive: true, force: true });
@@ -469,7 +481,8 @@ export function createService(settings, deps = {}) {
   // Before every pump: a queued explicit build that no request asked for in the last explicitAskTtlMs (0: never),
   // counted from its last ask or, if later, the time it reached the queue, leaves the queue; a new ask prepares and
   // queues it again. The default branch's catch-up builds stay. So a free slot (a build that ended, failed or was never
-  // created) never starts an expired build, and a preparation whose checkout outlasted the TTL still gets its turn.
+  // created) never starts an expired build, and a preparation that outlasted the TTL (a slow fetch, or a bucket base
+  // refused after its download) still gets its turn.
   function dropUnasked() {
     if (!settings.explicitAskTtlMs) return;
     const oldest = now() - settings.explicitAskTtlMs;
@@ -490,10 +503,14 @@ export function createService(settings, deps = {}) {
   }
 
   // A build holds its slot from here in state "creating"; it becomes "job" (polled by watchJobs, and answered on the
-  // build endpoints) only once the API created its Job, so a poll while the create is pending fails nothing. The
-  // build is bound to the UID of the Job that the create returned: only pods that this Job controls may use its
-  // endpoints. With buildTokenSource "secret" the token is in a Secret created after the Job and owned by it. Once the
-  // Job (and its Secret) exist, the build's record goes into running-builds.json, so a restart takes the Job back.
+  // build endpoints) only once the API created its Job, so a poll while the create is pending fails nothing. First the
+  // build makes its checkout (its preparation's state is "checkout" meanwhile): a queued build holds none, so the queue
+  // costs the data volume nothing (a legion checkout is 64,773 files). A failed checkout fails this build alone, and
+  // fail gives its slot to the next queued build. The checkout exists before the Job, whose pod fetches it, and before
+  // the build's record, which names it. The build is bound to the UID of the Job that the create returned: only pods
+  // that this Job controls may use its endpoints. With buildTokenSource "secret" the token is in a Secret created after
+  // the Job and owned by it. Once the Job (and its Secret) exist, the build's record goes into running-builds.json, so a
+  // restart takes the Job back.
   async function startBuild(prep, asDefault = false) {
     const { info, commit } = prep;
     const id = info.repositoryId;
@@ -508,9 +525,17 @@ export function createService(settings, deps = {}) {
       default: asDefault,
     };
     builds.set(name, build);
-    prep.state = "creating";
+    prep.state = "checkout";
     prep.job = name;
     if (!settings.jobImage) throw new Error("CODEGRAPH_QUERY_IMAGE is not set");
+    try {
+      await checkout(prep);
+    } catch (error) {
+      throw Object.assign(error instanceof Error ? error : new Error("checkout"), {
+        reason: "checkout-failed",
+      });
+    }
+    prep.state = "creating";
     // A new name for each attempt, so a Secret of an earlier Job that the garbage collector has not deleted yet is
     // never in the way.
     const secret =
