@@ -61,7 +61,6 @@ TestGoalLiveSuppressionHoldsOnlyTheRootsGoalNotice	unrun	a check of a helper of 
 TestGoalLiveWaitProvesPinnedPullRequest	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestGoalLiveWaitReadsOnlyCompletedBashJobs	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestHandoffRecordIdentityControls	unrun	a check of a helper of TestHandoffRecordsLive, the one test scripts/e2e/handoff-records.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
-TestIssueBranchAfterMergeLive	missing	scripts/e2e/issue-branch-after-merge.sh selects it, and packages/daemon/internal/daemon/issue_branch_after_merge_live_test.go holds its helpers but no such test
 TestIssueCreateClientsLive	bazel	//packages/envoy/cmd/dispatch:issue_create_clients_test
 TestIssueCreateReceiverLive	bazel	//packages/envoy/cmd/dispatch:issue_create_receiver_test
 TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatch -run in packages/envoy runs it by hand

@@ -41,16 +41,6 @@ const USED_AT_START: StartDefinitions = {
     "RoleSetWireSchema",
     "RoleWireSchema",
   ],
-  "packages/pi-shared/src/legion-phase-ops.ts": [
-    "nextLook",
-    "checkOpening",
-    "defectHead",
-    "lookID",
-    "planRating",
-    "planReason",
-    "handoffReport",
-    "PhaseOpArguments",
-  ],
 };
 
 test("importing the Legion entry builds the schemas a start uses and no other", async () => {

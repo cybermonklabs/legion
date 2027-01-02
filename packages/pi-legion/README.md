@@ -71,10 +71,6 @@ ln -sfn "$PWD/packages/pi-envoy/extensions/envoy.ts" ~/.omp/agent/extensions/env
 ln -sfn "$PWD/packages/pi-legion/extensions/legion.ts" ~/.omp/agent/extensions/legion.ts
 ```
 
-The two cross-entry tests (`extensions/legion-role-claim.test.ts`,
-`extensions/legion-phase-stall-omp.test.ts`) load both entries in one process; the second needs
-the pinned Oh My Pi (`LEGION_TEST_OMP`).
-
 ## Local checks
 
 From this directory:
