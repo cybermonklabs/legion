@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,10 +141,12 @@ func (p *setPace) rest(now time.Time) time.Duration {
 	return time.Duration(float64(now.Sub(p.began)) * ahead.Seconds() / p.worked.Seconds())
 }
 
-// runRecordedStep runs one step in a transaction of its own. While replicas overlap, the transactions of
-// them all together are no more than mp.writeWorkers, as those of one replica's table are.
+// runRecordedStep runs one step in a transaction of its own. While replicas overlap, no more shards of them
+// all together are written at once than mp.writeWorkers, as of one replica's table. A step that is no shard
+// does not wait for that: most tables are written in moments, and each would stand behind the shards that
+// wait for the large tables of two other replicas. Each replica runs at most one such step at a time.
 func (mp *copyMultiplier) runRecordedStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) ([]byte, error)) (bool, error) {
-	if mp.writers != nil {
+	if mp.writers != nil && strings.HasSuffix(step, " shard") {
 		select {
 		case mp.writers <- struct{}{}:
 			defer func() { <-mp.writers }()

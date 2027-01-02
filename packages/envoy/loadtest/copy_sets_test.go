@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -75,6 +76,29 @@ func copyLines(t *testing.T, ctx context.Context, database *store.Store, query s
 		t.Fatalf("%s: %v", query, err)
 	}
 	return lines
+}
+
+// TestOnlyAShardWaitsForAWriter holds the one writer that the replicas share: a table of one piece is
+// written all the same, and a shard waits until its context ends.
+func TestOnlyAShardWaitsForAWriter(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mp := &copyMultiplier{db: database, progress: copyProgress{pool: database.Pool, copyID: "writers"}, writers: make(chan struct{}, 1)}
+	if err := mp.progress.ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	mp.writers <- struct{}{}
+	write := func(ctx context.Context, step string) (bool, error) {
+		return mp.runStep(ctx, step, "comments", 1, func(pgx.Tx) error { return nil })
+	}
+	if written, err := write(t.Context(), copyStepReplicate); err != nil || !written {
+		t.Errorf("with each writer taken, a table of one piece is written: %t, %v, want it written", written, err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	if written, err := write(ctx, copyStepReplicate+" shard"); !errors.Is(err, context.DeadlineExceeded) || written {
+		t.Errorf("with each writer taken, a shard is written: %t, %v, want it to wait", written, err)
+	}
 }
 
 // TestTheReplicasUnderWayAreForecastFromWhatIsWritten forecasts after 3 hours in which three replicas have
