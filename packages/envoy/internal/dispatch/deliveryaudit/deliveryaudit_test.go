@@ -64,6 +64,7 @@ var commentColumns = []string{
 // what it recorded. It is always connected, so its connection never changes.
 type recorder struct {
 	envoybustest.NoBatches
+	roles  rolesend.Sender
 	mu     sync.Mutex
 	topics map[string][]string
 }
@@ -92,9 +93,9 @@ func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ strin
 }
 
 // Send takes a send to a role, whose topic is still the role's.
-func (r *recorder) Send(_ context.Context, send rolesend.Request) rolesend.Answer {
+func (r *recorder) Send(ctx context.Context, send rolesend.Request) rolesend.Answer {
 	<-r.PublishAsync(send.Envelope)
-	return rolesend.Answer{Outcome: rolesend.Delivered, EventID: send.Envelope.EventID}
+	return r.roles.Send(ctx, send)
 }
 
 func (*recorder) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
@@ -134,6 +135,7 @@ func newRig(t *testing.T) *rig {
 	t.Helper()
 	listener := envoytest.New(t, envoytest.Live("s-mention", "mentioned", "btw", "steer"), envoytest.Live("s-heard", "heard", "btw", "steer"))
 	listener.Hold("lead", "s-heard")
+	listener.Hold("reviewer", "s-heard")
 	listener.Before(func(_ context.Context, call envoytest.Call) error {
 		if call.Sends() && !call.About("s-heard") {
 			return envoytest.Refused("the session's pane is gone")
@@ -181,14 +183,14 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(background.Wait)
 	return &rig{
 		handler: mux, database: database, broker: broker, envoy: listener,
-		sent:  &recorder{topics: map[string][]string{}},
+		sent:  &recorder{roles: listener.RoleSends(nil, time.Minute), topics: map[string][]string{}},
 		relay: background.RelayIntent,
 	}
 }
 
 func (r *rig) envelopeTo(t *testing.T, comment string) string {
 	t.Helper()
-	sends := slices.DeleteFunc(r.envoy.SendsTo("s-heard"), func(send envoytest.Send) bool { return !strings.Contains(send.Key, comment) })
+	sends := slices.DeleteFunc(r.envoy.SendsTo("s-heard"), func(send envoytest.Send) bool { return !strings.Contains(send.Key+send.Payload, comment) })
 	if len(sends) != 1 {
 		t.Fatalf("s-heard was sent comment %s as %+v, want one send", comment, sends)
 	}
