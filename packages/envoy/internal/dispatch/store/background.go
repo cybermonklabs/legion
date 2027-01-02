@@ -122,7 +122,7 @@ type backgroundPass struct {
 // was left then, so together they can give way for up to two times that time. A loop that runs one step
 // after another needs it, since each item of the loop waits while a step before it gives way. A step
 // with the Subject of the step before it starts that time again: it is the next batch of one item, and
-// the writes that waited for the last batch go before it. A pass within a pass is part of the outer one.
+// the writes that waited for the batch before it go first. A pass within a pass is part of the outer one.
 func WithBackgroundPass(ctx context.Context) context.Context {
 	if backgroundPassOf(ctx) != nil {
 		return ctx
