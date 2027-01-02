@@ -137,6 +137,7 @@ interface MarginSheetProps {
   desktopControl?: ReactNode;
   drawer?: boolean;
   model: MarginSheetModel;
+  right?: string;
 }
 
 export function MarginSheet({
@@ -144,6 +145,7 @@ export function MarginSheet({
   desktopControl,
   drawer = false,
   model,
+  right,
 }: MarginSheetProps): ReactNode {
   const {
     actions,
@@ -314,6 +316,7 @@ export function MarginSheet({
           marginRef.current = element;
         }}
         role={sheet.expanded && compactSheet ? "dialog" : undefined}
+        style={drawer || right === undefined ? undefined : { right }}
       >
         {compactSheet ? (
           <>
