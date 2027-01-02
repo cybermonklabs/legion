@@ -1,10 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -297,6 +302,10 @@ func newHeldCloseAttestationRig(t *testing.T, closes *heldCloseRequests) (*tasks
 		app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 	})
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if suffix, found := strings.CutPrefix(req.URL.Path, repository+"/pulls/"); req.Method == http.MethodGet && found && !strings.Contains(suffix, "/") {
+			r.pullAnswers(w, req)
+			return
+		}
 		if r.repo.Handler(w, req) {
 			return
 		}
@@ -410,14 +419,7 @@ func newDeliveryCheckRun(t *testing.T, checks []string, assigned [][2]string) *d
 	merger := takeNamedMerger(r, client, "deliver", head, pull)
 	landed := mergeAttestationInput(r, "main", named[1])
 	protectedBase(landed)
-	var mergedAt time.Time
-	if err := provider.QueryRow(t.Context(), `update pull_request_heads
-		set state = 'merged', merge_commit_sha = $4, merged_at = now(), event_at = now(), checked_at = now(),
-		    verified_repository_event_at = now()
-		where repo = $1 and number = $2 and head_sha = $3 and base_ref = 'main'
-		returning merged_at`, liveRepo, pull, head, landed).Scan(&mergedAt); err != nil {
-		t.Fatalf("stage merge: record the provider's protected merge of %s#%d at %s: %v", liveRepo, pull, landed, err)
-	}
+	landOutstandingPull(r, pull, head, landed)
 	merger.submit(t, client, report.Facts{Summary: "Delivered the reviewed change.", Commit: head,
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull, MergeCommit: landed}})
 	merger.worker.endTurn()
@@ -427,6 +429,69 @@ func newDeliveryCheckRun(t *testing.T, checks []string, assigned [][2]string) *d
 	})
 	d.pull, d.merge = pull, landed
 	return d
+}
+
+const outstandingWebhookSecret = "outstanding-merge-fixture"
+
+func landOutstandingPull(r *tasksRig, number int, head, merge string) {
+	t := r.t
+	t.Helper()
+	listener := startIdleRigListener(t, r.cfg.NatsURLs[0], "outstanding-merge", "ENVOY_WEBHOOKS=github",
+		"ENVOY_GITHUB_WEBHOOK_SECRET="+outstandingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number)
+	var pull map[string]any
+	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &pull)
+	r.hub("merge", http.MethodPatch, pullPath, map[string]string{"state": "closed"}, http.StatusOK, nil)
+	r.githubMu.Lock()
+	r.merged[number] = merge
+	r.githubMu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	pull["state"], pull["merged"], pull["merge_commit_sha"] = "closed", true, merge
+	pull["merged_at"], pull["closed_at"], pull["updated_at"] = now, now, now
+	pull["user"] = map[string]string{"login": "fixture-worker", "type": "User"}
+	body, err := json.Marshal(map[string]any{
+		"action": "closed", "number": number, "pull_request": pull,
+		"repository": map[string]any{"id": attestationRepositoryID, "full_name": liveRepo,
+			"name": "widgets", "default_branch": "main", "owner": map[string]string{"login": "acme"}},
+		"installation": map[string]int{"id": 77}, "sender": map[string]string{"login": "fixture-worker", "type": "User"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(outstandingWebhookSecret))
+	mac.Write(body)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.url+"/webhook/github", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-GitHub-Event", "pull_request")
+	request.Header.Set("X-GitHub-Delivery", "outstanding-merge-"+r.key)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		answer, _ := io.ReadAll(response.Body)
+		t.Fatalf("stage merge: the signed webhook of the merged %s#%d = %d %s", liveRepo, number, response.StatusCode, answer)
+	}
+	testwait.WithinPolling(t, outstandingWait, testwait.Poll, "stage merge: Dispatch to record the protected finalization from the webhook", func() bool {
+		for _, event := range scratchEventsOf(t, r.dispatch.base, r.key) {
+			var final struct {
+				Number    int    `json:"number"`
+				Head      string `json:"head"`
+				Merge     string `json:"merge"`
+				Protected bool   `json:"protected"`
+			}
+			if event.Type == "pull_request.finalized" && json.Unmarshal(event.Payload, &final) == nil &&
+				final.Number == number && final.Head == head && final.Merge == merge && final.Protected {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func containsPull(pulls []dispatch.WorkflowPull, number int, merge string) bool {
