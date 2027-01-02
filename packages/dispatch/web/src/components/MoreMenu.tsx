@@ -40,7 +40,7 @@ function words({ children, copied, icon, label, refusal }: MoreRowProps): ReactN
       </span>
       {copied === undefined ? null : (
         <span className="ms-auto shrink-0">
-          <Icon name={copied.status === "copied" ? "check" : "copy"} />
+          <Icon name="copy" />
         </span>
       )}
     </>
