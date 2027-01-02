@@ -35,7 +35,7 @@ It leaves out Kubernetes paths (`/api/v1/namespaces/…`), the Go package `ateap
 
 Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls nothing: recorded answers and log lines with their READMEs, changelog fragments and comments in migrations.
 
-`scripts/e2e/goal-context-reader.ts`, which `goal_context_reader_live_test.go` runs, still names three addresses under `/api/v1`. They are the ones that `packages/pi-shared/src/goal-context.ts` reads in production, and the proof compares them with those reads. They move when that code moves.
+`scripts/e2e/goal-context-reader.ts`, which `goal_context_reader_live_test.go` runs, still names three addresses under `/api/v1`. They are the ones that `packages/pi-shared/src/goal-context.ts` reads in production, and the proof compares them with those reads. INFRA-10464 moves that code and deletes those routes, so the three lines move there.
 
 **Proven by:** FILL
 

@@ -76,3 +76,4 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - first-chain: 20270102T052316Z-a26e820c3bf2-a66b
 - base-chain: 20270102T052317Z-454c76d70479-f41d
 - last-reader: 
+- 05:40Z: packages/pi-shared/src/goal-context.ts is INFRA-10464's move (its table: dispatch://INFRA-10464/comment/27b5ca65-b6db-465f-b63a-a96b223eb9ce); nothing to raise. Both heads merge cleanly onto main 27891442ab, no new /api/v1 line there.
