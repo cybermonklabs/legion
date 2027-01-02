@@ -1,10 +1,9 @@
 import type { DecisionEntry } from "@legion/contracts";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { useReadState, useStateNow } from "../../api/page-error";
+import { useStateNow } from "../../api/page-error";
 import { referenceTargetsQuery } from "../../api/queries";
 import type { QueryErrorProps } from "../../components/QueryError";
-import { EVENT_FRESH } from "../refs/reference-queries";
+import { useReferenceTargets } from "../refs/useReferenceTargets";
 import type { StatementWords } from "./adapters";
 import { blockWords } from "./block-words";
 
@@ -30,14 +29,10 @@ export function useStatementExcerpts(
     [decisions]
   );
   const targetsQuery = referenceTargetsQuery(references);
-  const { error } = useReadState(targetsQuery.queryKey);
   const stateNow = useStateNow(targetsQuery.queryKey);
-  const read = useQuery({
-    ...targetsQuery,
-    ...EVENT_FRESH,
-    placeholderData: keepPreviousData,
-  });
-  const targets = read.data?.targets;
+  const { data, read, state } = useReferenceTargets(targetsQuery);
+  const { error } = state;
+  const targets = data?.targets;
   const statementOf = useMemo(() => {
     const named = new Map((targets ?? []).map((target) => [target.ref, target]));
     return (reference: string) => {

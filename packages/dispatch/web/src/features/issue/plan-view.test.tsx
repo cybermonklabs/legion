@@ -407,6 +407,32 @@ test("a step that the plan comes to point at a second requirement stands under b
   expect(treeReads).toBe(1);
 });
 
+test("the steps and the task cards keep their words when a task joins the plan and the read of the longer list of names gets no answer, and the new step stands under its id", async () => {
+  blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+  const page = openPlan();
+  const written = await planWords(page);
+  await waitFor(() => expect(stepsUnder(VIEW_ROWS.r1)).toEqual(["t1"]));
+  const words = STEP_WORDS.t1 as string;
+  const drawn = part();
+  const named = () => [part(), written].map((place) => place?.textContent?.includes(words));
+  expect(named()).toEqual([true, true]);
+
+  let asked = 0;
+  names = async () => {
+    asked += 1;
+    return Response.json({ error: "Dispatch is starting" }, { status: 503 });
+  };
+  blocks = [...blocks, planStep("t2", [requirement(VIEW_IDS.r1)])];
+  await act(async () => {
+    await page.client.invalidateQueries({ queryKey: artifactBlocksQuery(PLAN.id).queryKey });
+  });
+  await waitFor(() => expect(asked).toBe(1));
+  await waitFor(() => expect(stepsUnder(VIEW_ROWS.r1)).toEqual(["t1", "t2"]));
+  expect(page.client.isFetching()).toBe(0);
+  expect(part(), "the part was drawn anew").toBe(drawn);
+  expect(named()).toEqual([true, true]);
+});
+
 test("a step's state comes with the runs that the reader opens below, and the view reads no runs for it before", async () => {
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
   runs.mockResolvedValue({

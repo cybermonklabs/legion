@@ -39,6 +39,9 @@ interface DaemonInput {
 
 type FailedAction = { readonly kind: "save" | "remove" | "input"; readonly message: string };
 
+const DAEMONS_LOADING = "Loading Legion daemons…";
+const DAEMONS_FAILED = "Couldn't load the Legion daemons.";
+
 type PreviousDaemon = { previous: LegionSetting | null | undefined };
 
 export function legionStateUrl(raw: string): { readonly url: string; readonly refusal: string } {
@@ -84,6 +87,7 @@ export function LegionDaemonsSection(): ReactNode {
   const [stateUrl, setStateUrl] = useState("");
   const [failedAction, setFailedAction] = useState<FailedAction>();
   const legion = useLegionDaemons();
+  const unread = legion.daemonReads.some(({ replaced }) => replaced);
   const daemonKey = (named: string) => legionDaemonQuery(named).queryKey;
   const saveDaemon = useKeyedWrite<LegionSetting, DaemonInput, PreviousDaemon>({
     method: "PUT",
@@ -196,68 +200,81 @@ export function LegionDaemonsSection(): ReactNode {
         {human ? "" : " Sign in to name one."}
       </p>
 
-      {legion.isPending ? (
-        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading Legion daemons…</p>
-      ) : null}
-      {legion.replaced ? (
+      {legion.projectsRead.replaced ? (
         <div className="mt-6">
-          <PageError message="Couldn't load the Legion daemons." reads={legion.reads} />
+          <PageError message={DAEMONS_FAILED} reads={[legion.projectsRead]} />
         </div>
-      ) : null}
-      {legion.daemons !== undefined && legion.projects !== undefined ? (
+      ) : legion.projects === undefined ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>{DAEMONS_LOADING}</p>
+      ) : (
         <>
-          <RefreshFailed className="mt-6" reads={legion.reads} what="the Legion daemons" />
-          <TableShell
+          <RefreshFailed
             className="mt-6"
-            holdsControls={human && legion.daemons.length > 0}
-            label="Legion daemons"
-          >
-            <TableHead>
-              <TableHeadCell>Project</TableHeadCell>
-              <TableHeadCell>Daemon state URL</TableHeadCell>
-              <TableHeadCell>Changed</TableHeadCell>
-              {human ? (
-                <TableHeadCell>
-                  <span className="sr-only">Actions</span>
-                </TableHeadCell>
-              ) : null}
-            </TableHead>
-            <TableBody>
-              {legion.daemons.length === 0 ? (
-                <TableEmpty colSpan={human ? 4 : 3}>
-                  <span data-legion-daemons-empty>No project names a Legion daemon yet.</span>
-                </TableEmpty>
-              ) : (
-                legion.daemons.map((setting) => (
-                  <TableRow data-legion-daemon={setting.project} key={setting.project}>
-                    <TableCell tone="primary">
-                      <code className="font-mono">{setting.project}</code>
-                    </TableCell>
-                    <TableCell data-legion-daemon-url tone="secondary">
-                      <code className="font-mono">{setting.state_url}</code>
-                    </TableCell>
-                    <TableCell tone="secondary">
-                      <Timestamp at={setting.updated_at} className={textMutedOnSurface} />
-                    </TableCell>
-                    {human ? (
-                      <TableCell align="right">
-                        <Button
-                          aria-label={`${removing === setting.project ? "Removing" : "Remove"} the Legion daemon of ${setting.project}`}
-                          onClick={
-                            heldPress(writing, () => removeDaemon.mutate(setting.project)).onClick
-                          }
-                          pending={writing}
-                          variant="link-danger"
-                        >
-                          {removing === setting.project ? "Removing…" : "Remove"}
-                        </Button>
+            reads={[legion.projectsRead, ...legion.daemonReads]}
+            what="the Legion daemons"
+          />
+          {legion.daemons.length > 0 || !unread ? (
+            <TableShell
+              className="mt-6"
+              holdsControls={human && legion.daemons.length > 0}
+              label="Legion daemons"
+            >
+              <TableHead>
+                <TableHeadCell>Project</TableHeadCell>
+                <TableHeadCell>Daemon state URL</TableHeadCell>
+                <TableHeadCell>Changed</TableHeadCell>
+                {human ? (
+                  <TableHeadCell>
+                    <span className="sr-only">Actions</span>
+                  </TableHeadCell>
+                ) : null}
+              </TableHead>
+              <TableBody>
+                {legion.daemons.length === 0 ? (
+                  <TableEmpty colSpan={human ? 4 : 3}>
+                    {legion.loading ? (
+                      DAEMONS_LOADING
+                    ) : (
+                      <span data-legion-daemons-empty>No project names a Legion daemon yet.</span>
+                    )}
+                  </TableEmpty>
+                ) : (
+                  legion.daemons.map((setting) => (
+                    <TableRow data-legion-daemon={setting.project} key={setting.project}>
+                      <TableCell tone="primary">
+                        <code className="font-mono">{setting.project}</code>
                       </TableCell>
-                    ) : null}
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </TableShell>
+                      <TableCell data-legion-daemon-url tone="secondary">
+                        <code className="font-mono">{setting.state_url}</code>
+                      </TableCell>
+                      <TableCell tone="secondary">
+                        <Timestamp at={setting.updated_at} className={textMutedOnSurface} />
+                      </TableCell>
+                      {human ? (
+                        <TableCell align="right">
+                          <Button
+                            aria-label={`${removing === setting.project ? "Removing" : "Remove"} the Legion daemon of ${setting.project}`}
+                            onClick={
+                              heldPress(writing, () => removeDaemon.mutate(setting.project)).onClick
+                            }
+                            pending={writing}
+                            variant="link-danger"
+                          >
+                            {removing === setting.project ? "Removing…" : "Remove"}
+                          </Button>
+                        </TableCell>
+                      ) : null}
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </TableShell>
+          ) : null}
+          {unread ? (
+            <div className="mt-6">
+              <PageError message={DAEMONS_FAILED} reads={legion.daemonReads} />
+            </div>
+          ) : null}
 
           {human ? (
             <form
@@ -301,7 +318,7 @@ export function LegionDaemonsSection(): ReactNode {
             </div>
           ) : null}
         </>
-      ) : null}
+      )}
     </section>
   );
 }

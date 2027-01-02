@@ -2,6 +2,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
+import { hasAnswer, readState } from "../../api/page-error";
 import type { TextExtent } from "./code-ranges";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
@@ -64,14 +65,14 @@ export function useTextReferences(
         (key) =>
           !knownIssues.includes(key) &&
           (keyMayNameIssue(key, projects) ||
-            client.getQueryState(issueSummaryQuery(key).queryKey)?.status === "success")
+            hasAnswer(readState(client, issueSummaryQuery(key).queryKey)))
       ),
     [client, knownIssues, projects, writtenKeys]
   );
 
   const subscribed = !useContext(ReferenceReadsHeld);
   const together = useReadsTogether();
-  const issues = useQueries({
+  const summaries = useQueries({
     queries: keys.map((key) =>
       readTogetherOptions(
         {
@@ -83,10 +84,17 @@ export function useTextReferences(
         together
       )
     ),
-    combine: (summaries): readonly string[] =>
-      keys.filter((_, index) => summaries[index]?.isSuccess === true),
+    combine: (reads) => reads.map(({ data, error }) => ({ error, held: data !== undefined })),
     subscribed,
   });
+  const linked = keys
+    .filter(
+      (key, at) =>
+        summaries[at]?.held === true &&
+        hasAnswer(readState(client, issueSummaryQuery(key).queryKey))
+    )
+    .join(" ");
+  const issues = useMemo(() => (linked === "" ? NO_ISSUES : linked.split(" ")), [linked]);
 
   const { answer: questionMap, awaiting: mapAwaited } = useQuestionMap(source, questions);
   const askedQuestions = useMemo(() => questionReferences(questionMap) ?? NO_MAP, [questionMap]);

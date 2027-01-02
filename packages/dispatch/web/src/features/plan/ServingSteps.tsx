@@ -1,12 +1,13 @@
 import type { Artifact } from "@legion/contracts";
 import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
-import { keepPreviousData, type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { usePageRead } from "../../api/page-error";
 import { artifactBlocksQuery, issueStepsQuery } from "../../api/queries";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import type { ViewStep } from "../conversation-tree/views/view-parts";
 import { documentSourceOf } from "../refs/text-references";
+import { useReferenceTargets } from "../refs/useReferenceTargets";
 import { planRuns } from "./plan-runs";
 import { planTaskNamesQuery, planTasks } from "./plan-tasks";
 
@@ -21,9 +22,25 @@ export function usePlanSteps(artifact: Artifact | undefined, inTree: boolean) {
   const read = blocksRead.replaced ? undefined : blocks.data;
   const tasks = useMemo(() => planTasks(artifact, read), [artifact, read]);
   const query = useMemo(() => planTaskNamesQuery(tasks), [tasks]);
-  const names = useQuery({ ...query, enabled: false, placeholderData: keepPreviousData });
+  const {
+    data: names,
+    read: namesRead,
+    state: namesState,
+  } = useReferenceTargets({
+    ...query,
+    enabled: false,
+  });
   const serving = inTree && tasks.some((task) => task.serves.some(isRequirementNodeAddress));
-  return { blocks, blocksRead, drawsTree: serving && !hasNoAnswer(names), names, serving, tasks };
+  const unnamed = names === undefined && hasNoAnswer(namesRead);
+  return {
+    blocks,
+    blocksRead,
+    drawsTree: serving && !unnamed,
+    names,
+    namesComing: namesState.kind === "loading",
+    serving,
+    tasks,
+  };
 }
 
 export function ServingSteps({
@@ -39,7 +56,7 @@ export function ServingSteps({
   issueKey: string;
   onKnown: (artifactId: string) => void;
 }): ReactNode {
-  const { blocks, drawsTree, names, serving, tasks } = usePlanSteps(artifact, inTree);
+  const { blocks, drawsTree, names, namesComing, serving, tasks } = usePlanSteps(artifact, inTree);
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false }).data;
   const tree = useQuery({
     ...conversationTreeQuery(issueKey),
@@ -47,9 +64,8 @@ export function ServingSteps({
     refetchOnMount: false,
     refetchOnWindowFocus: false,
   });
-  const namesComing = names.data === undefined || names.isPlaceholderData;
   const steps = useMemo<readonly ViewStep[]>(() => {
-    const targets = new Map(names.data?.targets.map((target) => [target.ref, target]));
+    const targets = new Map(names?.targets.map((target) => [target.ref, target]));
     const { cardRuns } = planRuns(runs, artifact, new Set(tasks.map((task) => task.id)));
     const source = documentSourceOf(artifact.id, artifact.issue_key);
     return tasks.flatMap((task) => {
@@ -66,11 +82,11 @@ export function ServingSteps({
         },
       ];
     });
-  }, [artifact, names.data, namesComing, runs, tasks]);
+  }, [artifact, names, namesComing, runs, tasks]);
 
   const [drawn, setDrawn] = useState(false);
   const shown = drawsTree && !hasNoAnswer(tree);
-  const settled = !shown || (names.data !== undefined && drawn);
+  const settled = !shown || (names !== undefined && drawn);
   const known = hasNoAnswer(blocks) || (blocks.data !== undefined && settled);
   useLayoutEffect(() => {
     if (known) onKnown(artifact.id);

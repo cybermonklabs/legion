@@ -25,9 +25,9 @@ import { plainHeadlineText } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { EVENT_FRESH } from "../refs/reference-queries";
 import { useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
 import { parseNodeReference } from "../refs/routes";
+import { useReferenceTargets } from "../refs/useReferenceTargets";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   StepHistory,
@@ -250,7 +250,7 @@ function Tasks({
   const data = blocksRead.replaced ? undefined : blocks.data;
   const tasks = useMemo(() => planTasks(artifact, data), [artifact, data]);
   const names = useMemo(() => planTaskNamesQuery(tasks), [tasks]);
-  const named = useQuery({ ...names, ...EVENT_FRESH }).data;
+  const named = useReferenceTargets(names).data;
   const targets = useMemo(
     () => new Map(named?.targets.map((target) => [target.ref, target])),
     [named]

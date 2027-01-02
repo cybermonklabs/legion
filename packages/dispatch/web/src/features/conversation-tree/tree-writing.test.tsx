@@ -1192,6 +1192,37 @@ test.each(
   }
 );
 
+test.each(["accept", "edit", "reject"] as const)(
+  "%s of a proposal keeps its focus to itself when another person settles the proposal and the reader pressed and saved nothing",
+  async (resting) => {
+    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+    await withTree(store, async ({ client, row }) => {
+      const id = `requirement/${IDS.r1}`;
+      const button = () => row(id).querySelector<HTMLElement>(`[data-tree-act="${resting}"]`);
+      act(() => button()?.focus());
+      expect(document.activeElement).toBe(button());
+      const landed: EventTarget[] = [];
+      const note = ({ target }: FocusEvent) => {
+        if (target !== null) landed.push(target);
+      };
+      document.addEventListener("focusin", note);
+      try {
+        store.nodes = store.nodes.map((node) =>
+          node.id === IDS.r1 ? { ...node, state: "settled" } : node
+        );
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: conversationTreeKey(KEY) });
+        });
+        await waitFor(() => expect(button()).toBeNull());
+        await afterFrameAndTasks();
+        expect(landed).toEqual([]);
+      } finally {
+        document.removeEventListener("focusin", note);
+      }
+    });
+  }
+);
+
 test("a change that an act makes in the page's own copy of the tree does not count as a read of the tree", async () => {
   const answer = Promise.withResolvers<void>();
   const store: Store = { held: answer.promise, nodes: sampleNodes(), sent: [] };

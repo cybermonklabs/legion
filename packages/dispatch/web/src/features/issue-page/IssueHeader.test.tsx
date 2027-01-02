@@ -3537,6 +3537,67 @@ test("a close whose dry run is refused for another reason says why, and the stat
   }
 });
 
+test.each([
+  {
+    act: "close_issue",
+    from: issue,
+    picked: "In progress",
+    says: ANSWER_LINES.saving_close,
+    writes: "done",
+  },
+  {
+    act: "reopen_into_backlog",
+    from: { ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" },
+    picked: undefined,
+    says: ANSWER_LINES.saving_reopen,
+    writes: "backlog",
+  },
+] as const)(
+  "$act stays held and says $says until its own write ends, also when another status is picked meanwhile",
+  async ({ act: name, from, picked, says, writes }) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(from);
+    const own = Promise.withResolvers<IssueDetails>();
+    const next = Promise.withResolvers<IssueDetails>();
+    const patchIssue = answerIssuePatches()
+      .mockImplementationOnce(() => own.promise)
+      .mockImplementation(() => next.promise);
+    const view = renderHeader();
+    const sent = () => patchIssue.mock.calls.map(([, input]) => input);
+
+    try {
+      const pressed = await screen.findByRole("button", { name: CONTROL_LABELS[name] });
+      await user.click(pressed);
+      await waitFor(() => expect(sent()).toEqual([{ status: writes }]));
+      if (picked !== undefined) {
+        const status = screen.getByRole("combobox", STATUS);
+        await pickIn(user, () => status, picked);
+        await waitFor(() => expect(status).toHaveTextContent(new RegExp(`^${picked}$`, "u")));
+      }
+      expect(pressed).toHaveTextContent(says);
+      expect(pressed).toHaveAttribute("aria-disabled", "true");
+      await user.click(pressed);
+      await afterFrameAndTasks();
+      expect(sent()).toEqual([{ status: writes }]);
+
+      await act(async () => own.reject(new ApiError(409, { code: "CONFLICT", error: "Refused" })));
+      await waitFor(() => expect(pressed).toHaveTextContent(CONTROL_LABELS[name]));
+      expect(pressed).not.toHaveAttribute("aria-disabled");
+      await afterFrameAndTasks();
+      expect(sent()).toEqual(
+        picked === undefined
+          ? [{ status: writes }]
+          : [{ status: writes }, { status: "in_progress" }]
+      );
+    } finally {
+      next.resolve(from);
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
 test("Close issue says Closing… while its dry run is out, keeps the focus, and a second Enter sends nothing", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issueWithOpenChild);

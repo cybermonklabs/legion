@@ -1,12 +1,11 @@
 import type { IssueDetails } from "@legion/contracts";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { referenceTargetsQuery } from "../../api/queries";
 import { citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
 import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-queries";
+import { useReferenceTargets } from "../refs/useReferenceTargets";
 
 export interface DashboardNameSources {
   readonly texts: readonly string[];
@@ -37,11 +36,7 @@ export function useDashboardNames(
   }, [references, texts]);
   const asked = useRef<readonly string[]>(NO_REFERENCES);
   if (settled) asked.current = cited;
-  const targets = useQuery({
-    ...referenceTargetsQuery(asked.current),
-    ...EVENT_FRESH,
-    placeholderData: keepPreviousData,
-  }).data?.targets;
+  const targets = useReferenceTargets(referenceTargetsQuery(asked.current)).data?.targets;
   const naming = useMemo(() => {
     if (issue === undefined || targets === undefined) return undefined;
     const context = treeContext({ issue, targets });

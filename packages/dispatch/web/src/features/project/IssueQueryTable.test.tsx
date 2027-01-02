@@ -15,7 +15,13 @@ import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import {
+  ApiError,
+  api,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+  RequestTimeoutError,
+} from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { documentIssueQuery } from "../../api/issue-query";
 import { liveSocketFor } from "../../api/live-socket";
@@ -356,7 +362,7 @@ const revoked: DispatchEvent = {
   payload: { change: "person_removed", project: "CORE" },
 };
 
-for (const boundary of ["access revocation", "an event stream gap"] as const) {
+for (const boundary of ["access revocation", "an incomplete replay"] as const) {
   test(`a document query clears visible rows and rejects an old read at ${boundary}`, async () => {
     const stale = Promise.withResolvers<TestPage>();
     const fresh = Promise.withResolvers<TestPage>();
@@ -410,7 +416,7 @@ for (const boundary of ["access revocation", "an event stream gap"] as const) {
       });
       expect(signals).toHaveLength(2);
       expect(signals[1]?.aborted).toBe(false);
-      if (boundary === "an event stream gap") {
+      if (boundary === "an incomplete replay") {
         await replay(true);
         expect(
           screen.getByRole("link", { name: "CORE-1 Private before the boundary" })
@@ -464,6 +470,10 @@ for (const boundary of ["access revocation", "an event stream gap"] as const) {
 for (const [outage, title] of [
   ["failed", "a document query whose read failed in an outage is read again once the feed is back"],
   ["hung", "a document query whose read hung in an outage is read again once the feed is back"],
+  [
+    "refused",
+    "a document query refused in an outage shows its error and is read again once the feed is back",
+  ],
   ["answered", "a document query answered before the feed is back is not read again"],
 ] as const) {
   test(title, async () => {
@@ -474,6 +484,7 @@ for (const [outage, title] of [
       signals.push(signal);
       if (!away || outage === "answered") return page(`Read ${signals.length}`);
       if (outage === "hung") return hung.promise;
+      if (outage === "refused") throw refusal();
       throw new NetworkError("/api/v2/issues", new TypeError("Failed to fetch"));
     });
     const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
@@ -501,20 +512,33 @@ for (const [outage, title] of [
       away = true;
       await act(async () => sockets.latest().restart());
       await tick(2_000);
-      const sent = { failed: 4, hung: 2, answered: 2 }[outage];
+      const sent = { failed: 4, hung: 2, refused: 2, answered: 2 }[outage];
       expect(signals).toHaveLength(sent);
-      expect(screen.queryByText("Could not load issues.") !== null).toBe(outage === "failed");
+      const says = (text: string) => screen.queryByText(text) !== null;
+      const kept = `CORE-1 Read ${outage === "answered" ? 2 : 1}`;
+      expect({
+        error: says("Could not load issues."),
+        line: says("Could not refresh the issues. Showing what was last loaded."),
+        row: screen.queryByRole("link", { name: kept }) !== null,
+      }).toEqual({
+        error: outage === "refused",
+        line: outage === "failed",
+        row: outage !== "refused",
+      });
 
       away = false;
       await startFeed();
       for (let heartbeat = 0; heartbeat < 8; heartbeat += 1) {
         await tick(15_000, 5_000);
+        if (outage === "hung" && heartbeat === 1) {
+          hung.reject(new RequestTimeoutError("/api/v2/issues", REQUEST_DEADLINE_MS));
+        }
         await act(async () => sockets.latest().receive({ type: "heartbeat" }));
       }
-      const last = outage === "answered" ? sent : sent + 1;
+      const last = { failed: 5, hung: 4, refused: 3, answered: 2 }[outage];
       expect(signals).toHaveLength(last);
       expect(screen.getByRole("link", { name: `CORE-1 Read ${last}` })).toBeDefined();
-      expect(screen.queryByText("Could not load issues.")).toBeNull();
+      expect(screen.queryByText(/^Could not (load|refresh) /)).toBeNull();
     } finally {
       mounted?.stop();
       liveSocketFor(client).close();

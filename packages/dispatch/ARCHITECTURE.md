@@ -146,9 +146,9 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
   A document version's validated text and a stored file's bytes have separate cache entries under the same artifact/version prefix, because a file can become a document while its earlier bytes are still cached.
-  A change of access, and a resume whose replay is not complete, drop the lists of references before those are read again, because what was read before belongs to the old access.
+  A change of access, and a resume whose replay is not complete, drop the lists of references, and the issue query that a document draws, before those are read again, because what was read before belongs to the old access.
   A lost connection alone keeps them: its replay brings each event that was missed, a change of access among them, so to drop them would only take the rows and the place from the reader.
-  The other lists, which `lostConnectionReads` names, stay drawn through a lost connection until Dispatch has answered the reads that go out at once, because no answer is not a refusal.
+  The reads that `lostConnectionReads` names, that issue query among them, go out again at once, and what they drew stays until Dispatch has answered them, because no answer is not a refusal.
   Only such an answer (`answerAfterGap`) may move the focus from a row of the timeline or an entry of the history that it takes away: an ordinary read or a change of access brings another person's act, which moves no focus.
 
 - What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
@@ -299,9 +299,8 @@ Each concern goes through one module (paths under `web/src/`):
   Only an issue's steps, its handoffs, one handoff and Done's facts carry `discardOnAccessRefusal`, with which a refusal empties the cache (`api/query-refresh.ts`).
   A refused next or previous page is not a refusal of its list (`stateOf` there and `noteFailure` in `api/query-client.ts`): the rows already read stay, and its error stands where its rows would.
   A lost live connection and an event that names a change of access are no refusal, so neither takes a drawn page away.
-  After such an event, and when Dispatch cannot say that the replay after a lost connection is complete, the reads of `readsKeptWhileDrawn`, which are those of `lostConnectionReads` and the check-ins, lose their answers at once where nothing observes them; the others keep theirs until they are answered or refused.
-  The issue query that a document draws is the exception (`discardData`): its rows go at once, drawn or not, since an access change can take single rows out of it.
-  At a change of access and after an incomplete replay, the references of an issue and their counts go at once for the same reason (`accessChangeReads`).
+  After such an event, and when Dispatch cannot say that the replay after a lost connection is complete, the reads of `readsKeptWhileDrawn`, which are those of `lostConnectionReads` but the document's issue query, and the check-ins, lose their answers at once where nothing observes them; the others keep theirs until they are answered or refused.
+  The issue query that a document draws, the references of an issue and their counts go at once then, drawn or not, since a change of access can take single rows out of them (`discardData` in `accessChangeReads`).
   A read that loses its answer so forgets that it failed, but not that it was refused.
 
 - A refusal outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
@@ -317,14 +316,16 @@ Each concern goes through one module (paths under `web/src/`):
   `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
 
 - Outside that rule for reads are the places that give way to their error at any failed read:
-  the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the broadcasts, the Verification tab and an agent's card on the Agents page.
+  the delivery settings form, the margin's comments, the list of people, the collaborators, the broadcasts, the Verification tab and an agent's card on the Agents page.
   A read that only adds to a page, such as an issue's subscribers or a pull request's checks, keeps its data when a later read gets no answer.
-  Its error takes its place where nothing was loaded, and at a refusal too where it reads `replaced` of `usePageRead`, as the count of subscribers does.
+  Its error takes its place where nothing was loaded, and at a refusal too where it reads `replaced` of `usePageRead`, as the count of subscribers and the requirement coverage on the old Spec tab do.
   A part that reads through `useKeptRead` keeps its data at a refusal, in the words of a read with no answer, and one that draws a query's own `data` keeps it with no line.
   `standsFailed` in `features/refs/reference-target.ts` tells only that there is no answer, so a part that uses it alone keeps its data at a refusal too.
   The Legion block, Referenced by, an issue's activity, the Conversation, the Reviews dialog and the check of a lost token's projects say a failed read in a line beside what they keep.
   So does an opened, paged list of an issue's references in Artifacts; the counts above it keep what they have without a line.
   The default assignees in Settings keep what they have under the line of the projects, and have a line of their own where Dispatch refuses the read or a listed project has none in it.
+  The Legion daemons in Settings give each project's row to that project's own read, and the form to the list of projects, so a project added while the page is open takes nothing away.
+  A part that reads the names of a list of references keeps those it drew while that list grows, until the read of the longer list has answered or is refused (`useReferenceTargets` in `features/refs/`); the titles of blocking issues in Details go at its failure, under their own line.
   The old issue page's Threads tab draws its rows from several lists under one line: a refused list loses its rows, the open one too, and the other lists keep theirs.
   A refusal of the reader's unread replies, or of their Inbox, takes only the rows of "Waiting on me", whose count stays.
 
