@@ -40,7 +40,7 @@ func TestTheStopAndTheMoveOfATaskIssuesClaimsActOnlyWhileTheIssueIsPlacedInTheir
 	queued, q := f.queuedInOwnTree(t)
 	stands := f.w.placedIn(custodyTestIssue, closingTreeMovedTo)
 
-	stopErr := f.w.outbox.stopElsewhereWhile(f.ctx, record.Issue{Key: custodyTestIssue, Tree: closingTreeMovedTo}, stands)
+	stopErr := f.w.outbox.stopElsewhereWhile(f.ctx, record.Issue{Key: custodyTestIssue, Tree: closingTreeMovedTo}, 0, stands)
 	testwait.Returns(t, "the ready worker to settle", f.m.Wait)
 	if !errors.Is(stopErr, supervise.ErrStepLeft) || closingTreeStops(f.r.rt, f.worker) != 0 || f.m.Claim().RunsNothing() {
 		t.Fatalf("the stop outside tree %s answered %v, stopped the ready worker %d times and left it %s; want supervise.ErrStepLeft, no stop and the worker ready",

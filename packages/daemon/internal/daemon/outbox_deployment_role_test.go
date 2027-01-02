@@ -35,7 +35,7 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 		}
 		runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-		err := runner.stopElsewhere(ctx, child)
+		err := runner.stopElsewhere(ctx, child, 0)
 
 		if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(checker)) {
 			t.Fatalf("stopElsewhere = %v, want a wait naming the checker's claim %s, still in tree %s", err, checker, parent)
