@@ -49,10 +49,24 @@ func dispatchDeleteComment() Declaration {
 				Condition: "when the ID is a reference and its owner must be checked",
 			},
 			{
+				Name:      "list-issue-message",
+				Role:      Support,
+				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/messages", Document: Public, QueryKeys: []string{"limit", "offset"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue", "limit", "page_token"}}},
+				Condition: "when a short ID occurs in a message reference on an issue",
+			},
+			{
+				Name:      "read-message",
+				Role:      Support,
+				Route:     Route{Method: "GET", Path: "/api/v2/messages/{id}", Document: Public, QueryKeys: []string{"session"}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments/{id}", Document: Public, QueryKeys: []string{"session"}}},
+				Condition: "when the ID is a message reference and the message\u2019s issue must be checked",
+			},
+			{
 				Name:      "read-issue",
 				Role:      Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}", Document: Public, QueryKeys: []string{"exclude"}},
-				Condition: "when a referenced comment was missing and the issue must be checked for the refusal",
+				Condition: "when a referenced comment or message was missing and the issue must be checked for the refusal",
 			},
 			{
 				Name:   "delete-comment",
