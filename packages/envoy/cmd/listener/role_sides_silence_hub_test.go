@@ -180,6 +180,10 @@ type leaderlessHub struct {
 	others   []int
 }
 
+func claimStream(replicas int) nats.StreamConfig {
+	return nats.StreamConfig{Name: roleClaimStream, Subjects: []string{"$KV." + bus.RoleClaimBucket + ".>"}, AllowDirect: true, Replicas: replicas}
+}
+
 func startLeaderlessHub(t *testing.T) *leaderlessHub {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
@@ -187,6 +191,7 @@ func startLeaderlessHub(t *testing.T) *leaderlessHub {
 	if leader < 0 {
 		t.Fatal("UNKNOWN: the hub has no meta leader from the start")
 	}
+	testnats.CreateStreamOn(t, testnats.Connect(t, cluster.Servers[leader].URL()), claimStream(3))
 	return &leaderlessHub{Cluster: cluster, follower: (leader + 1) % 3, others: []int{leader, (leader + 2) % 3}}
 }
 
@@ -462,7 +467,7 @@ func TestARecordThatWasReadBeforeItsStoreWentAwayStopsTheListener(t *testing.T) 
 	first := testnats.StartUnansweredRelayOn(t, hub, "$JS.API.STREAM.INFO.KV_"+groupStores[0])
 	second := testnats.StartUnansweredRelayOn(t, first.URL(), "$JS.API.STREAM.INFO.KV_"+groupStores[1])
 	admin := testnats.Connect(t, hub)
-	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: roleClaimStream, Subjects: []string{"$KV." + bus.RoleClaimBucket + ".>"}, AllowDirect: true})
+	testnats.CreateStreamOn(t, admin, claimStream(1))
 	testnats.RespondOn(t, admin, "test.no-meta-leader", noMetaLeader)
 	testnats.RespondOn(t, admin, "test.no-such-stream", `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
 	client, err := bus.Connect([]string{second.URL()})

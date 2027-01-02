@@ -482,7 +482,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		reads = bus.WithStreamReach(reads, newest)
 	}
-	base := takeoverBase(cfg, record)
+	base := messagesEndFrom(cfg, record)
 	next := record.Next
 	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.mailList)
 	if next == 0 {
@@ -656,10 +656,14 @@ const (
 	passToldPending
 )
 
-func takeoverBase(cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) time.Time {
+func messagesEndFrom(cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) time.Time {
 	if !cfg.sides.mayEndForAge(record.Role, false) {
 		return time.UnixMilli(0)
 	}
+	return takeoverBase(record)
+}
+
+func takeoverBase(record bus.TakeoverRecord) time.Time {
 	return time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
 }
 
