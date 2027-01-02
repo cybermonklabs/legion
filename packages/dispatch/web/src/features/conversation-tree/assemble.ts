@@ -1,7 +1,6 @@
+import type { Actor, Ask, DisplayTree } from "@legion/contracts";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { cutText } from "@legion/contracts/text-cut";
-
-import type { Actor, Ask, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { storedReading } from "../decision-card/stored-reading";
 import { firstSentenceOf } from "../issue-page/first-line";

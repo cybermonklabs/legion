@@ -20,8 +20,8 @@ import (
 
 // HoldAccess keeps each loss that names claims waiting until the transaction of ctx ends, and
 // answers accesscount.ErrMoved where the decision of ctx rests on access that has been lost. A trade
-// calls it before every other statement of its transaction, since a loss takes these locks before
-// those of the tokens. A name that the transaction holds already is not locked again. A new name
+// calls it after the lock of the ends and before every lock on a row, since a loss takes these locks
+// before those of the tokens. A name that the transaction holds already is not locked again. A new name
 // outside a decision (accesscount.Track) is an error, since nothing could be compared.
 func (s *Store) HoldAccess(ctx context.Context, claims oauthwire.Claims) error {
 	state, err := txOf(ctx)

@@ -470,7 +470,7 @@ func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone
 	lateOfAgent.PersonWords = false
 	standing := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: true}
 	reader := []string{laneReaderSubject()}
-	tooLong := randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))
+	tooLong := randRole(3000 - len(contracts.AgentTopicPrefix))
 	for index, row := range []struct {
 		name, session                    string
 		byAgent, edited, message, marked bool
@@ -481,14 +481,14 @@ func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone
 		want                             []storetest.RecipientRow
 	}{
 		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
-		{name: "a person's comment to a session whose subject is past the record's bound", session: tooLong},
+		{name: "a person's comment to a session whose id is past Envoy's bound", session: tooLong, names: []string{contracts.LegacyAgentSubject(tooLong)}},
 		{name: "a person's comment that names the session already", published: reader, names: reader, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose later copy was refused", refused: map[string]string{laneReaderSubject(): "too large"}, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
 		{name: "a person's comment whose write recorded its recipients", marked: true, names: reader, want: []storetest.RecipientRow{atCommitStored}},
 		{name: "an agent's comment", byAgent: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
 		{name: "an agent's edit of its comment", byAgent: true, edited: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
-		{name: "an agent's comment to a session whose subject is past the record's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
+		{name: "an agent's comment to a session whose id is past Envoy's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
 		{name: "an agent's message", byAgent: true, message: true, names: reader},
 	} {
 		copied := copiedComment(index + 1)
@@ -525,7 +525,7 @@ func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone
 			},
 			outcome: outcome{reached: reached},
 		}
-		sent.outcome.recipients, sent.outcome.unrecorded = deps.lookupPathRecipients(sent), unrecordedCopies(sent)
+		sent.outcome.recipients = deps.lookupPathRecipients(sent)
 		deps.late.keep([]*batchEvent{sent}, false, nil)
 		if err := deps.late.record(t.Context()); err != nil {
 			t.Fatalf("%s: record the late copy: %v", row.name, err)
