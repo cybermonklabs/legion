@@ -1,0 +1,1 @@
+set -x; cd packages/pi-envoy && bun run typecheck; echo tsc-pi-envoy $?; bun test --timeout=60000 src/subagent-inbox.test.ts; echo sub $?; cd ../daemon && go test ./internal/dispatch -run TestNoticeBodiesSince -count=1 && go vet ./internal/dispatch/; echo godaemon $?
