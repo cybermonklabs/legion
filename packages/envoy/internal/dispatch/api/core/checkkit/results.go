@@ -189,6 +189,8 @@ func (s *Server) DiscoverIssueChecks(
 		}
 		if gate != nil {
 			reader.gateHeads = gate.Heads
+		} else if err := reader.CloseRepositories(ctx, checks); err != nil {
+			return IssueCheckResults{}, reader, err
 		}
 		ctx = store.WithBackgroundPass(ctx)
 		reader.Learn(ctx, checks)
@@ -205,8 +207,15 @@ func (s *Server) DiscoverIssueChecks(
 		}
 	}
 	if !view.EveryResult {
+		var hidden hiddenRows
+		if reader != nil {
+			if hidden, err = reader.hiddenRowsOf(ctx, compared); err != nil {
+				return IssueCheckResults{}, reader, err
+			}
+		}
 		for index := range checks {
-			withholdUnseenResults(ctx, &checks[index], compared[index])
+			withholdUnseenResults(ctx, &checks[index], compared[index], hidden.derived(compared[index]))
+			hidden.withhold(&checks[index], compared[index])
 		}
 	}
 	// These placements are no evidence for pass_stands, which withholdUnseenResults judges again.

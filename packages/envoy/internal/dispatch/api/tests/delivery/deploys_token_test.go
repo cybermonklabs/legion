@@ -147,7 +147,7 @@ func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
 	}
 	empty := testserver.MustDeployRecorderRows(t, "")
 	service := "workflow"
-	if core.DeployRecorderRowsAllowsForTest(empty, model.Actor{Proven: true, Service: &service, ID: "session"}, "acme/widgets", "worker") {
+	if empty.Allows(model.Actor{Proven: true, Service: &service, ID: "session"}, "acme/widgets", "worker") {
 		t.Fatal("an unset policy admitted a recorder")
 	}
 }

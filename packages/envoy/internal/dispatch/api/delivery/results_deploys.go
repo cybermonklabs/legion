@@ -219,6 +219,9 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 	if input.ApplyReceipt != nil {
 		return s.recordReceiptDeploy(ctx, actor, input, record)
 	}
+	if err := s.refuseClosedRepository(ctx, actor, record); err != nil {
+		return model.Deploy{}, false, err
+	}
 	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
 	if err != nil {
 		return model.Deploy{}, false, err
@@ -243,6 +246,25 @@ func (s *Server) recordDeploy(r *http.Request, actor model.Actor, input DeployIn
 		conversationkit.PartialWriteRecipients(ctx)
 	}
 	return deploy, created, err
+}
+
+// refuseClosedRepository refuses a deploy of a repository whose stored rows are closed to actor, unless actor is the configured
+// recorder of the program. The refusal compares nothing, so that it tells nothing of the deploys that are stored.
+func (s *Server) refuseClosedRepository(ctx context.Context, actor model.Actor, record model.Deploy) error {
+	if s.Deps.DeployRecorderRows.Allows(actor, record.Repo, record.Program) {
+		return nil
+	}
+	closed := false
+	if err := s.WithRowReader(ctx, func(q store.Queryer, reader delivery.RowReader) error {
+		return store.AsOwnerIn(ctx, q, store.OwnerRecordsDeploys, func(q store.Queryer) (err error) {
+			closed, err = delivery.RepositoryClosed(ctx, q, record.Repo, reader)
+			return err
+		})
+	}); err != nil || !closed {
+		return err
+	}
+	return core.Errorf(apicode.DeployNotNewest, "Dispatch does not take a deploy of this repository from you, since its deploys are closed to you. "+
+		"The recorder that the deployment configures for the program can record it")
 }
 
 func (s *Server) listDeploys(w http.ResponseWriter, r *http.Request) {

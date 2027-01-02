@@ -59,6 +59,7 @@ go_library(
         "held_durable.go",
         "held_durable_export.go",
         "held_durable_takeover.go",
+        "hidden_rows.go",
         "intake.go",
         "intake_delivery.go",
         "intake_merge_group_cancel.go",

@@ -31,8 +31,6 @@ func DeliveryLiveEncodedRevsForTest(v *deliveryLiveEncoded) DeliveryLiveRevs { r
 
 var DeliveryLiveEncodedSnapshotForTest = deliveryLiveEncoded.snapshot
 
-var DeployRecorderRowsAllowsForTest = DeployRecorderRows.allows
-
 var DiffDeliveryBodyForTest = diffDeliveryBody
 
 type HubEventLogForTest = hubEventLog
