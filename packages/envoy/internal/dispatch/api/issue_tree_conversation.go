@@ -16,6 +16,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
@@ -95,6 +96,13 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
 		MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
+	if query.Criteria {
+		takes, err := s.mayWriteCriteria(ctx, tx, key, mayWrite)
+		if err != nil {
+			return displaymodel.IssueTreeRead{}, err
+		}
+		answer.MayWriteCriteria = &takes
+	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
 		return (apiissues.TreeCursor{Issue: key, View: requestkit.ConversationView, Reader: query.Reader, Placement: page.Placement,
 			Criteria: listsCriteria, Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode(nil)
@@ -120,6 +128,16 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		answer.Cursor = continuation(answer.Nodes[len(answer.Nodes)-1])
 	}
 	return answer, nil
+}
+
+func (s *server) mayWriteCriteria(ctx context.Context, tx pgx.Tx, key string, mayWrite bool) (bool, error) {
+	if !mayWrite {
+		return false, nil
+	}
+	if s.Deps.TestHooks.OpensCriterionWrites() {
+		ctx = conversationnodes.OpenCriterionWrites(ctx)
+	}
+	return conversationnodes.IssueTakesCriteria(ctx, tx, key)
 }
 
 const newestFailedMentionsSQL = `

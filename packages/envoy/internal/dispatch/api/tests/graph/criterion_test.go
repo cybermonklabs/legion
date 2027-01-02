@@ -259,6 +259,11 @@ func TestAnIssueWithNoCriterionReadsTheSameWithAndWithoutCriteria(t *testing.T) 
 	parents[lastID(rejected.Address)], parents[lastID(reply)] = underSource, underSource
 	for _, login := range []string{"alice", "bob"} {
 		without, with := rig.conversationRead(login, false).Body.String(), rig.conversationRead(login, true).Body.String()
+		if !strings.Contains(with, `"may_write_criteria":`) || strings.Contains(without, `"may_write_criteria":`) {
+			t.Errorf("%s reads may_write_criteria %t with include=criteria and %t without it, want it only with it", login,
+				strings.Contains(with, `"may_write_criteria":`), strings.Contains(without, `"may_write_criteria":`))
+		}
+		with = strings.NewReplacer(`,"may_write_criteria":true`, "", `,"may_write_criteria":false`, "").Replace(with)
 		if with != without {
 			t.Errorf("%s reads the issue with no criterion differently with include=criteria:\n%s\nwithout it:\n%s", login, with, without)
 		}

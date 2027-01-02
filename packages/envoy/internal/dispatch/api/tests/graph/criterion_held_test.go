@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // TestNoIssueTakesACriterionWriteYet reads one store through two servers: one that opens the
@@ -71,5 +72,16 @@ func TestNoIssueTakesACriterionWriteYet(t *testing.T) {
 	}
 	if after := versions(); after != document {
 		t.Errorf("the criterion writes leave %d versions of the issue's documents, want %d", after, document)
+	}
+	for name, server := range map[string]nodeOperationsRig{"the open server": rig, "the held server": held} {
+		for _, criteria := range []bool{false, true} {
+			read := apitest.DecodeBody[displaymodel.IssueTreeRead](t, server.conversationRead("alice", criteria))
+			switch want := name == "the open server"; {
+			case !criteria && read.MayWriteCriteria != nil:
+				t.Errorf("%s answers may_write_criteria %v without include=criteria, want none", name, *read.MayWriteCriteria)
+			case criteria && (read.MayWriteCriteria == nil || *read.MayWriteCriteria != want):
+				t.Errorf("%s answers may_write_criteria %v to alice with include=criteria, want %t", name, read.MayWriteCriteria, want)
+			}
+		}
 	}
 }
