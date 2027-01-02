@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,8 +34,8 @@ import (
 // PlanItemIfOwed and ItemRepair.Write back to back, the repair's statements run at once as a
 // batch of their own; a transaction that decides before it writes plans the repair and queues it
 // in its write phase, reading the blocks it leaves from the plan (ItemRepair.Block).
-func IndexItemIfOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, origins text.Origins) (bool, error) {
-	repair, err := PlanItemIfOwed(ctx, tx, kind, itemID, origins)
+func IndexItemIfOwed(ctx context.Context, tx pgx.Tx, texts *doctext.Texts, kind ItemKind, itemID string, origins text.Origins) (bool, error) {
+	repair, err := PlanItemIfOwed(ctx, tx, texts, kind, itemID, origins)
 	if err != nil {
 		return false, err
 	}
@@ -63,12 +64,14 @@ type ItemRepair struct {
 // PlanItemIfOwed plans the index comment or ask itemID is owed, read and planned from
 // its stored text as IndexItemIfOwed indexes it, its short ids resolved for the author its row
 // records (NewReader); an item that owes none plans nothing.
-func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID string, origins text.Origins) (ItemRepair, error) {
+func PlanItemIfOwed(
+	ctx context.Context, q store.Queryer, texts *doctext.Texts, kind ItemKind, itemID string, origins text.Origins,
+) (ItemRepair, error) {
 	var query string
 	switch kind {
 	case ItemAsk:
 		// An ask has no body of its own: its blocks are its parts, read from its row.
-		return planAskIfOwed(ctx, q, itemID, origins)
+		return planAskIfOwed(ctx, q, texts, itemID, origins)
 	case ItemComment:
 		query = `
 			select c.body, coalesce(c.edited_at, c.created_at), true,
@@ -96,13 +99,15 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 		if err != nil {
 			return ItemRepair{}, fmt.Errorf("read the author of %s %s: %w", kind, itemID, err)
 		}
-		located = NewReader(ctx, q, writer, string(kind), itemID, origins).Mentions(body)
+		if located, err = NewReader(ctx, q, writer, string(kind), itemID, origins).ReadingWith(texts).Read(body); err != nil {
+			return ItemRepair{}, err
+		}
 	}
 	index, err := ReadItemIndex(ctx, q, kind, itemID)
 	if err != nil {
 		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: %w", kind, itemID, err)
 	}
-	if repair.indexing, err = PlanItemIndex(index, kind, itemID, body, origins, writtenAt, located, nil); err != nil {
+	if repair.indexing, err = PlanItemIndex(ctx, texts, index, kind, itemID, body, origins, writtenAt, located, nil); err != nil {
 		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: %w", kind, itemID, err)
 	}
 	if !mentions {

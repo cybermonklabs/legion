@@ -6,6 +6,7 @@ go_library(
     name = "mentions",
     srcs = [
         "heads_kept.go",
+        "heads_read.go",
         "mentions.go",
         "nohooks.go",
         "runes.go",
@@ -28,19 +29,25 @@ go_test(
     srcs = [
         "code_test.go",
         "heads_kept_test.go",
+        "heads_read_test.go",
         "key_cases_test.go",
         "mentions_test.go",
         "origins_test.go",
         "refs_test.go",
         "runes_hooks_test.go",
         "runes_test.go",
+        "small_text_cases_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/mentions/mentions_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/small-texts.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/head-refs.json",  # keep
     ],
     embed = [":mentions"],
-    deps = ["//packages/envoy/internal/dispatch/text"],
+    deps = [
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/smalltextcases",
+    ],
 )

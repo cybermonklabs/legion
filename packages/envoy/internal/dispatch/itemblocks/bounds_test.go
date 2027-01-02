@@ -12,14 +12,14 @@ import (
 
 func requirePasses(t *testing.T, name, body string) {
 	t.Helper()
-	if err := Check("body", body); err != nil {
+	if err := Check(t.Context(), nil, "body", body); err != nil {
 		t.Fatalf("Check(%s) = %v, want nil", name, err)
 	}
 }
 
 func requireRefusal(t *testing.T, name, body, want string) error {
 	t.Helper()
-	err := Check("body", body)
+	err := Check(t.Context(), nil, "body", body)
 	if err == nil {
 		t.Fatalf("Check(%s) = nil, want %q", name, want)
 	}

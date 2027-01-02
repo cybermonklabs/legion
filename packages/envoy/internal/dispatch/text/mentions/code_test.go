@@ -1,6 +1,7 @@
 package mentions
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -49,5 +50,39 @@ func TestIndexedKeepsAnAddressInCodeAndDropsABareOne(t *testing.T) {
 	}
 	if got := text.Refs(indexed); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Indexed() holds %#v, want %#v: an address in code is a reference and a bare key in code is none", got, want)
+	}
+}
+
+func TestTheCodeOfATextIsAskedForOnlyWhereABareReferenceLeadsSomewhere(t *testing.T) {
+	origins := text.NewOrigins("https://dispatch.test")
+	resolver := mapResolver{
+		issues:    map[string]bool{"CORE-1": true},
+		questions: map[string]text.Ref{"q2": {Kind: "ask", IssueKey: "CORE-1", ID: "a2"}},
+	}
+	failure := errors.New("no answer")
+	for _, test := range []struct {
+		body  string
+		asked int
+	}{
+		{"No reference.", 0},
+		{"CORE-9 is no issue, and dispatch://CORE-1 is an address.", 0},
+		{"CORE-1 and #q2 stand here.", 1},
+	} {
+		asked := 0
+		located, err := MentionsByCode(test.body, origins, resolver, func() ([]text.CodeRange, error) {
+			asked++
+			return []text.CodeRange{{Start: 0, End: len(test.body)}}, nil
+		})
+		if err != nil || asked != test.asked {
+			t.Errorf("MentionsByCode(%q) asked for the code %d times (%v), want %d", test.body, asked, err, test.asked)
+		}
+		for _, item := range located {
+			if test.asked == 1 && !item.InCode {
+				t.Errorf("MentionsByCode(%q) puts %+v outside code, want inside the code it was told of", test.body, item)
+			}
+		}
+		if _, err := MentionsByCode(test.body, origins, resolver, func() ([]text.CodeRange, error) { return nil, failure }); errors.Is(err, failure) != (test.asked == 1) {
+			t.Errorf("MentionsByCode(%q) without an answer gives %v, want the failure only where it asks", test.body, err)
+		}
 	}
 }

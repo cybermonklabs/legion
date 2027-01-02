@@ -144,7 +144,7 @@ func TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID(t *testing.
 	go func() {
 		windowed <- func() error {
 			defer tx.Rollback(ctx)
-			if _, err := WriteItemWindows(ctx, tx, ItemComment, id); err != nil {
+			if _, err := WriteItemWindows(ctx, tx, nil, ItemComment, id); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
@@ -276,7 +276,7 @@ func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id stri
 
 func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
-	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool.Begin, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
+	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool.Begin, nil, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
 	if err != nil || !indexed {
 		t.Fatalf("index the %s owed a block index after %s = %v, %v; want it indexed", kind, what, indexed, err)
 	}
@@ -290,7 +290,7 @@ func windowItem(t *testing.T, database *store.Store, kind ItemKind, id, what str
 		t.Fatalf("begin the window arm's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	written, err := WriteItemWindows(ctx, tx, kind, id)
+	written, err := WriteItemWindows(ctx, tx, nil, kind, id)
 	if err != nil || !written {
 		t.Fatalf("window the %s after %s = %v, %v; want its windows written", kind, what, written, err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -198,6 +199,12 @@ func AskBlockHeldSQL(alias string) string {
 // part's own text for an ask no block holds, the answer's written words for the answer part of
 // an ask a block holds, and nothing for the question and the options of such an ask, which the
 // document's own index holds.
+// AskTexts is each text that the index of ask, or of an ask whose words ask holds, can read references
+// in.
+func AskTexts(ask model.Ask) []string {
+	return append(AskIndexedText(ask, false).partLinks(AskParts(ask)), AskIndexedText(ask, true).answer)
+}
+
 func (t AskText) PartLinks(part itemblocks.Block) string {
 	switch {
 	case !t.block:
@@ -241,7 +248,7 @@ func (t AskText) Before(previous string) string {
 // question and the options of an ask a document block holds pair no link, and its answer part
 // pairs the links of the answer's written words. The part rows, their ids, texts and hashes are
 // the same either way (AskParts).
-func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, answered *Reader) []blockPair {
+func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, answered *Reader) ([]blockPair, error) {
 	texts := indexed.partLinks(parts)
 	r.readIssuesAhead(texts)
 	var pairs []blockPair
@@ -250,14 +257,17 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 		if part.Type == AskAnswerPart {
 			reader = answered
 		}
-		located := reader.Mentions(texts[index])
+		located, err := reader.Read(texts[index])
+		if err != nil {
+			return nil, err
+		}
 		if len(located) == 0 {
 			continue
 		}
 		node := []pmdoc.BlockOffset{{ID: ids[index], From: 0, To: len(part.Text)}}
 		pairs = append(pairs, blockPairs(everyBlock(node), located, nil)...)
 	}
-	return pairs
+	return pairs, nil
 }
 
 // PlanAskParts plans the parts the ask holds, written at `at` (the created_at of the insert, the
@@ -338,16 +348,20 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 	if ask.Answer != nil {
 		answered = r.writtenBy(askAnswerer(*ask.Answer))
 	}
+	excerpts, err := blockExcerpts(r.ctx, r.source.texts, parts, r.origins)
+	if err != nil {
+		return itemBlockSource{}, err
+	}
 	return itemBlockSource{
-		blocks:  parts,
-		bodySum: sum,
-		origins: r.origins,
-		madeBy:  makers,
+		blocks:   parts,
+		bodySum:  sum,
+		excerpts: excerpts,
+		madeBy:   makers,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, _, counter int) ([]string, int, error) {
 			ids, counter := itemblocks.Align(stored, next, counter, []string{AskAnswerPart})
 			return ids, counter, nil
 		},
-		pairs: func(next []itemblocks.Block, ids []string) []blockPair {
+		pairs: func(next []itemblocks.Block, ids []string) ([]blockPair, error) {
 			return askPartPairs(next, ids, indexed, r, answered)
 		},
 	}, nil
@@ -409,6 +423,13 @@ func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRe
 	return read, true, nil
 }
 
+// AskWords is the question, the options and the answer of the ask askID, or none where no ask has that
+// id.
+func AskWords(ctx context.Context, q store.Queryer, askID string) (model.Ask, error) {
+	read, _, err := askForParts(ctx, q, askID)
+	return read.ask, err
+}
+
 func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string, error) {
 	read, found, err := askForParts(ctx, q, askID)
 	if err != nil || !found {
@@ -426,7 +447,7 @@ func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string,
 // (Replacement.SettlingForms). The question's and the options' short ids resolve for the ask's
 // author, whom its row records (NewReader), and the answer's for its answerer (askPartPairs).
 // The caller holds the ask's owner.
-func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins text.Origins) (ItemRepair, error) {
+func planAskIfOwed(ctx context.Context, q store.Queryer, texts *doctext.Texts, askID string, origins text.Origins) (ItemRepair, error) {
 	var stated, owed bool
 	var sum *string
 	var author []byte
@@ -453,14 +474,18 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	if err != nil {
 		return ItemRepair{}, fmt.Errorf("read the author of ask %s: %w", askID, err)
 	}
-	resolve := NewReader(ctx, q, writer, string(ItemAsk), askID, origins)
+	resolve := NewReader(ctx, q, writer, string(ItemAsk), askID, origins).ReadingWith(texts)
 	indexed := AskIndexedText(ask, scanned.held)
 	if repair.indexing, err = planAskParts(index, ask, parts, partsSum, resolve, indexed, writtenAt); err != nil {
 		return ItemRepair{}, err
 	}
 	// The question's edges were read beside the parts' links when the ask's index was read
 	// (ItemIndex.HeldRefs), so its reconciliation is planned against them with no read of its own.
-	found := text.Refs(resolve.Mentions(indexed.Question))
+	located, err := resolve.Read(indexed.Question)
+	if err != nil {
+		return ItemRepair{}, err
+	}
+	found := text.Refs(located)
 	if held, read := index.HeldRefs(); read {
 		repair.refs = PlanReplaceFrom(held, string(ItemAsk), askID, found, &writtenAt)
 	} else if repair.refs, err = PlanReplace(ctx, q, string(ItemAsk), askID, found, &writtenAt); err != nil {

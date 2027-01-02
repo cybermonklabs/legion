@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -104,7 +105,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
-		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, input.Attempts)
+		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, s.Deps.Texts, workflow.Issue, input.Attempts)
 		return taskAnswerWithEvents{answer: answer, Events: append(declared, notices...)}, true, err
 	})
 }
@@ -185,7 +186,7 @@ func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 	return []model.Event{event}, nil
 }
 
-func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
+func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Broker, texts *doctext.Texts, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
 	if len(imported) == 0 {
 		return nil, nil
 	}
@@ -296,7 +297,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, append(messages, untraced...))
+	return legionkit.AppendTaskNotices(ctx, tx, broker, texts, issue, legionkit.TaskWorkflowActor, append(messages, untraced...))
 }
 
 func resumeImportedTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt, finding string) error {

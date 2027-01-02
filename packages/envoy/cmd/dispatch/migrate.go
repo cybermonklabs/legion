@@ -71,6 +71,10 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
+	codec, err := documentCodec(boot.EditorCode)
+	if err != nil {
+		return err
+	}
 	database, err := openConfiguredStore(ctx, boot, storeOpenOptions(boot)...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -109,7 +113,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
+		documents, origins := newDocumentService(boot, serverURL, codec, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
@@ -119,7 +123,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 		env.ParentStatusDeps = core.Deps{
 			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
-			Origins: origins, SpecForm: form,
+			Origins: origins, SpecForm: form, Text: documents.Codec(),
 		}
 		repairTestHooks(&env.ParentStatusDeps)
 	}

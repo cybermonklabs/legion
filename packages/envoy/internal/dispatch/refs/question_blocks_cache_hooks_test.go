@@ -431,7 +431,9 @@ func TestAQuestionMapReadBegunBeforeClearKeepsNoBlocks(t *testing.T) {
 		t.Helper()
 		var meta QuestionMapMeta
 		batch := &pgx.Batch{}
-		QueueQuestionMap(ctx, batch, alice, doc, cache, &meta)
+		if err := QueueQuestionMap(ctx, batch, alice, doc, cache, &meta); err != nil {
+			t.Fatal(err)
+		}
 		if clearBetween {
 			cache.Clear()
 		}
@@ -467,7 +469,7 @@ func TestTheQuestionBlocksCacheDropsTheVersionReadLongestAgo(t *testing.T) {
 		if _, ok := held[number]; ok {
 			text = nil
 		}
-		if blocks, err := cache.versionBlocks(doc, number, 1, text, true, held); err != nil || len(blocks) != 1 {
+		if blocks, err := cache.versionBlocks(t.Context(), doc, number, 1, text, true, held); err != nil || len(blocks) != 1 {
 			t.Fatalf("read version %d of %s: %d blocks (%v), want 1", number, doc, len(blocks), err)
 		}
 		return cache.BlockParses() - before

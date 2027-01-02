@@ -23,9 +23,20 @@ type Prefix struct {
 	Block bool
 }
 
+// Code answers the ranges of a text that are code.
+type Code func() ([]text.CodeRange, error)
+
+// Mentions is MentionsByCode with the code that the server's Go reader finds.
 func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, error) {
+	return MentionsByCode(body, origins, r, nil)
+}
+
+// MentionsByCode is the references of body. It asks code only for a bare key or a `#id` that leads
+// somewhere, and passes its error on. The InCode of an address is the Go reader's: an address is a
+// reference in code too (text.Indexed).
+func MentionsByCode(body string, origins text.Origins, r Resolver, code Code) ([]text.Located, error) {
 	spans := text.ReferenceSpans(body)
-	located, code := text.ExtractSpans(body, origins, spans, true)
+	located, ranges := text.ExtractSpans(body, origins, spans, true)
 	if r == nil {
 		return located, nil
 	}
@@ -59,21 +70,25 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 				resolved = append(resolved, text.Located{
 					Ref:    text.Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
 					Offset: item.offset,
-					InCode: text.InCode(code, item.offset),
 				})
 			}
 			continue
 		}
 		if ref, count := questions.named(item.id); count == 1 {
-			resolved = append(resolved, text.Located{
-				Ref:    ref,
-				Offset: item.offset,
-				InCode: text.InCode(code, item.offset),
-			})
+			resolved = append(resolved, text.Located{Ref: ref, Offset: item.offset})
 		}
 	}
 	if len(resolved) == 0 {
 		return located, nil
+	}
+	if code != nil {
+		var err error
+		if ranges, err = code(); err != nil {
+			return nil, err
+		}
+	}
+	for index := range resolved {
+		resolved[index].InCode = text.InCode(ranges, resolved[index].Offset)
 	}
 
 	merged := make([]text.Located, 0, len(located)+len(resolved))
@@ -88,17 +103,23 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	return append(merged, resolved...), nil
 }
 
-// CitesQuestion says whether body writes a `#id`, outside code, that leads to one of questions, or would
-// if that question had no other beside it: a short name that two of them begin with counts, though it
-// leads to neither.
+// CitesQuestion is CitesQuestionByCode with the code that the server's Go reader finds.
 func CitesQuestion(body string, origins text.Origins, questions Questions) bool {
+	cites, _ := CitesQuestionByCode(body, origins, questions, nil)
+	return cites
+}
+
+// CitesQuestionByCode says whether body writes a `#id`, outside code, that leads to one of questions, or
+// would if that question had no other beside it: a short name that two of them begin with counts, though
+// it leads to neither. It asks code only where body writes such a `#id`, and passes its error on.
+func CitesQuestionByCode(body string, origins text.Origins, questions Questions, code Code) (bool, error) {
 	if questions.Len() == 0 {
-		return false
+		return false, nil
 	}
 	spans := text.ReferenceSpans(body)
 	candidates, _, hasID := bareCandidates(body, spans)
 	if !hasID {
-		return false
+		return false, nil
 	}
 	cited := slices.DeleteFunc(candidates, func(item bareMention) bool {
 		if item.key != "" {
@@ -108,16 +129,32 @@ func CitesQuestion(body string, origins text.Origins, questions Questions) bool 
 		return count == 0
 	})
 	if len(cited) == 0 {
-		return false
+		return false, nil
 	}
-	_, code := text.ExtractSpans(body, origins, spans, true)
-	return slices.ContainsFunc(cited, func(item bareMention) bool { return !text.InCode(code, item.offset) })
+	if code == nil {
+		code = func() ([]text.CodeRange, error) {
+			_, ranges := text.ExtractSpans(body, origins, spans, true)
+			return ranges, nil
+		}
+	}
+	ranges, err := code()
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(cited, func(item bareMention) bool { return !text.InCode(ranges, item.offset) }), nil
 }
 
 type bareMention struct {
 	offset int
 	key    string
 	id     string
+}
+
+// WritesBare says whether body writes a bare key or a `#id`, which decides whether a reader of its
+// references can need its code.
+func WritesBare(body string) bool {
+	candidates, _, _ := bareCandidates(body, text.ReferenceSpans(body))
+	return len(candidates) > 0
 }
 
 // BareIssueKeys is each key that Mentions asks its resolver about when it reads the bodies.

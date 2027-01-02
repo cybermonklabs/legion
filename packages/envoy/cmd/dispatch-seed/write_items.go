@@ -315,7 +315,7 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	if err := writeAskParts(ctx, tx, ask, partIndex, held, at); err != nil {
 		return err
 	}
-	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
+	if _, err := refs.WriteItemWindows(ctx, tx, nil, refs.ItemAsk, ask.ID); err != nil {
 		return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
 	}
 	return nil
@@ -404,7 +404,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			}
 			for index := windowFrom; index < end; index++ {
 				comment := r.plan.comments[index]
-				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
+				if _, err := refs.WriteItemWindows(ctx, tx, nil, refs.ItemComment, comment.ID); err != nil {
 					return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
 				}
 			}
@@ -451,20 +451,20 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				if err := flush(index); err != nil {
 					return err
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
+				if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins,
+				if _, err := refs.IndexItem(ctx, tx, nil, refs.ItemComment, comment.ID, body, seedOrigins,
 					comment.CreatedAt.Add(time.Hour), located, nil); err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
 				}
-				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
+				if _, err := refs.WriteItemWindows(ctx, tx, nil, refs.ItemComment, comment.ID); err != nil {
 					return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
 				}
 				windowFrom = index + 1
 			} else {
-				indexing, err := refs.PlanItemIndex(refs.NeverIndexed(), refs.ItemComment, comment.ID, body, seedOrigins,
+				indexing, err := refs.PlanItemIndex(ctx, nil, refs.NeverIndexed(), refs.ItemComment, comment.ID, body, seedOrigins,
 					comment.CreatedAt, located, nil)
 				if err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
@@ -574,14 +574,14 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			if post.Reindexed {
 				indexedBody, indexedLocated = beforeReindex, text.ExtractAt(beforeReindex, seedOrigins)
 			}
-			indexing, err := refs.PlanItemIndex(refs.NeverIndexed(), refs.ItemComment, post.ID, indexedBody, seedOrigins,
+			indexing, err := refs.PlanItemIndex(ctx, nil, refs.NeverIndexed(), refs.ItemComment, post.ID, indexedBody, seedOrigins,
 				post.CreatedAt, indexedLocated, nil)
 			if err != nil {
 				return fmt.Errorf("index thread post %s: %w", post.ID, err)
 			}
 			indexing.Queue(&batch)
 			if post.Reindexed {
-				reindexed, err := refs.PlanItemIndex(indexing.Held(), refs.ItemComment, post.ID, body, seedOrigins,
+				reindexed, err := refs.PlanItemIndex(ctx, nil, indexing.Held(), refs.ItemComment, post.ID, body, seedOrigins,
 					post.CreatedAt, located, nil)
 				if err != nil {
 					return fmt.Errorf("reindex thread post %s: %w", post.ID, err)
@@ -595,7 +595,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		}
 		for index := from; index < to; index++ {
 			post := r.plan.messages[index]
-			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, post.ID); err != nil {
+			if _, err := refs.WriteItemWindows(ctx, tx, nil, refs.ItemComment, post.ID); err != nil {
 				return fmt.Errorf("write the windows of thread post %s: %w", post.ID, err)
 			}
 		}

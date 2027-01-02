@@ -111,7 +111,7 @@ func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 		return true, nil
 	}
 	person, proven := refs.DirectPostReader(caller.Actor)
-	viewer := refs.Viewer{Human: person, Session: proven, Origins: s.Deps.Origins, Projects: caller.Viewer, Documents: true}
+	viewer := refs.Viewer{Human: person, Session: proven, Projects: caller.Viewer, Documents: true}
 	if access.SeesEveryRow(caller.Viewer) {
 		viewer.Projects = *model.ServerViewer
 	}

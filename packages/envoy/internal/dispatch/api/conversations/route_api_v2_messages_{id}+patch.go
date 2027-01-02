@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, core.NotAuthorRefusal, CorrectionOfDirectRefusal, conversationkit.MessageInvalidRefusal,
-			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.DocumentServiceDownRefusal, core.PostDeletedRefusal,
 		},
 	}
 })

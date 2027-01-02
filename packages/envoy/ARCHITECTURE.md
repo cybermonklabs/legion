@@ -689,6 +689,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `worker` and pause on the load of the whole database: how many other clients are in a transaction, without the sessions that write no row (`store.WritingClientBackend`).
 
+- `internal/dispatch/doctext` is the boundary between Markdown and the blocks of a document.
+  It exists so that the document editor's own code can read and write in place of the server's Go code, without a caller that knows which one answers.
+  A process makes one `doctext.Codec` at its start, from `DISPATCH_EDITOR_CODE` (`cmd/dispatch/document_codec.go`), and gives it to the document service and the API: no package holds one in a global, so two servers in one test process can differ.
+  An operation uses the one codec to its end, so it never reads with one copy of the code and writes with the other.
+  A refusal is about one text and stands in that text's answer.
+  An error is no answer for any text: the caller stores nothing, and no caller asks the other copy instead.
+  A build without the editor's code refuses to start with the setting on.
+  The codec decides what a text holds, and `pmdoc` keeps the schema, the ids and the checks that need the live document.
+  `internal/dispatch/text` stands below it and imports no codec: a function there that needs the places of a document's blocks is given them.
+
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.

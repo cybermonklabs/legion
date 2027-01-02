@@ -235,7 +235,8 @@ func outageItemsFromSource(t *testing.T, f *fixture, issue string, joins int) []
 		var ids []string
 		must(t, f.Pool.QueryRow(t.Context(), `select array_agg(block_id order by position)
 			from comment_blocks where comment_id=$1 and position is not null`, id).Scan(&ids))
-		blocks := itemblocks.Split(body)
+		blocks, err := itemblocks.Split(t.Context(), nil, body)
+		must(t, err)
 		if len(blocks) == 0 || len(ids) != len(blocks) {
 			t.Fatalf("comment %s has %d source blocks and %d indexed ids", id, len(blocks), len(ids))
 		}

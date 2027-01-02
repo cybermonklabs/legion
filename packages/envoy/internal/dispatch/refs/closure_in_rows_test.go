@@ -29,7 +29,7 @@ func TestTheInStatementReadsAnOwnBlockOnlyWhereALinkEndsAtIt(t *testing.T) {
 	ctx := context.Background()
 	issue := seedManyBlocksAndFewLinks(t, database.Pool)
 	recorder := &statementRecorder{Queryer: database.Pool}
-	references, err := Closure(ctx, recorder, model.ServerReader, issue.key, text.Origins{})
+	references, err := Closure(ctx, recorder, model.ServerReader, issue.key, text.Origins{}, nil)
 	if err != nil {
 		t.Fatalf("read the references of %s: %v", issue.key, err)
 	}

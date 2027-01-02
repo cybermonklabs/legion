@@ -1,6 +1,7 @@
 package dispatchbody
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -15,7 +16,7 @@ func NulInJSON(data []byte) (place, value string, found bool) {
 }
 
 func Check(body string) error {
-	return itemblocks.Check("body", body)
+	return itemblocks.Check(context.Background(), nil, "body", body)
 }
 
 func IsDecisionBlock(err error) bool {

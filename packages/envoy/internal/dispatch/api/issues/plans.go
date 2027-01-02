@@ -560,12 +560,12 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	workerEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, nil, legionkit.TaskWorkflowActor.After(actor), event.ID, cancelledWorkers)
+	workerEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, s.Deps.Texts, nil, legionkit.TaskWorkflowActor.After(actor), event.ID, cancelledWorkers)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	architectEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, &sent.issue, legionkit.TaskWorkflowActor.After(actor), event.ID, obsoletePulls)
+	architectEvents, err := legionkit.AppendTaskNoticeMessages(ctx, tx, s.Deps.Events, s.Deps.Texts, &sent.issue, legionkit.TaskWorkflowActor.After(actor), event.ID, obsoletePulls)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

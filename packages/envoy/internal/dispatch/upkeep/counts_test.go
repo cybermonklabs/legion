@@ -65,7 +65,7 @@ func (f *fixture) writeBesideTheKeptTriggers(t *testing.T) {
 	issue := f.countedWrites(t, reimport)
 	comment := f.createComment(t, issue.Key)
 	tx := begin(t, f, pgx.ReadCommitted)
-	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
+	written, err := refs.WriteItemWindows(t.Context(), tx, nil, refs.ItemComment, comment.ID)
 	must(t, err)
 	if !written {
 		t.Fatal("the comment's windows were not written")
@@ -120,7 +120,7 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		t.Fatalf("the comment was not created live: %+v", comment)
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
-	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
+	written, err := refs.WriteItemWindows(t.Context(), tx, nil, refs.ItemComment, comment.ID)
 	must(t, err)
 	if !written {
 		t.Fatal("the comment's windows were not written")

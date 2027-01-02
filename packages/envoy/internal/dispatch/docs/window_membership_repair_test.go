@@ -263,7 +263,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	spanning := make(chan error, 1)
 	go func() {
 		spanning <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			settled, err := refs.RepairItemWindowMembership(ctx, tx, refs.ItemKind("comment"), comment)
+			settled, err := refs.RepairItemWindowMembership(ctx, tx, nil, refs.ItemKind("comment"), comment)
 			if err == nil && !settled {
 				err = errors.New("the repair left the comment")
 			}

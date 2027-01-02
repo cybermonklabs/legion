@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -334,9 +333,9 @@ const decisionRefusalReasons = 43
 func TestCheckRefusesEveryMeasuredBodyTheReaderOpensAnAskIn(t *testing.T) {
 	for _, test := range decisionRefusalRows {
 		t.Run(test.reason, func(t *testing.T) {
-			if _, doc := split(test.body); (doc != nil) != test.parsed {
+			if _, err := pmdoc.Parse(test.body); (err == nil) != test.parsed {
 				t.Fatalf("the parse reads the body = %v, want %v: the row no longer drives %q (%s)",
-					doc != nil, test.parsed, test.reason, test.trigger)
+					err == nil, test.parsed, test.reason, test.trigger)
 			}
 			err := requireRefusal(t, test.reason, test.body,
 				decisionRefusal("body", test.position, test.blockType))
@@ -400,7 +399,7 @@ func TestCheckReadsTheLineEndingsTheReaderReads(t *testing.T) {
 					t.Fatalf("Check = %+v, want position %d, type %q", decision, test.position, test.blockType)
 				}
 			}
-			for index, block := range Split(test.body) {
+			for index, block := range splitOf(t, test.body) {
 				if strings.Contains(block.Text, "\n") != strings.Contains(test.body, "\n") {
 					t.Fatalf("block %d of the body reads %q, want the line endings the body was written with",
 						index+1, block.Text)
@@ -466,7 +465,7 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					t.Fatalf("Check = %+v, want position %d, type %q", decision, test.position, test.blockType)
 				}
 			}
-			blocks := Split(test.body)
+			blocks := splitOf(t, test.body)
 			if len(blocks) == 0 || blocks[0].From != 0 {
 				t.Fatalf("the body's blocks are %+v, want the first to start at byte 0, on the mark", blocks)
 			}
@@ -479,27 +478,5 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					marks, want)
 			}
 		})
-	}
-}
-
-func TestReaderCopyReadsABodyBehindAByteOrderMarkAgain(t *testing.T) {
-	for _, test := range []struct {
-		body, want      string
-		differs, copies bool
-	}{
-		{"\ufeff:::ask\nWhich?\n:::", "\ufeff:::ask\nWhich?\n:::", true, false},
-		{"\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", "\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", true, false},
-		{"\ufeff\ufeff:::ask\rWhich?\r:::", "\ufeff\ufeff:::ask\nWhich?\n:::", true, true},
-		{":::ask\nWhich?\n:::", ":::ask\nWhich?\n:::", false, false},
-		{":::ask\r\nWhich?\r\n:::\r\n", ":::ask\r\nWhich?\r\n:::\r\n", false, false},
-		{"Words and \ufeff later.", "Words and \ufeff later.", false, false},
-	} {
-		copied, differs := readerCopy(test.body)
-		if differs != test.differs || copied != test.want {
-			t.Errorf("readerCopy(%q) = %q, %v, want %q, %v", test.body, copied, differs, test.want, test.differs)
-		}
-		if !test.copies && unsafe.StringData(copied) != unsafe.StringData(test.body) {
-			t.Errorf("readerCopy(%q) copied a body that holds no lone carriage return", test.body)
-		}
 	}
 }

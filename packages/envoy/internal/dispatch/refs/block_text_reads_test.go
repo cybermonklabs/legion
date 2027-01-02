@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -46,7 +45,6 @@ func TestEachReadOfABlockTextAnswersItsVersion(t *testing.T) {
 }
 
 func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int) []refstest.BlockTextRead {
-	origins := text.NewOrigins("https://dispatch.example")
 	const pin = refstest.SeededVersions
 	first := refstest.Kept(pin)[:prefixCandidateLimit]
 	var ids, named, namedTakes []string
@@ -174,7 +172,7 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 		{
 			Name: "blockPrefixCandidates",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				found, err := blockPrefixCandidates(ctx, tx, &textsReader, Scope{Document: document.RefKey, Version: pin}, "ITEM-", Viewer{Human: true, Origins: origins, Projects: model.Viewer{All: true}})
+				found, err := blockPrefixCandidates(ctx, tx, &textsReader, Scope{Document: document.RefKey, Version: pin}, "ITEM-", Viewer{Human: true, Projects: model.Viewer{All: true}})
 				return candidates(found), err
 			},
 			Want:  strings.Join(named, "\n"),

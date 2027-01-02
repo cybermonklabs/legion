@@ -232,7 +232,7 @@ func (s *Server) noticeUndecidedHistoricalTest(write *runReportWrite, attempt *w
 		reason = fmt.Sprintf("the applicable check states at revision `%s` were inconclusive", head)
 	}
 	body := fmt.Sprintf("Dispatch kept tester report `%s` for task `%s` as history because %s. Dispatch will leave this report undecided.", receipt.ID, attempt.Task, reason)
-	events, err := legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, legionkit.TaskWorkflowActor.After(author), []legionkit.TaskNoticeMessage{{Session: architect, Body: body}})
+	events, err := legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, s.Deps.Texts, write.Issue, legionkit.TaskWorkflowActor.After(author), []legionkit.TaskNoticeMessage{{Session: architect, Body: body}})
 	write.events = append(write.events, events...)
 	return err
 }

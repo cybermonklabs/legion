@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -428,7 +429,7 @@ type linkRow struct {
 	newest   time.Time
 }
 
-func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins, reads *doctext.DisplayReads) (References, error) {
 	tagged := taggedQueryer{q}
 	out, in, err := readClosureLinks(ctx, tagged, who, issueKey, closureLinks)
 	if err != nil {
@@ -468,10 +469,11 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		node, found := nodes[lookup]
 		return nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project, direct: node.direct}, found
 	}
+	names := nodeNamesByKey(ctx, reads, nodes, origins)
 	return References{
 		Members:    members,
-		Links:      related(mergeLinks(out, nodeOf), nodes, origins),
-		LinkedFrom: related(mergeLinks(in, citing(nodeOf)), nodes, origins),
+		Links:      related(mergeLinks(out, nodeOf), nodes, names),
+		LinkedFrom: related(mergeLinks(in, citing(nodeOf)), nodes, names),
 	}, nil
 }
 
@@ -512,10 +514,10 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 	})
 }
 
-func related(links []mergedLink, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
+func related(links []mergedLink, nodes map[[2]string]resolvedNode, names map[[2]string]string) []model.ReferenceLink {
 	list := make([]model.ReferenceLink, len(links))
 	for index, link := range links {
-		list[index] = link.named(nodes[link.lookup], origins)
+		list[index] = link.named(nodes[link.lookup], names[link.lookup])
 	}
 	return list
 }
@@ -533,8 +535,8 @@ type mergedLink struct {
 	newest time.Time
 }
 
-func (link mergedLink) named(node resolvedNode, origins text.Origins) model.ReferenceLink {
-	return model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: link.kinds, Via: link.via}
+func (link mergedLink) named(node resolvedNode, name string) model.ReferenceLink {
+	return model.ReferenceLink{Node: node.GraphNode, Name: name, Kinds: link.kinds, Via: link.via}
 }
 
 func citing(nodeOf func(lookup [2]string) (nodeIdentity, bool)) func(lookup [2]string) (nodeIdentity, bool) {
