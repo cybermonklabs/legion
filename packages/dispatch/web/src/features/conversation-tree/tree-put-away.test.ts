@@ -1368,6 +1368,7 @@ test("the records of the rows made in other issues give way to the words of a ro
         JSON.stringify([
           ["line:a", { id: "n", kind: "ask" }],
           ["line:b", { id: "m", kind: "ask" }],
+          ["line:c", { id: "o", kind: "ask" }],
         ])
       );
       const first = tab();

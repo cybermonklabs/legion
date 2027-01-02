@@ -320,10 +320,12 @@ function createStore(login: string, issueKey: string): HeldStore {
   const holdsDatePicker = (key: string) =>
     [...pages].some((each) => each.current.datePicker.current === key);
 
+  const restOf = (line: Line): number => (line.kind === "post" ? pauseOf(line) : NEW_POST_PAUSE_MS);
+
   const waitOf = (line: Line): number => {
     const { typed } = line;
     if (typed?.by !== tab || typed.left === true) return 0;
-    const pause = line.kind === "post" ? pauseOf(line) : NEW_POST_PAUSE_MS;
+    const pause = restOf(line);
     return Math.max(0, Math.min(pause, typed.at + pause - Date.now()));
   };
 
@@ -582,9 +584,11 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const unsavedTillRead = (key: string) => {
     waits.set(key, { again: true, readAt: page()?.readAt ?? 0 });
-    patch(key, ({ typed }) => ({
+    patch(key, (line) => ({
       failed: TREE_WORDS.notes.unsaved,
-      ...(typed?.by === tab && isLive(key) ? { typed: { at: typed.at, by: tab } } : {}),
+      ...(line.typed?.by === tab && isLive(key)
+        ? { typed: { at: Math.min(line.typed.at, Date.now() - restOf(line)), by: tab } }
+        : {}),
     }));
     if (readsAsked.has(key)) return;
     readsAsked.add(key);

@@ -165,6 +165,8 @@ type View = RenderHookResult<TreeLines, Shown>;
 
 let readings = 0;
 
+const READ_MS = 5;
+
 function open(
   login: string,
   {
@@ -194,7 +196,7 @@ function open(
       readings += 1;
       shown.at = readings;
       act(() => view.rerender({ at: shown.at }));
-    }, 5);
+    }, READ_MS);
   };
   const view: View = renderHook(
     ({ at }: Shown) =>
@@ -1584,6 +1586,9 @@ for (const kind of ["post", "question", "requirement"] as const) {
       const alice = open("alice");
       const { first, key } = await writtenAgain(alice.view, kind, state, sent);
       state.answer = made(kind);
+      alice.tree.nodes = [
+        madeRow(kind, "The first words.", kind === "requirement" ? IDS.r1 : "c1"),
+      ];
       await act(async () => first.reject(new SendStoppedError()));
       await waitFor(() => expect(sent).toHaveLength(3));
       expect(sent[1]).toEqual(sent[0] as Sent);
@@ -1858,7 +1863,9 @@ for (const late of [false, true]) {
         state.answer = () => Promise.resolve({ id: "c9" });
         await tick(late ? POST_PAUSE_MS + 1_000 : 2_000);
         expect(sent).toHaveLength(1);
+        alice.tree.nodes = [madeRow("post", "The post.", "c9")];
         await act(async () => answer.resolve({ id: "c9" }));
+        await tick(READ_MS);
         await tick(0);
         if (!late) {
           await tick(pauseEnds - 100 - Date.now());
@@ -2504,6 +2511,8 @@ for (const kind of ["post", "requirement"] as const) {
           state.answer = () => Promise.resolve(answer);
           first.live(null);
           first.store.leave(line.key);
+          await tick(50, 10);
+          first.read([top, rowMade("Begun.", "1")]);
           await tick(50, 10);
           expect(sent.map((each) => each.words)).toEqual(["Begun.", "Begun.", "Begun. M"]);
           expect(new Set(sent.map(({ key }) => key)).size).toBe(2);
