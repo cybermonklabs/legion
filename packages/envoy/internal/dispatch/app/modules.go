@@ -61,6 +61,7 @@ var modules = []Module{
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
 	{Name: "priorities", Build: priorities, Served: []string{
 		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
+		"GET /priorities/{id}/acts",
 	}},
 }
 

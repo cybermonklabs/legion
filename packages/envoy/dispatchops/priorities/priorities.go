@@ -75,6 +75,35 @@ var Delete = routing.Declare(Operations, routing.Operation[DeleteInput, struct{}
 	Policy: priority.WriteOne(),
 })
 
+var ListActs = routing.Declare(Operations, routing.Operation[ListActsInput, ListActsAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodGet,
+		Path:   "/priorities/{id}/acts",
+		Description: "One priority's own acts. " +
+			"field is what was stated - title, description, owner and rank, state (live when " +
+			"it was made, gone when it was deleted) and visibility; advances is the relation an issue states on it. " +
+			"value is what an attribute write wrote and is empty on an advances act; issue is the issue at the other end " +
+			"of an advances act and is empty on an attribute write; asserted is false on the act that retracted an " +
+			"advances and true on the others. sort=-at, the default, lists the newest first, and sort=at the oldest. A " +
+			"deleted priority still answers its acts, the delete its newest. limit 1 to 200 (default 50) and offset. " +
+			"404 PRIORITY_NOT_FOUND for an id no priority carries.",
+	},
+	Policy: routing.Policy{
+		Resource: "acts",
+		Kind:     routing.KindCollection,
+		Versions: routing.OnlyV2,
+		Caller:   priority.Policy.Caller,
+		Sight:    priority.Policy.Sight,
+		Read:     priority.Policy.Read,
+		IDs:      priority.Policy.IDs,
+		Refusals: []apicode.Refusal{
+			{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
+			{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
+			Missing,
+		},
+	},
+})
+
 var (
 	inputInvalid     = apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
 	idHeld           = apicode.Refusal{Condition: apicode.PriorityIDHeld, Code: apicode.PriorityExists}
@@ -106,7 +135,19 @@ type DeleteInput struct {
 	Body *resource.ActorInput
 }
 
+type ListActsInput struct {
+	routing.Chain
+	ID     string `path:"id"`
+	Limit  int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
+	Offset int    `query:"offset" minimum:"0" default:"0"`
+	Sort   string `query:"sort" enum:"at,-at" default:"-at"`
+}
+
 type ListAnswer struct{ Body PrioritiesV2 }
+
+type ListActsAnswer struct {
+	Body dispatchwire.Page[displaymodel.PriorityAct]
+}
 
 type Answer struct{ Body displaymodel.Priority }
 

@@ -31,6 +31,7 @@ func PriorityOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(priorities.Create, handle.create, routing.Hooks{}),
 		routing.Bind(priorities.Change, handle.change, routing.Hooks{}),
 		routing.Bind(priorities.Delete, handle.delete, routing.Hooks{}),
+		routing.Bind(priorities.ListActs, handle.listActs, routing.Hooks{}),
 	}
 }
 
@@ -178,6 +179,25 @@ func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput
 	}
 	s.Publish(ctx, event)
 	return nil, nil
+}
+
+func (h priorityHandlers) listActs(ctx context.Context, in *priorities.ListActsInput) (*priorities.ListActsAnswer, error) {
+	s := &Server{Server: h.server()}
+	if err := s.priorityHeld(ctx, in.ID); err != nil {
+		return nil, err
+	}
+	acts, err := priorityActsOf(ctx, s.Deps.Store.Pool, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	if in.Sort == "at" {
+		slices.Reverse(acts)
+	}
+	page := core.PageOf(acts, routing.PageQuery{Limit: in.Limit, Offset: in.Offset})
+	reader := s.ReadDisplayTrees(ctx, wantsTrees(ctx))
+	shapePriorityActs(reader, page.Items)
+	reader.Resolve()
+	return &priorities.ListActsAnswer{Body: page}, nil
 }
 
 func (s *Server) priorityHeld(ctx context.Context, id string) error {
