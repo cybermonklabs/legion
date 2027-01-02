@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 
-import type { MyReplyThreadRow } from "@legion/contracts";
+import type { MyAnswerRow, MyReplyThreadRow } from "@legion/contracts";
 import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { inboxAsksOf, inboxThreadsOf } from "../../api/inbox-one-read";
 import type { MenuField, PickManyField } from "../../components/field-menu";
 import { replyRow } from "../threads/replies-fixture";
+import { answerEntry, answeredAsk } from "./done-fixture";
 import { inFieldFilter } from "./grouping";
 import {
   appliedFilters,
@@ -217,10 +218,17 @@ test("a picked label counts and keeps the rows carrying every picked label, what
 
 test("Labels stands only where the rows carry labels, and a label elsewhere narrows nothing", () => {
   const older = { ask: issueAsk({ id: "old" }), kind: "ask" } as const;
-  expect(labelsKnown([], false)).toBe(true);
-  expect(labelsKnown([askRow("5", [])], false)).toBe(true);
-  expect(labelsKnown([older], false)).toBe(false);
-  expect(labelsKnown(LABELED, true)).toBe(false);
+  expect(labelsKnown([])).toBe(true);
+  expect(labelsKnown([askRow("5", [])])).toBe(true);
+  expect(labelsKnown([older])).toBe(false);
+  expect(labelsKnown(LABELED)).toBe(true);
+  const answered = (entry: MyAnswerRow): InboxListRow => ({
+    answered: answeredAsk([entry]),
+    kind: "answered",
+  });
+  const labeledAnswer = { ...answerEntry(), labels: ["Frontend"] } as MyAnswerRow;
+  expect(labelsKnown([answered(answerEntry())])).toBe(false);
+  expect(labelsKnown([answered(labeledAnswer)])).toBe(true);
   const filters = { label: ["Frontend"], priority: ["P1"] };
   expect(appliedFilters(filters, true)).toBe(filters);
   expect(appliedFilters(filters, false)).toEqual({ priority: ["P1"] });

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Sort, search and filter Markdown tables in Dispatch documents. Long tables have pages, and sort, search and filters apply to all rows. Each reader controls their own view. Clear restores document order and lets writers edit again. Other readers' edits still appear while the view is active.
+time: 2027-01-02T02:33:35Z
+custom:
+  Issue: INFRA-1722

@@ -275,6 +275,7 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `e` | Edit the proposal's words in place |
 | `r` | Reject the proposal; a requirement's own checks go with it. On any other row, write a new row under it, as **Write under it** in the row's menu does; where no row may stand under it, nothing |
 | `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
+| `Shift+F10` or the Menu key | Open the row's menu, with the focus on its first item; `Escape` closes it and gives the focus back to the row |
 | `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
 
 ## Document

@@ -113,7 +113,10 @@ go_library(
         "words_revision.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
@@ -162,6 +165,7 @@ go_test(
         "block_batch_store_test.go",
         "block_batch_test.go",
         "block_changed_version_test.go",
+        "block_embedding_states_index_test.go",
         "block_link_held_test.go",
         "block_numbers_test.go",
         "block_parent_reads_test.go",

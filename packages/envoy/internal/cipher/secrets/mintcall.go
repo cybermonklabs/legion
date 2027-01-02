@@ -178,6 +178,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 		}
 		sent.Body = body
 	}
+	// arch: sends id=broker-tailscale in="Secrets broker" to="Other outside services" via="HTTP or HTTPS OAuth" crosses="Federated workload identity and a Tailscale access token" direction="two-way" when="BROKER_TAILSCALE_FEDERATION_SECRET"
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()

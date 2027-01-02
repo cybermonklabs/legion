@@ -202,7 +202,8 @@ func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store,
 							jsonb_build_object('name', 'gate', 'state', 'SUCCESS', 'at', $6::text))), false),
 				coalesce(subject.github_readiness::text, ''), coalesce(q.entries::text, '')
 			from repository_default_branches b join merge_window_repositories w using (repo)
-			left join merge_window_queues q using (repo)
+			left join lateral (select entries from merge_bot_queue_reads r where r.repo = b.repo and r.entries is not null
+				order by r.read_at desc limit 1) q on true
 			left join pull_request_heads h on h.repo = b.repo and h.number = 8
 			left join pull_request_window_facts peer on peer.repo = b.repo and peer.number = 8
 			left join pull_request_window_facts subject on subject.repo = b.repo and subject.number = 7
