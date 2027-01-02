@@ -161,7 +161,7 @@ type posted struct {
 func envelopeOf(subject, source, payload string) string {
 	body, err := json.Marshal(map[string]any{
 		"event_id": "event-" + newRequestID(), "source": source, "source_event_id": "s-1", "topic": subject, "dedupe_key": "key-1", "issued_at": 1798387100000,
-		"payload_summary": "a summary", "payload": payload, "trace_id": "trace-1", "sender": map[string]string{"session_id": sentFrom, "title": ""},
+		"payload_summary": "a summary", "payload": payload, "trace_id": "trace-1", "sender": map[string]string{"session_id": sentFrom},
 	})
 	if err != nil {
 		panic(err)
