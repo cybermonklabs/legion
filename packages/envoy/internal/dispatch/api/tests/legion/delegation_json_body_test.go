@@ -47,9 +47,8 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 	delegates := func(route core.ApiRouteForTest) bool {
 		return route.Version == core.ApiV2ForTest && route.Delegation != ""
 	}
-	visits := apptest.VisitsOfEntries(t, true, delegates)
-	table := apptest.ReadOnlyTable()
-	for _, route := range core.RoutesAndEntries(table) {
+	visits := apptest.VisitsOf(t, true, delegates)
+	for _, route := range apptest.ReadOnlyTable() {
 		if !delegates(route) {
 			continue
 		}
@@ -63,9 +62,7 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 				members = map[string]any{}
 			}
 			members["unlisted"] = true
-			asked := testserver.AtPublicAddress(t, table, route, operation.Path, members)
-			operation.Method, operation.Path = asked.Method, asked.Target
-			encoded, err := json.Marshal(asked.Body)
+			encoded, err := json.Marshal(members)
 			if err != nil {
 				t.Fatal(err)
 			}

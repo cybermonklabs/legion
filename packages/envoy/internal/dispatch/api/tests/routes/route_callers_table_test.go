@@ -86,7 +86,7 @@ func callerReplyLeavesItsTarget(reply callerfixture.CallerReply) bool {
 }
 
 type callerAnswer struct {
-	Method, Pattern, Case                           string
+	Method, Pattern                                 string
 	Hooks, IssueCreateScope, Projects, Caller       string
 	Status                                          int
 	Code, WWWAuthenticate, Connection, CacheControl string
@@ -113,10 +113,10 @@ func (answer callerAnswer) naming(got callerAnswer) callerAnswer {
 	return answer
 }
 
-type callerRow struct{ pattern, method, caseName, hooks, issueCreateScope, projects, caller string }
+type callerRow struct{ pattern, method, hooks, issueCreateScope, projects, caller string }
 
 func (answer callerAnswer) row() callerRow {
-	return callerRow{answer.Pattern, answer.Method, answer.Case, answer.Hooks, answer.IssueCreateScope, answer.Projects, answer.Caller}
+	return callerRow{answer.Pattern, answer.Method, answer.Hooks, answer.IssueCreateScope, answer.Projects, answer.Caller}
 }
 
 func (answer callerAnswer) Reply() callerfixture.CallerReply {
@@ -125,7 +125,7 @@ func (answer callerAnswer) Reply() callerfixture.CallerReply {
 }
 
 func (answer callerAnswer) where() string {
-	where := fmt.Sprintf("%s as %s, on a server with test hooks %s", callerfixture.CallerMountName(answer.Method, answer.Pattern, answer.Case), answer.Caller, answer.Hooks)
+	where := fmt.Sprintf("%s %s as %s, on a server with test hooks %s", answer.Method, answer.Pattern, answer.Caller, answer.Hooks)
 	if answer.IssueCreateScope != "" {
 		where += " and the issue-create scope " + answer.IssueCreateScope
 	}
@@ -145,7 +145,6 @@ type callerAnswers struct {
 type callerMountAnswers struct {
 	Method           string            `json:"method"`
 	Pattern          string            `json:"pattern"`
-	Case             string            `json:"case,omitempty"`
 	Hooks            string            `json:"hooks"`
 	IssueCreateScope string            `json:"issue_create_scope,omitempty"`
 	Projects         string            `json:"projects,omitempty"`
@@ -154,7 +153,7 @@ type callerMountAnswers struct {
 
 func (mount callerMountAnswers) mounted() callerMounted {
 	return callerAnswer{
-		Method: mount.Method, Pattern: mount.Pattern, Case: mount.Case, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
+		Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
 	}.mounted()
 }
 
@@ -259,7 +258,7 @@ func (table callerAnswers) divided(recording callerRecording, module string) (ca
 		unheld = append(unheld, string(line))
 	}
 	if len(unheld) > 0 {
-		return nil, fmt.Errorf("no file of %s holds these mounts. Add each to the \"mounts\" of its module's file, <module>.json (a case, of its entry's), "+
+		return nil, fmt.Errorf("no file of %s holds these mounts. Add each to the \"mounts\" of its module's file, <module>.json, "+
 			"which {\"mounts\": []} starts for a new module, and run the capture again:\n\t%s",
 			callerAnswersPath, strings.Join(unheld, "\n\t"))
 	}
@@ -333,7 +332,7 @@ func (fragment callerFragment) Rows(t *testing.T) []callerAnswer {
 				t.Fatalf("%s holds %s %s's answer to %s as %v", fragment.path, mount.Method, mount.Pattern, caller, err)
 			}
 			rows = append(rows, callerAnswer{
-				Method: mount.Method, Pattern: mount.Pattern, Case: mount.Case, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
+				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
 				Caller: caller, Status: reply.Status, Code: reply.Code, WWWAuthenticate: reply.Challenge, Connection: reply.Connection,
 				CacheControl: reply.CacheControl, NamesKey: reply.NamesKey, NamesExpiry: reply.NamesExpiry,
 			})
@@ -434,18 +433,18 @@ func (table callerAnswers) encoded(t *testing.T) []byte {
 }
 
 func callerTableOf(rows []callerAnswer) callerAnswers {
-	byMount := map[[6]string]map[string]string{}
+	byMount := map[[5]string]map[string]string{}
 	for _, row := range rows {
-		name := [6]string{row.Pattern, row.Method, row.Case, row.Hooks, row.IssueCreateScope, row.Projects}
+		name := [5]string{row.Pattern, row.Method, row.Hooks, row.IssueCreateScope, row.Projects}
 		if byMount[name] == nil {
 			byMount[name] = map[string]string{}
 		}
 		byMount[name][row.Caller] = row.Reply().String()
 	}
 	table := callerAnswers{Callers: callerEntries()}
-	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [6]string) int { return slices.Compare(a[:], b[:]) }) {
+	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
 		table.Mounts = append(table.Mounts, callerMountAnswers{
-			Pattern: name[0], Method: name[1], Case: name[2], Hooks: name[3], IssueCreateScope: name[4], Projects: name[5], Answers: byMount[name],
+			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
 		})
 	}
 	return table

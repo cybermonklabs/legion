@@ -32,7 +32,7 @@ func (d *V2Decoder) openPage(r *http.Request, decoded *core.V2Request) (*keyset.
 	if len(d.orders) == 0 {
 		return nil, nil
 	}
-	sent := core.SentQuery(r)
+	sent := url.Values(decoded.Values)
 	if d.ownPage != nil && d.ownPage(sent) {
 		return nil, nil
 	}

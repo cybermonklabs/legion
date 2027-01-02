@@ -98,10 +98,6 @@ type RouteRow struct {
 	Freshness              routing.Freshness
 	Deadline               time.Duration
 	GoingExempt            string
-
-	By     CaseChoice
-	Cases  Cases
-	DryRun Cases
 }
 
 func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
@@ -120,13 +116,10 @@ type ApiRoute struct {
 	Version   ApiVersion
 	Successor Successor
 	TestHook  TestHookMark
-	Entries   []CaseEntry `json:"-" dispatch:"private"`
 
 	StoresNothing bool       `json:"-" dispatch:"private"`
 	Columns       bool       `json:"-" dispatch:"private"`
 	OfRow         RowAddress `json:"-" dispatch:"private"`
-	Called        RowAddress `json:"-" dispatch:"private"`
-	SwitchReads   string     `json:"-" dispatch:"private"`
 	Ref           RouteRef   `json:"-" dispatch:"private"`
 	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }
@@ -146,8 +139,6 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	case routing.BodyJSON, routing.BodyUpload:
 		shape.Request = route.Body.Type
 		shape.Multipart = route.Body.Kind == routing.BodyUpload
-	case routing.BodyBytes:
-		shape.OpaqueRequest = route.Body.Opaque
 	}
 	shape.OptionalRequest = route.Body.Optional
 	return shape

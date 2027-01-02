@@ -202,14 +202,12 @@ func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
 		{"sensitive state union", routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
 		{"sensitive kind union", routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
 		{"no body", routing.RequestBody{Kind: routing.BodyNone, Type: widgetSessionWrite{}}, false},
-		{"raw bytes", routing.RequestBody{Kind: routing.BodyBytes, Type: widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
 		{"undecoded row", routing.RequestBody{Kind: routing.BodyJSON, Type: widgetSessionWrite{}}, true},
 		{"pointer upload", routing.RequestBody{Kind: routing.BodyUpload, Type: &widgetSessionWrite{}}, false},
 		{"pointer sensitive JSON", routing.RequestBody{Kind: routing.BodyJSON, Type: &widgetSessionWrite{}, Sensitive: true}, false},
 		{"pointer sensitive state union", routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"written": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
 		{"pointer sensitive kind union", routing.RequestBody{Kind: routing.BodyKindUnion, Arms: map[string]reflect.Type{"session": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
 		{"pointer no body", routing.RequestBody{Kind: routing.BodyNone, Type: &widgetSessionWrite{}}, false},
-		{"pointer raw bytes", routing.RequestBody{Kind: routing.BodyBytes, Type: &widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
 		{"pointer undecoded row", routing.RequestBody{Kind: routing.BodyJSON, Type: &widgetSessionWrite{}}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

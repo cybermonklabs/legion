@@ -220,14 +220,7 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
-		if !route.HasCases() {
-			route.Handler = g.watched("its handler", route.Handler)
-		}
-		route.Entries = slices.Clone(route.Entries)
-		for index := range route.Entries {
-			entry := &route.Entries[index].Route
-			entry.Handler = g.watched("its handler", entry.Handler)
-		}
+		route.Handler = g.watched("its handler", route.Handler)
 		mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 	}
 	return g.watched("a layer of its route", mux.ServeHTTP)

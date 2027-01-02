@@ -73,8 +73,7 @@ func (s *Server) GateCallerRule(route core.ApiRoute, next http.HandlerFunc) http
 		if !access.AddressesOneSession(route) {
 			return next
 		}
-		method, pattern := route.CalledAddress()
-		sessionPath := route.SessionPath
+		method, pattern, sessionPath := route.Method, route.Pattern, route.SessionPath
 		return func(w http.ResponseWriter, r *http.Request) {
 			if _, _, ok := s.AdmittedCaller(w, r); !ok {
 				return
