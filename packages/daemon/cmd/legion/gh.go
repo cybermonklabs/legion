@@ -31,11 +31,15 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if len(args) > 0 && args[0] == "wait-ci" {
 		return runGhWaitCI(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "approve-direct" {
+		return runGhApproveDirect(ctx, args[1:], stdout, stderr)
+	}
 	return runGhWithPolicy(ctx, args, stdout, stderr, nil)
 }
 
 type ghCallPolicy struct {
 	checkOwner func(string) error
+	approval   *ghDirectApproval
 }
 
 func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Writer, policy *ghCallPolicy) (status int) {
@@ -50,6 +54,9 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 	})
 	steps.write(ghStepConfig)
 	call := newGhCall(env, stderr)
+	if policy != nil {
+		call.relays.approval = policy.approval
+	}
 	defer func() { call.end(status) }()
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, ghUsage)
@@ -146,7 +153,7 @@ func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Write
 		call.repository = target.Owner + "/" + target.Repo
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
-	if policy != nil {
+	if policy != nil && policy.checkOwner != nil {
 		if err := policy.checkOwner(call.owner); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

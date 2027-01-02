@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -56,8 +57,10 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}})
+	var serverOpts Options
 	h, _, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 		opts.Tokens, opts.GitHubAPI = tokenSource{}, github
+		serverOpts = *opts
 	})
 	seedTree(t, h, issue)
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
@@ -69,6 +72,13 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	wayBack, err := migrations.WaysBackAbove(cut - 1)
 	if err != nil {
 		t.Fatal(err)
+	}
+	compatBack, err := migrations.WayBack(20270102054225)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, compatBack); err != nil {
+		t.Fatalf("restore the earlier schema version: %v", err)
 	}
 	var rollback string
 	for _, entry := range wayBack {
@@ -116,7 +126,11 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	assertOriginal()
 	assertCount(pending, 1)
 	assertCount(submissions, 0)
-	if applied, err := h.store.Migrate(ctx); err != nil || applied != 1 {
+	var originalAt time.Time
+	if err := pool.QueryRow(ctx, `select assigned_at from review_assignments where issue=$1`, issue).Scan(&originalAt); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := h.store.Migrate(ctx); err != nil || applied != 2 {
 		t.Fatalf("apply upgrade: %d, %v", applied, err)
 	}
 	assertOriginal()
@@ -156,6 +170,17 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select session,claim,entry from submitted_reviews where issue=$1 and number=77 and review_id=4201`, issue).Scan(&session, &token, &entry); err != nil || session != reviewer.session || token != string(reviewer.token) || entry != 1 {
 		t.Fatalf("recorded submission identity = %q %q %d, %v; want original reviewer at entry 1", session, token, entry, err)
 	}
+	assertReceiptAssignment := func() {
+		t.Helper()
+		var receiptAt time.Time
+		var generation int
+		if err := pool.QueryRow(ctx, `select (original_assignment->>'Generation')::integer, (original_assignment->>'AssignedAt')::timestamptz
+			from submitted_reviews where issue=$1 and review_id=4201`, issue).Scan(&generation, &receiptAt); err != nil ||
+			generation != 1 || !receiptAt.Equal(originalAt) {
+			t.Fatalf("receipt assignment = generation %d at %s, %v; want generation 1 at %s", generation, receiptAt, err, originalAt)
+		}
+	}
+	assertReceiptAssignment()
 	assertOriginal()
 	if posted.Load() != 1 {
 		t.Fatalf("GitHub review writes = %d, want one", posted.Load())
@@ -178,32 +203,59 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	if _, entry := replacement.ServingAt(1, phase.Reviewing, claim.RoleReviewer); entry != 1 {
 		t.Fatalf("the replacement session serves entry %d, want the original entry 1", entry)
 	}
-	replayed := call("submit", map[string]any{"grantId": reviewer.grant(t), "event": "comment",
-		"body": "Reviewed the assigned pull.", "pullRequest": map[string]any{"repo": repo, "number": 77}})
-	if replayed.Code != http.StatusOK {
-		t.Fatalf("replacement session reply = %d %s", replayed.Code, replayed.Body)
-	}
-	var replay ReviewSubmitResponse
-	decodeInto(t, replayed, &replay)
-	if replay.ReviewID != 4201 || replay.Head != assignedHead || posted.Load() != 1 {
-		t.Fatalf("replacement session replay = %+v, GitHub writes = %d; want review 4201 and one write", replay, posted.Load())
-	}
-	assertOriginal()
-	assertCount(submissions, 1)
 	assign := call("assign", map[string]any{"grantId": architect.grant(t), "issue": issue, "repo": repo, "pullRequest": 77, "head": assignedHead})
 	if assign.Code != http.StatusOK || strings.TrimSpace(assign.Body.String()) != "{}" {
 		t.Fatalf("assign_review = %d %s", assign.Code, assign.Body)
 	}
 	assertCount(pending, 1)
-	t.Log("contract 426: assignment 200, unassigned submission 409 with no write, assigned submission and replay 200, one GitHub review and one receipt on the original entry")
+	assignment := func() string {
+		t.Helper()
+		var row string
+		if err := pool.QueryRow(ctx, `select to_jsonb(a)::text from review_assignments a where issue=$1`, issue).Scan(&row); err != nil {
+			t.Fatalf("read the later assignment: %v", err)
+		}
+		return row
+	}
+	before := assignment()
+	replayOriginal := func() {
+		t.Helper()
+		h.handler = NewServer("127.0.0.1", 8437, serverOpts).Handler
+		replayed := call("submit", map[string]any{"grantId": reviewer.grant(t), "event": "comment",
+			"body": "Reviewed the assigned pull.", "pullRequest": map[string]any{"repo": repo, "number": 77}})
+		if replayed.Code != http.StatusOK {
+			t.Fatalf("replacement session reply = %d %s", replayed.Code, replayed.Body)
+		}
+		var replay ReviewSubmitResponse
+		decodeInto(t, replayed, &replay)
+		if replay.ReviewID != 4201 || replay.Head != assignedHead || posted.Load() != 1 {
+			t.Fatalf("replacement session replay = %+v, GitHub writes = %d; want review 4201 and one write", replay, posted.Load())
+		}
+		assertOriginal()
+		assertCount(submissions, 1)
+		assertCount(pending, 1)
+		assertReceiptAssignment()
+		if after := assignment(); after != before {
+			t.Fatalf("the replay changed the later assignment from %s to %s", before, after)
+		}
+	}
+	replayOriginal()
+	if _, err := pool.Exec(ctx, compatBack); err != nil {
+		t.Fatalf("restore with a completed receipt and later assignment: %v", err)
+	}
+	var reviewID int64
+	if err := pool.QueryRow(ctx, `select review_id from submitted_reviews where issue=$1 and repo=$2 and number=77 and head=$3`, issue, repo, assignedHead).Scan(&reviewID); err != nil || reviewID != 4201 {
+		t.Fatalf("legacy receipt read after restore = %d, %v; want 4201", reviewID, err)
+	}
+	replayOriginal()
+	if applied, err := h.store.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("reapply the assignment authority migration: %d, %v", applied, err)
+	}
+	replayOriginal()
+	t.Log("contract 426: upgrade, restart, rollback and roll-forward preserved the first receipt and the later open assignment with one GitHub write")
 }
 
-// TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead covers the merged-review
-// contract (20261226101839) of the retained submit route with no GitHub fact: the record holds the
-// task's own pull request merged at one head, and the reviewer's assignment names the head before
-// the merge. A review that names no head is refused with REVIEW_HEAD_MOVED and nothing is posted; a
-// review naming the merged head posts there. The controls: an assignment of the merged head is
-// completed by a review naming no head, and a pull request closed without merging is still refused.
+// TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead checks the
+// original head validation, retained feedback and direct approval refusal on merged work.
 func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t *testing.T) {
 	const issue, repo = "LEGION-208", "acme/widgets"
 	const assignedHead, mergedHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
@@ -216,6 +268,7 @@ func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t 
 		head         string
 		code         string
 		pendingAfter int
+		event        record.ReviewEvent
 	}{
 		{name: "naming no pull request and no head", state: record.PullRequestMerged, assigned: assignedHead,
 			code: "REVIEW_HEAD_MOVED", pendingAfter: 1},
@@ -224,12 +277,24 @@ func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t 
 		{name: "naming the merged head", state: record.PullRequestMerged, assigned: assignedHead, namesPull: true, head: mergedHead,
 			pendingAfter: 1},
 		{name: "an assignment of the merged head (control)", state: record.PullRequestMerged, assigned: mergedHead, namesPull: true,
-			pendingAfter: 0},
+			code: "REVIEW_APPROVAL_DIRECT_REQUIRED", pendingAfter: 1, event: record.ReviewApprove},
+		{name: "comment on an assignment of the merged head", state: record.PullRequestMerged, assigned: mergedHead, namesPull: true},
+		{name: "request changes at the merged head", state: record.PullRequestMerged, assigned: mergedHead, namesPull: true,
+			event: record.ReviewRequestChanges},
 		{name: "closed without merging (control)", state: record.PullRequestClosed, assigned: assignedHead, namesPull: true,
 			code: "REVIEW_NO_PULL_REQUEST", pendingAfter: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests, posted atomic.Int64
+			event, providerEvent, providerState := tc.event, "COMMENT", "COMMENTED"
+			switch event {
+			case record.ReviewApprove:
+				providerEvent, providerState = "APPROVE", "APPROVED"
+			case record.ReviewRequestChanges:
+				providerEvent, providerState = "REQUEST_CHANGES", "CHANGES_REQUESTED"
+			case "":
+				event = record.ReviewComment
+			}
 			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				switch r.Method + " " + r.URL.Path {
@@ -241,11 +306,11 @@ func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t 
 						Event string `json:"event"`
 						Body  string `json:"body"`
 					}
-					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != mergedHead || body.Event != "APPROVE" || body.Body != wantBody {
-						t.Errorf("GitHub review request = %+v, %v, want an approval at the merged head %s with body %q", body, err, mergedHead, wantBody)
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Head != mergedHead || body.Event != providerEvent || body.Body != wantBody {
+						t.Errorf("GitHub review request = %+v, %v, want %s at the merged head %s with body %q", body, err, providerEvent, mergedHead, wantBody)
 					}
 					posted.Add(1)
-					fmt.Fprintf(w, `{"id":4202,"user":{"login":"legion-reviewer[bot]"},"body":%q,"state":"APPROVED","commit_id":%q,"submitted_at":"2026-12-26T00:00:00Z"}`, body.Body, body.Head)
+					fmt.Fprintf(w, `{"id":4202,"user":{"login":"legion-reviewer[bot]"},"body":%q,"state":%q,"commit_id":%q,"submitted_at":"2026-12-26T00:00:00Z"}`, body.Body, providerState, body.Head)
 				default:
 					t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
@@ -288,7 +353,7 @@ func TestAReviewOfAMergedPullRequestIsRefusedWhereTheMergeLeftTheAssignedHead(t 
 			}
 			const pending = `select count(*) from review_assignments where issue=$1 and own_pull_request=42 and number=42`
 			const submissions = `select count(*) from submitted_reviews where issue=$1`
-			request := map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}
+			request := map[string]any{"grantId": reviewer.grant(t), "event": event, "body": "Ship it."}
 			if tc.namesPull {
 				request["pullRequest"] = map[string]any{"repo": repo, "number": 42}
 			}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    The retained review route refuses new daemon approvals. It tells the original reviewer how to approve directly when it can prove the GitHub repository, pull request and commit. It recovers a lost reply only from a unique approval that matches the authority saved before the write. Replaying a completed receipt leaves a later assignment open. Comments, requests for changes, reports and claim grants keep their existing routes. Daemon API contract entry `20270102054544 review-approval-direct`.
+time: 2027-01-02T05:45:44Z
+custom:
+    Issue: INFRA-3570

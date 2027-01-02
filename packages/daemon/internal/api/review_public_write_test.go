@@ -266,24 +266,72 @@ func TestReviewPublicWriteUsesServingRepository(t *testing.T) {
 
 func TestReviewPublicWriteRecoversWithoutWriting(t *testing.T) {
 	reviewWriteEnvironment(t)
-	rig := newReviewWriteRig(t, "cybermonklabs/legion")
-	req := rig.request("Reviewed the requested head.", []ReviewComment{{Path: "example.go", Line: 1, Body: "A public inline finding."}})
-	submitted := rig.retry(t, req)
-	review := githubReview{ID: 4204, CommitID: reviewWriteHead, Body: reviewPostBody(submitted, req.Body), State: "COMMENTED",
-		SubmittedAt: time.Now().UTC()}
-	review.User.Login = "legion-reviewer[bot]"
-	rig.listed, rig.comments = []githubReview{review}, req.Comments
-	t.Setenv(leakguard.CheckVar, filepath.Join(t.TempDir(), "missing"))
-	for range 2 {
-		answer := rig.submit(req)
-		if answer.Code != http.StatusOK {
-			t.Fatalf("recovered review = %d %s, want 200", answer.Code, answer.Body)
-		}
-		var response ReviewSubmitResponse
-		decodeInto(t, answer, &response)
-		if response.ReviewID != review.ID || response.Head != reviewWriteHead || rig.writes.Load() != 0 {
-			t.Fatalf("recovered review = %+v with %d GitHub writes, want review %d at %s without a write", response, rig.writes.Load(), review.ID, reviewWriteHead)
-		}
+	for _, original := range []bool{true, false} {
+		t.Run(fmt.Sprintf("original assignment=%t", original), func(t *testing.T) {
+			rig := newReviewWriteRig(t, "cybermonklabs/legion")
+			req := rig.request("Reviewed the requested head.", []ReviewComment{{Path: "example.go", Line: 1, Body: "A public inline finding."}})
+			submitted := rig.retry(t, req)
+			pool := rig.h.store.Pool()
+			if original {
+				err := store.TransactScoped(t.Context(), pool, "seed the assignment that preceded the review", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `update review_assignments set assigned_at=$2 where issue=$1`, submitted.Issue, submitted.RecordedAt.Add(-time.Second))
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			review := githubReview{ID: 4204, CommitID: reviewWriteHead, Body: reviewPostBody(submitted, req.Body), State: "COMMENTED",
+				SubmittedAt: time.Now().UTC()}
+			review.User.Login = "legion-reviewer[bot]"
+			rig.listed, rig.comments = []githubReview{review}, req.Comments
+			t.Setenv(leakguard.CheckVar, filepath.Join(t.TempDir(), "missing"))
+			for range 2 {
+				answer := rig.submit(req)
+				if answer.Code != http.StatusOK {
+					t.Fatalf("recovered review = %d %s, want 200", answer.Code, answer.Body)
+				}
+				var response ReviewSubmitResponse
+				decodeInto(t, answer, &response)
+				if response.ReviewID != review.ID || response.Head != reviewWriteHead || rig.writes.Load() != 0 {
+					t.Fatalf("recovered review = %+v with %d GitHub writes, want review %d at %s without a write", response, rig.writes.Load(), review.ID, reviewWriteHead)
+				}
+				var credited, open bool
+				if err := pool.QueryRow(t.Context(), `select assigned, exists(select 1 from review_assignments where issue=$1)
+					from submitted_reviews where issue=$1 and review_id=$2`, submitted.Issue, review.ID).Scan(&credited, &open); err != nil || credited != original || open == original {
+					t.Fatalf("recovery credited assignment=%t, open assignment=%t, error=%v; want %t, %t", credited, open, err, original, !original)
+				}
+			}
+		})
+	}
+}
+
+func TestHistoricalInterruptedApprovalKeepsItsAssignmentOpen(t *testing.T) {
+	reviewWriteEnvironment(t)
+	for _, matchingReview := range []bool{false, true} {
+		t.Run(fmt.Sprintf("matching review=%t", matchingReview), func(t *testing.T) {
+			rig := newReviewWriteRig(t, "cybermonklabs/legion")
+			req := rig.request("Approved the requested head.", nil)
+			req.Event = record.ReviewApprove
+			submitted := rig.retry(t, req)
+			if matchingReview {
+				review := githubReview{ID: 4204, CommitID: reviewWriteHead, Body: reviewPostBody(submitted, req.Body), State: "APPROVED",
+					SubmittedAt: time.Now().UTC()}
+				review.User.Login = "legion-reviewer[bot]"
+				rig.listed = []githubReview{review}
+			}
+			answer := rig.submit(req)
+			var assignments, receipts int
+			if err := rig.h.store.Pool().QueryRow(t.Context(), `select (select count(*) from review_assignments where issue=$1),
+				(select count(*) from submitted_reviews where issue=$1 and review_id is not null)`, submitted.Issue).Scan(&assignments, &receipts); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("interrupted approval status=%d provider writes=%d receipts=%d assignments=%d", answer.Code, rig.writes.Load(), receipts, assignments)
+			if rig.writes.Load() != 0 || receipts != 0 || assignments != 1 {
+				t.Errorf("the historical approval changed the provider or durable records: %s", answer.Body)
+			}
+			refused(t, answer, http.StatusConflict, "REVIEW_APPROVAL_UNCERTAIN")
+		})
 	}
 }
 

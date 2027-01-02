@@ -9,6 +9,7 @@ import (
 )
 
 type PullRequest struct {
+	NodeID  string `json:"node_id"`
 	Number  int    `json:"number"`
 	State   string `json:"state"`
 	Draft   bool   `json:"draft"`
@@ -33,6 +34,7 @@ type PullRequest struct {
 }
 
 type Repo struct {
+	NodeID   string `json:"node_id"`
 	FullName string `json:"full_name"`
 }
 

@@ -59,11 +59,11 @@ type ReviewSubmitResponse struct {
 const ReviewSubmitCaller = "review_submit"
 
 var githubReviewEvents = map[record.ReviewEvent]string{
-	record.ReviewApprove: "APPROVE", record.ReviewRequestChanges: "REQUEST_CHANGES", record.ReviewComment: "COMMENT",
+	record.ReviewRequestChanges: "REQUEST_CHANGES", record.ReviewComment: "COMMENT",
 }
 
 var githubReviewStates = map[record.ReviewEvent]string{
-	record.ReviewApprove: "approved", record.ReviewRequestChanges: "changes_requested", record.ReviewComment: "commented",
+	record.ReviewRequestChanges: "changes_requested", record.ReviewComment: "commented",
 }
 
 type githubReview struct {
@@ -106,10 +106,6 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	if s.tokens == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-		return
-	}
 	ctx := githubrate.WithCaller(r.Context(), ReviewSubmitCaller)
 	var c supervise.Claim
 	position, err := s.handoffPosition(ctx, grant.Issue, grant.Role, grant.Claim, nil, &c, false)
@@ -135,10 +131,10 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
+	sameOpenEntry := entry > 0 && position.run.Mark == record.RunOpen && position.run.Claim == c.Token &&
+		position.run.Ref.Generation() == position.issue.Generation && position.run.Entry.Entry == entry
 	if role == claim.RoleReviewer && req.PullRequest != nil &&
 		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
-		sameOpenEntry := entry > 0 && position.run.Mark == record.RunOpen && position.run.Claim == c.Token &&
-			position.run.Ref.Generation() == position.issue.Generation && position.run.Entry.Entry == entry
 		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA, sameOpenEntry)
 		if err != nil {
 			if errors.Is(err, errAmbiguousReview) {
@@ -153,6 +149,32 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, answer)
 			return
 		}
+	}
+	if req.Event == record.ReviewApprove {
+		reviewedHead := req.Head
+		if reviewedHead == "" && c.ReviewLaunchGeneration == c.Generation {
+			reviewedHead = c.ReviewLaunchHead
+		}
+		head := req.Head
+		if head == "" {
+			head = target.HeadSHA
+		}
+		if head == "" {
+			head = reviewedHead
+		}
+		repo, number := target.Repo, target.Number
+		if req.PullRequest != nil {
+			repo, number = req.PullRequest.Repo, req.PullRequest.Number
+		}
+		submitted := record.SubmittedReview{Issue: grant.Issue, Repo: repo, Number: number, Head: head, Event: req.Event,
+			Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
+		if refusal == nil && commitid.Valid(reviewedHead) && reviewedHead == target.HeadSHA {
+			submitted.Assignment = target.assignment
+		}
+		submitted.Request = reviewRequestKey(submitted, req)
+		defer s.reviewSubmissions.Lock(strings.ToLower(repo) + ":" + fmt.Sprint(number))()
+		s.submitReviewApproval(ctx, w, r, submitted, req, sameOpenEntry, refusal)
+		return
 	}
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -172,17 +194,16 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
-		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
+		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked, Assignment: target.assignment}
 	submitted.Request = reviewRequestKey(submitted, req)
 	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
+	if s.tokens == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
+		return
+	}
 	if err := store.TransactScoped(ctx, s.pool, "start a review submission", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
-		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
-			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
-			strings.EqualFold(submitted.Repo, assigned.Repo) {
-			return s.records.CompleteReviewAssignment(ctx, tx, *assigned)
-		}
 		return err
 	}); err != nil {
 		s.logRequestFailure(r, err, "api: record a review submission", "issue", grant.Issue)
@@ -232,19 +253,34 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	submitted.ReviewID, submitted.SubmittedAt = review.ID, review.SubmittedAt
-	submitted.Assigned = target.assignment != nil
-	if err := store.TransactScoped(ctx, s.pool, "finish a review submission", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.records.PutSubmittedReview(ctx, tx, submitted); err != nil || target.assignment == nil {
-			return err
-		}
-		return s.records.CompleteReviewAssignment(ctx, tx, *target.assignment)
-	}); err != nil {
+	if err := s.finishSubmittedReview(ctx, submitted, role == claim.RoleReviewer); err != nil {
 		s.logRequestFailure(r, err, "api: record a review the daemon submitted", "issue", grant.Issue, "review", review.ID)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"GitHub took review %d, and the daemon could not record it; submit the same review again to recover the earlier review", review.ID))
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+}
+
+func (s *server) finishSubmittedReview(ctx context.Context, submitted record.SubmittedReview, recoverFeedbackAssignment bool) error {
+	return store.TransactScoped(ctx, s.pool, "finish a review submission", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
+		if recoverFeedbackAssignment && submitted.Assignment == nil && submitted.AttemptedAt != nil {
+			assignment, err := record.ActiveReviewAssignment(ctx, s.records, tx, submitted.Issue)
+			if err != nil {
+				return err
+			}
+			if assignment != nil && assignment.Number == submitted.Number && strings.EqualFold(assignment.Repo, submitted.Repo) &&
+				assignment.Head == submitted.Head && assignment.AssignedAt.Before(submitted.RecordedAt) &&
+				assignment.AssignedAt.Before(*submitted.AttemptedAt) {
+				submitted.Assignment = assignment
+			}
+		}
+		submitted.Assigned = submitted.Assignment != nil
+		if err := s.records.PutSubmittedReview(ctx, tx, submitted); err != nil || submitted.Assignment == nil {
+			return err
+		}
+		return s.records.CompleteReviewAssignment(ctx, tx, *submitted.Assignment)
+	})
 }
 
 func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string, sameOpenEntry bool) (ReviewSubmitResponse, error) {
@@ -294,7 +330,7 @@ func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequ
 }
 
 func reviewRequestRefusal(req ReviewSubmitRequest) *intake.Refusal {
-	if _, known := githubReviewEvents[req.Event]; !known {
+	if _, known := githubReviewEvents[req.Event]; !known && req.Event != record.ReviewApprove {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "REVIEW_EVENT_INVALID", Message: fmt.Sprintf(
 			"event %q is none of %s, %s and %s; nothing was posted", req.Event, record.ReviewApprove, record.ReviewRequestChanges, record.ReviewComment)}
 	}

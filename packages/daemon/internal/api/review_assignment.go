@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
@@ -60,11 +59,13 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			req.Repo, issue.Key, issue.Repo, issue.Key))
 		return
 	}
-	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
+	pull := s.pullRequestAt(w, r, repository, req.PullRequest, req.Head)
+	if pull == nil {
 		return
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
-		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
+		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: s.now().UTC(),
+		RepositoryNode: pull.Base.Repo.NodeID, PullRequestNode: pull.NodeID}
 	err = store.TransactScoped(r.Context(), s.pool, "assign a review", treelock.ForIssues(issue.Key), func(ctx context.Context, tx pgx.Tx) error {
 		current, err := s.records.Issue(ctx, tx, issue.Key)
 		if err != nil {
@@ -137,18 +138,18 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 	return grant, *recorded, root.TreeRun(), true
 }
 
-func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int, head string) bool {
+func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int, head string) *githubrest.PullRequest {
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-		return false
+		return nil
 	}
 	ctx := githubrate.WithCaller(r.Context(), ReviewAssignCaller)
 	serving := s.serving(repository)
-	unread := func(err error) bool {
+	unread := func(err error) *githubrest.PullRequest {
 		s.logRequestFailure(r, err, "api: read a pull request a review is assigned", "repo", repository.String(), "pullRequest", number)
 		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_UNREAD", fmt.Sprintf(
 			"could not read %s#%d from GitHub (%v); nothing was recorded: assign it again", repository, number, err))
-		return false
+		return nil
 	}
 	lease, err := s.tokens.Token(ctx, appauth.Review, serving.Owner())
 	if err != nil {
@@ -161,7 +162,7 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
 		if errors.As(err, &answer) && answer.Status == http.StatusNotFound {
 			s.writeFailure(w, r, http.StatusNotFound, "PULL_REQUEST_NOT_FOUND", fmt.Sprintf(
 				"GitHub knows no pull request %s#%d; nothing was recorded", repository, number))
-			return false
+			return nil
 		}
 		return unread(err)
 	}
@@ -176,13 +177,13 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
 		s.writeFailure(w, r, http.StatusConflict, "PULL_REQUEST_FROM_FORK", fmt.Sprintf(
 			"the head of %s#%d lives in %s, not in %s: its reviewer would fetch an outside repository's commits into the issue's workspace; nothing was recorded",
 			repository, number, from, pull.BaseRepository()))
-		return false
+		return nil
 	}
 	if pull.Head.SHA != head {
 		s.writeFailure(w, r, http.StatusConflict, "HEAD_NOT_CURRENT", fmt.Sprintf(
 			"GitHub answers %s#%d at head %s, not %s; nothing was recorded: assign the head the reviewer is to review, which GitHub answers",
 			repository, number, pull.Head.SHA, head))
-		return false
+		return nil
 	}
-	return true
+	return &pull
 }

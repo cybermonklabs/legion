@@ -20,6 +20,12 @@ func GraphQLEndpoint(endpoint string) string {
 
 const graphQLAccept = "application/vnd.github.merge-info-preview+json"
 
+const ApprovalMutation = `mutation($owner:String!,$pull:ID!,$head:GitObjectID!,$body:String!){
+	addPullRequestReview(input:{clientMutationId:$owner,pullRequestId:$pull,commitOID:$head,event:APPROVE,body:$body}){pullRequestReview{id}}
+}`
+
+const ApprovalTargetQuery = `query($pull:ID!){viewer{id} node(id:$pull){... on PullRequest{id headRefOid state repository{id}}}}`
+
 type GraphQLError struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`

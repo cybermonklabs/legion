@@ -47,11 +47,12 @@ func ghRoutedEnviron(environ []string) []string {
 }
 
 type ghRelays struct {
-	stderr  io.Writer
-	cache   *ghRelayCache
-	call    *ghCallRecord
-	writes  *ghKeyedWrites
-	configs ghConfigs
+	stderr   io.Writer
+	cache    *ghRelayCache
+	call     *ghCallRecord
+	writes   *ghKeyedWrites
+	configs  ghConfigs
+	approval *ghDirectApproval
 
 	mu       sync.Mutex
 	dir      string
@@ -274,6 +275,10 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	if err := ghRelayReplayable(upstream); err != nil {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
+	}
+	if approval := r.owner.approval; r.kind == ghKindRun && approval != nil && !approval.verify(r, upstream) {
+		http.Error(w, "GitHub did not confirm the original reviewer, repository, pull request and commit", http.StatusForbidden)
+		return
 	}
 	write := r.owner.writes.prepare(r, upstream)
 	defer write.done()

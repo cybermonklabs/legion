@@ -1072,18 +1072,18 @@ per launch.
 With no setting, the daemon logs once at boot that the deployment leak check is not configured, and
 a pane's `legion gh` with no check named anywhere clears the call with nothing read.
 
-The daemon's `POST /legion/v1/reviews/submit` route runs the same shared check over its final
-review body, footer included, and over each inline comment body before it creates a GitHub review
-(`checkReviewText`, `packages/daemon/internal/api/review_submit.go`). It checks each text as the
-body of a `gh pr review` of the repository the daemon serves now, a configured rename included,
-and checks again on an elapsed retry that creates a review; a replay or a recovery of a review
-already posted makes no GitHub write and runs no check. A refusal answers
-`422 REVIEW_TEXT_REFUSED` and a check that cannot run answers `503 REVIEW_TEXT_CHECK_FAILED`; each
-names `body` or `comments[<index>].body` and makes no GitHub write. The route takes the daemon's
-resolved `leak_check` setting: with it, a check the daemon does not find, or a check of another
-digest, refuses the review; with none, a daemon that resolves no check skips it, as a pane's
-`legion gh` does. The checker's environment holds none of the daemon's credentials. Other daemon
-GitHub writes run no check.
+The daemon runs the shared leak check on the final review body, including its footer, and on each inline comment before it posts a comment or a request for changes through `POST /legion/v1/reviews/submit`.
+It also checks the body before it prepares the original reviewer to approve directly.
+The check uses the GitHub repository the daemon serves, including a configured rename.
+A feedback retry that creates a review runs the check again.
+A receipt replay or recovery makes no GitHub write and runs no check.
+For feedback, a refusal answers `422 REVIEW_TEXT_REFUSED`, and a check that cannot run answers `503 REVIEW_TEXT_CHECK_FAILED`.
+Each answer names `body` or `comments[<index>].body`.
+The route uses the resolved `leak_check` setting.
+When configured, a missing checker or a different digest refuses the review.
+Without that setting, the daemon skips the check if it finds no checker.
+The daemon keeps its credentials out of the checker's environment.
+Other daemon GitHub writes run no check.
 
 The real gh is a compiled program, so when the first `gh` on the daemon's `PATH` past `bin/`
 is a script (a `gh` wrapper of the box's own, as the devbox's login `PATH` heads with, or asdf's

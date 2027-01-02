@@ -316,6 +316,7 @@ type Store interface {
 	StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error)
 	SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
+	SubmittedReviewForRequest(ctx context.Context, tx pgx.Tx, issue, request string) (*SubmittedReview, error)
 	CompletedSubmittedReviewID(ctx context.Context, tx pgx.Tx, issue, request string) (int64, error)
 	CompletedReviewsForPull(ctx context.Context, tx pgx.Tx, review SubmittedReview) ([]SubmittedReview, error)
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
