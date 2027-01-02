@@ -2,14 +2,19 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import {
-  pageField,
-  pageHeaderControl,
+  pageHairBorder,
   pagePaperBg,
   pageRowHoverBg,
   pageSend,
   pageStateText,
+  pageWaitingChip,
 } from "../web/src/theme/classes";
-import { pageInkText, pageQuietText } from "../web/src/theme/shell-classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../web/src/theme/shell-classes";
 
 const PARTS = ["popup", "control", "appPart", "card", "controlInCard"] as const;
 const CHOICE_BORDER = "border-choice";
@@ -36,13 +41,14 @@ async function openStylesheet(page: Page): Promise<void> {
 async function readPalettes(page: Page): Promise<Palettes> {
   const issueClasses = {
     action: `${pageRowHoverBg} ${pageInkText}`,
-    details: pageHeaderControl,
+    details: `border ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     failed: pageStateText.failed,
-    field: `border ${pageField}`,
+    field: `border ${pageHairBorder}`,
     frame: `${pagePaperBg} ${pageInkText}`,
     passed: pageStateText.passed,
     quiet: pageQuietText,
     send: pageSend,
+    waiting: `border ${pageWaitingChip}`,
   };
   const palettes = await page.evaluate(
     ({ classes, choiceRole }) => {
@@ -134,6 +140,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
       const quietInk = inkOf(part(issuePage, "span", classes.quiet));
       const failedInk = inkOf(part(issuePage, "span", classes.failed));
       const passedInk = inkOf(part(issuePage, "span", classes.passed));
+      const waiting = getComputedStyle(part(issuePage, "span", classes.waiting));
       const send = getComputedStyle(part(issuePage, "button", classes.send));
       const action = part(issuePage, "button", classes.action);
       action.textContent = "Issue action";
@@ -143,12 +150,18 @@ async function readPalettes(page: Page): Promise<Palettes> {
         inside: placeIn(issuePage),
         issue: {
           accent: inkOf(action),
+          "attention-text": waiting.color,
+          "attention-tint": waiting.backgroundColor,
+          "badge-danger-ink": pageBackground,
+          "badge-danger-raised": failedInk,
           bg: pageBackground,
           border: details.borderTopColor,
           "border-strong": field.borderTopColor,
           danger: failedInk,
+          disclosure: quietInk,
           "empty-state": quietInk,
           link: inkOf(issuePage),
+          "ink-muted-strong": details.color,
           "on-primary": send.color,
           primary: send.backgroundColor,
           success: passedInk,
@@ -157,6 +170,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
           text: inkOf(issuePage),
           "text-disabled": quietInk,
           "text-muted": details.color,
+          "warning-line": waiting.borderTopColor,
         },
       };
     },
@@ -165,7 +179,10 @@ async function readPalettes(page: Page): Promise<Palettes> {
   const issueAction = page.getByRole("button", { exact: true, name: "Issue action" });
   await issueAction.hover();
   const hover = await issueAction.evaluate((button) => getComputedStyle(button).backgroundColor);
-  return { ...palettes, issue: { ...palettes.issue, "surface-hover": hover } };
+  return {
+    ...palettes,
+    issue: { ...palettes.issue, "surface-hover": hover, "surface-muted-strong": hover },
+  };
 }
 
 for (const colorScheme of ["light", "dark"] as const) {

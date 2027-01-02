@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -66,23 +67,20 @@ func (n *cutShortNegativeRig) cutThePacingStartShort(t *testing.T, endFails bool
 	go func() { fired <- r.clock.fireAt(turn) }()
 	testwait.Receive(t, "the pacing's start reaching the runtime", r.start.entered)
 
-	n.held = r.pauseLegion()
-	if stops := r.stops(n.held.ID, claim.RoleImplementer); len(stops) != 1 || stops[0] != (pauseStopRecord{}) {
-		t.Fatalf("the premise: pause %d holds the implementer's stops %+v, want one open stop of the launching implementer", n.held.ID, stops)
-	}
+	n.held = r.seedEarlierPause()
 	n.stopRunner = (&workflowRuntime{pool: r.pool, records: record.NewStore(), projectID: "legion", dispatchProject: "LEGION",
 		log: r.pauses.log, handlers: r.handlers, taskIssues: r.tasks}).newOutbox(nil, r.sup, r.st, nil, false)
 	n.stopRow = mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
 		Role: claim.RoleImplementer, Generation: 1, Pause: n.held.ID, Reason: "project LEGION is paused"}, time.Now())
 	n.failStands.Store(endFails)
 	stopped := make(chan error, 1)
-	go func() { stopped <- n.stopRunner.execute(r.ctx, n.stopRow) }()
+	go func() { stopped <- r.machine.Handle(r.ctx, legacyPauseEnd(n.held, r.worker.Token)) }()
 	testwait.Receive(t, "the stop cutting the pacing's start short", r.start.cut)
 	close(r.start.release)
 	if got := testwait.Receive(t, "the pacing's turn to end", fired); got != 1 {
 		t.Fatalf("timers fired at the implementer's pacing turn = %d, want one", got)
 	}
-	stopErr := testwait.Receive(t, "the stop row's first answer", stopped)
+	stopErr := testwait.Receive(t, "the earlier stop's first end", stopped)
 	c := r.machine.Claim()
 	if endFails {
 		if !errors.Is(stopErr, n.planted) || n.failStands.Load() || c.State != supervise.StateLaunching || c.Locator != nil ||
@@ -135,15 +133,9 @@ func (n *cutShortNegativeRig) resumeAndRetry(t *testing.T) (store.Pause, int) {
 	return ended, fired
 }
 
-// TestAStartAPauseStopCutShortStartsNoMoreWhenAPersonOrTheControllerStopsItsClaimBeforeTheResume: the wake pacing
-// starts a worker, and a pause's stop cuts that start short. Before the resume, a person (legion claims stop) or the
-// controller stops the claim, and after the resume, the stop row tried again and the claim's own retry of the end
-// start nothing: the worker launches no more, and no pause or wake timer is left armed. When the stop's end of the
-// cut-short start failed once, the order in which the end that owes the launch lands after the resume, the asked
-// stop's own end drops the claim's held end, so its retry ends nothing again and records no launch owed: those cases
-// catch an asked stop that leaves the held end armed. When the end landed while the pause stood and recorded the
-// launch the pause owes, the stop's mark makes the resume leave that launch. Each control runs the same order with no
-// stop and sees exactly one launch more.
+// The wake pacing starts a worker, and an earlier daemon's stop cuts that start short.
+// A person or the controller can still stop the claim and prevent the worker from starting again.
+// This holds whether the earlier end already recorded a launch or still has its own retry pending.
 func TestAStartAPauseStopCutShortStartsNoMoreWhenAPersonOrTheControllerStopsItsClaimBeforeTheResume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -225,14 +217,9 @@ func cutShortStoppedBeforeTheResume(t *testing.T, by supervise.Asker, endFails, 
 	}
 }
 
-// TestATaskWorkerWhoseCutShortStartWasStoppedBeforeTheResumeIsStartedByNoRosterPass: a Dispatch task worker's
-// confirmed start, made by a task roster pass, is cut short by a pause's stop whose end fails once while the pause
-// stands. Before the resume, a person or the controller stops the claim. The resume, the stop row tried again and the
-// claim's own retry of the end leave the claim queued with the stop's mark, and the roster passes that follow start no
-// process. The lift case lifts the stop's mark before those passes, as a new task does, and they start the worker
-// exactly once: the zero comes from the mark, which the task start gate of launchSelectedTask reads, and not from the
-// end the stop made. The control runs the same order with no stop, and the roster passes start the worker exactly
-// once.
+// An earlier daemon's stop cuts a task worker's confirmed start short, and its end fails while the pause stands.
+// A stop by a person or the controller leaves a mark that prevents the roster from starting the worker after Resume.
+// Lifting the mark restores the owed launch, which the roster must start once.
 func TestATaskWorkerWhoseCutShortStartWasStoppedBeforeTheResumeIsStartedByNoRosterPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -253,6 +240,10 @@ func TestATaskWorkerWhoseCutShortStartWasStoppedBeforeTheResumeIsStartedByNoRost
 	}
 }
 
+type cutShortTmuxRuntime struct{ *fake.Runtime }
+
+func (cutShortTmuxRuntime) TaskProcessMissProvesAbsence() bool { return true }
+
 func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop, lift bool) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -263,6 +254,7 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop,
 	}
 	clock := &heldClock{}
 	r.rt.Now = clock.Now
+	r.sup.deps.Runtime = cutShortTmuxRuntime{r.rt}
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
 	r.sup.deps.StopRow, r.sup.deps.LiftStop = outboxStopRow(st), st.LiftClaimStop
@@ -323,10 +315,10 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop,
 	}
 	defer unpin()
 
-	held, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+	held, asked, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
 		At: time.Now(), StopRow: pause.StopRow})
-	if err != nil {
-		t.Fatalf("pause LEGION: %v", err)
+	if err != nil || len(asked) != 1 || asked[0].Claim != launch.Claim {
+		t.Fatalf("seed the earlier pause's stop of %s: stops %+v, error %v", launch.Claim, asked, err)
 	}
 	if err := pz.service.Refresh(ctx); err != nil {
 		t.Fatal(err)
@@ -340,11 +332,11 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop,
 		dispatchProject: "LEGION", log: log, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	failStands.Store(true)
 	stopped := make(chan error, 1)
-	go func() { stopped <- runner.execute(ctx, row) }()
+	go func() { stopped <- m.Handle(ctx, legacyPauseEnd(held, launch.Claim)) }()
 	testwait.Receive(t, "the stop cutting the start short", cutOnce.cut)
 	close(cutOnce.release)
 	firstErr := testwait.Receive(t, "the cut-short roster pass's answer", first)
-	if err := testwait.Receive(t, "the stop row's first answer", stopped); !errors.Is(err, planted) {
+	if err := testwait.Receive(t, "the earlier stop's first end", stopped); !errors.Is(err, planted) {
 		t.Fatalf("the premise: the stop's end answered %v (the roster pass answered %v), want the planted failure", err, firstErr)
 	}
 	if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil {
@@ -425,13 +417,8 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop,
 	}
 }
 
-// TestAStartAPauseStopCutShortStartsAgainOnceWhenAProjectReleaseOrARemovalOfThePauseIsTriedBeforeTheResume: the
-// daemon has no deletion of a project or of a pause. Its one project-wide removal is the project release (legion
-// project release), and the database keeps a pause that holds a stop. A pause's stop cuts the wake pacing's start
-// short and the end of that start fails once while the pause stands. A project release asked then is refused at its
-// read of the pause and in its own transaction, and acts on no pod and no claim; a delete of the pause's row is
-// refused by the stops' foreign key. After the resume the claim's own retry ends the start, and the worker launches
-// exactly once more. The control reads that the release is no longer refused once the project resumed.
+// The project release is refused during a pause, and the database keeps a pause that still has a stop row.
+// After Resume, the claim's retry of the earlier daemon's end frees the worker to start once.
 func TestAStartAPauseStopCutShortStartsAgainOnceWhenAProjectReleaseOrARemovalOfThePauseIsTriedBeforeTheResume(t *testing.T) {
 	t.Parallel()
 	n := newCutShortNegativeRig(t)

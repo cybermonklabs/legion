@@ -184,6 +184,17 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	return filepath.Join(root, filepath.FromSlash(path)), true, nil
 }
 
+// A caller that starts a process for each test can build the commands once and name them in
+// ENVOY_TEST_SHARED_BINARIES, a list of {name, dir, target, flags, env, unread, path} with absolute
+// paths. Its flags are the stamped flags that BuildCommand builds with, which it compares exactly:
+// the two lines that packages/envoy/scripts/nats-server-stamp.sh prints for the caller's -ldflags
+// values (-buildvcs=false, and one -ldflags that adds the NATS version stamp to them), then the
+// caller's other flags. The caller runs `go build -buildvcs=false -o <path> <flags> <target>` in dir, with PWD set
+// to dir and with the PATH that its tests will have: go test puts $GOROOT/bin first, and only the
+// go of the first directory counts as the same. Nothing compares such a program with its sources,
+// or with the files that the environment points to, such as the toolchain and the file of
+// `go env -w`. So the caller builds it anew before each run, and changes none of those while the
+// tests run.
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
 	if path, configured, err := prebuiltCommand(c); configured {
@@ -420,11 +431,16 @@ func stampedFlags(flags []string) ([]string, error) {
 }
 
 type Process struct {
-	Cmd    *exec.Cmd
-	Output *LockedBuffer
-	Exited <-chan struct{}
-	name   string
+	Cmd      *exec.Cmd
+	Output   *LockedBuffer
+	Exited   <-chan struct{}
+	name     string
+	exitedAt time.Time
 }
+
+// ExitedAt is when the process's Wait returned, read as it returned rather than when a test got
+// round to receiving from Exited. Read it only after Exited is closed.
+func (p *Process) ExitedAt() time.Time { return p.exitedAt }
 
 func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 	t.Helper()
@@ -436,6 +452,9 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
+	// A deadline on cmd is the moment at which WaitExit gives up and asks the process for its stacks,
+	// and a kill at that moment loses them. The end of the test ends the process.
+	cmd.Cancel = nil
 	leads := procgroup.Leads(cmd)
 	if leads {
 		procgroup.EndWithParent(cmd)
@@ -464,6 +483,7 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 			mu.Unlock()
 		}
 		_ = cmd.Wait()
+		process.exitedAt = time.Now()
 		if afterExit != nil {
 			afterExit()
 		}

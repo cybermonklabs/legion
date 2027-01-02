@@ -22,7 +22,9 @@ import {
   type IssueReferenceShape,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactUploadResponse,
@@ -190,20 +192,74 @@ test("opening References reads its first page and leaves Referenced by closed", 
     expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
     await user.click(summary);
     await screen.findByText("Linked issue 0");
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 0,
-    });
+    expect(getIssueReferences).toHaveBeenLastCalledWith(
+      "CORE-1",
+      { direction: "out", limit: 50, offset: 0 },
+      expect.any(AbortSignal)
+    );
     await user.click(screen.getByRole("button", { name: "Show more references" }));
     await screen.findByText("Linked issue 50");
     expect(screen.getByText("Linked issue 0")).toBeInTheDocument();
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 50,
-    });
+    expect(getIssueReferences).toHaveBeenLastCalledWith(
+      "CORE-1",
+      { direction: "out", limit: 50, offset: 50 },
+      expect.any(AbortSignal)
+    );
     expect(getIssueReferences).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("a change of the reader's access drops the references read before and their number, names the new one, and keeps the focus in the tab", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let linked = 2;
+  const { getIssueReferences, listArtifacts, view } = renderTab(
+    [artifact],
+    async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 0, referenced_by_count: linked, truncated: false };
+      }
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({
+                id: "CORE-2",
+                issue_key: "CORE-2",
+                kind: "issue",
+                ref: "dispatch://CORE-2",
+              }),
+              name: "Linked issue",
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 50,
+        offset: 0,
+        total: linked,
+      };
+    },
+    { queryClient }
+  );
+
+  try {
+    await user.click(await screen.findByText("Referenced by (2)"));
+    const row = await screen.findByRole("link", { name: "Linked issue" });
+    act(() => row.focus());
+
+    linked = 1;
+    act(() => refreshQueries(queryClient, accessChangeReads));
+    await waitFor(() => expect(row.isConnected, "the old row stayed").toBe(false));
+    expect(screen.queryByText("Referenced by (2)"), "the old number stayed").toBeNull();
+    expect(document.activeElement, "the focus fell to the page's body").not.toBe(document.body);
+    expect(view.container.contains(document.activeElement)).toBe(true);
+    await screen.findByText("Referenced by (1)", undefined, { timeout: 5_000 });
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -511,6 +567,46 @@ test("a staged file's Upload that lands past the write deadline hands the focus 
     expect(document.activeElement).toBe(within(bar()).queryByRole("button", { name: "Upload" }));
   } finally {
     uploaded.resolve(madeResponse());
+    realClock();
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("a staged file's Upload pressed while the document it would replace is still read hands the focus to the bar's Upload as the line goes", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const base = Promise.withResolvers<never>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(base.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+  try {
+    await screen.findByText("No artifacts yet.");
+    await userEvent
+      .setup()
+      .upload(
+        screen.getByLabelText("Upload artifact"),
+        new File(["notes"], "notes.md", { type: "text/markdown" })
+      );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    await waitFor(() => expect(ownerArtifactText).toHaveBeenCalledTimes(1));
+    jest.useFakeTimers();
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    act(() => pressed.focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(1_000, 100);
+    expect(uploadArtifact).not.toHaveBeenCalled();
+    expect(pressed).toHaveFocus();
+    await act(async () =>
+      base.reject(new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }))
+    );
+    await tick(100);
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+    expect(summary).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(bar()).queryByRole("button", { name: "Upload" }));
+  } finally {
+    base.reject(new Error("the row is over"));
     realClock();
     view.unmount();
     listArtifacts.mockRestore();

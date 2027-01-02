@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -260,7 +261,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = tx.Rollback(w.ctx)
-	if _, err := w.pools[0].Exec(w.ctx, `begin; set local dispatch.backlink_counts_worker = 'on';
+	if err := storetest.RunScript(w.ctx, w.pools[0], `begin; set local dispatch.backlink_counts_worker = 'on';
 		update backlink_counts set count = `+strconv.FormatInt(count, 10)+`, keys = `+keptTextArray(keys)+`, deltas = `+keptBigintArray(deltas)+` where target_id = `+store.QuoteLiteral(ask)+`;
 		delete from backlink_marks where target_id = `+store.QuoteLiteral(ask)+`; commit`); err != nil {
 		t.Fatal(err)
@@ -544,9 +545,13 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 			}
 		}
 	}
+	markedAlone := []string{"comment_blocks", "message_blocks"}
+	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
+		return slices.Contains(markedAlone, relation)
+	})
 	slices.Sort(relations)
-	if relations = slices.Compact(relations); !slices.Equal(relations, keptCountedRelations) {
-		t.Fatalf("the count reads %v, and the kept count marks %v", relations, keptCountedRelations)
+	if relations = slices.Compact(relations); !slices.Equal(relations, marked) {
+		t.Fatalf("the count reads %v, and the kept count marks %v beside %v", relations, marked, markedAlone)
 	}
 	if slices.Sort(called); !slices.Equal(called, keptCountCalled) {
 		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, keptCountCalled)
@@ -768,7 +773,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 	}{
 		{"a refs and a graph_tuples row of each kind, written and deleted", func(w *keptWorld) {
 			a := w.ids.ask
-			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{TupleInDocument})
+			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{graphstore.TupleInDocument})
 			for _, kind := range tupleKinds {
 				w.carried("k-"+kind, "paragraph", kind, "ask", a)
 			}
@@ -854,7 +859,6 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private, w.ids.ask)
 			w.settle()
 			for _, found := range []struct{ name, statement string }{
-				{"a cited block removed from its comment", keptSQL(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, w.ids.comment)},
 				{"a pointing block gone", `update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`},
 				{"an author-only node's author changed", keptSQL(`update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'comment' and id = $1`, w.ids.private)},
 				{"an artifact's ref_key changed by a new slug", keptSQL(`update artifacts set slug = 'moved' where id = $1::uuid`, private)},

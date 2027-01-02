@@ -12,9 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -86,16 +89,11 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		}
 		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	project, ok := s.lockRecordedIssue(w, r, tx, key)
+	tx, project, ok := s.beginRecordWrite(w, r, key)
 	if !ok {
 		return
 	}
+	defer tx.Rollback(r.Context())
 	write.Project = project
 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
 	switch {
@@ -116,22 +114,23 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	records[0].Writer = core.VisibleActor(ctx, "", records[0].Writer)
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, records[0])
+	routing.WriteJSON(w, http.StatusOK, records[0])
 }
 
-func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
 	var kept model.AttestationRecord
 	if err := json.Unmarshal(body, &kept); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the kept attestation reply: %w", err))
-		return false
+		return nil, false
 	}
 	key := r.PathValue("key")
-	var number int64
-	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	visible := false
+	err := legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, err := attestationReadContext(r, tx, key)
 		if err != nil {
 			return err
@@ -140,25 +139,28 @@ func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Reque
 			{Step: kept.Step, Attempt: kept.Attempt},
 		}, core.ReferenceSeen(ctx))
 		if err == nil {
-			number = records[0].Attempt
+			visible = records[0].Attempt == kept.Attempt && core.VisibleActor(ctx, "", kept.Writer) == kept.Writer
 		}
 		return err
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return false
+		return nil, false
 	}
-	if number != kept.Attempt {
-		core.WriteError(w, r, apicode.KeyCommitted, "the write landed and will not be run again. Read the current attestation to see its visible attempt number")
-		return false
+	if !visible {
+		core.WriteError(w, r, apicode.KeyCommitted, "the write landed and will not be run again. Read the current attestation to see the fields visible to you")
+		return nil, false
 	}
-	return true
+	return body, true
 }
 
 func attestationReadContext(r *http.Request, tx pgx.Tx, key string) (context.Context, error) {
 	ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 	if err != nil {
 		return ctx, err
+	}
+	if access.HidesIssue(ctx, key) {
+		return ctx, pgx.ErrNoRows
 	}
 	project, _, err := core.IssueProject(ctx, tx, key)
 	if err != nil {
@@ -173,7 +175,7 @@ func attestationReadContext(r *http.Request, tx pgx.Tx, key string) (context.Con
 func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	var answer model.IssueAttestations
-	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err := legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, err := attestationReadContext(r, tx, key)
 		if err != nil {
 			return err
@@ -184,11 +186,17 @@ func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.Issue = key
 		answer.Attestations, err = workflowstore.AttestationRecords(ctx, tx, key, attestations, core.ReferenceSeen(ctx))
-		return err
+		if err != nil {
+			return err
+		}
+		for i := range answer.Attestations {
+			answer.Attestations[i].Writer = core.VisibleActor(ctx, "", answer.Attestations[i].Writer)
+		}
+		return nil
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

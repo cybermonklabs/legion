@@ -11,7 +11,11 @@ exports_files(
 
 go_library(
     name = "facts",
-    srcs = ["item_facts.go"],
+    srcs = [
+        "facts.go",
+        "item_facts.go",
+        "older_deliveries.go",
+    ],
     embedsrcs = ["hand_written_rows.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,7 +27,7 @@ func seedPropagationRequest(t *testing.T, database *Store) {
 	}
 	changeRow(t, database, `insert into messages (id, target, author, body)
 		values ($1, 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'a source')`, orderedMessage)
-	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'question', now() + interval '1 hour')`, orderedRequest)
 	changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, orderedRequest, orderedMessage)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)

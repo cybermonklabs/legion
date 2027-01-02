@@ -7,6 +7,26 @@
       },
       "type": "array"
     },
+    "build": {
+      "$ref": "#/components/schemas/MergeBotBuildRunV2"
+    },
+    "cancel": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MergeBotStagingPushCancelV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "completed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "intended_at": {
       "format": "date-time",
       "type": "string"
@@ -45,6 +65,12 @@
         "null",
         "string"
       ]
+    },
+    "timed_out": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [
@@ -53,10 +79,13 @@
     "reason",
     "intended_at",
     "sent_at",
+    "completed_at",
     "run",
     "run_url",
     "retry",
-    "base_runs"
+    "base_runs",
+    "timed_out",
+    "cancel"
   ],
   "type": "object"
 }

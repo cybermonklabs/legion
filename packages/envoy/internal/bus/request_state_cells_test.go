@@ -278,7 +278,16 @@ func (c *stateCell) madeWhileDown(t *testing.T) {
 func (c *stateCell) contextEndsFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(c.own)
 	defer cancel()
+	confirmed := make(chan struct{})
+	SetReplyWaitBegins(t, c.rig.client, sync.OnceFunc(func() { close(confirmed) }))
 	answers := c.waitingForItsReply(t, ctx)
+	switch {
+	case c.form.rooms || !bool(c.form.flush):
+	case c.form.unowned:
+		c.awaitReplyWait(t, answers)
+	default:
+		awaitBefore(t, answers, confirmed, "the client to confirm the request's send")
+	}
 	cancel()
 	got := testwait.Receive(t, "the answer of the request whose caller's context ended", answers)
 	if !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrRequestLostWithConnection) {

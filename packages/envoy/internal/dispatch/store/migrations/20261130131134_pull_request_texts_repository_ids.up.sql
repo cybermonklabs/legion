@@ -1,5 +1,0 @@
--- replaces: 20261130131134_pull_request_texts_repository_ids.up.sql sha256:e55e621af83795095241382e571cce513d2f66c80de66bbb8702db842ac9897a
--- replaces: 20261130131134_pull_request_texts_repository_ids.up.sql sha256:4fcb97956083b1283f42078af661d6c42b87c7b560decb8734223bcc587ad2e1
-alter table pull_request_texts
-  add column head_repo_id bigint,
-  add column base_repo_id bigint;

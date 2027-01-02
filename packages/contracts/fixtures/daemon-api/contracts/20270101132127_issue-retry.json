@@ -1,0 +1,34 @@
+{
+  "answers": [
+    {
+      "answer": "issue-retry",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "issues",
+        "issues.*"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/issues/retry",
+      "change": "add",
+      "addFieldPaths": [
+        "all",
+        "grantId",
+        "issue"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "issue-retry",
+      "routes": [
+        "POST /legion/v1/issues/retry"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

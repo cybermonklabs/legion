@@ -21,7 +21,7 @@ import (
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf"
+const rollbackFloorRelease = "9e0815693078eba7e6fe1b0866ff832db26866f0"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
@@ -59,7 +59,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
-		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
+		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
 		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step.Process)
 		getJSON(t, old, laneReadProjects, nil)
 		old.createProject(t, "ROLL", "Written during migrate")
@@ -286,5 +286,5 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
 	t.Helper()
 	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }

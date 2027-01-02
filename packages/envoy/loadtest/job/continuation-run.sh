@@ -17,8 +17,7 @@
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
 #                     projects scaled, with no other seed beside it). Then an index of
 #                     issues_rank_list_order's definition, under a name of its own, is built concurrently
-#                     on the seeded template, after a checkpoint, by that migration's own statement and
-#                     dropped again, its size and the build's time and WAL bytes to rank-index-build.tsv
+#                     on the seeded template, after a checkpoint, and dropped again, its size and the build's time and WAL bytes to rank-index-build.tsv
 #                     (rank_index_build); the serving index stays as it is. Then person-2 becomes a
 #                     restricted member on P01's access list alone in that template (limited_caller,
 #                     limited-caller.log), so the filtered groups have a caller who may read fewer
@@ -241,8 +240,8 @@
 #   CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
 #     CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
 #     bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
 #   # once job-where names the worker that runs the Job and its pod has a node:
 #   CONTINUATION_RUN=<run> KUBECONFIG=<that worker's kubeconfig> bash continuation-run.sh bed <the Job's name>
 #   gcloud storage ls "$CONTINUATION_BUCKET/<run>/"
@@ -1017,19 +1016,18 @@ run_sql_hook() {
 rank_index_name=""
 rank_index_psql=()
 rank_index_build() {
-  local database=$1 migration=$src/packages/envoy/internal/dispatch/store/migrations/20261218234549_issues_rank_list_order.up.sql
-  local sql=$work/sql/rank-index-build.sql line rc=0
+  local database=$1 sql=$work/sql/rank-index-build.sql definition rc=0
   shift
-  [ -f "$migration" ] || fail "the tree at $head_commit holds no migration $(basename -- "$migration")"
+  definition=$("$@" -q -A -t -c "select pg_get_indexdef(to_regclass('public.issues_rank_list_order'))") ||
+    fail "could not read the definition of issues_rank_list_order on $database"
+  [ -n "$definition" ] || fail "$database holds no index issues_rank_list_order"
   rank_index_name=zz_continuation_rank_$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   rank_index_psql=("$@")
   mkdir -p -- "$work/sql"
   {
     printf 'checkpoint;\n'
     printf 'select pg_current_wal_lsn() as lsn0, clock_timestamp() as t0 \\gset\n'
-    while IFS= read -r line; do
-      [[ $line == --* ]] || printf '%s\n' "${line/issues_rank_list_order/$rank_index_name}"
-    done <"$migration"
+    printf '%s;\n' "${definition/INDEX issues_rank_list_order/INDEX CONCURRENTLY $rank_index_name}"
     printf "select round(extract(epoch from clock_timestamp() - :'t0'::timestamptz) * 1000) as build_ms,\n"
     printf "  pg_wal_lsn_diff(pg_current_wal_lsn(), :'lsn0') as wal_bytes \\\\gset\n"
     printf "select pg_relation_size('public.%s') as bytes, :build_ms as build_ms, :wal_bytes as wal_bytes,\n" "$rank_index_name"

@@ -15,6 +15,8 @@ var ErrInTurn = wait.New("the claim's agent is in a turn, and the daemon's end c
 
 var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing was ended")
 
+var errTreeLeft = errors.New("the claim starts in another tree than the one this end was decided in")
+
 func endFenced(c Claim, request RequestEnd) bool {
 	if request.PodUID != "" && locatorPod(c.Locator) != request.PodUID {
 		return true
@@ -24,6 +26,15 @@ func endFenced(c Claim, request RequestEnd) bool {
 	}
 	at := request.TurnStart
 	return at != nil && c.LastTurnStart.Truncate(time.Microsecond).After(*at)
+}
+
+func (m *Machine) leftTree(request RequestEnd, now string) bool {
+	if request.Tree == "" || request.Tree == now {
+		return false
+	}
+	m.log.Info("supervise: the claim has left the tree this end was decided in; nothing is ended", "reason", request.Reason,
+		"decidedIn", request.Tree, "tree", now)
+	return true
 }
 
 func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
@@ -40,7 +51,7 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	m.askEnd(askedEnd(request))
-	if endFenced(m.claim, request) || m.endNamesAnotherStart(request) {
+	if endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) || m.endNamesAnotherStart(request) {
 		return nil
 	}
 	if request.ProjectRelease && m.launchRecordsNoProcess() {
@@ -236,6 +247,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	m.claim.BootRelaunchCancelled = true
 	m.cutShortEnd = nil
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
+	if kind != exitEnd {
+		m.claim.ArchitectExitStep = ""
+	}
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
@@ -248,6 +262,10 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	write := m.persist
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
 		write = m.leaveRoundForRelease
+	}
+	if kind == askedStopEnd && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot() {
+		stored := write
+		write = func(ctx context.Context) error { return m.durableWrite(ctx, StateQueued, stored) }
 	}
 	if err := write(ctx); err != nil {
 		return err

@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,7 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -44,19 +48,109 @@ func TestNativeReviewPublishesTheAssignedPullAttestationLive(t *testing.T) {
 	git.Run(seed.Dir(), "git", "update-ref", "refs/heads/reviewed", authored)
 	checked := seed.Commit(t, "reviewed", map[string]string{"integration.txt": "carry the widget\n"}, "Carry widget")
 	var issuePulls []byte
+	var firstSquash string
 	for _, number := range []int{1, 2} {
 		t.Run(fmt.Sprintf("pull-%d", number), func(t *testing.T) {
-			pulls := nativePullAttestationTrial(t, seed, authored, checked, number)
-			if issuePulls == nil {
+			pulls, squash := nativePullAttestationTrial(t, seed, authored, checked, number)
+			if number == 1 {
+				firstSquash = squash
 				issuePulls = pulls
 			} else if !bytes.Equal(issuePulls, pulls) {
 				t.Fatalf("the issue pull lookup changed between assignments: first %s, second %s", issuePulls, pulls)
+			}
+			if number == 2 && squash == firstSquash {
+				t.Fatalf("the two protected deliveries used the same squash %s", squash)
 			}
 		})
 	}
 }
 
-func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored, checked string, number int) []byte {
+func TestTheDaemonPublishesAPositionalAttestationLive(t *testing.T) {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", dir)
+	f := newComposedOutside(t, "positional-attestation")
+	issue := f.issue(f.home, "Test work with no pull request", "backlog", "")
+	records := record.NewStore()
+	putOutboxIssue(t, f.home.pool, records, record.Issue{
+		Key: issue.Key, Tree: issue.Key, Project: f.home.cfg.Project, Repo: composedSourceRepo, GitHubRepo: composedSourceRepo,
+		DefaultBranch: "main", Title: "Test work with no pull request", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true,
+	})
+	head := f.gitHome.Head(t, "main")
+	var step string
+	var decision record.Attestation
+	if err := store.Transact(t.Context(), f.home.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleTester, record.RunEntry{Entry: 3, Task: "Test it."}, time.Time{})
+		if err != nil {
+			return err
+		}
+		step = run.Kept.ID
+		decision = testerAttestation(run, 3)
+		decision.Issue, decision.SourceHead, decision.ReadHead = issue.Key, head, head
+		return records.PutAttestation(ctx, tx, decision)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if step == "" {
+		t.Fatal("the saved positional decision has no step")
+	}
+	path := "/api/v2/issues/" + issue.Key + "/attestations"
+	mark := f.proxy.count()
+	before := f.call("before-publish", http.MethodGet, path, nil, http.StatusOK)
+	var listed struct {
+		Attestations []map[string]json.RawMessage `json:"attestations"`
+	}
+	if err := json.Unmarshal(before, &listed); err != nil || listed.Attestations == nil || len(listed.Attestations) != 0 {
+		t.Fatalf("the saved daemon decision should not have reached Dispatch before boot: %s (%v)", before, err)
+	}
+	f.home.boot()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the daemon to publish its saved positional decision", func() bool {
+		answer := f.call("after-publish", http.MethodGet, path, nil, http.StatusOK)
+		if err := json.Unmarshal(answer, &listed); err != nil || listed.Attestations == nil {
+			t.Fatalf("could not read the positional verdict from Dispatch: %s (%v)", answer, err)
+		}
+		return len(listed.Attestations) != 0
+	})
+	if len(listed.Attestations) != 1 {
+		t.Fatalf("Dispatch lists %d positional records, want one", len(listed.Attestations))
+	}
+	row := listed.Attestations[0]
+	var published livePullAttestation
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &published); err != nil {
+		t.Fatal(err)
+	}
+	if string(row["repo"]) != "null" || string(row["pull_request"]) != "null" || published.Issue != issue.Key ||
+		published.Step != step || published.Generation != int64(decision.Generation) || published.Task != decision.Task ||
+		published.Attester != decision.Attester || published.Place != decision.Position || published.SourceHead != head ||
+		published.ReadHead != head || published.Verdict != decision.Verdict {
+		t.Fatalf("the daemon published the wrong positional decision: %s", encoded)
+	}
+	var writes []string
+	for _, request := range f.proxy.since(t, mark) {
+		if request.Method != http.MethodPut || !strings.HasPrefix(request.Route, "/api/v2/issues/"+issue.Key+"/") {
+			continue
+		}
+		if strings.Contains(request.Route, "/pull-request-attestations/") {
+			t.Fatalf("the daemon sent a named write with no pull assignment: %s", request.Route)
+		}
+		if strings.HasPrefix(request.Route, path+"/") && request.Status == http.StatusOK {
+			writes = append(writes, request.Route)
+		}
+	}
+	wantPath := fmt.Sprintf("%s/%d/%s/%s/%d", path, decision.Generation, decision.Task, decision.Attester, decision.Position)
+	if !slices.Equal(writes, []string{wantPath}) {
+		t.Fatalf("the daemon sent positional writes %v, want only %s", writes, wantPath)
+	}
+	composedCapture(t, "positional-attestation-write.json", map[string]any{"path": writes[0], "row": row})
+}
+
+func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored, checked string, number int) ([]byte, string) {
 	t.Helper()
 	f := newComposedOutsideWithGitHub(t, fmt.Sprintf("native-review-pull-%d", number), nativeAttestationGitHub)
 	relay := &nativeAttestationRelay{committed: make(chan nativeAttestationExchange, 2), replayed: make(chan nativeAttestationExchange, 2)}
@@ -85,7 +179,6 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	for _, branch := range branches {
 		pulls = append(pulls, f.openDeliveryPullAtBranch(listener, issue.Key, branch, "main"))
 	}
-	alternate := pulls[2-number]
 	for i, pull := range pulls {
 		if pull.number != i+1 || pull.head != authored {
 			t.Fatalf("the two eligible pulls must open in order at %s: %+v", authored, pulls)
@@ -98,7 +191,7 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	defer conn.Close(t.Context())
 
 	build := composedOutsideTask("a")
-	build["repository"], build["pull_request"] = composedSourceRepo, alternate.number
+	build["repository"], build["pull_request"], build["merges"] = composedSourceRepo, pulls[0].number, false
 	carrier := composedTaskAs("carrier", "joiner", "a")
 	carrier["merges"] = true
 	review := composedTaskAs("review", "reviewer", "carrier")
@@ -114,7 +207,7 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	ownerPrompts := f.watchOwnerPrompts(issue.Key)
 	work := f.worker(f.home, issue.Key, claim.RoleImplementer)
 	f.assertStart(work, issue.Key, f.workflow("producer-assignment", issue.Key).slot(t, "a"))
-	producer := f.report(work, report.Facts{Summary: "Implement the widget", Commit: authored, Body: `{}`, PullRequest: alternate.result()})
+	producer := f.report(work, report.Facts{Summary: "Implement the widget", Commit: authored, Body: `{}`})
 	for i, pull := range pulls {
 		git.Run(dir, "git", "update-ref", "refs/heads/"+pull.branch, checked, authored)
 		pull.head = checked
@@ -165,7 +258,7 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 		t.Fatalf("the reviewer did not receive the distinct carrier and its original input: review %+v, carrier %+v", attempt, joined)
 	}
 	if input.Report == nil || !input.PassStands || !input.Report.ForLaunch(issue.Key, work.start.Attempt, work.start.Launch, work.start.Session) ||
-		input.Report.ID != producer.ID || input.Report.Commit != authored || !input.launchedAt(work.start, authored) ||
+		input.Report.ID != producer.ID || input.Report.Commit != authored || input.Report.PullRequest != nil || !input.launchedAt(work.start, authored) ||
 		!slices.Contains(attempt.Inputs, composedReviewInput{Attempt: producer.Run, Attests: true}) ||
 		!attempt.launchedAt(reviewer.start, checked) {
 		t.Fatalf("the review did not receive the original authored input and confirmed launch: review %+v, input %+v", attempt, input)
@@ -254,7 +347,7 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 		}
 		return approved
 	})
-	squash := git.Run(dir, "git", "commit-tree", tree, "-p", base, "-m", "Protected widget delivery")
+	squash := git.Run(dir, "git", "commit-tree", tree, "-p", base, "-m", fmt.Sprintf("Protected widget delivery for pull %d", assigned.number))
 	git.Run(dir, "git", "update-ref", "refs/heads/main", squash, base)
 	if squash == checked || git.Run(dir, "git", "show", "-s", "--format=%P", squash) != base ||
 		git.Run(dir, "git", "rev-parse", squash+"^{tree}") != tree || f.gitHome.Head(t, "main") != squash {
@@ -287,7 +380,7 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored
 	proveLandedCarry("after-restart")
 	f.finish([]composedWorkerStart{work.start, joining.start, reviewer.start, carrierReviewer.start},
 		[]report.Receipt{producer, carried, accepted, acceptedCarrier})
-	return issuePulls
+	return issuePulls, squash
 }
 
 func (f *composedOutside) holdNativeReviewTake(path string) (<-chan report.TaskTake, string, func()) {
@@ -543,8 +636,9 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, receipt report.Rece
 	}
 
 	f.home.d.stop()
-	if p.beforeRestart.Load() != 1 {
-		t.Fatalf("the daemon sent %d requests before restart, want one", p.beforeRestart.Load())
+	writesBeforeRestart := p.beforeRestart.Load()
+	if writesBeforeRestart != 1 {
+		t.Fatalf("the daemon sent %d requests before restart, want one", writesBeforeRestart)
 	}
 	rebindHeldPorts(t, &f.home.cfg)
 	p.restarted.Store(true)
@@ -555,15 +649,18 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, receipt report.Rece
 		retry.Path != first.Path || retry.Key != first.Key || !bytes.Equal(retry.Body, first.Body) || !bytes.Equal(retry.Reply, first.Reply) {
 		t.Fatalf("the restarted daemon did not replay the exact named write: first %+v retry %+v", first, retry)
 	}
+	var pendingAfterReply int
 	testwait.Eventually(t, "the recovered named write to leave the outbox after its reply", func() bool {
-		var exists bool
-		err := f.home.pool.QueryRow(t.Context(), `select exists (select from outbox
-			where issue = $1 and kind = $2 and payload->>'request_key' = $3)`,
-			issue, string(record.OutboxKindAttestationRecord), first.Key).Scan(&exists)
+		err := f.home.pool.QueryRow(t.Context(), `select count(*) from outbox
+			where issue = $1 and kind = $2 and payload->>'request_key' = $3`,
+			issue, string(record.OutboxKindAttestationRecord), first.Key).Scan(&pendingAfterReply)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return !exists
+		return pendingAfterReply == 0
+	})
+	composedCapture(t, f.name+"-outbox-settlement.json", map[string]any{
+		"issue": issue, "key": first.Key, "writes_before_restart": writesBeforeRestart, "pending_after_reply": pendingAfterReply,
 	})
 	after, retriedRow, _, _, retriedAttempt := f.readNativePullAttestation(receipt)
 	composedCapture(t, f.name+"-attestation-after-restart.json", json.RawMessage(after))
@@ -683,6 +780,7 @@ func (f *composedOutside) readNativePullAttestation(receipt report.Receipt) ([]b
 		Issue: issue, Generation: review.Step.Generation, Task: input.Task, Attester: review.Task, Place: review.Step.Step,
 		Repo: &placement.Repository, Number: &placement.PullRequest, Step: review.Step.ID, SourceHead: input.Report.Commit,
 		ReadHead: placement.Revision, Verdict: review.Report.Verdict, Report: review.Report.HandoffID, Attempt: review.Step.Attempt,
+		Entry:       review.CheckSerial,
 		TaskBlockID: input.Definition.BlockID, AttesterBlockID: review.Definition.BlockID,
 	}
 	if !matched.matches(want) || review.Step.Attempt != 1 {

@@ -30,9 +30,9 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	ctx := context.Background()
 	words := "REST, as the platform speaks."
 	answer := model.AskAnswer{User: "alice", Selected: []string{"REST"}, Text: &words, At: time.Date(2026, 11, 21, 9, 30, 0, 0, time.UTC)}
-	change := asks.Recorded(asks.StateAnswered, &answer, nil)
+	change := asks.Change{State: asks.StateAnswered, Answer: &answer}
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, askID, change)
+	apitest.SettleAskAsRecorded(t, database, askID, change)
 	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)

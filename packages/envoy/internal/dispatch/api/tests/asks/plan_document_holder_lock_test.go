@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -77,7 +77,7 @@ func (rig planHolderRig) teamThatATakeLocksFirst(t *testing.T) planHolder {
 
 func (rig planHolderRig) take(t *testing.T, holder planHolder) string {
 	t.Helper()
-	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil || workflow.PlanCustody.ReadinessRevision < 1 {
 		t.Fatalf("no plan task in the source workflow: %+v", workflow)
@@ -151,9 +151,7 @@ func TestAPlanHoldersWritesWaitForTheHoldersIssueWithNoConnection(t *testing.T) 
 	rig := newPlanHolderRig(t, strings.Join([]string{"The original plan.", replaced, rejected, deleted}, "\n\n"))
 	documents := testserver.RoutedDocuments(t, rig.Served)
 	insertion := func(mark, author, words string) map[string]any {
-		apitest.WriteBrowserMark(t, rig.Database, documents, rig.plan.ID, docs.MarkSpec{
-			Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, author, "insert"),
-		}, words)
+		apitest.WriteCraftedMark(t, rig.Database, documents, rig.plan.ID, apitest.BrowserSuggestion(mark, author, "insert"), words)
 		return map[string]any{
 			"body": "Add these words.", "anchor": map[string]string{"artifact": rig.plan.Slug, "mark_id": mark},
 			"suggestion": map[string]string{"replace_with": words},
@@ -333,7 +331,7 @@ func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
 			change.make(t, rig, holder, attempt, held)
 			commitHeld(t, held)
 			response := testwait.Receive(t, "the upload to answer once the holder's issue is free", answered)
-			if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); response.Code != change.status || refusal.Code != change.code {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != change.status || refusal.Code != change.code {
 				t.Errorf("the upload got %d %+v, want %d %s", response.Code, refusal, change.status, change.code)
 			}
 			if after := apitest.UploadedVersionCount(t, rig.Database, rig.plan.ID); after != before {

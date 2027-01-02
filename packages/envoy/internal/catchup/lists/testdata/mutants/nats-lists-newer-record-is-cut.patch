@@ -1,0 +1,14 @@
+# nats-lists-newer-record-is-cut: a record that names newer mailboxes than the call is taken for an older one
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsReadByItsRecordFirst
+--- a/packages/envoy/internal/catchup/lists/finished.go
++++ b/packages/envoy/internal/catchup/lists/finished.go
+@@ -101,7 +101,7 @@
+ 	if err != nil {
+ 		return k.failed(r.Session, "the mailboxes' identity was not read", err)
+ 	}
+-	if now.Name != beside.Mailboxes.Name {
++	if now.Name == "" {
+ 		return fmt.Errorf("%w: the mailboxes have another identity", ErrChanged)
+ 	}
+ 	return nil

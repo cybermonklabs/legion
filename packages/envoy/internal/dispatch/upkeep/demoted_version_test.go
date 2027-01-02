@@ -2,7 +2,7 @@ package upkeep_test
 
 import (
 	"crypto/sha256"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -41,16 +41,11 @@ func TestAWaitingMarkGivesTheTextOfAVersionDemotedAndThenDeleted(t *testing.T) {
 	tx, err := f.Pool.Begin(t.Context())
 	must(t, err)
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	states, err := upkeep.ReadIssueTextStates(t.Context(), tx, []string{x.Key}, upkeep.IssueTextReadOptions{Texts: true})
+	state, err := w.ReadIssueText(t.Context(), tx, x.Key)
 	must(t, err)
-	var texts []string
-	for _, mark := range states[x.Key].Marks {
-		if mark.Text != nil {
-			texts = append(texts, *mark.Text)
-		}
-	}
-	if !strings.Contains(strings.Join(texts, "\x00"), strings.TrimSpace(marked)) {
-		t.Errorf("no waiting mark of X gives the text of the deleted version; the marks give %q", texts)
+	want := hash(textAt(t, f, `select issue_embedding_text('X', $1)`, marked))
+	if !slices.ContainsFunc(state.Marks, func(mark upkeep.IssueTextMark) bool { return mark.Hash != nil && *mark.Hash == want }) {
+		t.Errorf("no waiting mark of X gives the text of the deleted version: %+v", state.Marks)
 	}
 	must(t, tx.Rollback(t.Context()))
 	drain(t, w, f)

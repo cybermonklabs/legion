@@ -1,0 +1,16 @@
+# nats-private-projects-refused-marker-is-another-writers: a completion marker for which the leader finds no number counts as moved by another writer, so no pass compares the two stores.
+# package: ./internal/bus/
+# must fail: TestAPassWhereTheLeaderCannotOpenTheBlockOfTheMarker/the_completion_marker_is_refused
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -305,10 +305,6 @@
+ 	}
+ 	if !standing.marked || len(pass.Put)+len(pass.Deleted)+len(pass.NoProject)+len(pass.Rewritten)+len(pass.Foreign) > 0 {
+ 		if _, err := p.kv.UpdateWithin(ctx, PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)), standing.marker); err != nil {
+-			if WrongLastSequenceAtZero(err) {
+-				pass.Refused = append(pass.Refused, PrivateProjectsSyncedKey)
+-				return pass, nil
+-			}
+ 			if IsCASConflict(err) {
+ 				pass.Compared, pass.Marked, pass.Overtaken = false, false, true
+ 				return pass, nil

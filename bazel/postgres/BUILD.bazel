@@ -259,7 +259,8 @@ postgres_server(
 )
 
 postgres_server(
-    name = "server_dispatch_disk",
+    name = "server_dispatch_large",
+    shm_mib = 1024,
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )
@@ -301,17 +302,6 @@ postgres_server(
 postgres_server(
     name = "server_large",
     shm_mib = 2048,
-    visibility = ["//visibility:public"],
-)
-
-postgres_server(
-    name = "server_pg_stat",
-    args = [
-        "-c",
-        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
-        "-c",
-        "max_connections=200",
-    ],
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )

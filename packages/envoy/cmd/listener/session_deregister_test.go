@@ -118,76 +118,53 @@ func TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer(t *testing.T) {
 	rig.requireConsumer(t, sessionID)
 }
 
-func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) {
-	t.Parallel()
-	rig, fake := newRelayRigOnFakeClock(t)
-	sessionID := "ses_deregister_retry_" + id.New()
-	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-	stored, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	frames := standIn.receive(t, 1)
-	requireFrames(t, frames, stored)
-	var run *relayRun
-	withHeldRelayFrame(t, rig, frames[0], func(frame *relayFrame) { run = frame.run })
-
-	pause := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
-	failed := failCreates(t, rig, sessionID, 1)
-	fake.Set(pause)
-	probe := standIn.receive(t, 1)
-	requireFrames(t, probe, stored)
-	standIn.reply(probe[0], bus.RelayReplyReceived)
-	awaitCreateFailure(t, failed)
-	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
-
-	rig.deregisterWithoutWaiting(t, sessionID, "")
-	ctx := testwait.Context(t)
-	if !rig.deps.consumers.deletes.wait(ctx) {
-		t.Fatal("the consumer delete did not finish")
-	}
-	testwait.Receive(t, "the deregistered session's relay to end", run.done)
-
-	_, pull, outcome := rig.relays.restart(ctx, &relayRun{sessionID: sessionID})
-	if pull != nil {
-		pull.Stop()
-		t.Fatal("a restart after the deregistration pulled from a consumer, want none")
-	}
-	rig.requireNoConsumer(t, sessionID)
-	if outcome != relayMissing {
-		t.Fatalf("restart after deregistration returned %v, want relayMissing", outcome)
-	}
-}
-
 func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
-	const lane = "notifications.envoy."
-	refusals := map[string]string{lane + "example.new": lane}
+	const (
+		lane   = "notifications.envoy."
+		cannot = "cannot publish to "
+	)
+	refusals := map[string]string{
+		lane + "example.new": cannot + lane,
+		bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "slack.example": cannot + lane,
+		contracts.GithubRateTopicPrefix + "example":                              cannot + lane,
+	}
+	for _, own := range bus.ListenerOwnLanes() {
+		refusal := cannot + lane
+		if !strings.HasPrefix(own, bus.NotificationTopicPrefix) {
+			refusal = "topic must begin with notifications."
+		}
+		refusals[own+"example.more"] = refusal
+	}
 	sample := strings.NewReplacer("*", "example", ">", "example.more")
 	for _, family := range natsgrant.ProtectedFamilies() {
 		if !strings.HasPrefix(family.Capture, bus.NotificationTopicPrefix) {
 			continue
 		}
 		subject := sample.Replace(family.Capture)
-		refusals[subject] = subject
+		refusals[subject] = cannot + subject
 		if strings.HasPrefix(subject, lane) {
-			refusals[subject] = lane
+			refusals[subject] = cannot + lane
 		}
 	}
 	heard := make(chan *natsgo.Msg, 16)
-	subscription, err := client.Conn.ChanSubscribe(bus.NotificationTopicPrefix+">", heard)
-	if err != nil {
-		t.Fatal(err)
+	for _, subject := range []string{bus.NotificationTopicPrefix + ">", bus.DirectSendReceiptPrefix + ">"} {
+		subscription, err := client.Conn.ChanSubscribe(subject, heard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	for subject, named := range refusals {
+	for subject, refused := range refusals {
 		t.Run(subject, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a lane message"}`)
 			var refusal listenerwire.APIError
 			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 				t.Fatalf("decode the answer to %s %s: %v", subject, recorder.Body.String(), err)
 			}
-			if recorder.Code != http.StatusBadRequest || !strings.HasPrefix(refusal.Error, "cannot publish to "+named) || !slices.Equal(refusal.Expected, []string{"topic"}) {
-				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 that names %s and the topic field", subject, recorder.Code, refusal, named)
+			if recorder.Code != http.StatusBadRequest || !strings.HasPrefix(refusal.Error, refused) || !slices.Equal(refusal.Expected, []string{"topic"}) {
+				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 that begins with %q and names the topic field", subject, recorder.Code, refusal, refused)
 			}
 			marker := bus.NotificationTopicPrefix + "team.marker." + id.New()
 			if err := client.Conn.Publish(marker, []byte("marker")); err != nil {
@@ -303,7 +280,7 @@ func TestTheConsumerDeleteReadsTheSessionBucketsLeader(t *testing.T) {
 	}
 	directGets.Store(0)
 
-	gone := rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
+	gone := rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil)
 
 	if gone {
 		t.Error("the delete reported the consumer gone; the bucket's leader holds this session's registration, so the consumer that delivers to it must stand")

@@ -1,27 +1,21 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
+import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { pathToken } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
+import type { PathServers } from "../envoy-settings";
 import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
 import {
   createTransportPath,
   type NativePathCapabilities,
+  noPathYet,
   type PathNotice,
   type TransportConnection,
   type TransportFactoryInput,
   tokenPathRequest,
 } from "./transport-path";
 
-const capabilities: NativePathCapabilities = {
-  host: "claude",
-  durableRecords: true,
-  confirmsDurableWrites: true,
-  removalRequestsAndReports: true,
-  library: { roleMail: true, sessionMailR7ToR11: true },
-  listenerSocket: false,
-  codexTakeBackApproved: false,
-};
 const authority: BrokerToken["authority"] =
   decodeSignInAuthority(
     JSON.stringify({
@@ -58,6 +52,7 @@ function rig(
   options: {
     readonly pending?: boolean;
     readonly capabilities?: NativePathCapabilities;
+    readonly servers?: PathServers;
     readonly noBroker?: boolean;
   } = {}
 ) {
@@ -141,7 +136,8 @@ function rig(
   };
   const controller = createTransportPath({
     context,
-    capabilities: options.capabilities ?? capabilities,
+    capabilities: options.capabilities ?? NATIVE_CAPABLE,
+    servers: options.servers ?? PATH_SERVERS,
     firstConnectionStands: false,
     deliveryModes: options.pending
       ? { kind: "pending" }
@@ -749,9 +745,14 @@ test("replacement requests keep only the newest sixteen unanswered predecessors 
     { session: "answered", answer: "taken" },
     ...Array.from({ length: 18 }, (_, i) => ({ session: `old-${i}` })),
   ];
-  expect(
-    tokenPathRequest({ capabilities, firstConnectionStands: false, replaced }).replaces
-  ).toEqual([
+  const replaces = (firstConnectionStands: boolean) =>
+    tokenPathRequest({
+      capabilities: NATIVE_CAPABLE,
+      servers: PATH_SERVERS,
+      firstConnectionStands,
+      replaced,
+    }).replaces;
+  expect(replaces(false)).toEqual([
     "newest",
     "old-0",
     "old-1",
@@ -769,9 +770,7 @@ test("replacement requests keep only the newest sixteen unanswered predecessors 
     "old-13",
     "old-14",
   ]);
-  expect(
-    tokenPathRequest({ capabilities, firstConnectionStands: true, replaced }).replaces
-  ).toBeUndefined();
+  expect(replaces(true)).toBeUndefined();
 });
 
 test.each([
@@ -781,14 +780,15 @@ test.each([
   ["role mail", { library: { roleMail: false, sessionMailR7ToR11: true } }],
   ["session mail", { library: { roleMail: true, sessionMailR7ToR11: false } }],
   ["listener socket", { listenerSocket: true }],
-  ["Codex", { host: "codex" }],
+  ["a take-back of queued input", { takesBackQueued: false }],
 ] as const)(
   "a build missing %s advertises relay alone and cannot start native",
   async (_name, missing) => {
-    const available = { ...capabilities, ...missing };
+    const available = { ...NATIVE_CAPABLE, ...missing };
     expect(
       tokenPathRequest({
         capabilities: available,
+        servers: PATH_SERVERS,
         firstConnectionStands: false,
         replaced: [],
       }).paths
@@ -805,15 +805,63 @@ test.each([
   }
 );
 
-test("only an approved Codex take-back decision permits native capability", async () => {
-  const available: NativePathCapabilities = {
-    ...capabilities,
-    host: "codex",
-    codexTakeBackApproved: true,
-  };
+test("a host without a server for the native path names only the relay, and a native answer starts no path and is told once", async () => {
+  const servers = { ...PATH_SERVERS, native: undefined };
+  const { paths } = tokenPathRequest({
+    capabilities: NATIVE_CAPABLE,
+    servers,
+    firstConnectionStands: false,
+    replaced: [],
+  });
+  expect(paths).toEqual(["legacy"]);
+  jest.useFakeTimers();
+  const host = rig({ servers });
+  host.answers.push(...Array.from({ length: 6 }, () => token("native")));
+  await host.controller.start();
+  expect(host.controller.status().kind).toBe("unavailable");
+  await pass(150_000);
+  expect(host.connections).toEqual([]);
+  expect(host.told).toEqual(["unavailable"]);
+  await host.close();
+});
+
+test("a host without a server for the native path asks again by itself, and opens the relay once an answer names it", async () => {
+  jest.useFakeTimers();
+  const host = rig({ servers: { ...PATH_SERVERS, native: undefined } });
+  host.answers.push(token("native"), token("native"), token("legacy"));
+  await host.controller.start();
+  expect([host.mints, host.connections]).toEqual([1, []]);
+  await pass(600_000);
+  expect(host.mints).toBe(3);
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  expect(host.connections.map(({ path, input }) => [path, input.servers])).toEqual([
+    ["relay", PATH_SERVERS.relay],
+  ]);
+  expect(host.told).toEqual(["unavailable"]);
+  await host.close();
+});
+
+test("each path opens with the servers of its own list", async () => {
+  const host = rig();
+  host.answers.push(token("native"));
+  await host.controller.start();
+  const moved = host.trade(0, token("legacy"));
+  await expect(moved.work).rejects.toThrow();
+  await turn();
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
+  expect(host.connections.map(({ path, input }) => [path, input.servers])).toEqual([
+    ["native", PATH_SERVERS.native],
+    ["relay", PATH_SERVERS.relay],
+  ]);
+  await host.close();
+});
+
+test("a host that takes queued messages back can use the native path", async () => {
+  const available: NativePathCapabilities = { ...NATIVE_CAPABLE, takesBackQueued: true };
   expect(
     tokenPathRequest({
       capabilities: available,
+      servers: PATH_SERVERS,
       firstConnectionStands: false,
       replaced: [],
     }).paths
@@ -823,6 +871,37 @@ test("only an approved Codex take-back decision permits native capability", asyn
   await host.controller.start();
   expect(host.connections.map(({ path }) => path)).toEqual(["native"]);
   await host.close();
+});
+
+test("a session without a path names the trade that failed, and nothing before one did", async () => {
+  let failure: Error | undefined;
+  const trade = Promise.withResolvers<NatsToken>();
+  const controller = createTransportPath({
+    context: undefined,
+    capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
+    firstConnectionStands: false,
+    deliveryModes: { kind: "known", takes: [] },
+    broker: {
+      trade: () => trade.promise,
+      held: () => undefined,
+      drop: () => undefined,
+      admitted: () => undefined,
+      whyNone: () => failure,
+    },
+    startRelay: () => Promise.reject(new Error("no path was chosen")),
+    startNative: () => Promise.reject(new Error("no path was chosen")),
+    tell: () => undefined,
+    onError: () => undefined,
+  });
+  const starting = controller.start();
+  await turn();
+  expect(controller.status()).toEqual({ kind: "disconnected" });
+  failure = new TradeRetryingError("the broker is away");
+  expect(noPathYet(controller.status()).message).toContain("the broker is away");
+  const closing = controller.close();
+  trade.reject(failure);
+  await Promise.all([starting, closing]);
 });
 
 test("a session without a broker starts only the relay and trades nothing", async () => {

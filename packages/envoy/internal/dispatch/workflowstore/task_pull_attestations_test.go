@@ -13,6 +13,7 @@ func TestPullAttestationsKeepTheSettledDecisionForEachInput(t *testing.T) {
 	const issue = "ACME-1"
 	const repository = "example-org/source"
 	const checked = "0123456789abcdef0123456789abcdef01234567"
+	const completed = "abcdef0123456789abcdef0123456789abcdef01"
 	makeAttempt := func(name, role string) TaskAttempt {
 		id, session := name+"-attempt", name+"-session"
 		return TaskAttempt{
@@ -38,10 +39,21 @@ func TestPullAttestationsKeepTheSettledDecisionForEachInput(t *testing.T) {
 		{"sole input failed", func(_ *TaskWorkflow, check *TaskAttempt) {
 			check.Inputs, check.Decision = check.Inputs[:1], report.TaskFail
 		}, []string{"a/fail/0"}},
+		{"saved test decision fails only the input named by settlement", func(w *TaskWorkflow, check *TaskAttempt) {
+			check.Decision, check.CheckSerial = report.TaskFail, 44
+			state := w.byAttempt[check.ID]
+			state.testedFailure = &testedTaskFailure{Receipt: check.Report.ID, Targets: []string{w.Attempts[1].ID}}
+			w.byAttempt[check.ID] = state
+		}, []string{"b/fail/44"}},
 		{"applied reports use the confirmed tested revision", func(w *TaskWorkflow, check *TaskAttempt) {
 			check.Report.Status, check.Report.Commit = report.Applied, ""
 			w.Attempts[0].Report.Status = report.Applied
 		}, []string{"a/pass/0", "b/pass/0"}},
+		{"tester that omitted the commit settled at the completion head", func(_ *TaskWorkflow, check *TaskAttempt) {
+			check.Report.Commit = ""
+			check.TestedCommit = completed
+			check.CheckSerial = 43
+		}, []string{"a/pass/43", "b/pass/43"}},
 		{"acceptance writes no independent attestation", func(_ *TaskWorkflow, check *TaskAttempt) {
 			check.Definition.Role, check.Launches[0].RoleType = "acceptance", "reviewing"
 		}, nil},
@@ -85,10 +97,14 @@ func TestPullAttestationsKeepTheSettledDecisionForEachInput(t *testing.T) {
 				byAttempt:    map[string]taskAttemptState{a.ID: {index: 0}, b.ID: {index: 1}, check.ID: {index: 2}},
 			}
 			tc.change(&workflow, &workflow.Attempts[2])
+			wantReadHead := checked
+			if tc.name == "tester that omitted the commit settled at the completion head" {
+				wantReadHead = completed
+			}
 			var got []string
 			for _, item := range workflow.PullAttestations() {
 				got = append(got, fmt.Sprintf("%s/%s/%d", item.Task, item.Verdict, item.CheckSerial))
-				if item.Generation != 7 || item.AttesterBlockID != "b-check" || item.ReadHead != checked || item.Handoff != "check-handoff" ||
+				if item.Generation != 7 || item.AttesterBlockID != "b-check" || item.ReadHead != wantReadHead || item.Handoff != "check-handoff" ||
 					item.Receipt != "check-receipt" || item.Step != "check-attempt" || item.Repository != repository || item.PullRequest != 2 {
 					t.Errorf("the projection lost its report, plan identity or confirmed pull: %+v", item)
 				}

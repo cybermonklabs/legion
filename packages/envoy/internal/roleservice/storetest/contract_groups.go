@@ -9,7 +9,7 @@ import (
 )
 
 // TestGroups runs the cases of the records that say who serves the roles. open gives them with a function
-// that writes both.
+// that writes both, and gives each its number.
 func TestGroups(t *testing.T, open func(t *testing.T) (records roleservice.GroupRecords, serve func(roleservice.Groups))) {
 	lost, restored := time.UnixMilli(1_798_387_200_123).UTC(), time.UnixMilli(1_798_387_260_456).UTC()
 	named := map[string]bool{"ACME.reviewer": true, "legion-acme-acme-12-architect": true}
@@ -44,6 +44,7 @@ func TestGroups(t *testing.T, open func(t *testing.T) (records roleservice.Group
 			if err != nil {
 				t.Fatal(err)
 			}
+			got.Small.Number, got.Rest.Number = 0, 0
 			if got.Small != want.Small || got.Rest != want.Rest || !maps.Equal(got.InSmall, want.InSmall) {
 				t.Errorf("the records are read as %+v, want %+v", got, want)
 			}

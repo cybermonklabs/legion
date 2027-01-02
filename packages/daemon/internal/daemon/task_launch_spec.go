@@ -24,6 +24,7 @@ type taskLaunchSpec struct {
 	Definition          dispatch.WorkflowTask
 	Placement           report.Placement
 	ImportedWorktree    string
+	SandboxWorktree     *string
 	ConfirmedReviewBase *string
 	ReviewComparison    *report.ReviewComparison
 	Snapshot            dispatch.WorkflowSnapshot
@@ -33,6 +34,7 @@ type taskLaunchSpec struct {
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
+	Way                 *agentWay
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
@@ -41,11 +43,18 @@ func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	d := task.Definition
-	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
+	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix)
+}
+
+func (task taskLaunchSpec) usesTaskWorktree() bool {
+	return task.Placement.Workspace == "worktree" && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
 	name := task.ImportedWorktree
+	if task.SandboxWorktree != nil {
+		name = *task.SandboxWorktree
+	}
 	if name == "" {
 		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
 	}

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch reads each link of the reference graph that gets one name under both of its names.
+  `GET /api/v2/references`, `/reference-rows` and `/reference-row-count` take `needs` for a
+  `blocked_by` and a `depends_on`, `part_of` for a `child_of` and an `attached_to`, and
+  `replies_to` for an `answers`, and answer a link under the name that `kind` holds. A request
+  with an older name, with both or with none gets what it got before. `/api/v1` keeps the older
+  names. The database may state a link under either name. The command bar also reads `needs` for
+  `blocked_by` in a plan that a later build kept. The web app reads what an issue needs from the
+  `needs` of an answer, and from its `blocked_by` where the answer holds no `needs`.
+time: 2027-01-01T05:45:00Z
+custom:
+  Issue: INFRA-10503

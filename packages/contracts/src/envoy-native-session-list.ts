@@ -12,18 +12,23 @@ import {
   present,
   readAnswer,
   readSessionMailPageGap,
+  readTopicReason,
   type SessionCallAnswer,
   type SessionMailPageGap,
+  type SessionTopicRefusalReason,
   sessionMailPageGapText,
   storeId,
   takenOff,
   texts,
   textsText,
+  topicReasonText,
   word,
   words,
 } from "./envoy-native-session-call";
 import { isContextId, isNativeSessionId } from "./envoy-native-subjects";
 import { checked, number, objectText, quoted } from "./envoy-native-text";
+
+export type { SessionTopicRefusalReason } from "./envoy-native-session-call";
 
 /**
  * The call `list`, by which a session says what it follows, on `envoy.catchup.v1.list.session.<session>.<context>`
@@ -57,13 +62,17 @@ export const SESSION_TOPIC_REASONS = [
   "no_right",
   "list_full",
 ] as const;
-/** What a followed topic does not bring. A later release can have more words. */
+/**
+ * What a followed topic does not bring. A later release can have more words. `not_stored` stands alone: the log
+ * stores no message under any name that the topic matches.
+ */
 export const SESSION_TOPIC_GAPS = [
   "private_projects",
   "github_events",
   "no_project",
   "ci_events",
   "direct_mail",
+  "not_stored",
 ] as const;
 /** What became of a replaced session. A session keeps a later release's word as it stands. */
 export const SESSION_REPLACED_STATUSES = [
@@ -174,10 +183,8 @@ export interface SessionListLacks {
  * A topic of the request, or of the path before, that is not followed, and the one to follow in its place,
  * where there is one.
  */
-export interface SessionTopicRefusal {
+export interface SessionTopicRefusal extends SessionTopicRefusalReason {
   readonly topic: string;
-  readonly reason: string;
-  readonly instead?: string;
 }
 
 /** Topics of the request, or of the path before, that cannot be judged now. */
@@ -434,12 +441,7 @@ function readResult(reader: RecordReader): SessionListResult {
     added: texts(reader, "added"),
     refused: reader.array("refused").map((value, i) => {
       const topic = RecordReader.of(`${reader.what} refused ${i}`, value);
-      if (topic.has("instead") && topic.string("instead") === "") topic.fail("instead is empty");
-      return {
-        topic: topic.string("topic"),
-        reason: word(topic, "reason"),
-        ...(topic.has("instead") ? { instead: topic.string("instead") } : {}),
-      };
+      return { topic: topic.string("topic"), ...readTopicReason(topic) };
     }),
     ...readLater(reader),
     ...(reader.has("replaced")
@@ -534,12 +536,8 @@ function resultText(result: SessionListResult): string {
           [
             "refused",
             list(
-              result.refused.map(({ topic, reason, instead }) =>
-                objectText([
-                  ["topic", quoted(topic)],
-                  ["reason", quoted(reason)],
-                  ...present("instead", instead, quoted),
-                ])
+              result.refused.map((refusal) =>
+                objectText([["topic", quoted(refusal.topic)], ...topicReasonText(refusal)])
               )
             ),
           ],

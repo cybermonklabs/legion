@@ -10,16 +10,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
-	architectureSourceMissingRefusal = apicode.Refusal{Condition: apicode.ArchitectureSourceMissing, Code: apicode.SourceNotFound}
-	specSourceMissingRefusal         = apicode.Refusal{Condition: apicode.SpecSourceMissing, Code: apicode.SourceNotFound}
-	projectHasNoSourceRefusal        = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
+	sourceMissingRefusal      = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
+	projectHasNoSourceRefusal = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
 
 	specReadCommitInvalidRefusal = apicode.Refusal{Condition: apicode.SpecReadCommitInvalid, Code: apicode.InvalidQuery}
 
@@ -49,7 +50,7 @@ func (s *Server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[architectureSourcesV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[architectureSourcesV2Query](r).PageQuery))
 }
 
 func (s *Server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +90,7 @@ func (s *Server) listProjectSpecSourcesV2(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[specSourcesV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[specSourcesV2Query](r).PageQuery))
 }
 
 func (s *Server) deleteSpecSourceV2(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +127,7 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+		routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 		return
 	}
 	held, err := NamedArchitectureSources(r.Context(), s.Deps.Store.Pool, key, repos)
@@ -147,13 +148,13 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		}
 		sources = append(sources, shownSource(r.Context(), synced))
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }
 
 func NamedArchitectureSources(ctx context.Context, q core.Queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
 	named := make([]string, 0, len(repos))
 	for _, raw := range repos {
-		owner, name, err := core.ParseSourceRepo(raw)
+		owner, name, err := checkkit.ParseSourceRepo(raw)
 		if err != nil {
 			return nil, err
 		}

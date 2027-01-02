@@ -68,7 +68,37 @@ func fillerActor(position int, sessions []string) string {
 
 var eventColumns = []string{
 	"id", "issue_key", "artifact_id", "project_key", "seq", "type", "actor",
-	"payload", "notify", "published_at", "created_at",
+	"payload", "notify", "created_at",
+}
+
+// copyEvents writes rows, each the eventColumns of an event published at its creation, and destinations, the subjects
+// that each went to.
+func (r *seedRun) copyEvents(ctx context.Context, tx pgx.Tx, rows [][]any, destinations [][]string) error {
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(rows)); err != nil {
+		return err
+	}
+	type sent struct {
+		ID           any      `json:"id"`
+		Destinations []string `json:"destinations"`
+	}
+	states := make([]sent, len(rows))
+	for index, row := range rows {
+		states[index] = sent{ID: row[0], Destinations: destinations[index]}
+	}
+	encoded, err := json.Marshal(states)
+	if err != nil {
+		return fmt.Errorf("encode the delivery states: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into event_delivery_state (id, published_at, published_destinations)
+		select e.id, e.created_at, sent.destinations
+		from jsonb_to_recordset($1::jsonb) as sent(id bigint, destinations text[]) join events e on e.id = sent.id
+		order by e.id
+		on conflict (id) do update set published_at = excluded.published_at,
+			published_destinations = excluded.published_destinations`, string(encoded)); err != nil {
+		return fmt.Errorf("delivery states: %w", err)
+	}
+	return nil
 }
 
 const (
@@ -363,11 +393,10 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 				rows = append(rows, []any{
 					int64(index + 1), issueKey, artifactID, projectKey, event.seq,
 					eventType, actor, payload,
-					false, event.createdAt, event.createdAt,
+					false, event.createdAt,
 				})
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, eventColumns, pgx.CopyFromRows(rows))
-			return err
+			return r.copyEvents(ctx, tx, rows, unaddressed(len(rows)))
 		}); err != nil {
 		return err
 	}
@@ -376,6 +405,14 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 		return fmt.Errorf("set the events sequence past the seeded ids: %w", err)
 	}
 	return nil
+}
+
+func unaddressed(events int) [][]string {
+	destinations := make([][]string, events)
+	for index := range destinations {
+		destinations[index] = []string{}
+	}
+	return destinations
 }
 
 func (r *seedRun) settleEventCounters(ctx context.Context) error {

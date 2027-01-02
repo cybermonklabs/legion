@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -416,7 +416,8 @@
+@@ -345,7 +345,8 @@
  	if next.After(start) {
  		return next
  	}
@@ -14,4 +14,4 @@
 +	return due.Add(start.Sub(due) / interval * interval)
  }
  
- // cutCarried ends call with why, once, however many of its checks refuse it: it logs the call's line
+ // readWatched is one reading of g for the calls that depend on it: the connection read every

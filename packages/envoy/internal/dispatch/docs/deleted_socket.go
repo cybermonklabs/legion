@@ -107,8 +107,8 @@ func (c deleteClose) Error() string { return "close the document socket: " + c.w
 
 func (c deleteClose) CloseCode() (int, string) { return c.code, c.reason }
 
-func earlierPageClose(earlierPage, fourTen bool, why string) deleteClose {
-	if earlierPage && !fourTen {
+func earlierPageClose(earlierPage bool, why string) deleteClose {
+	if earlierPage {
 		return deleteClose{code: documentAdmissionRevokedCloseCode, reason: contracts.DocumentAdmissionRevokedCloseReason, why: why}
 	}
 	return deleteClose{code: documentDeletedCloseCode, reason: contracts.DocumentDeletedCloseReason, why: why}
@@ -117,11 +117,11 @@ func earlierPageClose(earlierPage, fourTen bool, why string) deleteClose {
 func (a *schemaAdmission) countClose(deletes int64, err error) error {
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return earlierPageClose(a.earlierPage, false, "the document has been deleted since the socket's admission")
+		return earlierPageClose(a.earlierPage, "the document has been deleted since the socket's admission")
 	case err != nil:
 		return deleteClose{code: documentAdmissionRevokedCloseCode, reason: contracts.DocumentAdmissionRevokedCloseReason, why: err.Error()}
 	case deletes != a.deletes:
-		return earlierPageClose(a.earlierPage, false, fmt.Sprintf("the document's count of deletes is %d, and the socket was admitted at %d", deletes, a.deletes))
+		return earlierPageClose(a.earlierPage, fmt.Sprintf("the document's count of deletes is %d, and the socket was admitted at %d", deletes, a.deletes))
 	}
 	return nil
 }

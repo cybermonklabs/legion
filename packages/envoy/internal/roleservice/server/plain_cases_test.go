@@ -77,39 +77,55 @@ const (
 )
 
 type programs struct {
-	dir      string
-	issuer   *oidctest.Issuer
-	key      *oidctest.Key
-	http     *http.Client
-	hub      string
-	admin    *nats.Conn
-	stream   nats.JetStreamContext
-	broker   string
-	listener *listenertest.Listener
-	roles    int
+	dir       string
+	cluster   *testnats.Cluster
+	issuer    *oidctest.Issuer
+	key       *oidctest.Key
+	http      *http.Client
+	hub       string
+	admin     *nats.Conn
+	adminSeed string
+	copies    int
+	stream    nats.JetStreamContext
+	broker    string
+	listener  *listenertest.Listener
+	roles     int
 
 	open, private    *session
 	dispatch, daemon sender
 }
 
+const hubServers = 3
+
 func startPrograms(t *testing.T) *programs {
+	t.Helper()
+	return startProgramsOn(t, 1, func(servers []string) string { return servers[0] })
+}
+
+// startProgramsOn starts the programs on a hub whose stores have that many copies. hub makes the addresses that
+// each program gets out of those of the servers.
+func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	cluster := testnats.StartClusterWithCallout(t, 3, keys,
+	cluster := testnats.StartClusterWithCallout(t, hubServers, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	p.hub = cluster.Servers[0].URL()
-	admin, err := testnats.ConnectSeed(t, p.hub, adminSeed)
+	servers := make([]string, hubServers)
+	for i, server := range cluster.Servers {
+		servers[i] = server.URL()
+	}
+	p.cluster, p.hub, p.adminSeed, p.copies = cluster, hub(servers), adminSeed, copies
+	admin, err := testnats.ConnectSeed(t, servers[0], adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	require.NoError(t, bustest.Provision(admin, 1))
+	require.NoError(t, bustest.Provision(admin, copies))
 	p.admin = admin
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, 1))
+	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
 	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
 
@@ -226,6 +242,7 @@ func (p *programs) startListener(t *testing.T, settings ...string) {
 			"ENVOY_AGENT_SECRETS_URL=" + p.broker,
 			"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + p.tokenFile(t, listenerAccount, brokerAudience, ""),
 			"ENVOY_OIDC_ISSUER=" + p.issuer.URL(),
+			bus.ReplicasEnvVar + "=" + strconv.Itoa(p.copies),
 			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
 			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
@@ -233,6 +250,7 @@ func (p *programs) startListener(t *testing.T, settings ...string) {
 	})
 	showWhenFailed(t, "the listener", p.listener.Process)
 	p.listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
+	p.cluster.AwaitInterest(t, native.RolePassSubject)
 	p.awaitReady(t, "the listener", p.listener.URL)
 }
 
@@ -262,7 +280,7 @@ func (p *programs) awaitReady(t *testing.T, name, base string) {
 
 func (p *programs) listPrivateProjects(t *testing.T) {
 	t.Helper()
-	writer, err := bus.ConnectPrivateProjects([]string{p.hub}, bus.WithEnvironment(p.environment(t, dispatchAccount)))
+	writer, err := bus.ConnectPrivateProjects(strings.Split(p.hub, ","), bus.WithEnvironment(p.environment(t, dispatchAccount)))
 	require.NoError(t, err)
 	defer writer.Close()
 	_, err = writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
@@ -381,10 +399,11 @@ type relayed struct {
 
 type session struct {
 	sender
-	broker *cipherclient.Client
-	http   *http.Client
-	frames chan relayed
-	epoch  uint64
+	broker  *cipherclient.Client
+	http    *http.Client
+	frames  chan relayed
+	epoch   uint64
+	process string
 }
 
 func (p *programs) newSession(t *testing.T, sessionID, account, registrar string) *session {
@@ -483,12 +502,17 @@ func (p *programs) register(t *testing.T, epoch string) *session {
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
-	status, body := p.post(t, s, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
-		SessionID: s.identity, Topics: []string{}, Capabilities: []string{"aside", "btw", "steer"}, SelfSubscribed: true,
-		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: epoch},
-	})
+	s.process = epoch
+	status, body := p.post(t, s, "/v1/interests/subscribe", registration(s))
 	require.Equal(t, http.StatusOK, status, "%s", body)
 	return s
+}
+
+func registration(s *session) listenerwire.SubscribeRequest {
+	return listenerwire.SubscribeRequest{
+		SessionID: s.identity, Topics: []string{}, Capabilities: []string{"aside", "btw", "steer"}, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: s.process}, ClientInstanceID: s.process,
+	}
 }
 
 func (p *programs) claim(t *testing.T, caller *session, holder, role string) (epoch uint64) {
@@ -503,20 +527,9 @@ func (p *programs) claim(t *testing.T, caller *session, holder, role string) (ep
 	return claim.HolderEpoch
 }
 
-// silence ages the holder's stored registration, by which alone the listener judges its state.
 func (p *programs) silence(t *testing.T, holder *session, role string, age time.Duration, state string) {
 	t.Helper()
-	sessions, err := p.stream.KeyValue(bus.SessionBucket)
-	require.NoError(t, err)
-	entry, err := sessions.Get(holder.identity)
-	require.NoError(t, err)
-	var record map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(entry.Value(), &record))
-	record["updated_at"] = json.RawMessage(strconv.FormatInt(time.Now().Add(-age).UnixMilli(), 10))
-	aged, err := json.Marshal(record)
-	require.NoError(t, err)
-	_, err = sessions.Update(holder.identity, aged, entry.Revision())
-	require.NoError(t, err)
+	bustest.AgeRegistration(t, p.stream, holder.identity, age)
 	testwait.Until(t, "the listener to read "+holder.identity+" as "+state, func() (string, bool) {
 		status, body := p.call(t, p.open, http.MethodGet, "/v1/roles/"+role, nil)
 		var refusal listenerwire.RoleRefusal
@@ -1135,7 +1148,7 @@ func (p *programs) besideDispatch(t *testing.T) {
 		for _, topic := range []string{"notifications.dispatch.issue.INFRA-1.comment", "notifications.github.acme.widgets.ci.repair", "notifications.ci.acme.widgets"} {
 			status, body := beside.post(t, nil, "/v1/messages/publish", listenerwire.PublishRequest{Topic: topic, MessageBody: listenerwire.MessageBody{Message: "words"}})
 			require.Equal(t, http.StatusBadRequest, status, "%s", body)
-			require.Contains(t, string(body), "this route writes none of it", topic)
+			require.Contains(t, string(body), "this route takes no caller's message for it", topic)
 		}
 	})
 	beside.listener.Terminate(t)

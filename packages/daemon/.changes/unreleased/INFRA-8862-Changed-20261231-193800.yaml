@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  When two rules that agents wrote together make the work impossible, the role prompts (`roles/common.md`) now tell the agent to change one of them, and to say which and why. They no longer offer to leave the change to an agent that owns the rule.
+time: 2026-12-31T19:38:00Z
+custom:
+  Issue: INFRA-8862

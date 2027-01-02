@@ -11,6 +11,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"golang.org/x/sync/semaphore"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type roomInstance struct {
@@ -19,9 +21,7 @@ type roomInstance struct {
 	committed roomHeadWatermark
 	catchUp   *semaphore.Weighted
 	resident  *residentLoad
-	retired   map[crdt.ClientID]struct{}
-	refusedMu sync.Mutex
-	refused   map[crdt.ClientID]uint64
+	clients   weak.Pointer[roomClients]
 
 	refusedAppendClose atomic.Uint32
 
@@ -31,10 +31,14 @@ type roomInstance struct {
 	unstored   []*queuedClass
 	delivery   roomDelivery
 	resyncs    parkedResyncs
+
+	placing sync.Mutex
+	placed  atomic.Bool
 }
 
 type roomLoad struct {
 	mu           sync.Mutex
+	attempt      *store.Attempt
 	head         int64
 	generation   int64
 	state        []byte
@@ -42,7 +46,9 @@ type roomLoad struct {
 	reservations []*loadReservation
 	instance     *roomInstance
 	size         int
+	stored       storedLog
 	rendered     admissionRendering
+	refused      []crdt.ID
 }
 
 type loadReservation struct {
@@ -53,8 +59,8 @@ type loadReservation struct {
 	stored     bool
 }
 
-func (s *Service) beginRoomLoad(room string) *roomLoad {
-	load := &roomLoad{}
+func (s *Service) beginRoomLoad(attempt *store.Attempt, room string) *roomLoad {
+	load := &roomLoad{attempt: attempt}
 	s.roomLoads.Store(room, load)
 	return load
 }
@@ -71,8 +77,14 @@ func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.head, load.generation = int64(loaded.Version), loaded.Generation
-	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
-	load.guarded = loaded.guarded
+	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update)+len(loaded.guarded), rendered
+	load.guarded, load.stored = loaded.guarded, loaded.log
+}
+
+func (load *roomLoad) storedLog() storedLog {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	return load.stored
 }
 
 func (load *roomLoad) takeState() []byte {
@@ -83,12 +95,12 @@ func (load *roomLoad) takeState() []byte {
 	return state
 }
 
-func (load *roomLoad) takeGuarded() []byte {
+func (load *roomLoad) takeGuarded() (guarded []byte, attempt *store.Attempt) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	guarded := load.guarded
-	load.guarded = nil
-	return guarded
+	guarded, attempt = load.guarded, load.attempt
+	load.guarded, load.attempt = nil, nil
+	return guarded, attempt
 }
 
 func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
@@ -100,8 +112,8 @@ func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
 }
 
 func (s *Service) takeLoadedState(room string) []byte {
-	if loading, ok := s.roomLoads.Load(room); ok {
-		return loading.(*roomLoad).takeState()
+	if load := s.currentLoad(room); load != nil {
+		return load.takeState()
 	}
 	return nil
 }
@@ -127,10 +139,21 @@ func (load *roomLoad) resolve(reservation *loadReservation, stored bool) {
 	resolveInFlight(reservation.cursor, reservation.versions, inFlightUnpublished.ifStored(stored))
 }
 
-func (load *roomLoad) start(deletes int64) *roomInstance {
+func (load *roomLoad) refuse(items []crdt.ID) *roomInstance {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	if load.instance == nil {
+		load.refused = append(load.refused, items...)
+	}
+	return load.instance
+}
+
+func (load *roomLoad) start(counted *residentLoad, clients *roomClients, deletes int64) (instance *roomInstance, refused []crdt.ID) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.instance = &roomInstance{
+		resident:  counted,
+		clients:   weak.Make(clients),
 		hold:      roomHold{loaded: load.head},
 		cursor:    roomCursor{through: load.head, generation: load.generation, deletes: deletes},
 		committed: roomHeadWatermark{generation: load.generation, head: load.head},
@@ -151,8 +174,9 @@ func (load *roomLoad) start(deletes int64) *roomInstance {
 			}
 		}
 	}
-	load.reservations = nil
-	return load.instance
+	refused = load.refused
+	load.reservations, load.refused = nil, nil
+	return load.instance, refused
 }
 
 func (s *Service) tookResidentVersions(room string, generation int64, versions []persistence.Version) []inFlightRun {
@@ -160,8 +184,7 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 		return nil
 	}
 	var runs []inFlightRun
-	if loading, ok := s.roomLoads.Load(room); ok {
-		load := loading.(*roomLoad)
+	if load := s.currentLoad(room); load != nil {
 		runs = load.took(runs, generation, versions)
 	}
 	if live := s.srv.GetDoc(room); live != nil && s.roomAtGeneration(room, live, generation) {
@@ -170,16 +193,18 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 	return runs
 }
 
-func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, retired map[crdt.ClientID]struct{}, refused map[crdt.ClientID]uint64, deletes int64) *roomInstance {
-	value, ok := s.roomLoads.Load(room)
-	if !ok {
-		value = s.beginRoomLoad(room)
+func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, clients *roomClients, deletes int64) *roomInstance {
+	load := s.currentLoad(room)
+	if load == nil {
+		load = s.beginRoomLoad(nil, room)
 	}
-	load := value.(*roomLoad)
-	instance := load.start(deletes)
-	instance.resident, instance.retired, instance.refused = counted, retired, refused
+	instance, refused := load.start(counted, clients, deletes)
 	instance.resyncs.resync = s.srv.ResyncPeer
+	listResident(&s.clients, live, clients)
 	listResident(&s.instances, live, instance)
+	for _, id := range refused {
+		s.refuseSuffix(instance, id.Client, id.Clock)
+	}
 	owner, record := weak.Make(s), weak.Make(load)
 	runtime.AddCleanup(live, func(struct{}) {
 		if s, l := owner.Value(), record.Value(); s != nil && l != nil {
@@ -193,6 +218,13 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 func (s *Service) instanceOf(live *crdt.Doc) *roomInstance {
 	if listed, ok := s.instances.Load(weak.Make(live)); ok {
 		return listed.(*roomInstance)
+	}
+	return nil
+}
+
+func (s *Service) clientsOf(live *crdt.Doc) *roomClients {
+	if listed, ok := s.clients.Load(weak.Make(live)); ok {
+		return listed.(*roomClients)
 	}
 	return nil
 }
@@ -420,6 +452,10 @@ func (cursor *roomCursor) heldInDocument() int64 {
 		return min(cursor.through, cursor.unpublished[0]-1)
 	}
 	return cursor.through
+}
+
+func (cursor *roomCursor) lacksPublish() bool {
+	return cursor != nil && cursor.heldInDocument() < cursor.heldThrough()
 }
 
 func (cursor *roomCursor) countsBelow(version int64) bool {

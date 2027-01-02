@@ -1,8 +1,8 @@
 package workflowstore
 
 import (
-	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -27,17 +27,26 @@ func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 		}
 		task := w.Plan.TaskByKey(check.TaskKey)
 		launch := w.acceptedReportLaunch(check)
-		if task == nil || launch == nil || launch.Placement == nil || !attestingLaunch(check, launch) {
+		if task == nil || launch == nil || launch.Placement == nil {
+			continue
+		}
+		role, _ := TaskForLaunch(check, launch.RoleType)
+		if role.Role == RoleAcceptance || !role.Testing() && !role.ReviewsWork() {
 			continue
 		}
 		receipt, place := check.Report, launch.Placement
-		if place.Repository == "" || place.PullRequest < 1 || place.Revision == "" ||
-			(receipt.Commit != "" && receipt.Commit != place.Revision) {
+		if place.Repository == "" || place.Revision == "" {
+			continue
+		}
+		head := place.Revision
+		if role.Testing() && check.TestedCommit != "" {
+			head = check.TestedCommit
+		} else if receipt.Commit != "" && receipt.Commit != place.Revision {
 			continue
 		}
 		failed := defects[receipt.ID]
 		if check.Decision == report.TaskFail {
-			if targets, ok := TaskFailureTargets(w, check, receipt.FailedTasks); ok {
+			if targets, ok := w.reportFailureTargets(check); ok {
 				failed = unionTaskIDs(slices.Clone(failed), targets)
 			}
 		}
@@ -62,26 +71,42 @@ func (w *TaskWorkflow) PullAttestations() []report.TaskPullAttestation {
 			default:
 				continue
 			}
+			pull := w.attestedPullNumber(place, check, producer, head)
+			if pull == 0 {
+				continue
+			}
 			decisions = append(decisions, report.TaskPullAttestation{
 				Generation: uint64(w.Plan.Generation), Task: source.ID, Attester: task.ID,
 				TaskBlockID: source.BlockID, AttesterBlockID: task.BlockID,
 				Step: check.ID, Attempt: ordinals[check.TaskKey], CheckSerial: check.CheckSerial,
 				Receipt: receipt.ID, Producer: producer.ID, Handoff: receipt.HandoffID,
-				SourceHead: producer.Report.Commit, ReadHead: place.Revision, Verdict: verdict,
-				Repository: place.Repository, PullRequest: place.PullRequest,
+				SourceHead: producer.Report.Commit, ReadHead: head, Verdict: verdict,
+				Repository: place.Repository, PullRequest: pull,
 			})
 		}
 	}
 	return decisions
 }
 
-func attestingLaunch(check *TaskAttempt, launch *AttemptLaunch) bool {
-	task := PlanTask(check.Definition)
-	if task.Role == RoleAcceptance {
-		return false
+func (w *TaskWorkflow) attestedPullNumber(place *report.Placement, check, producer *TaskAttempt, head string) int {
+	if place.PullRequest > 0 {
+		return place.PullRequest
 	}
-	task.Type = cmp.Or(launch.RoleType, task.Type)
-	return task.Testing() || report.IsReviewTaskRole(task.Role, task.Type)
+	named := check.Report.PullRequest
+	checked := w.byAttempt[check.ID]
+	if named == nil || named.Number <= 0 || !strings.EqualFold(place.Repository, named.Repository) ||
+		place.RepositoryID <= 0 || !checked.identityChecked || checked.pullRepositoryID != place.RepositoryID ||
+		checked.pullRequestID <= 0 || !named.MatchesIdentity(checked.pullRepositoryID, checked.pullRequestID) {
+		return 0
+	}
+	source := ResultPullRequest(producer)
+	produced := w.byAttempt[producer.ID]
+	if source == nil || source.Number != named.Number || !strings.EqualFold(source.Repository, named.Repository) ||
+		producer.Report.Commit != head || !produced.identityChecked ||
+		produced.pullRepositoryID != checked.pullRepositoryID || produced.pullRequestID != checked.pullRequestID {
+		return 0
+	}
+	return named.Number
 }
 
 func (w *TaskWorkflow) acceptedReportLaunch(attempt *TaskAttempt) *AttemptLaunch {

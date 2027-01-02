@@ -49,9 +49,11 @@ export class ListJudge {
   }
 
   carries(call: ListCall, last: Sent | undefined): Pick<Sent, "given" | "wishes" | "newer"> {
-    const { isGiven = false, topics: saved = [] } = this.#debts.lost ?? {};
-    const given = call.whole && isGiven ? { given: this.#given } : {};
-    return { ...given, ...this.topics.wishes.carries(call, last, { ...given, saved }) };
+    const given = call.whole && this.#debts.lost?.isGiven === true ? this.#given : undefined;
+    return {
+      ...(given === undefined ? {} : { given }),
+      ...this.topics.wishes.carries(call, last, given),
+    };
   }
 
   get canRead(): boolean {
@@ -104,6 +106,7 @@ export class ListJudge {
     this.#startAt = answer.status === "stored" && sent.call.start ? sent.since : undefined;
     if (answer.status === "ended") return;
     if (answer.status === "no_list") {
+      this.marks.hearsOfList(answer.last_write !== null);
       this.marks.hasNoList(this.#debts.hasNoList(sent.call, answer, this.topics.known));
     } else this.#hearsList(sent, answer);
   }
@@ -129,6 +132,7 @@ export class ListJudge {
       this.#takesIn(list, { ...named, stored: answer });
       return;
     }
+    this.marks.hearsOfList(true);
     const isOther = base === null || base.log_id !== list.log_id;
     const isLower = !isOther && list.list_seq < base.list_seq;
     const known = this.topics.known;

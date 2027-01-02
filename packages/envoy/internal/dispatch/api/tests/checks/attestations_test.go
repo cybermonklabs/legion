@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -27,7 +29,7 @@ func putAttestationAt(t *testing.T, handler http.Handler, prefix, issue, key str
 }
 
 // The daemon writes an attestation at /api/v1 and at /api/v2, each answering it as it stands, and a
-// person reads every attestation of the issue at both, in key order. A write that leaves out a
+// person reads every attestation of the issue at /api/v2, in key order. A write that leaves out a
 // member, a place that is no whole number and a verdict outside its words are 400 STEP_INPUT naming
 // each; an issue Dispatch does not hold is 404 ISSUE_NOT_FOUND.
 func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
@@ -52,20 +54,18 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 		t.Fatalf("the v2 write: status=%d body=%s, want 200", second.Code, second.Body.String())
 	}
 
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/issues/"+issue+"/attestations", nil, "alice")
-		if read.Code != http.StatusOK {
-			t.Fatalf("the %s read: status=%d body=%s, want 200", prefix, read.Code, read.Body.String())
-		}
-		listed := apitest.DecodeBody[model.IssueAttestations](t, read)
-		if listed.Issue != issue || len(listed.Attestations) != 2 ||
-			listed.Attestations[0].Attester != "b" || listed.Attestations[0].Step != v2Step || listed.Attestations[0].Verdict != "read" ||
-			listed.Attestations[1].Attester != "c" || listed.Attestations[1].Step != v1Step {
-			t.Fatalf("the %s read answered %s, want b's step 2, then c's step 1", prefix, apitest.AsJSON(t, listed))
-		}
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("the read: status=%d body=%s, want 200", read.Code, read.Body.String())
+	}
+	listed := apitest.DecodeBody[model.IssueAttestations](t, read)
+	if listed.Issue != issue || len(listed.Attestations) != 2 ||
+		listed.Attestations[0].Attester != "b" || listed.Attestations[0].Step != v2Step || listed.Attestations[0].Verdict != "read" ||
+		listed.Attestations[1].Attester != "c" || listed.Attestations[1].Step != v1Step {
+		t.Fatalf("the read answered %s, want b's step 2, then c's step 1", apitest.AsJSON(t, listed))
 	}
 	empty := testserver.CreateTestIssue(t, handler, "EMP", "Nothing attested")
-	if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+empty+"/attestations", nil, "alice"); read.Code != http.StatusOK ||
+	if read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+empty+"/attestations", nil, "alice"); read.Code != http.StatusOK ||
 		!strings.Contains(read.Body.String(), `"attestations":[]`) {
 		t.Fatalf("the read of an issue nothing attested: status=%d body=%s, want 200 and []", read.Code, read.Body.String())
 	}
@@ -92,6 +92,102 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	missing := putAttestationAt(t, handler, "/api/v1", "LEG-999", "1/a/c/1", apitest.AttestationBody(apitest.DaemonSessionOf("LEG"), v1Step, "pass"))
 	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.V1Name() {
 		t.Fatalf("an issue Dispatch does not hold: status=%d body=%s, want 404 ISSUE_NOT_FOUND", missing.Code, missing.Body.String())
+	}
+}
+
+func TestAnAttestationOfAHiddenProjectNamesDispatchAsItsWriter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Work that two projects attest", nil)
+	for attester, project := range map[string]string{"b": apitest.BrokerTestProject, "c": apitest.PrivateTestProject} {
+		token := "attesting-daemon-" + project
+		rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
+		apitest.RequireTaken(t, "attest as the daemon of "+project, rig.Send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/attestations/1/a/"+attester+"/1",
+			apitest.AttestationBody(apitest.DaemonSessionOf(project), uuid.NewString(), "pass")), http.StatusOK)
+	}
+	rig.MakePrivate(t)
+	own, foreign := "legion-daemon:"+apitest.BrokerTestProject, "legion-daemon:"+apitest.PrivateTestProject
+	for token, want := range map[string][]string{
+		apitest.NamingToken: {own, foreign},
+		apitest.ScopedToken: {own, contracts.DispatchHiddenWorkflowActorID},
+	} {
+		response := rig.Send(t, token, http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil)
+		apitest.RequireTaken(t, token+" reads the attestations", response, http.StatusOK)
+		var writers []string
+		for _, attestation := range apitest.DecodeBody[model.IssueAttestations](t, response).Attestations {
+			writers = append(writers, attestation.Writer.ID)
+		}
+		if !slices.Equal(writers, want) {
+			t.Errorf("%s reads the writers %v of the attestations, want %v", token, writers, want)
+		}
+	}
+}
+
+func TestAnAttestationRetryCannotReplayAWriterThatBecamePrivate(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Work with a revoked pass", nil)
+	const ownToken = "source-attestation-daemon"
+	rig.Broker.Says(ownToken, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
+
+	prefix := "/api/v2/issues/" + issue + "/pull-request-attestations/1/a/check/1/example-org/source/"
+	storeHistoricalForeignAttestation(t, rig, issue, "check", "read", &workflowstore.StepPullRequest{Repo: "example-org/source", Number: 2})
+	own := apitest.AttestationBody(apitest.DaemonSessionOf(apitest.BrokerTestProject), uuid.NewString(), "pass")
+	send := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.Caller.Presenting(t, http.MethodPut, prefix+"1", ownToken, own)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+
+	key := uuid.NewString()
+	before := apitest.WantStatus(t, "record the pass while the other writer is visible", send(key), http.StatusOK)
+	original := apitest.DecodeBody[model.AttestationRecord](t, before)
+	writer := "legion-daemon:" + apitest.PrivateTestProject
+	if original.Writer.ID != writer || original.Verdict != "read" {
+		t.Fatalf("the initial named reply did not show the foreign revocation: %+v", original)
+	}
+	replay := apitest.WantStatus(t, "replay the visible committed reply", send(key), http.StatusOK)
+	if replay.Body.String() != before.Body.String() || replay.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatal("the exact reply was not replayed while its writer was visible")
+	}
+
+	rig.MakePrivate(t)
+	replay = send(key)
+	if replay.Code != http.StatusConflict {
+		t.Errorf("the cached reply after writer privacy changed returned %d, want 409 KEY_COMMITTED", replay.Code)
+	} else {
+		apitest.WantCode(t, replay, "KEY_COMMITTED")
+		if replay.Header().Get(contracts.IdempotencyKeyHeader) != key {
+			t.Error("the refusal did not acknowledge the original committed key")
+		}
+	}
+	masked := apitest.DecodeBody[model.AttestationRecord](t,
+		apitest.WantStatus(t, "reply to a new keyed write with the writer masked", send(uuid.NewString()), http.StatusOK))
+	if masked.Writer.ID != contracts.DispatchHiddenWorkflowActorID || masked.Verdict != "read" {
+		t.Errorf("the named PUT lost the revocation or revealed the private writer: %+v", masked)
+	}
+}
+
+func storeHistoricalForeignAttestation(t *testing.T, rig *testserver.PrivateProjectRig, issue, attester, verdict string, pull *workflowstore.StepPullRequest) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	project := apitest.PrivateTestProject
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + project, Project: &project, Proven: true}
+	if _, err := workflowstore.PutAttestation(ctx, tx, workflowstore.AttestationWrite{
+		Issue: issue, Project: apitest.BrokerTestProject, Generation: 1, Task: "a", Attester: attester, Place: 1,
+		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: apitest.HexOf("a"), ReadHead: apitest.HexOf("c"),
+		Verdict: verdict, PullRequest: pull,
+	}, actor, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -165,7 +261,7 @@ func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
 	stale := apitest.AttestationBody(actor, uuid.NewString(), "fail")
 	stale["task_block_id"], stale["attester_block_id"], stale["attempt"] = a, firstC, 9
 	apitest.RequireAttestationResponse(t, apitest.NamedAttestation(t, handler, "/api/v2", issue, "acme/widgets/13", stale))
-	rows := apitest.ListedAttestations(t, handler, "/api/v2", issue)
+	rows := apitest.ListedAttestations(t, handler, issue)
 	if len(rows) != 2 || rows[0].Step != newStep || rows[0].PullRequest != nil || rows[1].Step != namedStep || rows[1].Verdict != "pass" {
 		t.Fatalf("a stale block's fail changed the visible records: %s", apitest.AsJSON(t, rows))
 	}
@@ -224,7 +320,7 @@ func TestOnlyTheDaemonWritesAnAttestation(t *testing.T) {
 			t.Errorf("%s: status=%d body=%s, want 403 STEP_WRITER", refused.name, refused.response.Code, refused.response.Body.String())
 		}
 	}
-	read := apitest.DecodeBody[model.IssueAttestations](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/attestations", nil, "alice"))
+	read := apitest.DecodeBody[model.IssueAttestations](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil, "alice"))
 	if len(read.Attestations) != 0 {
 		t.Fatalf("the refused writes left %s, want no attestation", apitest.AsJSON(t, read))
 	}

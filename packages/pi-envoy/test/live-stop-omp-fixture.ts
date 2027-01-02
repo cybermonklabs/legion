@@ -7,6 +7,7 @@ import {
   type AgentStreamTurnFrame,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  IDEMPOTENCY_KEY_HEADER,
   isAgentStreamTurnFrame,
   legacyAgentSubject,
   parseAgentStreamInterruptAnswer,
@@ -51,6 +52,8 @@ export const AssistantEntry = z.object({
   message: z.object({ role: z.literal("assistant"), stopReason: z.string().optional() }),
 });
 
+export const ConversationLine = z.object({ type: z.enum(["message", "custom_message"]) });
+
 export const UserEntry = z.object({
   type: z.literal("message"),
   message: z.object({
@@ -58,6 +61,12 @@ export const UserEntry = z.object({
     tag: z.string().optional(),
     content: z.unknown(),
   }),
+});
+
+export const CardEntry = z.object({
+  type: z.literal("custom_message"),
+  content: z.unknown(),
+  details: z.object({ handOver: z.string() }),
 });
 
 export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
@@ -69,8 +78,7 @@ export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
     extensionDirectory,
     openSession: <H>(extensions: readonly string[], launch: HostLaunch<H>) =>
       openSession(setup, cleanup, extensions, launch),
-    startSession: (options?: { readonly extensions?: readonly string[] }) =>
-      startSession(setup, cleanup, options),
+    startSession: (options?: SessionOptions) => startSession(setup, cleanup, options),
     close: async () => {
       const failures: unknown[] = [];
       for (const step of cleanup.splice(0).reverse()) {
@@ -133,10 +141,15 @@ interface OmpHostOptions {
   readonly env: Record<string, string>;
 }
 
+interface SessionOptions {
+  readonly extensions?: readonly string[];
+  readonly heartbeatMs?: number;
+}
+
 async function startSession(
   setup: OmpNatsGuard["setup"],
   cleanup: Cleanup,
-  { extensions = [] }: { readonly extensions?: readonly string[] } = {}
+  { extensions = [], heartbeatMs }: SessionOptions = {}
 ) {
   const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
   const events: object[] = [];
@@ -148,6 +161,10 @@ async function startSession(
         binary,
         {
           ...host,
+          env: {
+            ...host.env,
+            ...(heartbeatMs === undefined ? {} : { ENVOY_HEARTBEAT_MS: String(heartbeatMs) }),
+          },
           onFrame: (frame) => {
             if ("type" in frame && frame.type === "response" && "id" in frame) {
               waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
@@ -163,24 +180,27 @@ async function startSession(
     },
   });
   const rpc = session.host;
-  const state = async () => {
+  const command = async (type: "abort" | "get_state") => {
     const id = randomUUID();
     const answer = Promise.withResolvers<Record<string, unknown>>();
     waiting.set(id, answer.resolve);
     try {
-      rpc.send({ id, type: "get_state" });
-      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
-      if (response.success !== true)
-        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
-      return RpcState.parse(response.data);
+      rpc.send({ id, type });
+      const response = await settled(type, Promise.race([answer.promise, rpc.closed]));
+      if (response.success !== true) throw new Error(`${type} failed: ${JSON.stringify(response)}`);
+      return response.data;
     } finally {
       waiting.delete(id);
     }
   };
+  const state = async () => RpcState.parse(await command("get_state"));
   return {
     ...session,
     events,
     state,
+    async escape() {
+      await command("abort");
+    },
     async waitForIdle() {
       return await session.observe("the host to settle", async () => {
         const current = await state();
@@ -210,7 +230,8 @@ async function openSession<H>(
   let heldAccept:
     | { asked: PromiseWithResolvers<string>; released: PromiseWithResolvers<void> }
     | undefined;
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
+  const refused = new Set<string>();
+  const { requests, base } = serveStandin(cleanup, async (url, body, incoming) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
       const sse = { headers: { "content-type": "text/event-stream" } };
@@ -245,6 +266,13 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
+      if (refused.has(accept[1])) {
+        const key = incoming.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        return Response.json(
+          { code: "UNAUTHENTICATED", error: "the take is refused" },
+          { status: 401, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+        );
+      }
       const held = heldAccept;
       heldAccept = undefined;
       held?.asked.resolve(accept[1]);
@@ -397,10 +425,11 @@ async function openSession<H>(
     async card(text: string) {
       await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
     },
-    async send(body: string) {
+    async send(body: string, { isAccepted = true }: { readonly isAccepted?: boolean } = {}) {
       const id = randomUUID();
       const label = `send-${id.slice(0, 8)}`;
       stored.set(id, body);
+      if (!isAccepted) refused.add(id);
       const actor = { id: "alice", kind: "user" };
       const createdAt = new Date().toISOString();
       written.unshift({
@@ -505,6 +534,12 @@ async function openSession<H>(
       const turn = await observe(what, () => modelTurns[modelIndex]);
       modelIndex += 1;
       return turn;
+    },
+    async heartbeats(count: number) {
+      const registrations = () =>
+        requests.filter(({ path }) => path === "/v1/interests/subscribe").length;
+      const due = registrations() + count;
+      await observe(`${count} more heartbeats`, () => registrations() >= due);
     },
     async runningAfter(index: number) {
       return await observe("the live view's running turn", () => {

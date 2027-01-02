@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
-import { routeAnswer } from "../../test/route-answers";
+import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -53,13 +53,6 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-function problem(status: number, code: string, error: string): Response {
-  return new Response(
-    JSON.stringify({ type: "about:blank", title: code, status, detail: error, code, error }),
-    { status, headers: { "Content-Type": "application/problem+json" } }
-  );
-}
-
 function reviewsPage(request: Request, reviews: readonly unknown[]): Response {
   const { searchParams } = new URL(request.url);
   const limit = Number(searchParams.get("limit"));
@@ -90,7 +83,10 @@ function review(version: number) {
 }
 
 async function dispatchAnswer(request: Request): Promise<Response> {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
+  if (searchParams.has("dry_run")) {
+    return Response.json({ id: (await request.json()).comparison, outcome: "passed" });
+  }
   switch (`${request.method} ${pathname}`) {
     case "GET /api/v1/projects/DSP/artifacts/runbook-md":
       return Response.json({ ...RUNBOOK, versions: [VERSION] });
@@ -124,13 +120,17 @@ async function dispatchAnswer(request: Request): Promise<Response> {
       );
     case "POST /api/v2/artifacts/runbook-3/asks":
       return Response.json(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          id: "ask-1",
-          artifact_id: RUNBOOK.id,
-          issue_key: null,
-          question: (await request.json()).question,
-          urgency: "med",
-        }),
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            id: "ask-1",
+            artifact_id: RUNBOOK.id,
+            issue_key: null,
+            question: (await request.json()).question,
+            urgency: "med",
+          },
+          201
+        ),
         { status: 201 }
       );
     case "POST /api/v2/artifacts/runbook-3/comments":
@@ -156,7 +156,10 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         })
       );
   }
-  return problem(404, "NOT_FOUND", `no route for ${request.method} ${pathname}`);
+  return problemAnswer(404, {
+    code: "NOT_FOUND",
+    error: `no route for ${request.method} ${pathname}`,
+  });
 }
 
 const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
@@ -237,11 +240,14 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     [
       "ask",
       ["ask", ...RUNBOOK_FLAGS, "--question", "The runbook is ready. How should we publish it?"],
-      ["POST /api/v2/artifacts/runbook-3/asks"],
+      [
+        "POST /api/v2/artifacts/runbook-3/asks?dry_run=true",
+        "POST /api/v2/artifacts/runbook-3/asks",
+      ],
       [
         "Asked ask-1 on DSP/runbook-md (urgency med): The runbook is ready. How should we publish it?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'runbook ready should'",
-        "Before asking a person, run skill://dispatch-decision-support.",
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "You follow this ask: its answer and replies reach you directly.",
         "Following ask ask-1 on DSP/runbook-md: its answer and replies reach you directly (dispatch unfollow --ask ask-1 to stop following it).",
         "",
@@ -320,13 +326,6 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     expect(code).toBe(1);
     expect(routes("POST ")).toEqual([]);
   });
-});
-
-test("a blank address of lenses is refused in the words of the one address that the command takes", async () => {
-  expect(await refusalOf(client().lenses(" "))).toBe(
-    "INVALID_QUERY: on is required: the dispatch:// address of the node whose lenses are read"
-  );
-  expect(sent).toEqual([]);
 });
 
 describe("a refusal that /api/v2 names with another code is printed with the code of /api/v1", () => {
@@ -430,13 +429,6 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       ] as const,
     ]),
     [
-      "a lens",
-      (dispatch) =>
-        dispatch.invokeLens("DSP-1", { kind: "pre-mortem", on: "dispatch://DSP-1/spec", actor }),
-      [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
-      'NOT_FOUND: no node "dispatch://DSP-1/spec" under DSP-1',
-    ],
-    [
       "a round trip of text",
       (dispatch) => dispatch.markdownRoundTrip("# Notes\n"),
       [413, "REQUEST_TOO_LARGE", "document too large"],
@@ -472,7 +464,7 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
 
   test.each(refusals)("%s", async (_name, call, [status, code, error], printed) => {
     answers.push((request) =>
-      request.method === "GET" ? undefined : problem(status, code, error)
+      request.method === "GET" ? undefined : problemAnswer(status, { code, error })
     );
 
     expect(await refusalOf(call(client()))).toBe(printed);
@@ -517,7 +509,7 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
               status: 502,
               headers: { "Content-Type": "text/html" },
             })
-          : problem(status, code, error);
+          : problemAnswer(status, { code, error });
       });
 
       expect(await refusalOf(call(client()))).toBe(

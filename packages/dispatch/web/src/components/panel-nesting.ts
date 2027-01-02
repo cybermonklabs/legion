@@ -59,7 +59,7 @@ export function dialogOwnsFocus(dialog: HTMLElement, active: Element | null): bo
 function staysOpenUnder(panel: HTMLElement, dialog: HTMLElement): boolean {
   const own = openPanels.get(panel);
   for (const [other, { anchorRef, inner }] of openPanels) {
-    const owns = other.contains(dialog) || dialog.contains(anchorRef.current);
+    const owns = other.contains(dialog) || inner.has(dialog) || dialog.contains(anchorRef.current);
     if (owns && (other === panel || inner.has(panel) || own?.inner.has(other) === true)) {
       return true;
     }

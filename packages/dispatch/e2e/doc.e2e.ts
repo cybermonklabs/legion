@@ -32,7 +32,8 @@ import {
   selectEditorText,
   typeAtEnd,
 } from "./editor";
-import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
+import { expectView, type IssueView, issueTabList, openView, viewPanel } from "./issue-views";
+import { besideTouchTest, onHover } from "./mouse-beside-touch";
 import { engineParagraphs } from "./read-back";
 import { type BrowserContext, expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -327,6 +328,37 @@ test("named versions, the version picker, and the diff stay current across users
   }
 });
 
+// SLOW(>=2s): a browser of its own starts, and a document is opened at a version.
+besideTouchTest(
+  "with a mouse beside touch, the pointer over a version name that is cut meets the words, whose tooltip holds the whole name",
+  async ({ besideTouch }) => {
+    await createProject({ key: "VERS", name: "Versions" });
+    const issue = await createIssue({
+      project: "VERS",
+      spec: initialMarkdown,
+      title: "A version with a long name",
+    });
+    const named = "The plan after the second review, with the store decided";
+    const { number } = await createNamedVersion(issue.primary_artifact_id, named);
+    const context = await asUser(besideTouch, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/issues/${issue.key}/spec`);
+      await expect(documentEditor(page)).toContainText("Use SQLite");
+      await pickVersion(page, number);
+      const version = page.getByRole("button", { name: /^Version / });
+      await expect(version).toContainText(named);
+      const cut = await version
+        .getByText(named)
+        .evaluate((words) => words.scrollWidth > words.clientWidth);
+      expect(cut, "the name is longer than its button").toBe(true);
+      expect((await onHover(version)).title).toBe(`Version ${number} — ${named}`);
+    } finally {
+      await context.close();
+    }
+  }
+);
+
 // SLOW(>=2s): the issue is read once, and the reader goes back and forward with a dialog open.
 test("Back with Name this version open leaves nothing of it on the tab before, and Forward brings its field with the words, the caret and what Ctrl+Z takes back", async ({
   browser,
@@ -370,12 +402,14 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
     await expect(summary).toBeFocused();
     await page.keyboard.type("way");
     await expect(summary).toHaveValue("Halfway typed");
-    await page.keyboard.press("ControlOrMeta+z");
-    await page.keyboard.press("ControlOrMeta+z");
+    for (const _letter of "Halfway typed") {
+      await page.keyboard.press("ControlOrMeta+z");
+      if (!(await summary.inputValue()).includes("typed")) break;
+    }
     await expect(summary).not.toHaveValue(/typed/);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await expect(page.locator(":focus")).toHaveText("Current version");
+    await expect(opener).toBeFocused();
   } finally {
     await alice.close();
   }
@@ -482,12 +516,9 @@ test("view round-trips keep one document connection, the typed text, and the Con
     const scrollPosition = await page.evaluate(() => window.scrollY);
     expect(scrollPosition).toBeGreaterThan(0);
 
-    const views = await page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button")
-      .allTextContents();
-    expect(views).toContain("Plan");
-    expect(views).not.toContain("Steps");
+    const tabs = await issueTabList(page).getByRole("tab").allTextContents();
+    expect(tabs).toContain("Plan");
+    expect(tabs).not.toContain("Steps");
     const path: readonly (readonly [IssueView, string])[] = [
       ["Spec", "s"],
       ["Verification", "k"],
@@ -499,7 +530,7 @@ test("view round-trips keep one document connection, the typed text, and the Con
       await expectView(page, name);
     }
     await expect(editor).toContainText("stay mounted");
-    for (const [name, key] of [...path.slice(1), ["All", "c"] as const]) {
+    for (const [name, key] of [...path.slice(1), ["Conversation", "c"] as const]) {
       await page.keyboard.press("t");
       await page.keyboard.press(key);
       await expectView(page, name);
@@ -652,6 +683,53 @@ for (const row of [
   });
 }
 
+const HIDDEN_TAB_TIMER_MS = 60_000;
+
+// SLOW(>=2s): four clock steps of a minute, each followed by the server's echo
+test("a document in a hidden tab, whose timers run once a minute, stays on one connection and is live as the tab comes to the front", async ({
+  browser,
+}) => {
+  await createProject({ key: "HIDE", name: "Hidden tab" });
+  const issue = await createIssue({
+    project: "HIDE",
+    spec: "# Document behind another tab\n\nIt stays connected.\n",
+    title: "Hidden document connection",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.clock.install();
+    const sockets = countDocumentSockets(page, issue.primary_artifact_id);
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText("It stays connected.");
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect.poll(sockets).toBe(1);
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    for (let minute = 0; minute < 4; minute += 1) {
+      await page.clock.fastForward(HIDDEN_TAB_TIMER_MS);
+      await sleep(PROVIDER_ECHO_MS);
+    }
+    await expect(connectedDot(page)).toHaveText("connected");
+    expect(sockets(), "the hidden tab kept its connection").toBe(1);
+
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    await typeAtEnd(page, " Typed in front.");
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toContain("Typed in front.");
+    expect(sockets(), "the tab in front kept it too").toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("document marks and table alignment use classes rather than inline styles", async ({
   browser,
 }) => {
@@ -738,7 +816,7 @@ test("the Conversation tab downloads no editor transport; the Spec view loads it
     };
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expectView(page, "All");
+    await expectView(page, "Conversation");
     await expect(page.getByText("A message, no document")).toBeVisible();
     expect(scripts.size).toBeGreaterThan(1);
     expect(await transportChunks()).toEqual([]);

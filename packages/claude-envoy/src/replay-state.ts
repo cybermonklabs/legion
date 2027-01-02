@@ -9,6 +9,7 @@ import {
   LedgerSnapshotSchema,
   type LedgerState,
 } from "@legion/envoy-client/delivery-ledger"
+import type { FollowWriter } from "@legion/envoy-client/host/removals"
 import type { z } from "zod"
 import { readKeptFile } from "./kept-file"
 import { writeAtomicStateFile } from "./session-state"
@@ -37,6 +38,8 @@ export async function writeReplayState(file: string, state: ReplayStateFile): Pr
 
 export interface ReplayStateWriter {
   ledger(snapshot: LedgerSnapshot): Promise<LedgerState | undefined>
+  readonly takeChanges?: FollowWriter["takeChanges"]
+  readonly knownTopics?: () => readonly string[]
   consumer(snapshot: ConsumerDeliverySnapshot): Promise<void>
   idle(): Promise<void>
   state(): ReplayStateFile
