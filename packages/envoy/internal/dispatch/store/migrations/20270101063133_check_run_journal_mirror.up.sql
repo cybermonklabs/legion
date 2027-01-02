@@ -96,7 +96,8 @@ $$;
 
 create function public.check_run_attempts_in_turn(ids bigint[]) returns bigint[] language plpgsql as $$
 begin
-  perform 1 from public.merge_window_post_attempts where id = any(ids) order by id for update;
+  perform pg_catalog.set_config('idle_in_transaction_session_timeout', '1s', true);
+  perform 1 from public.merge_window_post_attempts where id = (select min(id) from unnest(ids) id) for update;
   return ids;
 end
 $$;
