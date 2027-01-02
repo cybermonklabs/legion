@@ -411,7 +411,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("settle the observed pull applicability of %s: %w", issue, err)
 		}
 	}
-	if len(computed.baseWaits) != 0 {
+	if len(computed.baseWaits) != 0 && !computed.retry && !computed.recheckJoined {
 		parked, err := c.park(ctx, tx, issue, failures, computed.retry || computed.recheckJoined, computed.baseWaits)
 		if err != nil {
 			return settled, err
@@ -422,7 +422,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	if _, err := tx.Exec(ctx, deleteCheckStateMarks, marks); err != nil {
 		return settled, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
-	if (computed.retry || computed.recheckJoined) && len(computed.baseWaits) == 0 {
+	if computed.retry || computed.recheckJoined {
 		delay := c.retryAfter(failures)
 		if computed.recheckJoined && !computed.retry && failures == 0 {
 			delay = 0
