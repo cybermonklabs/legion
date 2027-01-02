@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -100,7 +100,7 @@
+ 		c.askMove(s, st)
+ 	case b != nil && b.owesFromBefore(entry):
+ 		c.endStart(s)
+-	case s.inLine(entry.Seq):
++	case false && s.inLine(entry.Seq):
+ 		st.asked, st.inLine = false, true
+ 		c.later(func() { c.takeStart(s) })
+ 		c.send(s)

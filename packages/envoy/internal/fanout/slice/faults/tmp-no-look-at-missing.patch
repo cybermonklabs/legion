@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -383,7 +383,7 @@
+ 				c.compareAgain(s, b)
+ 			default:
+ 				b.search = nil
+-				c.lookAtMissing(s, b, func() { c.waitingFound(s, mark, found, true) })
++				c.waitingFound(s, mark, found, true)
+ 			}
+ 		})
+ 	}()

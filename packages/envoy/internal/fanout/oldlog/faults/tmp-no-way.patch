@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/internal/fanout/oldlog/pass.go
+--- a/packages/envoy/internal/fanout/oldlog/pass.go
++++ b/packages/envoy/internal/fanout/oldlog/pass.go
+@@ -112,9 +112,6 @@
+ 	var bytes int
+ 	for {
+ 		for ; bytes >= p.cfg.BlockBytes; bytes -= p.cfg.BlockBytes {
+-			if p.givesWay(next) {
+-				return nil
+-			}
+ 			if err := p.block(ctx); err != nil {
+ 				return err
+ 			}

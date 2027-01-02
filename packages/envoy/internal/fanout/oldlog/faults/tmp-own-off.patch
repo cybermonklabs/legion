@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/session.go b/packages/envoy/internal/fanout/oldlog/session.go
+--- a/packages/envoy/internal/fanout/oldlog/session.go
++++ b/packages/envoy/internal/fanout/oldlog/session.go
+@@ -53,7 +53,7 @@
+ 	return &session{
+ 		name: name, turn: turn, mark: mark, from: mark.LogSeq, marked: now,
+ 		noRights: mark.Reason == native.FanoutBehindRightsNotReadable,
+-		own:      mark.NewSession != nil && mark.LogSeq <= mark.ListLogSeq,
++		own:      false,
+ 		list: &list{
+ 			raw: mark.List, logID: mark.ListLogID, writeID: mark.ListWriteID,
+ 			seq: mark.ListLogSeq, countFrom: mark.ListCountFrom, change: mark.Change,
