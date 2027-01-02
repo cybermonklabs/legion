@@ -1,9 +1,12 @@
 -- 20270102101000_attempt_send_columns.down.sql
 --
--- Rolling back past this release is an image rollback alone: no program uses the columns. Run this only to take the schema back.
--- The indexes of 20270102101010 to 20270102101050 go with the columns, so their versions go too, and the next upgrade builds them again.
+-- The way back behind this release is the image alone: no program uses the columns. Run this file only to take the schema back.
+--
+-- Four of the five indexes go with the columns: comment_deliveries_send_due, comment_deliveries_send_event,
+-- comment_deliveries_send_key and comment_deliveries_send_target. So their version rows go too, and the next deploy owes them
+-- again. Until then, or until their rows in index_build_declarations are deleted, an older build reports each of the four as
+-- overdue, and an alert selects that line. comment_deliveries_queued_no_session (20270102101040) uses none of the columns and stays.
 set local lock_timeout = '500ms';
-lock table public.comment_deliveries in access exclusive mode nowait;
 alter table public.comment_deliveries
   drop column send_event_id,
   drop column send_event_owner,
@@ -20,4 +23,4 @@ alter table public.comment_deliveries
   drop column send_outcome,
   drop column send_receipt_event_id,
   drop column send_ended_envelopes;
-delete from public.schema_migrations where version in (20270102101010, 20270102101020, 20270102101030, 20270102101040, 20270102101050);
+delete from public.schema_migrations where version in (20270102101000, 20270102101010, 20270102101020, 20270102101030, 20270102101050);

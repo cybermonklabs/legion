@@ -8,11 +8,10 @@
 -- send_key is the key of the sending, and an attempt without one has none. send_outcome is how the sending ended, and no value
 -- means that it waits.
 --
--- A new column needs the lock for a moment. The lock waits for nobody: where the table is in use it fails, and the runner tries the
--- file again. Each new column is empty, so no row is written again. The checks are "not valid": they hold for each write from now on,
--- and read no stored row under the lock.
+-- The file locks one table and waits at most 500 ms for it, since each later request for the table queues behind that wait. Then
+-- the runner tries again. Each new column is empty, so no row is written again. The checks are "not valid": they hold for each
+-- write from now on, and read no stored row under the lock.
 set local lock_timeout = '500ms';
-lock table public.comment_deliveries in access exclusive mode nowait;
 alter table public.comment_deliveries
   add column send_event_id bigint,
   add column send_event_owner text,
