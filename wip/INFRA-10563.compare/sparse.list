@@ -1,0 +1,14 @@
+/packages/envoy/internal/dispatch/pmdoc/
+/packages/proof-editor/
+/packages/contracts/
+/wip/
+/AGENTS.md
+/biome.jsonc
+/biome.json
+/MODULE.bazel
+/.github/scripts/
+/packages/envoy/ARCHITECTURE.md
+/packages/design/
+/CONTRIBUTING.md
+/bazel/bun/
+/bun.lock

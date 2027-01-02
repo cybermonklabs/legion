@@ -1,0 +1,57 @@
+22331 reviews 1 threads 7
+== review 6588257301 legion-reviewer CHANGES_REQUESTED 2027-01-02T05:17:31Z 3f45b14
+**Verdict: changes**, at `3f45b14cadf9cdd6c4505537fcea22e325490a6c`.
+
+**Range read:** `6204760017589826d12a6093ddf14f083da8ae8e..3f45b14cadf9cdd6c4505537fcea22e325490a6c`, whole.
+Applied from the base at 6204760017589826d12a6093ddf14f083da8ae8e: AGENTS.md, docs/testing.md, packages/proof-editor/AGENTS.md, packages/proof-editor/ARCHITECTURE.md. The base holds no pull request template.
+
+The repairs themselves work. Of about 12,000 generated code spans with line breaks, 1,120 that `main` writes wrong are right now. Nearly all of what follows is one cause in two files: **a line is judged on text that changes again afterwards, and each judgement costs a whole parse.**
+
+## What blocks
+
+I ran both writers (the page's rules without a page, base and head) on each input below.
+
+**1. Some characters lose a half** (`code-span-breaks.ts:11`). Known, and you repaired it: 🐀, 𝐀, 𠀀 and every 1,024th character above U+FFFF, in any paragraph.
+
+**2. A kept line is not judged again when the next line is joined to it** (`code-span-breaks.ts:37-44`).
+- Input: a paragraph of one code span `a⏎+⏎# b`.
+- `main` writes `` `a + # b` ``, one code span. The head writes `` `a⏎+ # b` ``, which reads back as the paragraph `` `a `` and a list with a heading.
+- The same with a line that is only `+`, `*`, `1.` or `1)`, and a next line that is joined (`# b`, `- b`, `> q`, `:::`, `<div>`, `[^1]: k`). With `:::` the text is refused.
+- Repair: after a join, judge the joined line again.
+
+**3. The backslash before a colon is decided before the breaks are settled** (`code-span-breaks.ts:48-49`).
+- Input: the text `:1 ` and then the code span `a⏎# {b}`.
+- `main` writes `` \:1 `a # {b}` ``. The head writes `` :1 `a # {b}` ``, and the reader refuses it: "text directives (:name{...}) are not supported".
+- Repair: settle the breaks first, then decide the backslashes on the lines that are really written.
+
+Points 2 and 3 together: in the same 12,000 trees, 993 keep their words and blocks with `main`'s writer and not with this one (693 read back as other blocks, 300 are refused).
+
+**4. A stored text loses its line break** (`code-span-breaks.ts:30`).
+- Input: `` > `m⏎>     :x{a}` `` (the second line stands four columns in).
+- The server stores this text, and `main`'s page writes it back byte for byte. The head writes `` > `m     :x{a}` ``.
+- `changesParagraph` asks `goReadsAsDirective`, which takes off all leading blanks. That is right for its old caller, which passes a line without its indent. In a quote, Go's block parser takes off at most three.
+
+**5. Each line break in a code span costs a whole parse, and a joined line is parsed again with each line after it** (`code-span-breaks.ts:41-43`). The smallest of three runs for the first two rows, one run for the others, in a slow pod:
+
+|One code span of|`main`|head|
+|---|---|---|
+|1,000 ordinary lines, a text that is stored|0.9 ms|1,007 ms|
+|4,000 ordinary lines, a text that is stored|5 ms|4,579 ms|
+|1,000 lines `# c`|6 ms|8.6 s|
+|2,000 lines `# c`|1
+-- packages/proof-editor/src/code-span-breaks.ts resolved=false
+Point 4: in a quote, a stored code line `:x{a}` that stands four columns in loses its line break. `changesParagraph` takes off all leading blanks; Go's block parser takes off at most three.
+-- packages/proof-editor/src/code-span-breaks.ts resolved=false
+Points 2 and 5: after a join, the joined line is not judged again (`a⏎+⏎# b` becomes a paragraph and a list). And each line costs a whole parse of a line that grows: 1,000 ordinary stored lines take 1.0 s, and 0.9 ms on `main`.
+-- packages/proof-editor/src/code-span-breaks.ts resolved=false
+Point 3: the backslashes are decided on the lines before the breaks are settled. `:1 ` and the code `a⏎# {b}` give a line that the reader refuses.
+-- packages/proof-editor/src/footnote-writer.ts resolved=false
+Point 7: this expression starts again at each backslash when no blank follows. 30,000 backslashes take 10.9 s, and 33 ms on `main`.
+-- packages/proof-editor/src/footnote-writer.ts resolved=false
+Point 8: `- a⏎  - [^x]: [^y]: b⏎⏎        c` is right on `main` and changes its bytes here. The blank line inside `[^y]` already makes the item spread.
+-- packages/proof-editor/src/table-writer.ts resolved=false
+Point 6: this bounds the covered cells, not rows times width of the table that is written. One cell of 9,999 columns over 400 short rows gives 16 MB.
+-- packages/proof-editor/src/table-writer.ts resolved=false
+Point 9 (structure): `proof-schema.ts` needs only `coveredCellsWritten` from this file, and gets the Markdown writer and reader with it. `createDisplaySchema` alone grows from 99.5 KB to 120.9 KB. Please give the schema's part a file of its own.
+22379 reviews 0 threads 0
+22303 reviews 0 threads 0
