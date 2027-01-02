@@ -251,7 +251,10 @@ func (in judgeInput) plannedRouteMeasure(idFormat string, r mixPlannedRoute, lin
 	fewest, fault := plannedRateFault(r.RequiredPerSecond, r.PerSecond, count, sent)
 	facts := fmt.Sprintf("required %.6g requests/s, planned %.6g requests/s, so %.1f in the window; offered %d, sent %d; the fewest is %.1f - %d × √%.1f = %.1f",
 		r.RequiredPerSecond, r.PerSecond, count, offered, sent, count, plannedCountDeviations, count, fewest)
-	if r.Average {
+	switch {
+	case !r.HighestDay.IsZero():
+		facts += fmt.Sprintf("; the route had no request in the hour, so the required rate is that of the mean day and the planned one that of its highest counted day, %s", r.HighestDay.Format(time.DateOnly))
+	case r.Average:
 		facts += "; the route had no request in the hour, so its rate is that of the mean day"
 	}
 	if r.Added {

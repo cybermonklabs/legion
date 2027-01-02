@@ -315,6 +315,9 @@ func (d *mixDocument) checkAgents() error {
 		if r.InHour == nil {
 			return fmt.Errorf("%s holds no in_hour", name)
 		}
+		if err := a.checkHighestDay(r); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
 		if err := r.ReadForms.check(); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
@@ -357,11 +360,32 @@ func (d *mixDocument) checkAgents() error {
 	return nil
 }
 
+func (a *mixAgents) checkHighestDay(r *mixRoute) error {
+	if r.MeanInHour == nil && r.HighestDay.IsZero() {
+		return nil
+	}
+	if r.MeanInHour == nil || r.HighestDay.IsZero() || r.Basis != mixBasisAverage {
+		return fmt.Errorf("highest_day and mean_in_hour stand together, in a route of the basis %s alone", mixBasisAverage)
+	}
+	if highest, mean := a.required(*r.InHour), a.required(*r.MeanInHour); highest < mean && !mixSame(highest, mean) {
+		return fmt.Errorf("its highest day %s gives %g requests an hour at this load, under the mean day's %g", r.HighestDay.Format(time.DateOnly), highest, mean)
+	}
+	return nil
+}
+
+func (r *mixRoute) requiredInHour() mixClientCounts {
+	if r.MeanInHour != nil {
+		return *r.MeanInHour
+	}
+	return *r.InHour
+}
+
 type mixPlannedRoute struct {
 	Method, Route     string
 	PerSecond         float64
 	RequiredPerSecond float64
 	Average           bool
+	HighestDay        time.Time
 	Added             bool
 }
 
@@ -395,7 +419,7 @@ func (d mixDocument) plannedRoutes(changes []string, share float64) ([]mixPlanne
 	for i := range d.Routes {
 		r := &d.Routes[i]
 		if p := planned[mixKey{r.Method, r.Route}]; p != nil {
-			p.RequiredPerSecond, p.Average = a.required(*r.InHour)*share/time.Hour.Seconds(), r.Basis == mixBasisAverage
+			p.RequiredPerSecond, p.Average, p.HighestDay = a.required(r.requiredInHour())*share/time.Hour.Seconds(), r.Basis == mixBasisAverage, r.HighestDay
 		}
 	}
 	for _, c := range parsed {
@@ -427,6 +451,7 @@ type mixAgentsInput struct {
 	target, registered int
 	once, judged       []string
 	acceptAbsentOnce   bool
+	highestDay         bool
 	closes             mixClosesInput
 }
 
@@ -435,6 +460,7 @@ type mixDerivation struct {
 	inHour   func(mixWeekRoute) float64
 	once     []string
 	judged   []string
+	highest  bool
 	week     map[mixKey]mixWeekRoute
 	counted  map[mixKey]*mixHourRoute
 	formsDay map[mixKey][]mixFormLines
@@ -471,7 +497,7 @@ func deriveMixAgents(in mixAgentsInput) (mixDocument, error) {
 	if err != nil {
 		return mixDocument{}, err
 	}
-	d := &mixDerivation{once: in.once, judged: in.judged, week: map[mixKey]mixWeekRoute{}, counted: map[mixKey]*mixHourRoute{},
+	d := &mixDerivation{once: in.once, judged: in.judged, highest: in.highestDay, week: map[mixKey]mixWeekRoute{}, counted: map[mixKey]*mixHourRoute{},
 		day: map[mixKey]*mixRoute{}, other: map[mixKey]*mixRoute{}, inHour: choice.requests,
 		agents: &mixAgents{Target: in.target, Connected: reading.Connected, Multiple: multiple, Registered: in.registered, Hour: hour, ChosenBy: choice.by,
 			DBMsPerAgent: reading.DBMsPerAgent, MostRequestsHour: in.week.MostRequestsHour, Page: in.page, Days: in.week.Days, Hours: in.week.Hours,
@@ -702,10 +728,18 @@ func (d *mixDerivation) route(key mixKey) (mixRoute, error) {
 		*out.InHour = shares.scaled(requests / shares.sum())
 		d.shapeByDay(&out, source)
 	case week.MeanDay.Requests > routeDailyJudged || slices.Contains(d.judged, name):
-		mean := week.MeanDay
-		*out.InHour = mixClientCounts{Agents: mean.AgentsPerConnected * d.agents.Connected, Browsers: mean.Browsers, Once: mean.Once}.scaled(1.0 / 24)
+		*out.InHour = d.hourOf(week.MeanDay)
 		if out.InHour.sum() == 0 {
 			return mixRoute{}, fmt.Errorf("%s is judged alone and has no request in the hour and none on the mean day of -week", name)
+		}
+		if d.highest {
+			if len(week.Days) == 0 {
+				return mixRoute{}, fmt.Errorf("-highest-day: -week gives %s no counted day of its own; make the week's file again with this loadgen's mix-week", name)
+			}
+			day := slices.MaxFunc(week.Days, func(a, b mixWeekRouteDay) int {
+				return cmp.Compare(d.agents.required(d.hourOf(a.mixWeekMean)), d.agents.required(d.hourOf(b.mixWeekMean)))
+			})
+			out.MeanInHour, out.InHour, out.HighestDay = out.InHour, new(d.hourOf(day.mixWeekMean)), day.Day
 		}
 		out.Basis = mixBasisAverage
 		d.shapeByDay(&out, source)
@@ -718,6 +752,10 @@ func (d *mixDerivation) route(key mixKey) (mixRoute, error) {
 		}
 	}
 	return out, nil
+}
+
+func (d *mixDerivation) hourOf(day mixWeekMean) mixClientCounts {
+	return mixClientCounts{Agents: day.AgentsPerConnected * d.agents.Connected, Browsers: day.Browsers, Once: day.Once}.scaled(1.0 / 24)
 }
 
 func (d *mixDerivation) shapeByHour(out *mixRoute, counted *mixHourRoute, scale float64) {
@@ -915,7 +953,8 @@ func runMixAgents(args []string) error {
 			"since they go to no address of Dispatch (no_address).\n"+
 			"At the multiple M that the file names, and the replay takes no other, the agents' requests come M times (-target / connected agents), the\n"+
 			"browsers' ten times and those of a -once client once. A route with no line in the hour takes the shares of that day's capture.\n"+
-			"A route judged alone that had no request in the hour takes its mean day / 24. Each route keeps the hour's db_calls and answer bytes for loadgen judge.\n"+
+			"A route judged alone that had no request in the hour takes its mean day / 24, or with -highest-day its highest counted day / 24, and the\n"+
+			"judge requires no more than the mean day's rate of it. Each route keeps the hour's db_calls and answer bytes for loadgen judge.\n"+
 			fmt.Sprintf("Each read that Dispatch answers in more than one form keeps the shares of its forms (read_forms) in the agents' log lines of the hour, or of its whole\n"+
 				"UTC day where the hour has fewer than %d such lines. A browser's line and a -once client's are not counted, and a line that names no form\n"+
 				"is of the plain form. Each route names the caller that alone sent more than half of its requests in the hour, by its kind and client (top_caller).", mixFormsHourLines))
@@ -928,6 +967,7 @@ func runMixAgents(args []string) error {
 	rates := fs.String("rates-version", "", "the later version of the measurement page that gives the measured rates")
 	closes := registerMixClosesFlags(fs)
 	acceptAbsentOnce := fs.Bool("accept-absent-once", false, "take a -once client that has no request in the hour")
+	highestDay := fs.Bool("highest-day", false, "plan each route judged alone that had no request in the hour at its highest counted day / 24, by its requests at this load, in place of its mean day; the file names the day, and the rate that the judge requires stays the mean day's")
 	out := fs.String("out", "", "the directory mix-agents-<day>T<HH>.json is written to (required)")
 	var captures, once, judged mixChangeFlags
 	fs.Var(&captures, "capture", "a capture that -week was made from, mix-<day>.json of loadgen mix-fetch, repeatable: the hour's day is required, and another day gives the shape of a route that day lacks")
@@ -954,7 +994,7 @@ func runMixAgents(args []string) error {
 	case *out == "":
 		return errors.New("-out is required: the directory the mix is written to")
 	}
-	in := mixAgentsInput{page: mixAgentsPage{Rules: *rules, Rates: *rates}, target: *target, registered: *registered, once: once, judged: judged, acceptAbsentOnce: *acceptAbsentOnce}
+	in := mixAgentsInput{page: mixAgentsPage{Rules: *rules, Rates: *rates}, target: *target, registered: *registered, once: once, judged: judged, acceptAbsentOnce: *acceptAbsentOnce, highestDay: *highestDay}
 	var err error
 	if in.closes, err = closes.read(); err != nil {
 		return err

@@ -193,6 +193,76 @@ func (in agentsTestInputs) derive(t *testing.T, change func(*mixWeek), extra ...
 	return filepath.Join(out, "mix-agents-2026-11-30T22.json"), runMixAgents(args)
 }
 
+// TestARouteWithNoRequestInTheHourIsPlannedAtItsHighestDay: with -highest-day the planned rate is
+// the highest counted day's by its requests at this load, where an agent's weigh more than a
+// browser's, and the required rate stays the mean day's. A route with requests in the hour, and the
+// whole mix without the flag, keep what they had.
+//
+//nolint:paralleltest // it runs mix-fetch, whose client sends on http.DefaultTransport.
+func TestARouteWithNoRequestInTheHourIsPlannedAtItsHighestDay(t *testing.T) {
+	in := newAgentsTestInputs(t)
+	const searches, questions, events = "GET /api/v1/search", "GET /api/v1/references/questions", "GET /api/v1/issues/{key}/events"
+	day := agentsTestHour.Truncate(24 * time.Hour)
+	days := func(w *mixWeek) {
+		for i := range w.Routes {
+			r := &w.Routes[i]
+			r.Days = []mixWeekRouteDay{{Day: day, mixWeekMean: r.MeanDay}, {Day: day.Add(24 * time.Hour), mixWeekMean: r.MeanDay}}
+			if name := mixEntryName(r.Method, r.Route, ""); name == searches {
+				r.Days[0].mixWeekMean = mixWeekMean{Requests: 96, AgentsPerConnected: 0.1, Browsers: 48}
+				r.Days[1].mixWeekMean = mixWeekMean{Requests: 36, AgentsPerConnected: 0.3}
+			}
+		}
+	}
+	path, err := in.derive(t, days, "-highest-day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _, err := readMixFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := doc.plannedRoutes(nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		name             string
+		planned, require float64
+		day              time.Time
+	}{
+		{searches, 1.5 * agentsTestMultiple, agentsTestMultiple + 10, day.Add(24 * time.Hour)},
+		{questions, 100 * agentsTestMultiple, 100 * agentsTestMultiple, day},
+		{events, 30*agentsTestMultiple + 10*10, 30*agentsTestMultiple + 10*10, time.Time{}},
+	} {
+		i := slices.IndexFunc(planned, func(p mixPlannedRoute) bool { return p.Method+" "+p.Route == want.name })
+		if i < 0 {
+			t.Errorf("%s has no planned rate", want.name)
+			continue
+		}
+		p := planned[i]
+		if !within(p.PerSecond*3600, want.planned, 1e-6) || !within(p.RequiredPerSecond*3600, want.require, 1e-6) || !p.HighestDay.Equal(want.day) {
+			t.Errorf("%s: %g planned and %g required in the hour, highest day %s; want %g, %g and %s", want.name, p.PerSecond*3600, p.RequiredPerSecond*3600, p.HighestDay, want.planned, want.require, want.day)
+		}
+	}
+	if _, err := in.derive(t, nil, "-highest-day"); err == nil || !strings.Contains(err.Error(), "make the week's file again") {
+		t.Errorf("a week's file without the days: got %v, want a refusal that asks for a new one", err)
+	}
+	without, err := in.derive(t, days)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := agentsMixRoute(t, readTestJSON[mixDocument](t, without), searches); r.MeanInHour != nil || !r.HighestDay.IsZero() || !within(r.InHour.Browsers, 1, 1e-9) {
+		t.Errorf("without -highest-day the search has %+v, want its mean day alone", r)
+	}
+	low := doc
+	low.Routes = slices.Clone(doc.Routes)
+	i := slices.IndexFunc(low.Routes, func(r mixRoute) bool { return r.Route == "/api/v1/search" })
+	low.Routes[i].MeanInHour = &mixClientCounts{Agents: 2}
+	if err := low.checkAgents(); err == nil || !strings.Contains(err.Error(), "under the mean day's") {
+		t.Errorf("a highest day under the mean day: got %v, want a refusal", err)
+	}
+}
+
 func agentsMixFile(t *testing.T) string {
 	t.Helper()
 	path, err := newAgentsTestInputs(t).derive(t, nil)

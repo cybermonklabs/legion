@@ -424,10 +424,18 @@ func TestMixWeekTakesTheMeanOfTheDaysRates(t *testing.T) {
 			mixAgent{Product: "Chrome", Requests: 20}, mixAgent{Product: weekTestPoller, Requests: 10})}
 		days = append(days, day)
 	}
-	got := mixWeekAgainst(t, &fakeWeek{days: days}).route(t, weekTestEvents).MeanDay
+	route := mixWeekAgainst(t, &fakeWeek{days: days}).route(t, weekTestEvents)
+	got := route.MeanDay
 	want := mixWeekMean{Requests: 1800, AgentsPerConnected: 0.7 * (10 + 20 + 1) / 3, Browsers: 360, Once: 180}
 	if !near(got.Requests, want.Requests) || !near(got.AgentsPerConnected, want.AgentsPerConnected) || !near(got.Browsers, want.Browsers) || !near(got.Once, want.Once) {
 		t.Errorf("the mean day is %+v, want %+v: the mean of three rates, and not 0.7 x 5400 requests / 700 agents", got, want)
+	}
+	if len(route.Days) != 3 {
+		t.Fatalf("the route has the days %+v, want its three counted ones", route.Days)
+	}
+	second := route.Days[1]
+	if !second.Day.Equal(route.Days[0].Day.Add(24*time.Hour)) || !near(second.Requests, 4000) || !near(second.AgentsPerConnected, 14) || !near(second.Browsers, 800) || !near(second.Once, 400) {
+		t.Errorf("the second day is %+v, want its own 4000 requests: 2800 of 200 agents, 800 of browsers and 400 of the poller", second)
 	}
 }
 

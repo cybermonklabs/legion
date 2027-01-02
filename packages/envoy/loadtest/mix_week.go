@@ -97,14 +97,20 @@ type mixWeekBusiest struct {
 }
 
 type mixWeekRoute struct {
-	Method               string      `json:"method"`
-	Route                string      `json:"route"`
-	DBMs                 float64     `json:"db_ms"`
-	DBMsFrom             string      `json:"db_ms_from"`
-	PeakRequests         float64     `json:"peak_requests"`
-	MostWritesRequests   float64     `json:"most_writes_requests"`
-	MostSearchesRequests float64     `json:"most_searches_requests"`
-	MeanDay              mixWeekMean `json:"mean_day"`
+	Method               string            `json:"method"`
+	Route                string            `json:"route"`
+	DBMs                 float64           `json:"db_ms"`
+	DBMsFrom             string            `json:"db_ms_from"`
+	PeakRequests         float64           `json:"peak_requests"`
+	MostWritesRequests   float64           `json:"most_writes_requests"`
+	MostSearchesRequests float64           `json:"most_searches_requests"`
+	MeanDay              mixWeekMean       `json:"mean_day"`
+	Days                 []mixWeekRouteDay `json:"days,omitempty"`
+}
+
+type mixWeekRouteDay struct {
+	Day time.Time `json:"day"`
+	mixWeekMean
 }
 
 type mixWeekMean struct {
@@ -726,6 +732,7 @@ func judgeMixWeek(days []*mixWeekReading, fewAgentsUnder float64) (mixWeek, []st
 		if !ok {
 			untimed = append(untimed, fmt.Sprintf("%s %s (family %s)", key.method, key.route, mixWeekFamily(key)))
 		}
+		ofDays := mixWeekRouteDays(key, counted)
 		week.Routes = append(week.Routes, mixWeekRoute{
 			Method:               key.method,
 			Route:                key.route,
@@ -734,7 +741,8 @@ func judgeMixWeek(days []*mixWeekReading, fewAgentsUnder float64) (mixWeek, []st
 			PeakRequests:         atPeak[key],
 			MostWritesRequests:   atWrites[key],
 			MostSearchesRequests: atSearches[key],
-			MeanDay:              mixWeekMeanDay(key, counted),
+			MeanDay:              mixWeekMeanDay(ofDays),
+			Days:                 ofDays,
 		})
 	}
 	week.OwnBusiest = mixWeekOwnBusiest(week, days)
@@ -779,14 +787,24 @@ func mixWeekOwnBusiest(week mixWeek, days []*mixWeekReading) []mixWeekBusiest {
 	return rows
 }
 
-func mixWeekMeanDay(key mixKey, counted []*mixWeekReading) mixWeekMean {
+func mixWeekRouteDays(key mixKey, counted []*mixWeekReading) []mixWeekRouteDay {
+	days := make([]mixWeekRouteDay, len(counted))
+	for i, r := range counted {
+		requests, share := r.total[key], r.share(key)
+		days[i] = mixWeekRouteDay{Day: r.day, mixWeekMean: mixWeekMean{Requests: requests, AgentsPerConnected: requests * share.agents() / r.connected,
+			Browsers: requests * share[mixGroupBrowsers], Once: requests * share[mixGroupOnce]}}
+	}
+	return days
+}
+
+func mixWeekMeanDay(days []mixWeekRouteDay) mixWeekMean {
 	var mean mixWeekMean
-	for _, r := range counted {
-		requests, share := r.total[key]/float64(len(counted)), r.share(key)
-		mean.Requests += requests
-		mean.AgentsPerConnected += requests * share.agents() / r.connected
-		mean.Browsers += requests * share[mixGroupBrowsers]
-		mean.Once += requests * share[mixGroupOnce]
+	n := float64(len(days))
+	for _, day := range days {
+		mean.Requests += day.Requests / n
+		mean.AgentsPerConnected += day.AgentsPerConnected / n
+		mean.Browsers += day.Browsers / n
+		mean.Once += day.Once / n
 	}
 	return mean
 }
@@ -839,7 +857,7 @@ func mixWeekCommand(ctx context.Context, args []string, tokenSource func(context
 		_, _ = fmt.Fprintf(fs.Output(), "Decides which days and hours of a week count (at least %d%% of the minutes of the request counter and of the connected\n", mixWeekCoveredPercent)
 		_, _ = fmt.Fprintf(fs.Output(), "agents; at most %d minutes of downtime in a day and %d in an hour) and which hour is the peak hour: the one in which\n", mixWeekDayDownMax, mixWeekHourDownMax)
 		_, _ = fmt.Fprintln(fs.Output(), "the agents' requests have the most estimated database time for each connected agent. It writes a table of every hour,")
-		_, _ = fmt.Fprintln(fs.Output(), "and the week's file with each route's peak hour and mean day. In the mean day, a route that a day's capture reads whole")
+		_, _ = fmt.Fprintln(fs.Output(), "and the week's file with each route's peak hour, mean day and counted days. In a day, a route that the day's capture reads whole")
 		_, _ = fmt.Fprintln(fs.Output(), "has the larger of the counter's increase and its log lines. The file also gives, from the same counter and shares, the hour")
 		_, _ = fmt.Fprintln(fs.Output(), "in which the agents write most (most_writes_hour: each method but GET and HEAD) and the one in which they search most")
 		_, _ = fmt.Fprintln(fs.Output(), "(most_searches_hour), each for each connected agent and among the hours that count, with its minutes to leave out and each")

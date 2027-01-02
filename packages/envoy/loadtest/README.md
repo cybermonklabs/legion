@@ -595,6 +595,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
    Read the hour 36 hours after its end or later: a socket's line is written when it closes, and the sockets open in the hour come from the lines of those hours.
    *mix-agents-<day>T<HH>.json* names its multiple M, `-target` over the hour's connected agents: agents' requests come M times, browsers' ten times and a `-once` client's once (`mix-agents -h`).
+   With few counted days, `-highest-day` plans a route that is judged alone and had no request in the hour at its highest counted day in place of its mean day; the judge still requires the mean day's rate and names both.
    The replay, `replay-plan` and `webhooks` refuse any other multiple or hour with it, and the first two any other schedule.
    All three take `-share S`, more than 0 and at most 1, to send that part of each planned rate, for a run that checks the setup; live and registered sessions, open sockets and the schedule's factors stay whole. Such a run decides nothing about the whole load, and a capture takes no share but 1.
 

@@ -79,6 +79,8 @@ type mixRoute struct {
 	Basis            mixBasis           `json:"basis"`
 	RequestsPerHour  mixHours           `json:"requests_per_hour"`
 	InHour           *mixClientCounts   `json:"in_hour,omitempty"`
+	HighestDay       time.Time          `json:"highest_day,omitzero"`
+	MeanInHour       *mixClientCounts   `json:"mean_in_hour,omitempty"`
 	Statuses         map[string]float64 `json:"statuses"`
 	NotModifiedShare float64            `json:"not_modified_share"`
 	Conditional      bool               `json:"conditional"`
