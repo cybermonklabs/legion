@@ -5053,6 +5053,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It stands apart from `listenerwire`, so a change of it builds and tests its callers alone.
 
 - The listener's endpoints for Dispatch (`ENVOY_DISPATCH_ENDPOINTS`, off by default) belong on the listener beside Dispatch, under Dispatch's own NATS user or an entry of kind `dispatch-listener` for the same machine id: on a hub with logins no other grant takes their requests or sends their answers, and Dispatch's alone makes the requests.
+  On servers with the layout `native`, only the `dispatch-listener` entry can serve them: Dispatch's own user neither takes the requests there nor answers them.
   The handlers check no caller themselves, so on a hub without logins anybody who reaches it can ask.
   Dispatch depends on the five subjects and their contracts, not on the listener program, so a change that retires the listener first gives those subjects another home.
   The listener makes them with the code of its HTTP routes, so a route and its endpoint answer the same records alike, with the exceptions that follow, which keep Dispatch from acting for good on a wrong answer.
