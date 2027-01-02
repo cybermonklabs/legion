@@ -135,6 +135,17 @@ Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other l
 
 `r`, `Shift+R` and `n` do nothing on an approval request, which is not rewritten and cannot be declined.
 
+## Issues
+
+On the **Issues** page (`/issues`), the keys act on the focused row:
+
+| Keys | Action |
+| --- | --- |
+| `j` / `k` | Next / previous issue |
+| `o` | Open issue |
+| `Enter` | Open the focused issue (from the row) |
+| `Shift+J` / `Shift+K` | Move the issue down / up one place in the board order. The focus stays on it |
+
 ## Project
 
 | Keys | Action |

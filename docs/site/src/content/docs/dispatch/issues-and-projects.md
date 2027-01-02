@@ -186,6 +186,12 @@ A move can place an issue between issues of any project you may see, with
 `dispatch issue-update --issue <KEY> --after <KEY> --before <KEY>` or the API's `rank: {after, before}`.
 `GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
+**Issues**, in the sidebar, opens `/issues`: the open issues of every project you may see, in the board order, a page of 100 at a time as you scroll.
+Legion starts and merges issues in this order.
+Drag a row to another place, or press `Shift+J` or `Shift+K` on a focused row to move it one place down or up, also past issues of another project.
+The move names the one issue it now stands next to, so issues the page does not show, closed ones and those of projects you may not see, keep their places.
+If Dispatch refuses the move, the page says why and reads the list again.
+
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
 
 ### Open and Done
