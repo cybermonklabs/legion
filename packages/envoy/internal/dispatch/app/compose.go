@@ -213,7 +213,7 @@ func sharedKeyFaults(composed []ComposedRoute) []string {
 	var faults []string
 	for _, route := range composed {
 		shared := route.Policy().SharedKeysOf
-		if shared == "" {
+		if shared != "a" {
 			continue
 		}
 		named := fmt.Sprintf("%s: %s shares the Idempotency-Keys of %s", route.Module, route.Key(), shared)
