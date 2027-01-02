@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
+import { goesBackOnTheRelay } from "./host-records-native-back-on-the-relay";
 import { clearsAfterASecondProgram, clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
@@ -215,6 +216,7 @@ async function savesItsLog(session: NativeSession, run: (session: NativeSession)
 }
 
 export const piClearsAfterASecondProgram = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), clearsAfterASecondProgram);
+export const piGoesBackOnTheRelay = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), goesBackOnTheRelay);
 export const piGoesBackToTheLeft = (how: WayBack, isAnswered = false) => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, how, isAnswered));
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));

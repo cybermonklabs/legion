@@ -205,6 +205,7 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "native-server-dies-in-the-clear", placement: ["local"] },
   { case: "follows", name: "native-dies-in-the-clear", placement: ["local"] },
   { case: "follows", name: "native-goes-back-to-the-left", placement: ["local"] },
+  { case: "follows", name: "native-goes-back-on-the-relay", placement: ["local"] },
   { case: "follows", name: "native-goes-back-in-new-programs", placement: ["local"] },
   { case: "follows", name: "native-goes-back-in-a-new-program", placement: ["local"] },
   { case: "follows", name: "native-clears-after-a-second-program", placement: ["local"] },

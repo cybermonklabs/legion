@@ -86,7 +86,7 @@ import {
 } from "./host-records-retry-in-the-other-mode";
 import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsWhileItsRecordsAreSilent, piTellsHowManyWait, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
 import { piGoesBackToTheRelay } from "./host-records-pi-way-back";
-import { piClearsAfterASecondProgram, piGoesBackToTheLeft, piMovesThreeTimes, piWritesToARole, piSavedOnTheRelay, piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack, piQuietCards, piStopsOnNative, piClearsTwice, piDeletes, piWorksAtTheStoreLoss, piIsStoppedAtTheStoreLoss, piNeverSeesAProject, piClearsInPlace, piPrintsWithUnreadMail, piWakesOnce } from "./host-records-pi-native-checks";
+import { piClearsAfterASecondProgram, piGoesBackOnTheRelay, piGoesBackToTheLeft, piMovesThreeTimes, piWritesToARole, piSavedOnTheRelay, piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack, piQuietCards, piStopsOnNative, piClearsTwice, piDeletes, piWorksAtTheStoreLoss, piIsStoppedAtTheStoreLoss, piNeverSeesAProject, piClearsInPlace, piPrintsWithUnreadMail, piWakesOnce } from "./host-records-pi-native-checks";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -292,6 +292,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "follows", name: "native-origin", placement: ["local"], run: piOriginOnNative },
   { case: "follows", name: "native-there-and-back", placement: ["local"], run: piMovesThereAndBack },
   { case: "follows", name: "native-goes-back-to-the-left", placement: ["local"], run: piGoesBackToTheLeft("in one program") },
+  { case: "follows", name: "native-goes-back-on-the-relay", placement: ["local"], run: piGoesBackOnTheRelay },
   { case: "follows", name: "native-goes-back-in-new-programs", placement: ["local"], run: piGoesBackToTheLeft("in a new program for each") },
   { case: "follows", name: "native-goes-back-in-a-new-program", placement: ["local"], run: piGoesBackToTheLeft("in a new program for the newer one") },
   { case: "follows", name: "native-clears-after-a-second-program", placement: ["local"], run: piClearsAfterASecondProgram },

@@ -6,6 +6,7 @@ import { PLUGIN_DIR_DATA } from "./host-records-claude-sessions";
 import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
+import { goesBackOnTheRelay } from "./host-records-native-back-on-the-relay";
 import { followsWhileStopped, keepsCards } from "./host-records-native-kept";
 import { clearsAfterASecondProgram, diesInTheClear, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { arrives, asks, endsUnreadOnNative, gapsOnNative, inTheMailbox, judged, type NativeSession, originOnNative, rowsWith, storesOf } from "./host-records-native-checks";
@@ -283,6 +284,7 @@ export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<
 export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false, asideFirst = false) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain, isOnTheRelay, asideFirst });
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);
 export const claudeDiesInTheClear = (how: "server" | "all") => (scenarios: Scenarios, dir: string): Promise<void> => diesInTheClear(claudeNative(scenarios, dir), how);
+export const claudeGoesBackOnTheRelay = (scenarios: Scenarios, dir: string): Promise<void> => goesBackOnTheRelay(claudeNative(scenarios, dir));
 export const claudeGoesBackToTheLeft = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in one program");
 export const claudeGoesBackInNewPrograms = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for each");
 export const claudeGoesBackInANewProgram = (scenarios: Scenarios, dir: string): Promise<void> => goesBackToTheLeft(claudeNative(scenarios, dir), "in a new program for the newer one");
