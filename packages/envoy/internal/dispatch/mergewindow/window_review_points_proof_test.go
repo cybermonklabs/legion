@@ -623,6 +623,7 @@ func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase)
 			facts = append(facts, fact)
 		}
 		_, missing, found := strings.Cut(line, ". Not read: ")
+		missing, _, _ = strings.Cut(missing, " As information only: ")
 		matches = run.Conclusion == "action_required" && strings.HasPrefix(run.Title, "Not judged:") &&
 			strings.Contains(line, "the window cannot tell whether "+row.possible+" holds it.") &&
 			found && missing == strings.Join(facts, "; ")+"."
