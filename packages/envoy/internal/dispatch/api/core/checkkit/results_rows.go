@@ -34,7 +34,8 @@ func LoadCheckResults(ctx context.Context, q core.Queryer, artifactID string) (m
 func loadCheckResults(ctx context.Context, q core.Queryer, artifactID, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
 	where, args := `check_artifact_id = nullif($1, '')::uuid`, []any{artifactID}
 	if !nodes.Empty() {
-		where, args = where+` or `+checknodes.ResultsSQL("check_results", 2), append(args, nodes.Args()...)
+		counted, values := nodes.ResultsSQL("check_results", 2)
+		where, args = where+` or `+counted, append(args, values...)
 	}
 	rows, err := q.Query(ctx, selected+`
 		where `+where+`
