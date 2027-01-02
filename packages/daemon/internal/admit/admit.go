@@ -575,8 +575,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return a.issuePass(ctx, tx, reparents)
 	}
 	handed := observation.HandedOver
-	if observation.LabelledTriageRoot() && observation.LabelSetByPerson() {
-		if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+	if observation.LabelledTriageRoot() {
+		if observation.LabelSetByPerson() {
+			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+				return nil, nil, err
+			}
+		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
 			return nil, nil, err
 		}
 	}
