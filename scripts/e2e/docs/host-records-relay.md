@@ -74,7 +74,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 `--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/return-on-the-database`, `upgrade/over-an-older-build`, `upgrade/over-an-older-build-on-the-database`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn`, `upgrade/older-bridge`, `gap/told-on-return`, `stop/released-plugin-stop` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case stop`, `--case lost-record` and `--case all`).
 
 `--claude-version <version>` runs a [locked Claude Code](lib/host-records-claude-version.md) other than the worker's, and requires `--host claude`.
-A schedule that needs a newer version than the one that runs is not selected, and `report.json` names the version that ran under `hostPins.claude`.
+Schedules that need a newer version are selected only with it, and `report.json` names the version that ran under `hostPins.claude`.
 
 ### Claude Code schedules
 
@@ -82,7 +82,7 @@ A schedule that needs a newer version than the one that runs is not selected, an
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `queue-operation-only` (pod also runs `replacement-fence`).
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-in-the-other-mode-by-bridge`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and from Claude Code 2.1.326 on `held-card` (pod also runs `answer-behind-a-proxy`).
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-in-the-other-mode-by-bridge`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and with a newer Claude Code `held-card` (pod also runs `answer-behind-a-proxy`).
   The first four run for a session message and for a person's message.
   The [kill at the row](lib/host-records-kill-at-the-row.md) describes `kill-at-the-row` for all three hosts.
   The [Retry in the other mode](lib/host-records-retry-in-the-other-mode.md) describes `retry-in-the-other-mode` for all three hosts, and `retry-killed-at-the-row` for Oh My Pi.
@@ -97,7 +97,7 @@ A schedule that needs a newer version than the one that runs is not selected, an
   The [unanswered records](lib/host-records-unanswered-records.md) describe `records-silent` and `records-damaged`, which run in a terminal for the same reason.
   The [line that stops nothing](lib/host-records-line-stops-nothing.md) describes the last two, one in a terminal and one behind the bridge of a Legion pane.
 
-- `upgrade`: `legacy-takeover`, `return-and-back`, `return-on-the-database`, `cut-command`, `pasted-card`, `keeper-blank-line`, `older-bridge`, from Claude Code 2.1.326 on `card-in-a-turn`, and from 2.1.333 on `waiting-message`.
+- `upgrade`: `legacy-takeover`, `return-and-back`, `return-on-the-database`, `cut-command`, `pasted-card`, `keeper-blank-line`, `older-bridge`, and with a newer Claude Code `waiting-message` and `card-in-a-turn`.
   The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
   The [cut command](lib/host-records-cut-command.md) goes the same way while a command runs.
   The [pasted card](lib/host-records-pasted-cards.md) brings the message of a card that a person had posted before the upgrade.
@@ -212,7 +212,7 @@ The helper reads `projects` and `broker_token` directly from the listener's `env
 ## A plugin whose steps can be held
 
 A schedule that holds or refuses a step of the plugin, or reads its events, needs a plugin that is built with the patch of its host, and is refused with exit 2 on any other.
-[`controls/host-records/`](../controls/host-records) holds the patches, and [a test](../host-records-controls.test.ts) keeps them applying.
+[`controls/host-records/`](../controls/host-records) holds the patches, and [a test](control-patches.md#the-tests) keeps them applying.
 Apply one in a checkout of its own, and run the schedule there:
 
 ```sh
