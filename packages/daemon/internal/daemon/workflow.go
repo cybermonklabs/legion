@@ -175,6 +175,7 @@ type workflowRuntime struct {
 	recoveryReclaimOwed                                     bool
 	issueReconcileWake                                      chan struct{}
 	issueReconcileMu                                        sync.Mutex
+	firstTodos                                              map[string]firstTodo
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueReconcileFresh                                     freshWork
@@ -514,6 +515,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	}
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	leftOut := map[string]listedWriteOwed{}
+	below := map[string]string{}
 	reconcile := watch != nil
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
@@ -529,6 +531,8 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 				if fact, err = w.readTaskBinding(ctx, w.taskSnapshotOnce(fact.Key), fact, *recorded); err != nil {
 					w.log.Warn("could not read whether a task binds the listed root; its status waits for the next read", "issue", fact.Key, "error", err)
 				}
+			} else if w.taskIssues != nil && w.stopHoldsListedTodo(ctx, records, walk, nil, &fact, below) {
+				continue
 			}
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
@@ -565,6 +569,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 			}
 		}
 		listed = append(listed, fact)
+	}
+	if err := w.oweTodosBelow(ctx, below, walk, boot); err != nil {
+		return nil, nil, err
 	}
 	var recoveryGeneration int64
 	if options.repositoryRecovery {
