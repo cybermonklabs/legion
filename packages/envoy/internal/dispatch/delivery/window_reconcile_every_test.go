@@ -212,6 +212,15 @@ func TestVerificationHeadRecoveryKeepsAnUnapprovedBaseOutOfTheWindow(t *testing.
 	if got := selected(); !slices.Equal(got, []int{7}) {
 		t.Fatalf("after verification recovered the unapproved base, the window selects %v; want the approved upper pull request alone", got)
 	}
+	every, err := readWindow(ctx, r.pool, windowPullRequests, repo, mergewindow.ApprovalCheck{}, true)
+	if err != nil {
+		t.Fatalf("read the same stack in a merge-bot window: %v", err)
+	}
+	if !slices.ContainsFunc(every.PullRequests, func(p WindowPullRequest) bool {
+		return p.Head.Number == 9 && p.SelectedLayer
+	}) {
+		t.Fatalf("the merge-bot window has no stack layer for its recovered base #9: %+v", every.PullRequests)
+	}
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{windowTestPull(9, "main"), top}
 	fake.mu.Unlock()

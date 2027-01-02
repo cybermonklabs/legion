@@ -686,7 +686,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if err != nil {
 		return read, err
 	}
-	byHeadRef := windowLayers(all)
+	byHeadRef := windowLayers(all, every)
 	selected := make([]bool, len(all))
 	for i, p := range all {
 		if !windowSubject(p, read.Repository, check) && !(every && windowEverySubject(p, read.Repository)) {
@@ -735,10 +735,10 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	return read, nil
 }
 
-func windowLayers(all []WindowPullRequest) map[string]int {
+func windowLayers(all []WindowPullRequest, every bool) map[string]int {
 	byHeadRef := make(map[string]int, len(all))
 	for i, p := range all {
-		if p.closedRead || p.Head.recoveredForVerification || p.cross != nil && *p.cross {
+		if p.closedRead || !every && p.Head.recoveredForVerification || p.cross != nil && *p.cross {
 			continue
 		}
 		if taken, ok := byHeadRef[p.Head.HeadRef]; ok && (all[taken].cross != nil || p.cross == nil) {
