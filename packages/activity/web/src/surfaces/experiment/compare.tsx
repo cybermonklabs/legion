@@ -75,17 +75,25 @@ function rates(scored: Scored): string {
   )}.`;
 }
 
-/** What every measure says, so the table says it once instead of on every row. */
+/** What two or more measures say in the same words, so the table says it once, not on each row. */
 function sharedText(measures: readonly Scored[]) {
-  const one = (texts: readonly (string | null)[]) => {
-    const [first] = texts;
-    return first !== undefined && first !== null && texts.every((text) => text === first)
-      ? first
-      : null;
+  const counted = (texts: readonly (string | null)[]) => {
+    const counts = new Map<string, number>();
+    for (const text of texts) if (text !== null) counts.set(text, (counts.get(text) ?? 0) + 1);
+    return [...counts].filter(([, count]) => count > 1);
   };
+  const reasons = new Map(counted(measures.map((scored) => scored.reason)));
+  const [sharedRates] = counted(measures.map(rates)).sort(([, a], [, b]) => b - a);
   return {
-    reason: measures.length > 1 ? one(measures.map((scored) => scored.reason)) : null,
-    rates: measures.length > 1 ? one(measures.map(rates)) : null,
+    reasons,
+    rates: sharedRates?.[0] ?? null,
+    lines: [
+      ...[...reasons].map(
+        ([reason, count]) =>
+          `${count} of ${measures.length} measures: ${reason.endsWith(".") ? reason : `${reason}.`}`
+      ),
+      ...(sharedRates === undefined ? [] : [sharedRates[0]]),
+    ],
   };
 }
 
@@ -142,9 +150,9 @@ function Result({ answer }: { answer: Comparison }) {
       <p className={`text-sm ${textSecondaryOnSurface}`}>
         {answer.form === "before_after" && answer.change_at !== null
           ? `Before and after the change at ${windowTime(answer.change_at)} UTC.`
-          : "Two selections of equal length."}{" "}
-        {sentence(answer.method.rule)}
+          : "Two selections of equal length."}
       </p>
+      <p className={`text-xs ${textMutedOnSurface}`}>{sentence(answer.method.rule)}</p>
       <TableScroll label="Compared selections">
         <table className="w-full min-w-[32rem] text-sm">
           <caption className="sr-only">Compared selections</caption>
@@ -162,13 +170,11 @@ function Result({ answer }: { answer: Comparison }) {
           </tbody>
         </table>
       </TableScroll>
-      {(shared.reason !== null || shared.rates !== null) && (
-        <p className={`text-xs ${textMutedOnSurface}`}>
-          {[shared.reason === null ? null : sentence(shared.reason), shared.rates]
-            .filter((text) => text !== null)
-            .join(" ")}
+      {shared.lines.map((line) => (
+        <p key={line} className={`text-xs ${textMutedOnSurface}`}>
+          {line}
         </p>
-      )}
+      ))}
       <TableScroll label="Measures and verdicts">
         <table className="w-full min-w-[48rem] text-sm">
           <caption className="sr-only">Measures and verdicts</caption>
@@ -194,7 +200,7 @@ function Result({ answer }: { answer: Comparison }) {
                 </td>
                 <td className="px-2 py-1" data-verdict={scored.verdict}>
                   <span className="font-medium">{verdictLabels[scored.verdict]}</span>
-                  {scored.reason !== null && scored.reason !== shared.reason && (
+                  {scored.reason !== null && !shared.reasons.has(scored.reason) && (
                     <span className={`block text-xs ${textSecondaryOnSurface}`}>
                       {sentence(scored.reason)}
                     </span>
