@@ -319,6 +319,8 @@ func (r *Runtime) RunWorkloads(ctx context.Context) error {
 		if sweep {
 			bounded, cancel := context.WithTimeout(ctx, w.bound)
 			r.sweepBindings(bounded)
+			cancel()
+			bounded, cancel = context.WithTimeout(ctx, w.bound)
 			r.sweepGrants(bounded)
 			cancel()
 		}
