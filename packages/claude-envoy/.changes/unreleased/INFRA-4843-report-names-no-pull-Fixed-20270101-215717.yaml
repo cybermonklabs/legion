@@ -6,8 +6,10 @@ body: |-
   a new call that names the same pull request with the same IDs, as before, and no longer a call
   whose pull request has other IDs. Before, the plugin answered a different report with the kept
   receipt, so the agent took its new report as accepted, and an exact repeat could get the answer of
-  another report. The completion guidance now tells the agent to name the open pull request of its
-  task's branch at the reported head.
+  another report. A waiting report that a different one replaces keeps its request key: a later call
+  with its input and pull request takes it back, so Dispatch's answer to it can be read again. The
+  completion guidance now tells the agent to name the open pull request of its task's branch at the
+  reported head.
 time: 2027-01-01T21:57:17Z
 custom:
   Issue: INFRA-4843

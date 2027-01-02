@@ -189,6 +189,20 @@ func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore
 	case !wait.Bound:
 		missing = append(missing, fmt.Sprintf("Dispatch cannot yet tell which pull requests the tested revision `%s` belongs to", wait.Head))
 	}
+	for _, edge := range a.Inputs {
+		input := workflow.Attempt(edge.Attempt)
+		if !edge.Attests || input == nil {
+			continue
+		}
+		if choices := workflow.BranchPullChoices(input); len(choices) > 1 {
+			named := make([]string, 0, len(choices))
+			for _, pull := range choices {
+				named = append(named, fmt.Sprintf("%s#%d", pull.Repository, pull.Number))
+			}
+			missing = append(missing, fmt.Sprintf("the report of task `%s` (attempt `%s`) names no pull request, and the task's branch holds "+
+				"more than one at revision `%s`, so Dispatch takes none of them for it: %s", input.Task, input.ID, input.Report.Commit, testerWaitCodes(named)))
+		}
+	}
 	if len(wait.Undecided) > 0 {
 		missing = append(missing, fmt.Sprintf("the applicable checks at revision `%s` with no decisive state are %s", wait.Head, testerWaitCodes(wait.Undecided)))
 	}

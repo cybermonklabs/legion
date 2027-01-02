@@ -267,7 +267,7 @@ func (w *TaskWorkflow) MergerLaunchPullIdentity(attempt *TaskAttempt, placement 
 	if source == nil {
 		return ReportPullIdentity{}, false
 	}
-	if pull := ResultPullRequest(source); pull == nil || pull == source.BranchPull && attempt.Definition.PullRequest == 0 {
+	if ResultPullRequest(source) == nil || resultFromBranch(source) && attempt.Definition.PullRequest == 0 {
 		return ReportPullIdentity{}, placement.PullRequest == 0
 	}
 	original := w.DeliveryPull(source)

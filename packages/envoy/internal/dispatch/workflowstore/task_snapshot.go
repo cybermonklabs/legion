@@ -87,6 +87,7 @@ type TaskWorkflow struct {
 	nextChangeHeld        bool
 	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
+	branchPullChoices     map[string][]report.ResultPullRequest
 
 	forwardMergeManualResults bool
 }

@@ -3,10 +3,13 @@ body: |-
   A producing task's report (an implementer's or a joiner's) that names no pull request, from a
   launch that names none, now takes the pull request of the issue that the task's own branch holds
   at the reported commit, or held there before a later push. The task's branch is the one the daemon
-  gives the task: the issue branch its launch was placed on, else `legion/<issue>.<task>` in the
-  plan's generation (`report.TaskBranch`, which a daemon test pins to the daemon's rule).
-  The pull request binds while it is open or merged, or once it closed after the report, when it is
-  the only one there. The tester that attests the work, the work's reviewer and the work's merger read
+  gives the task: the issue branch its launch was placed on, else the branch that the task's first
+  launch in its plan got, `legion/<issue>.<task>` or the branch of its key where another task held
+  that one. A rename, a later launch and a task added later do not move it (`report.TaskBranches`,
+  which a daemon test pins to the daemon's choice). The pull request binds while it is open or
+  merged, or once it closed after the report, when it is the only one there. Where the branch holds
+  more than one, none binds, and the notice that tells the architect about the waiting tester names
+  each of them. The tester that attests the work, the work's reviewer and the work's merger read
   that pull request as they read a named one. Dispatch binds it each time it reads the workflow, so a
   pull request that it records after the report binds at the next read. A pull request of another
   task's branch at the same commit, such as a sibling task's, does not bind, and nothing is refused.

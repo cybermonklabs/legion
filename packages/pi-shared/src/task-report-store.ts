@@ -161,6 +161,10 @@ function withStore<T>(file: string, use: (store: Database) => T): T {
       identity TEXT NOT NULL, caller_input TEXT NOT NULL, submission TEXT NOT NULL,
       PRIMARY KEY (identity, caller_input)
     )`);
+    store.run(`CREATE TABLE IF NOT EXISTS replaced_reports (
+      identity TEXT NOT NULL, caller_input TEXT NOT NULL, submission TEXT NOT NULL,
+      PRIMARY KEY (identity, caller_input)
+    )`);
     store.run(`CREATE TABLE IF NOT EXISTS report_wait_notices (
       request_key TEXT PRIMARY KEY, last_attempt INTEGER NOT NULL, told INTEGER NOT NULL DEFAULT 0
     )`);
@@ -193,15 +197,17 @@ function pullFields(pull: ReportPull): string {
 // A refusal answers the same caller input again. A kept receipt answers only the report it was for,
 // also while a different report of the launch waits: that one goes to Dispatch, which keeps one report
 // for each launch and says whether it took it. A pending report takes a new call that names the same
-// pull request with the same IDs.
+// pull request with the same IDs. A report that a different one replaced before Dispatch answered it
+// keeps its request key: a later call with its input and pull request takes it back (replaced), so
+// Dispatch's answer to it can be read again.
 function savedReportFor(
   store: Database,
   identity: string,
   callerInput: string,
   pull: ReportPull
-): SavedReport | undefined {
+): (SavedReport & { readonly replaced: boolean }) | undefined {
   const reports = store
-    .query<SavedReport & { readonly preference: 0 | 1 | 2 }, [string, string]>(
+    .query<SavedReport & { readonly preference: 0 | 1 | 2 | 3 }, [string, string]>(
       `SELECT identity, submission, 1 AS settled, 0 AS preference FROM refused_reports
          WHERE identity = ?1 AND caller_input = ?2
        UNION ALL
@@ -210,14 +216,18 @@ function savedReportFor(
        UNION ALL
        SELECT identity, submission, 0 AS settled, 2 AS preference FROM pending_reports
          WHERE identity = ?1
+       UNION ALL
+       SELECT identity, submission, 0 AS settled, 3 AS preference FROM replaced_reports
+         WHERE identity = ?1 AND caller_input = ?2
        ORDER BY preference`
     )
     .all(identity, callerInput);
-  for (const report of reports) {
-    if (report.preference === 0) return report;
+  for (const { preference, ...report } of reports) {
+    const replaced = preference === 3;
+    if (preference === 0) return { ...report, replaced };
     const saved = parseSavedReport(report.submission);
     if (pullFields(saved.submission.pull_request) !== pullFields(pull)) continue;
-    if (report.preference === 2 || saved.caller_input === callerInput) return report;
+    if (preference !== 1 || saved.caller_input === callerInput) return { ...report, replaced };
   }
   if (reports.length !== 0) return undefined;
   const unknownInput = store
@@ -225,6 +235,27 @@ function savedReportFor(
     .get(identity);
   if (unknownInput !== null) throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
   return undefined;
+}
+
+// pend makes submission the launch's pending report. A different pending report, whose answer
+// Dispatch has not given, keeps its request key among the replaced reports, under its caller input.
+function pend(store: Database, identity: string, submission: string): void {
+  store.run(
+    `INSERT INTO replaced_reports
+     SELECT identity, coalesce(json_extract(submission, '$.caller_input'), ''), submission
+       FROM pending_reports WHERE identity = ?1 AND submission <> ?2
+     ON CONFLICT(identity, caller_input) DO UPDATE SET submission = excluded.submission`,
+    [identity, submission]
+  );
+  store.run(`DELETE FROM replaced_reports WHERE identity = ? AND submission = ?`, [
+    identity,
+    submission,
+  ]);
+  store.run(
+    `INSERT INTO pending_reports VALUES (?, ?)
+     ON CONFLICT(identity) DO UPDATE SET submission = excluded.submission`,
+    [identity, submission]
+  );
 }
 
 export class TaskReportStore {
@@ -277,9 +308,12 @@ export class TaskReportStore {
     pull: WorkflowRunReportInput["pull_request"]
   ): SavedReport | undefined {
     if (statSync(this.#file, { throwIfNoEntry: false }) === undefined) return undefined;
-    return withStore(this.#file, (store) =>
-      savedReportFor(store, JSON.stringify(identity), callerInput, pull)
-    );
+    return withStore(this.#file, (store) => {
+      const saved = savedReportFor(store, JSON.stringify(identity), callerInput, pull);
+      if (saved === undefined || saved.replaced) return undefined;
+      const { replaced: _, ...report } = saved;
+      return report;
+    });
   }
 
   save(
@@ -293,9 +327,13 @@ export class TaskReportStore {
     closeSync(openSync(this.#file, "a", 0o600));
     const key = JSON.stringify(identity);
     const saved = withStore(this.#file, (store) => {
-      const keep = store.transaction(() => {
+      const keep = store.transaction((): SavedReport => {
         const existing = savedReportFor(store, key, callerInput, submission.pull_request);
-        if (existing !== undefined) return existing;
+        if (existing !== undefined) {
+          const { replaced, ...report } = existing;
+          if (replaced) pend(store, key, report.submission);
+          return report;
+        }
         const pending: SavedReport = {
           identity: key,
           submission: JSON.stringify({
@@ -307,11 +345,7 @@ export class TaskReportStore {
           }),
           settled: 0,
         };
-        store.run(
-          `INSERT INTO pending_reports VALUES (?, ?)
-          ON CONFLICT(identity) DO UPDATE SET submission = excluded.submission`,
-          [pending.identity, pending.submission]
-        );
+        pend(store, key, pending.submission);
         return pending;
       });
       return keep.immediate();
@@ -583,10 +617,12 @@ export class TaskReportStore {
             report.submission,
           ]);
         }
-        store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
-          report.identity,
-          report.submission,
-        ]);
+        for (const table of ["pending_reports", "replaced_reports"]) {
+          store.run(`DELETE FROM ${table} WHERE identity = ? AND submission = ?`, [
+            report.identity,
+            report.submission,
+          ]);
+        }
       });
       settle.immediate();
     });

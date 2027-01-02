@@ -438,19 +438,22 @@ func isTaskSlug(id string) bool {
 	return taskBranchSlug.MatchString(id) && !slices.Contains([]string{"lock", "removing", "join"}, id)
 }
 
-// TaskBranch is the branch that the daemon gives the task id of issue in the plan of generation
-// (packages/daemon/internal/taskbranch.Of, whose test pins the two as one): legion/<issue>.<slug>,
-// with ".<generation>" after it from generation 2 on. The slug is id where id is a task slug
-// (isTaskSlug) that is not "t-" and 12 hex digits; else it is "t-" and the first 6 bytes of the
-// SHA-256 of id in hex.
-func TaskBranch(issue, id string, generation int64) string {
-	slug := id
+// taskSlug is how the id of a task stands in its branch: id where it is a task slug (isTaskSlug)
+// that is not "t-" and 12 hex digits; else "t-" and the first 6 bytes of the SHA-256 of id in hex.
+func taskSlug(id string) string {
 	digits, hashed := strings.CutPrefix(id, "t-")
-	if !isTaskSlug(id) || hashed && len(digits) == 12 && strings.Trim(digits, "0123456789abcdef") == "" {
-		sum := sha256.Sum256([]byte(id))
-		slug = "t-" + hex.EncodeToString(sum[:6])
+	if isTaskSlug(id) && !(hashed && len(digits) == 12 && strings.Trim(digits, "0123456789abcdef") == "") {
+		return id
 	}
-	branch := "legion/" + issue + "." + slug
+	sum := sha256.Sum256([]byte(id))
+	return "t-" + hex.EncodeToString(sum[:6])
+}
+
+// TaskBranch is the branch that the task id of issue gives in the plan of generation, as the daemon
+// names it (packages/daemon/internal/taskbranch.Of returns it): legion/<issue>.<slug> (taskSlug),
+// with ".<generation>" after it from generation 2 on.
+func TaskBranch(issue, id string, generation int64) string {
+	branch := "legion/" + issue + "." + taskSlug(id)
 	if generation > 1 {
 		branch += "." + strconv.FormatInt(generation, 10)
 	}
@@ -472,6 +475,74 @@ func IsIssueBranch(issue, branch string) bool {
 	}
 	slug, give, given := strings.Cut(part, ".")
 	return isTaskSlug(slug) && (!given || laterTaskGive.MatchString(give))
+}
+
+// IsTaskBranch reports whether branch can hold the work of the task id of issue: the issue's own
+// branch legion/<issue>, or a branch of issue (IsIssueBranch) whose slug is the task's (taskSlug) in
+// any generation.
+func IsTaskBranch(issue, id, branch string) bool {
+	if branch == "legion/"+issue {
+		return true
+	}
+	if !IsIssueBranch(issue, branch) {
+		return false
+	}
+	slug, _, _ := strings.Cut(strings.TrimPrefix(branch, "legion/"+issue+"."), ".")
+	return slug == taskSlug(id)
+}
+
+// TaskBranchStart is one launch of a task of an issue, as the daemon names the task's branch at it
+// (packages/daemon/internal/taskbranch.Choose): the task's key and plan, its id and its plan's
+// generation at that launch, the place that the launch was confirmed on, and whether that
+// placement assigns a pull request, whose head branch the launch then works on.
+type TaskBranchStart struct {
+	TaskKey     string
+	Plan        string
+	ID          string
+	Generation  int64
+	Place       string
+	PullRequest bool
+}
+
+// TaskBranchOwner is a task of a plan: its key and the plan.
+type TaskBranchOwner struct {
+	TaskKey string
+	Plan    string
+}
+
+// TaskBranches names the branch of each task of issue from its launches, in the order they
+// started, as the daemon names it. A task that a launch was placed on a branch of the issue
+// (IsIssueBranch) keeps that branch. Else the first launch of the task in its plan that works on no
+// assigned pull request gives it the branch of its id at that launch (TaskBranch), or the branch of
+// its key where another task already holds that branch, as after a rename gave a new task the old
+// task's id. So a rename, a later launch and a task added later move no task to another branch.
+func TaskBranches(issue string, starts []TaskBranchStart) map[TaskBranchOwner]string {
+	branches := make(map[TaskBranchOwner]string)
+	held := make(map[string]string)
+	hold := func(owner TaskBranchOwner, branch string) {
+		branches[owner] = branch
+		if _, taken := held[branch]; !taken {
+			held[branch] = owner.TaskKey
+		}
+	}
+	for _, start := range starts {
+		owner := TaskBranchOwner{start.TaskKey, start.Plan}
+		if _, named := branches[owner]; !named && IsIssueBranch(issue, start.Place) {
+			hold(owner, start.Place)
+		}
+	}
+	for _, start := range starts {
+		owner := TaskBranchOwner{start.TaskKey, start.Plan}
+		if _, named := branches[owner]; named || start.PullRequest {
+			continue
+		}
+		branch := TaskBranch(issue, start.ID, start.Generation)
+		if holder, taken := held[branch]; taken && holder != start.TaskKey {
+			branch = TaskBranch(issue, start.TaskKey, start.Generation)
+		}
+		hold(owner, branch)
+	}
+	return branches
 }
 
 // IsLegacyProducerLaunch reports whether an older daemon launched a built-in producer without a role type.

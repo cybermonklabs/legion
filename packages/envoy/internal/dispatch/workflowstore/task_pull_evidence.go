@@ -181,11 +181,11 @@ var branchPullsQuery = `
 
 // bindBranchPulls gives each producing task's report among attempts that names no pull request,
 // from a launch that names none, the pull request of the issue that the task's branch holds at the
-// reported commit (BranchPull), where exactly one pull request does. ResultPullRequest then answers
-// it, so the tester that attests the work and the work's merger read that pull request as they
-// read a named one. Dispatch binds it each time it reads the workflow, so a pull request that it
-// records after the report binds at the next read. The task's branch is the one the daemon gives the
-// task (branchPullPlaces). A pull request of another task's branch at the same commit never binds: a
+// reported commit (BranchPull), where exactly one pull request does; where more than one does, none
+// binds, and BranchPullChoices names them. ResultPullRequest then answers it, so the tester that
+// attests the work and the work's merger read that pull request as they read a named one. Dispatch
+// binds it each time it reads the workflow, so a pull request that it records after the report
+// binds at the next read. The task's branch is the one the daemon gives the task (branchPullPlaces). A pull request of another task's branch at the same commit never binds: a
 // revision-only tester still takes pull authority only from the work it attests.
 func (w *TaskWorkflow) bindBranchPulls(ctx context.Context, q store.Queryer, attempts []*TaskAttempt) error {
 	subjects := slices.DeleteFunc(slices.Clone(attempts), func(a *TaskAttempt) bool { return !w.branchPullSubject(a) })
@@ -257,7 +257,17 @@ func (w *TaskWorkflow) bindBranchPulls(ctx context.Context, q store.Queryer, att
 	}
 	for id, pulls := range found {
 		a := w.Attempt(id)
-		if a == nil || len(pulls) != 1 {
+		if a == nil {
+			continue
+		}
+		if len(pulls) > 1 {
+			slices.SortFunc(pulls, func(x, y report.ResultPullRequest) int {
+				return cmp.Or(cmp.Compare(strings.ToLower(x.Repository), strings.ToLower(y.Repository)), cmp.Compare(x.Number, y.Number))
+			})
+			if w.branchPullChoices == nil {
+				w.branchPullChoices = make(map[string][]report.ResultPullRequest)
+			}
+			w.branchPullChoices[id] = pulls
 			continue
 		}
 		pull := pulls[0]
@@ -279,6 +289,7 @@ func (w *TaskWorkflow) bindBranchPulls(ctx context.Context, q store.Queryer, att
 // (bindBranchPulls): RecordTaskDecision calls it, so the rest of the write reads the pull request
 // of the report it recorded.
 func (w *TaskWorkflow) rebindBranchPull(ctx context.Context, q store.Queryer, a *TaskAttempt) error {
+	delete(w.branchPullChoices, a.ID)
 	if a.BranchPull != nil {
 		a.BranchPull = nil
 		state := w.byAttempt[a.ID]
@@ -286,6 +297,24 @@ func (w *TaskWorkflow) rebindBranchPull(ctx context.Context, q store.Queryer, a 
 		w.byAttempt[a.ID] = state
 	}
 	return w.bindBranchPulls(ctx, q, []*TaskAttempt{a})
+}
+
+// BranchPullChoices names the pull requests that the branch of a's task holds at a's reported commit
+// where more than one does, so none of them binds a's report (bindBranchPulls). The architect has to
+// choose one; the notice of a waiting tester names them.
+func (w *TaskWorkflow) BranchPullChoices(a *TaskAttempt) []report.ResultPullRequest {
+	return w.branchPullChoices[a.ID]
+}
+
+// resultFromBranch reports whether a's result pull request (ResultPullRequest) is the one that
+// Dispatch reads from a's task branch (bindBranchPulls): neither a's report nor the launch that
+// filed it names a pull request, and the branch holds one at the reported commit.
+func resultFromBranch(a *TaskAttempt) bool {
+	if a.BranchPull == nil || a.Report == nil || a.Report.PullRequest != nil {
+		return false
+	}
+	placement := reportPlacement(a)
+	return placement == nil || placement.PullRequest <= 0
 }
 
 // branchPullSubject reports whether a pull request can bind a's report (bindBranchPulls): a producing
@@ -327,33 +356,33 @@ func (w *TaskWorkflow) branchPullRepository(a *TaskAttempt) (string, int64) {
 
 // branchPullPlaces names where the pull request of a's report can stand, as the daemon chooses a
 // task's branch (packages/daemon/internal/taskbranch.Choose) from what Dispatch holds. A branch of
-// the issue (report.IsIssueBranch) that a launch of the task in its plan was placed on is the task's
-// branch alone. Else it is the branch that the task's id gives in the plan's generation
-// (report.TaskBranch), or the one its key gives where a launch of another task holds that branch;
-// and a pull request that an earlier attempt of the task in its plan reported can hold the work, as
-// the daemon places a later attempt on the newest one still open.
+// the issue (report.IsIssueBranch) that the reporting launch was placed on is the task's branch
+// alone. Else it is the branch that the launches of the issue's tasks, in the order they started,
+// give a's task in its plan (report.TaskBranches): the one that the task's first launch got, which
+// a rename, a later launch and a task added later do not move. And a pull request that an earlier
+// attempt of the task in its plan reported can hold the work, as the daemon places a later attempt
+// on the newest one still open.
 func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, generations map[string]int64) (branches []string, pulls []int) {
-	issueBranch := func(placement *report.Placement) bool {
-		return placement != nil && report.IsIssueBranch(w.Issue, placement.PlaceKey)
-	}
-	if placement := reportPlacement(a); issueBranch(placement) {
+	if placement := reportPlacement(a); placement != nil && report.IsIssueBranch(w.Issue, placement.PlaceKey) {
 		return []string{placement.PlaceKey}, nil
 	}
+	var starts []report.TaskBranchStart
 	var earlier []*TaskAttempt
+	before := true
 	for i := range w.Attempts {
 		other := &w.Attempts[i]
 		if other.ID == a.ID {
-			break
-		}
-		if other.TaskKey == a.TaskKey && other.PlanID == a.PlanID {
+			before = false
+		} else if before && other.TaskKey == a.TaskKey && other.PlanID == a.PlanID {
 			earlier = append(earlier, other)
 		}
-	}
-	for _, attempt := range append([]*TaskAttempt{a}, earlier...) {
-		for _, launch := range attempt.Launches {
-			if issueBranch(launch.Placement) {
-				return []string{launch.Placement.PlaceKey}, nil
+		for _, launch := range other.Launches {
+			start := report.TaskBranchStart{TaskKey: other.TaskKey, Plan: other.PlanID, ID: cmp.Or(other.Definition.ID, other.Task),
+				Generation: generations[other.PlanID]}
+			if placement := launch.Placement; placement != nil {
+				start.Place, start.PullRequest = placement.PlaceKey, placement.PullRequest > 0
 			}
+			starts = append(starts, start)
 		}
 	}
 	for _, attempt := range slices.Backward(earlier) {
@@ -362,32 +391,11 @@ func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, gener
 			pulls = append(pulls, r.PullRequest.Number)
 		}
 	}
-	generation := generations[a.PlanID]
-	branch := report.TaskBranch(w.Issue, cmp.Or(a.Definition.ID, a.Task), generation)
-	if w.taskBranchTaken(a, branch, generations) {
-		branch = report.TaskBranch(w.Issue, a.TaskKey, generation)
+	branch, named := report.TaskBranches(w.Issue, starts)[report.TaskBranchOwner{TaskKey: a.TaskKey, Plan: a.PlanID}]
+	if !named {
+		branch = report.TaskBranch(w.Issue, cmp.Or(a.Definition.ID, a.Task), generations[a.PlanID])
 	}
 	return []string{branch}, pulls
-}
-
-// taskBranchTaken reports whether a launch of another task than a's holds branch: a placement on it,
-// or the branch that the other task's id gives.
-func (w *TaskWorkflow) taskBranchTaken(a *TaskAttempt, branch string, generations map[string]int64) bool {
-	for i := range w.Attempts {
-		other := &w.Attempts[i]
-		if other.TaskKey == a.TaskKey || len(other.Launches) == 0 {
-			continue
-		}
-		if report.TaskBranch(w.Issue, cmp.Or(other.Definition.ID, other.Task), generations[other.PlanID]) == branch {
-			return true
-		}
-		for _, launch := range other.Launches {
-			if launch.Placement != nil && launch.Placement.PlaceKey == branch {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // planGenerations reads the generation of each plan that an attempt of the issue belongs to.
