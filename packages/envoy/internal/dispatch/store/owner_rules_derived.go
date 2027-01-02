@@ -12,6 +12,10 @@ const OwnerWritesTextReferences ownerrule.Rule = "derive references from a write
 // whoever reads the item or the agent reads the person there.
 const OwnerStatesDerivedGraph ownerrule.Rule = "state text-derived links and party facts"
 
+// OwnerBuildsOpenEditions copies the earlier editions of a comment or a question from the old tables before a save of it.
+// It answers nothing to the writer.
+const OwnerBuildsOpenEditions ownerrule.Rule = "build the open editions of a text before its next one"
+
 // OwnerRecordsReachedSession records a delivery's reached session without granting its sender session content.
 const OwnerRecordsReachedSession ownerrule.Rule = "record the session a delivery reached"
 

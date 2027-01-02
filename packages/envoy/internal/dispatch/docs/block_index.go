@@ -36,10 +36,9 @@ import (
 // test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
 // after an attempt that did not run. The owed reads go through partial indexes
 // (document_block_versions_owed, document_block_versions_store_owed, block_grammar_owed_enqueued,
-// comment_block_state_owed, message_block_state_owed, ask_block_state_owed), and the window arm's
-// reads through the markers' own (document_block_versions_windows_owed,
-// comment_block_state_windows_owed, message_block_state_windows_owed,
-// ask_block_state_windows_owed), so a tick that finds nothing owed reads nothing else.
+// message_block_state_owed), and the window arm's reads through the markers' own
+// (document_block_versions_windows_owed, message_block_state_windows_owed). The marks of a comment or an
+// ask are rows of refs_forms_owed. So a tick that finds nothing owed reads nothing else.
 const (
 	blockIndexDocumentBatch     = 20
 	blockIndexItemBatch         = 200
@@ -126,9 +125,8 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // grammar (refs_grammar_owed, migrations 20261103205037-20261103205042), which a build older than
 // the bare issue keys, `#id`s and short ids indexes without, and every comment, message and ask
 // owed a block index
-// of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
-// migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
-// a build older than item blocks leaves owed.
+// of its own blocks (a comment or an ask in refs_forms_owed, a message by message_block_state.owed_at),
+// which the triggers on every write and rebuild-refs set, and which a write without an index leaves owed.
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
 // blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
@@ -205,9 +203,9 @@ type liveAheadDocuments map[string]owedDocument
 // a block index past
 // cursors.Documents (a document id; empty is the start), after those whose pass the tick before
 // left unfinished (cursors.Unfinished), one batch of the items owed an index
-// with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments, messages
-// and asks owed a block index of their own blocks, oldest owed_at first
-// (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the whole grammar,
+// with the block grammar, oldest first (refs.ReindexOwed), one batch of the messages
+// owed a block index of their own blocks, oldest owed_at first
+// (refs.IndexOwedItemBlocks; a comment or an ask comes with refs.ReindexOwed), one batch of the sources owed an index with the whole grammar,
 // oldest first (reindexOwedText), each in its own transaction and each under the item's owner
 // lock, taken before it reads the item, so it waits for a write of that item rather than
 // writing over the one that write planned - a direct message has no owner and needs none, and a
@@ -440,9 +438,7 @@ var countOwedStatement = `
 	       ) owed),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from refs_grammar_owed),
-	       (select count(*) from comment_block_state where owed_at is not null) +
-	       (select count(*) from message_block_state where owed_at is not null) +
-	       (select count(*) from ask_block_state where owed_at is not null)`
+	       (select count(*) from message_block_state where owed_at is not null)`
 
 func (s *Service) countOwed(ctx context.Context) (OwedCount, error) {
 	started := time.Now()

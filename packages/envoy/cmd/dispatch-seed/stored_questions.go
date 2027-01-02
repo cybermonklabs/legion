@@ -109,6 +109,9 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if !read {
 		return errors.New("its index did not read the question's references, so their reconciliation has nothing to plan against")
 	}
+	if _, err := tx.Exec(ctx, `delete from text_editions where ask_id = $1::uuid`, ask.ID); err != nil {
+		return err
+	}
 	if err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt); err != nil {
 		return err
 	}

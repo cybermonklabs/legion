@@ -138,9 +138,8 @@ func (r *seedRun) settleTaskProgressOwed(ctx context.Context) error {
 const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
-	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
-	         + (select count(*) from ask_block_state where owed_at is not null),
+	       (select count(*) from refs_forms_owed where kind in ('comment', 'ask'))
+	         + (select count(*) from message_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)`
 
 const staleExcerptCounts = `

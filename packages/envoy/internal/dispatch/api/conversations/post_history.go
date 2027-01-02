@@ -43,29 +43,17 @@ func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
 	return kind.ItemTable()
 }
 
-func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (writequeue.Step, error) {
-	_, column, err := postHistoryOwner(kind)
-	if err != nil {
-		return nil, err
-	}
+func messageHistoryStep(messageID, body string, actor model.Actor) (writequeue.Step, error) {
 	editedBy, err := core.EncodeJSON(actor)
 	if err != nil {
 		return nil, err
 	}
 	return func(b *store.WriteBatch) error {
-		b.Queue(fmt.Sprintf("keep the replaced body of %s %s", kind, itemID), `
-			insert into post_body_history (`+column+`, body, edited_by) values ($1, $2, $3)
-		`, itemID, body, editedBy)
+		b.Queue(fmt.Sprintf("keep the replaced body of message %s", messageID), `
+			insert into post_body_history (message_id, body, edited_by) values ($1, $2, $3)
+		`, messageID, body, editedBy)
 		return nil
 	}, nil
-}
-
-func queuePostBodyHistory(queue core.WriteQueue, kind refs.ItemKind, itemID, body string, actor model.Actor) error {
-	step, err := postBodyHistoryStep(kind, itemID, body, actor)
-	if err != nil {
-		return err
-	}
-	return queue.Queue(step)
 }
 
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
@@ -94,15 +82,18 @@ func (s *Server) clearDeletedPostBody(
 				deleted_at = $3, deleted_by = $2 where id = $1`
 		}
 	}
-	history, err := postBodyHistoryStep(kind, itemID, previousBody, actor)
-	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+	history := func(*store.WriteBatch) error { return nil }
+	if kind == refs.ItemMessage {
+		var err error
+		if history, err = messageHistoryStep(itemID, previousBody, actor); err != nil {
+			return model.ReferenceChanges{}, nil, err
+		}
 	}
 	deletedBy, err := core.EncodeJSON(actor)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	changes, index, err := s.planEditedItem(ctx, tx, author, kind, itemID, previousBody, "", deletedAt, nil)
+	changes, index, err := s.planEditedItem(ctx, tx, author, actor, kind, itemID, previousBody, "", deletedAt, nil)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}

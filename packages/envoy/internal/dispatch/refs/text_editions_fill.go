@@ -307,6 +307,9 @@ func writeOpenComment(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyIt
 		slog.WarnContext(ctx, "dispatch: the old tables do not say every edition of a comment", "comment", item.ID,
 			"gave_up", built.gaveUp, "inexact", built.inexact)
 	}
+	if built.unread {
+		return nil
+	}
 	return store.CloseTableCopyOpen(ctx, tx, TextEditionsCopy, item)
 }
 

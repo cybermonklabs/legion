@@ -2,7 +2,6 @@ package conversations
 
 import (
 	"context"
-
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,12 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *Server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, queue core.WriteQueue, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit) (model.ReferenceChanges, error) {
-	changes, write, err := s.planEditedItem(queue.ReadContext(ctx), tx, writer, kind, itemID, previous, body, at, carried)
+func (s *Server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, queue core.WriteQueue, writer, actor model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit) (model.ReferenceChanges, error) {
+	changes, write, err := s.planEditedItem(queue.ReadContext(ctx), tx, writer, actor, kind, itemID, previous, body, at, carried)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -24,9 +21,7 @@ func (s *Server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, queue
 }
 
 func (s *Server) planEditedItem(
-	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
+	ctx context.Context, tx pgx.Tx, writer, actor model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, writequeue.Step, error) {
-	return s.PlanItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
-		return refs.EditedTargets(previous, body, s.Deps.Origins, found)
-	}, nil)
+	return s.PlanItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, &core.ItemEdit{Previous: previous, Actor: actor}, nil)
 }

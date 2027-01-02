@@ -110,6 +110,9 @@ func (kind ItemKind) ItemTable() (items, item string, err error) {
 	return tables.items, tables.item, nil
 }
 
+// windowsMark is the kind under which refs_forms_owed says that the windows of a comment or a question are owed.
+func (kind ItemKind) windowsMark() string { return string(kind) + "_windows" }
+
 // BlockKind is the storage kind of a block of an item of this kind, in graph_edges and refs:
 // comment_block, message_block or ask_block. The API names every block node kind block; the
 // storage kind keeps a build that predates item blocks from counting or resolving their rows
@@ -252,8 +255,7 @@ func IndexItem(
 // itemBlockSource is one reading of an item's blocks, which the index writes: the blocks in
 // order, the sum of the text they were read from (the state row's body_sha256), the server's
 // origins, whose dashboard URLs each block's excerpt is cut around, how each takes its id against the
-// blocks the item holds, the maker each records (made_by, for a kind whose blocks have one: nil,
-// or an entry per block, null where the item's own author made it), and the links the blocks hold
+// blocks the item holds, and the links the blocks hold
 // once their ids are known. The context the blocks are embedded with is not read here: the index
 // records the blocks alone, and the window arm reads that context for itself when it writes the
 // windows (itemWindowText).
@@ -262,8 +264,11 @@ type itemBlockSource struct {
 	bodySum string
 	origins text.Origins
 	ids     func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error)
-	madeBy  []*string
-	pairs   func(next []itemblocks.Block, ids []string) []blockPair
+	// from and to are the places of a comment's blocks in its body, in characters, and answeredBy is who
+	// gave a question's answer.
+	from, to   []int32
+	answeredBy *string
+	pairs      func(next []itemblocks.Block, ids []string) []blockPair
 }
 
 // itemBodySource is the reading of an item's blocks that a body makes, which IndexItem writes and
@@ -271,10 +276,17 @@ type itemBlockSource struct {
 // carried spans or the text give them, and the links the mentions of located write. A comment's
 // and a message's blocks record no maker of their own, so the source names none.
 func itemBodySource(kind ItemKind, body string, origins text.Origins, located []text.Located, carried *CarriedEdit) itemBlockSource {
+	blocks := itemblocks.Split(body)
+	var from, to []int32
+	if kind == ItemComment {
+		from, to = inCharacters(body, blocks)
+	}
 	return itemBlockSource{
-		blocks:  itemblocks.Split(body),
+		blocks:  blocks,
 		bodySum: itemblocks.BodySHA256(body),
 		origins: origins,
+		from:    from,
+		to:      to,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error) {
 			if carried != nil && kind == ItemComment && carried.BaseRevision == revision {
 				spans, err := itemblocks.ReadCarried(stored, body, carried.Blocks)
@@ -331,12 +343,9 @@ func TombstoneItem(b *store.WriteBatch, kind ItemKind, itemID string) error {
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("clear the stored excerpts of %s %s", kind, itemID), `
-		update `+tables.blocks+` set excerpt = '' where `+tables.item+` = $1::uuid and excerpt <> ''
-	`, itemID)
-	if tables.revisions() {
-		b.Queue(fmt.Sprintf("clear the recorded block texts of %s %s", kind, itemID), `
-			update `+tables.texts+` set text = null where `+tables.item+` = $1::uuid and text is not null
+	if !tables.revisions() {
+		b.Queue(fmt.Sprintf("clear the stored excerpts of %s %s", kind, itemID), `
+			update `+tables.blocks+` set excerpt = '' where `+tables.item+` = $1::uuid and excerpt <> ''
 		`, itemID)
 	}
 	return queueWindows(b, kind.WindowKind(), kind.WindowOwnerKey(itemID), nil, clearItemWindowsOwed(tables, itemID))
@@ -345,7 +354,8 @@ func TombstoneItem(b *store.WriteBatch, kind ItemKind, itemID string) error {
 // ItemIndex is what a comment's, a message's or an ask's block index holds: its state row, every
 // block the item ever held with the stored excerpt of each current one, and the block mentions
 // those blocks hold; for an ask, also the targets of its own references, read beside them
-// (HeldRefs).
+// (HeldRefs). The state row of a comment or an ask is the row of its present edition in text_editions, and that
+// of a message is its row in message_block_state.
 type ItemIndex struct {
 	state    itemState
 	stored   []itemblocks.Stored
@@ -353,6 +363,7 @@ type ItemIndex struct {
 	held     []itemBlockLink
 	refs     []Target
 	refsRead bool
+	edition  presentEdition
 }
 
 // itemBlockLink is one stored block mention of an item: the block holding it, the edge kind and
@@ -373,11 +384,16 @@ func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID s
 	if err != nil {
 		return ItemIndex{}, err
 	}
-	state, err := readItemState(ctx, q, kind, tables, itemID)
+	var index ItemIndex
+	if tables.revisions() {
+		index, err = scanPresentEdition(q.QueryRow(ctx, presentEditionStatement(tables), itemID), tables, itemID)
+	} else {
+		index.state, err = readItemState(ctx, q, kind, itemID)
+	}
 	if err != nil {
 		return ItemIndex{}, err
 	}
-	return readIndexOf(ctx, q, kind, tables, itemID, state)
+	return readIndexOf(ctx, q, kind, tables, itemID, index)
 }
 
 // ItemIndexRead is ReadItemIndex with its first read, the item's state row, queued on a batch
@@ -387,9 +403,7 @@ type ItemIndexRead struct {
 	kind   ItemKind
 	tables itemTables
 	itemID string
-	state  itemState
-	// whole says the item's blocks and their mentions were queued beside its state row, and
-	// index holds what those two reads found.
+	// whole says the item's blocks and their mentions were queued beside its state row.
 	whole bool
 	index ItemIndex
 }
@@ -402,9 +416,17 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 		return nil, err
 	}
 	read := &ItemIndexRead{kind: kind, tables: tables, itemID: itemID}
-	b.Queue(itemStateStatement(tables), itemID).QueryRow(func(row pgx.Row) error {
+	if tables.revisions() {
+		b.Queue(presentEditionStatement(tables), itemID).QueryRow(func(row pgx.Row) error {
+			var err error
+			read.index, err = scanPresentEdition(row, tables, itemID)
+			return err
+		})
+		return read, nil
+	}
+	b.Queue(itemStateStatement, itemID).QueryRow(func(row pgx.Row) error {
 		var err error
-		read.state, err = scanItemState(row, kind, tables, itemID)
+		read.index.state, err = scanItemState(row, kind, itemID)
 		return err
 	})
 	return read, nil
@@ -423,7 +445,14 @@ func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind Item
 		return nil, err
 	}
 	read.whole = true
-	b.Queue(storedItemBlocksStatement(read.tables), itemID).Query(func(rows pgx.Rows) error {
+	blocks := storedItemBlocksStatement
+	if read.tables.revisions() {
+		blocks = removedPartsStatement(read.tables)
+	}
+	b.Queue(blocks, itemID).Query(func(rows pgx.Rows) error {
+		if read.tables.revisions() {
+			return read.index.scanRemovedParts(rows, read.tables, itemID)
+		}
 		var err error
 		if read.index.stored, read.index.excerpts, err = scanStoredItemBlocks(rows, kind, itemID); err != nil {
 			return fmt.Errorf("read the blocks of %s %s: %w", kind, itemID, err)
@@ -449,23 +478,34 @@ func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind Item
 // state says a block-aware build indexed the item, so an item never indexed costs no more read;
 // a read QueueWholeItemIndex queued has read them already, and reads nothing in q.
 func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, error) {
-	if !r.whole || !r.state.indexed {
-		return readIndexOf(ctx, q, r.kind, r.tables, r.itemID, r.state)
+	if !r.whole || !r.index.state.indexed || r.index.edition.open != nil {
+		return readIndexOf(ctx, q, r.kind, r.tables, r.itemID, r.index)
 	}
-	index := r.index
-	index.state = r.state
-	return index, nil
+	return r.index, nil
 }
 
 // readIndexOf is the item's index given its state row: the blocks it holds and their mentions,
 // read in q only for an item the state says is indexed, and none for one it says is not.
-func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string, state itemState) (ItemIndex, error) {
-	index := ItemIndex{state: state, stored: []itemblocks.Stored{}}
-	if !state.indexed {
-		return index, nil
+func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string, index ItemIndex) (ItemIndex, error) {
+	if tx, inTx := q.(pgx.Tx); inTx && index.edition.open != nil {
+		if err := buildOpenEditions(ctx, tx, kind, itemID, *index.edition.open); err != nil {
+			return ItemIndex{}, err
+		}
+		var err error
+		if index, err = scanPresentEdition(tx.QueryRow(ctx, presentEditionStatement(tables), itemID), tables, itemID); err != nil {
+			return ItemIndex{}, err
+		}
+	}
+	if !index.state.indexed {
+		return ItemIndex{state: index.state, stored: []itemblocks.Stored{}, edition: index.edition}, nil
 	}
 	var err error
-	if index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, tables, itemID); err != nil {
+	if tables.revisions() {
+		err = index.readRemovedParts(ctx, q, tables, itemID)
+	} else {
+		index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, itemID)
+	}
+	if err != nil {
 		return ItemIndex{}, err
 	}
 	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, tables, itemID); err != nil {
@@ -526,6 +566,11 @@ type ItemIndexing struct {
 	// current is the excerpt of each block the body holds, by block id: what a reply naming one
 	// of them reads of the index before it is written (Block).
 	current map[string]string
+	// from and to are the places of a comment's blocks in its body, in characters, and answeredBy is who
+	// gave a question's answer.
+	from, to   []int32
+	answeredBy *string
+	replaced   []replacedWords
 	// index is what the item's block index held when this one was planned against it, which Held
 	// carries forward into what it leaves.
 	index ItemIndex
@@ -622,6 +667,7 @@ func planItemBlocks(
 	indexing := ItemIndexing{
 		kind: kind, tables: tables, itemID: itemID, at: at,
 		bodySHA256: source.bodySum, firstIndexing: !state.indexed, index: index,
+		from: source.from, to: source.to, answeredBy: source.answeredBy,
 	}
 	counter := state.nextBlock
 	for _, block := range stored {
@@ -647,9 +693,6 @@ func planItemBlocks(
 			id: ids[position], position: position, nodeType: block.Type, sum: block.Hash,
 			excerpt: BlockExcerpt(block.Text, source.origins), text: block.Text,
 		}
-		if position < len(source.madeBy) {
-			row.madeBy = source.madeBy[position]
-		}
 		indexing.current[row.id] = row.excerpt
 		previous, held := byID[row.id]
 		delete(byID, row.id)
@@ -658,7 +701,7 @@ func planItemBlocks(
 			if previous.Position != position || previous.Type != block.Type {
 				indexing.changed = true
 			}
-			if excerpt, read := index.excerpts[row.id]; previous.Type != block.Type || read && excerpt != row.excerpt {
+			if previous.Type != block.Type || index.excerptChanges(row, source.origins) {
 				indexing.replyShown = true
 			}
 			continue
@@ -710,15 +753,13 @@ func planItemBlocks(
 	// A link a block keeps shows that block's excerpt in its target's referenced-by panel, so a
 	// block that keeps its id while its excerpt changes names the targets of the links it holds,
 	// as a document's reworded block does; a change past the excerpt's runes names none.
-	newExcerpts := make(map[string]string, len(indexing.written))
+	rewritten := make(map[string]bool, len(indexing.written))
 	for _, row := range indexing.written {
-		newExcerpts[row.id] = row.excerpt
+		rewritten[row.id] = index.excerptChanges(row, source.origins)
 	}
 	for _, pair := range indexing.pairs {
-		if previous, held := index.excerpts[pair.blockID]; held {
-			if excerpt, rewritten := newExcerpts[pair.blockID]; rewritten && excerpt != previous {
-				indexing.moved = append(indexing.moved, pair.target)
-			}
+		if rewritten[pair.blockID] {
+			indexing.moved = append(indexing.moved, pair.target)
 		}
 	}
 	return indexing, nil
@@ -745,6 +786,9 @@ func (i ItemIndexing) Held() ItemIndex {
 		stored:   make([]itemblocks.Stored, 0, len(i.index.stored)+len(i.written)),
 		excerpts: i.current,
 		held:     make([]itemBlockLink, 0, len(i.pairs)),
+	}
+	if i.tables.revisions() {
+		held.edition = i.nextEdition()
 	}
 	for _, rows := range [][]itemBlockRow{i.written, i.kept} {
 		for _, row := range rows {
@@ -843,12 +887,16 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 // the item for the mark of the replies naming those blocks, which the batch sends after every
 // other statement (queueReplyListsRaise).
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
-	i.queueStateLock(b)
-	if i.changed {
-		i.queueBlocks(b)
-		if i.replyShown {
-			store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueReplyListsRaise(b, i.kind, i.itemID) })
+	if i.tables.revisions() {
+		i.queueEdition(b)
+	} else {
+		i.queueStateLock(b)
+		if i.changed {
+			i.queueBlocks(b)
 		}
+	}
+	if i.changed && i.replyShown {
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueReplyListsRaise(b, i.kind, i.itemID) })
 	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, i.queueBlockRefs)
 	if i.settles() {
@@ -917,60 +965,20 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 		select comment_list_mark(replies.issue_key, replies.artifact_id, replies.id)
 		from (
 			select reply.issue_key, reply.artifact_id, reply.id
-			from comment_blocks b join comments reply on reply.replies_to_block = b.node_id
-			where b.comment_id = any($1::uuid[])
-			union
-			select reply.issue_key, reply.artifact_id, reply.id
-			from ask_blocks b join comments reply on reply.replies_to_block = b.node_id
-			where b.ask_id = any($2::uuid[])
+			from (
+				select distinct 'comment/' || e.comment_id || '#' || part.id as node_id
+				from text_editions e cross join unnest(e.part_ids) as part (id)
+				where e.comment_id = any($1::uuid[])
+				union all
+				select distinct 'ask/' || e.ask_id || '#' || part.id
+				from text_editions e cross join unnest(e.part_ids) as part (id)
+				where e.ask_id = any($2::uuid[])
+			) b join comments reply on reply.replies_to_block = b.node_id
 		) replies
 		order by replies.issue_key, replies.artifact_id, replies.id
 	`, []any{comments, asks}
 }
 
-// queueRecordIndexed queues the statement that records the item indexed from the text whose sum
-// is bodySHA256, at the revision with nextBlock as the next block number for a kind that counts
-// revisions, clears the block index's marker and leaves the window arm's standing. With
-// settleForms it also deletes the item's row of refs_forms_owed, in the same statement
-// (SettlingForms): the statement is the index's last, so the delete follows every delete of its
-// block edges. With settleGrammar it deletes the item's row of refs_grammar_owed there too
-// (SettlingGrammar), which relays nothing. The item's rows of refs_one_source_owed,
-// refs_result_forms_owed, refs_store_forms_owed and refs_decisions_forms_owed, which the forms
-// delete relays at the end of its statement, and its rows of the two bootstrap queues are deleted
-// by a statement after it (settleRelayedFormsStatement), never by the one that relays them.
-//
-// The windows of these blocks are not written by this index. The block-index tick's window arm
-// writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
-// the owner it took - the lock every writer of the item takes - for its own rows alone.
-//
-// What a reader meets for it: a comment's windows, and so its hits in meaning search, appear one
-// reconciliation tick after the write rather than within it, and a window of text an edit removed
-// stands until that tick rewrites the owner's set.
-//
-// The two markers part here. owed_at is this write's to settle: the blocks it names are the
-// blocks this transaction wrote. windows_owed_at is not, since the windows of those blocks are
-// the window arm's, and only the statement that writes them clears it (clearItemWindowsOwed,
-// ItemsOwedWindows). It is left at the time it already carries - the trigger of the write that
-// owes these blocks set it in that write's own transaction - and set to now() for an index no
-// such write marked, a rebuild or an item an older build left behind, so that an index and the
-// marker for the windows it did not write are one statement of one transaction: a crash after it
-// leaves the item owed its windows rather than silently windowless.
-//
-// An item indexed to no block is marked like any other, and the arm lists it: a comment whose
-// body is empty holds none (api's WriteComment takes such a comment when it carries a
-// suggestion), and so does one whose last block an edit removed, which still holds the windows
-// of the text it had. The sum written here is what the arm finds it by, since it has no current
-// block row to be found by (ItemsOwedWindows, INFRA-988).
-//
-// A document's version write does the same, in the same shape: it records the blocks and marks
-// the document owed its windows in the one transaction, for the tick's arm to write
-// (BlockIndexing.Queue, DocumentsOwedWindows). That write is the statement INFRA-988 measured as
-// the write path's blocker - 9.7% of an hour's database time over 31,241 calls at a 114.3 ms
-// mean, holding the issue row while a comment's `select status, closed_at is null from issues
-// where key = $1 for no key update` waited on it - and the two window writes are told apart in
-// pg_stat_statements by their state query: an item's reads `with state as ( update
-// comment_block_state s set …)`, a document's `with state as ( update document_block_versions v
-// set windows_owed_at = null …)`.
 func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	const owed = `owed_at = null, windows_owed_at = coalesce(windows_owed_at, now())`
 	what := fmt.Sprintf("record the blocks of %s %s indexed", i.kind, i.itemID)
@@ -980,11 +988,9 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	`
 	args := []any{i.itemID, i.bodySHA256}
 	if i.tables.revisions() {
-		statement = `
-			update ` + i.tables.state + ` set revision = $2, next_block = $3, body_sha256 = $4, ` + owed + `
-			where ` + i.tables.item + ` = $1::uuid
-		`
-		args = []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
+		what = fmt.Sprintf("mark %s %s owed its windows", i.kind, i.itemID)
+		statement = `insert into refs_forms_owed (kind, id) values ($2, $1::uuid) on conflict (kind, id) do nothing`
+		args = []any{i.itemID, i.kind.windowsMark()}
 	}
 	if i.settles() {
 		args = append(args, string(i.kind))
@@ -1021,25 +1027,17 @@ func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []item
 	return itemblocks.Windows(context, windowed)
 }
 
-// itemBlockState is the state of an item's blocks that its windows are stamped with
-// (clearItemWindowsOwed): the sum of the body they were split from, over the kind's state table
-// as s. An item with no sum recorded - one no block-aware build has indexed - stamps as the
-// empty string.
-//
-// Nothing in the server reads the stamp back: windows_owed_at says which items are owed their
-// windows (ItemsOwedWindows), and that marker replaced the comparison this stamp served. Two
-// readers of it are left, which is why the write still makes it. Migration 20261107203841 reads
-// it once, to mark every item whose windows were already stale when the column arrived, and the
-// release before this one decides owedness from it, so a rollback finds the stamp it has always
-// read (20261107194001.up.sql, "Rolling deploy").
 const itemBlockState = `coalesce(s.body_sha256, '')`
 
-// clearItemWindowsOwed is the query the one write of an item's windows runs for its stamp: it
-// keeps the state the item's state row already holds, which is the state the blocks those
-// windows cover are indexed at, and clears windows_owed_at. It is an update rather than a read
-// so that clearing that marker and writing the windows it stands for are one statement, which
-// is the whole of the marker's rule (ItemsOwedWindows).
 func clearItemWindowsOwed(tables itemTables, itemID string) blockState {
+	if tables.revisions() {
+		return blockState{
+			before: `cleared as (delete from refs_forms_owed where kind = $6 and id = $5::uuid),`,
+			query: `select coalesce(max(e.text_sha256), '') as block_state from text_editions e
+			        where e.` + tables.item + ` = $5::uuid and e.words_in = 'item'`,
+			args: []any{itemID, tables.kind.windowsMark()},
+		}
+	}
 	return blockState{
 		query: `update ` + tables.state + ` s set windows_owed_at = null
 		        where s.` + tables.item + ` = $5::uuid returning ` + itemBlockState + ` as block_state`,
@@ -1065,49 +1063,30 @@ type itemState struct {
 // reconciliation included, excludes every other writer of the item until then (IndexItem). An
 // item with no state row, one no block-aware build indexed, and one whose insert the calling
 // transaction has queued, read as never indexed.
-func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
-	return scanItemState(q.QueryRow(ctx, itemStateStatement(tables), itemID), kind, tables, itemID)
+func readItemState(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (itemState, error) {
+	return scanItemState(q.QueryRow(ctx, itemStateStatement, itemID), kind, itemID)
 }
 
-// itemStateStatement is readItemState's read over tables, $1 the item's id: a kind that counts
-// revisions reads its revision, next block, sum and whether the item was edited; a message reads
-// its sum alone.
-func itemStateStatement(tables itemTables) string {
-	if tables.revisions() {
-		return `
-			select coalesce(s.revision, 0), coalesce(s.next_block, 1), s.body_sha256,
-			       i.edited_at is not null
-			from ` + tables.items + ` i left join ` + tables.state + ` s on s.` + tables.item + ` = i.id
-			where i.id = $1::uuid
-		`
-	}
-	return `
-			select s.body_sha256
-			from ` + tables.items + ` i left join ` + tables.state + ` s on s.` + tables.item + ` = i.id
-			where i.id = $1::uuid
-		`
-}
+// itemStateStatement is readItemState's read of a message's state, $1 its id.
+const itemStateStatement = `
+	select s.body_sha256
+	from messages i left join message_block_state s on s.message_id = i.id
+	where i.id = $1::uuid
+`
 
 // scanItemState is the state readItemState answers for the row itemStateStatement returns.
-func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string) (itemState, error) {
+func scanItemState(row pgx.Row, kind ItemKind, itemID string) (itemState, error) {
 	state := itemState{nextBlock: 1}
 	var sum *string
-	var err error
-	if tables.revisions() {
-		err = row.Scan(&state.revision, &state.nextBlock, &sum, &state.edited)
-		state.indexed = state.revision > 0
-	} else {
-		err = row.Scan(&sum)
-		state.indexed = sum != nil
-	}
+	err := row.Scan(&sum)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return itemState{nextBlock: 1}, nil
+		return state, nil
 	}
 	if err != nil {
 		return itemState{}, fmt.Errorf("read the block state of %s %s: %w", kind, itemID, err)
 	}
 	if sum != nil {
-		state.bodySHA256 = *sum
+		state.indexed, state.bodySHA256 = true, *sum
 	}
 	return state, nil
 }
@@ -1176,32 +1155,30 @@ func scanHeldItemBlockLinks(rows pgx.Rows, kind ItemKind, itemID string) ([]item
 // through its whole transaction.
 func (i ItemIndexing) queueStateLock(b *store.WriteBatch) {
 	b.Queue(fmt.Sprintf("create the block state of %s %s", i.kind, i.itemID), `
-		insert into `+i.tables.state+` (`+i.tables.item+`) values ($1::uuid) on conflict do nothing
+		insert into message_block_state (message_id) values ($1::uuid) on conflict do nothing
 	`, i.itemID)
 	b.QueueLockWait(fmt.Sprintf("lock the block state of %s %s", i.kind, i.itemID), `
-		select 1 from `+i.tables.state+` where `+i.tables.item+` = $1::uuid for no key update
+		select 1 from message_block_state where message_id = $1::uuid for no key update
 	`, i.itemID)
 }
 
 // storedItemBlocks is every block the item ever held, current ones first in body order, then
 // removed ones, the most recently removed first, so Align's first untaken match prefers the block
 // in place and, among removed blocks of equal text, the last removed.
-func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Stored, map[string]string, error) {
-	rows, err := q.Query(ctx, storedItemBlocksStatement(tables), itemID)
+func storedItemBlocks(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) ([]itemblocks.Stored, map[string]string, error) {
+	rows, err := q.Query(ctx, storedItemBlocksStatement, itemID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the blocks of %s %s: %w", kind, itemID, err)
 	}
 	return scanStoredItemBlocks(rows, kind, itemID)
 }
 
-// storedItemBlocksStatement is storedItemBlocks' read over tables, $1 the item's id.
-func storedItemBlocksStatement(tables itemTables) string {
-	return `
-		select block_id, type, text_sha256, coalesce(position, -1), excerpt from ` + tables.blocks + `
-		where ` + tables.item + ` = $1::uuid
-		order by position nulls last, removed_at desc, length(block_id), block_id
-	`
-}
+// storedItemBlocksStatement is storedItemBlocks' read, $1 the message's id.
+const storedItemBlocksStatement = `
+	select block_id, type, text_sha256, coalesce(position, -1), excerpt from message_blocks
+	where message_id = $1::uuid
+	order by position nulls last, removed_at desc, length(block_id), block_id
+`
 
 // scanStoredItemBlocks reads the rows storedItemBlocksStatement returns: every block, and the
 // excerpt of each current one by its id.
@@ -1234,8 +1211,7 @@ func blockNumber(id string) (int, bool) {
 }
 
 // itemBlockRow is one current block the index writes: its id, position, type, identity hash,
-// excerpt, text and, for a kind whose blocks record one, its maker as the json its made_by column
-// holds (nil: the item's own author made it).
+// excerpt and text.
 type itemBlockRow struct {
 	id       string
 	position int
@@ -1243,107 +1219,61 @@ type itemBlockRow struct {
 	sum      string
 	excerpt  string
 	text     string
-	madeBy   *string
 }
 
-// queueBlocks queues one new revision of the item's blocks: written (new, changed or restored
-// blocks) take the revision and `at` as their changed facts, and a new one madeAt; kept blocks
-// move their position, type and excerpt; removed ones lose their position at `at`. A kind with
-// revisions records each written block's text, and null for each removed one, at the revision. A
-// kind whose blocks record a maker writes each written block's; a kept block keeps the maker it
-// was written with, as it keeps its text.
+// queueBlocks queues the blocks of a message: the written ones (new, changed or restored) take `at` as
+// their changed time, kept blocks move their position, type and excerpt, and removed ones lose their
+// position at `at`.
+//
+// A message records no revisions, so a new block takes the time of the write as its made_at: the moment
+// the message was sent, or the edit that added it (PATCH /api/v1/messages/{id} or PATCH
+// /api/v2/messages/{id}, indexed at edited_at). A block an edit rewrote keeps the made_at it was written
+// with; a reindex under another parser moves only the changed time of those of new text. A message stored
+// before blocks existed and edited before its first index was never indexed at the moment it was sent, so
+// every block of that first index is made at the edit, the one time Dispatch holds for its text, where a
+// comment's are made at none.
 func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
-	kind, tables, itemID, revision := i.tables.kind, i.tables, i.itemID, i.revision
 	if len(i.removed) > 0 {
-		b.Queue(fmt.Sprintf("remove the blocks %s %s no longer holds", kind, itemID), `
-			update `+tables.blocks+` set position = null, removed_at = $2
-			where `+tables.item+` = $1::uuid and block_id = any($3)
-		`, itemID, i.at, i.removed)
+		b.Queue(fmt.Sprintf("remove the blocks message %s no longer holds", i.itemID), `
+			update message_blocks set position = null, removed_at = $2
+			where message_id = $1::uuid and block_id = any($3)
+		`, i.itemID, i.at, i.removed)
 	}
 	if len(i.written) > 0 {
-		ids, positions, types, sums, excerpts, makers := itemBlockColumns(i.written)
-		what := fmt.Sprintf("record the blocks of %s %s", kind, itemID)
-		if tables.revisions() {
-			// Only a kind whose blocks record a maker has the column, so the three fragments are
-			// empty for the others; kind is this package's own constant, never caller input.
-			maker, makerValue, makerUpdate := "", "", ""
-			if tables.makers {
-				maker, makerValue, makerUpdate = ", made_by", ", b.made_by::jsonb", ", made_by = excluded.made_by"
-			}
-			b.Queue(what, `
-				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at`+maker+`)
-				select $1::uuid, b.id, '`+string(kind)+`/' || $1::uuid::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, $2, $3, $4`+makerValue+`
-				from unnest($5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[]) as b (id, position, type, sum, excerpt, made_by)
-				on conflict (`+tables.item+`, block_id) do update set
-					position = excluded.position,
-					type = excluded.type,
-					text_sha256 = excluded.text_sha256,
-					excerpt = excluded.excerpt,
-					changed_revision = excluded.changed_revision,
-					changed_at = excluded.changed_at,
-					removed_at = null`+makerUpdate+`
-			`, itemID, i.madeAt, revision, i.at, ids, positions, types, sums, excerpts, makers)
-		} else {
-			// A message records no revisions, so a block it writes takes the time of the write
-			// as its made_at and its changed_at: the moment the message was sent, or the edit
-			// that added it (PATCH /api/v1/messages/{id} or PATCH /api/v2/messages/{id}, indexed at
-			// edited_at). A block an edit rewrote keeps the made_at it was written with and takes
-			// the edit as its changed_at;
-			// a reindex under another parser moves only those of new text. A message stored
-			// before blocks existed and edited before its first index was never indexed at the
-			// moment it was sent, so every block of that first index is made at the edit, the
-			// one time Dispatch holds for its text, where a comment's are made at none (null).
-			b.Queue(what, `
-				insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-				select $1::uuid, b.id, 'message/' || $1::uuid::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, $2, $2
-				from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[]) as b (id, position, type, sum, excerpt)
-				on conflict (message_id, block_id) do update set
-					position = excluded.position,
-					type = excluded.type,
-					text_sha256 = excluded.text_sha256,
-					excerpt = excluded.excerpt,
-					changed_at = excluded.changed_at,
-					removed_at = null
-			`, itemID, i.at, ids, positions, types, sums, excerpts)
-		}
+		ids, positions, types, sums, excerpts := itemBlockColumns(i.written)
+		b.Queue(fmt.Sprintf("record the blocks of message %s", i.itemID), `
+			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+			select $1::uuid, b.id, 'message/' || $1::uuid::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, $2, $2
+			from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[]) as b (id, position, type, sum, excerpt)
+			on conflict (message_id, block_id) do update set
+				position = excluded.position,
+				type = excluded.type,
+				text_sha256 = excluded.text_sha256,
+				excerpt = excluded.excerpt,
+				changed_at = excluded.changed_at,
+				removed_at = null
+		`, i.itemID, i.at, ids, positions, types, sums, excerpts)
 	}
 	if len(i.kept) > 0 {
-		ids, positions, types, _, excerpts, _ := itemBlockColumns(i.kept)
-		b.Queue(fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
-			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt
+		ids, positions, types, _, excerpts := itemBlockColumns(i.kept)
+		b.Queue(fmt.Sprintf("move the unchanged blocks of message %s", i.itemID), `
+			update message_blocks b set position = k.position, type = k.type, excerpt = k.excerpt
 			from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as k (id, position, type, excerpt)
-			where b.`+tables.item+` = $1::uuid and b.block_id = k.id
-		`, itemID, ids, positions, types, excerpts)
+			where b.message_id = $1::uuid and b.block_id = k.id
+		`, i.itemID, ids, positions, types, excerpts)
 	}
-	if !tables.revisions() || len(i.written)+len(i.removed) == 0 {
-		return
-	}
-	textIDs := make([]string, 0, len(i.written)+len(i.removed))
-	texts := make([]*string, 0, len(i.written)+len(i.removed))
-	for index := range i.written {
-		textIDs, texts = append(textIDs, i.written[index].id), append(texts, &i.written[index].text)
-	}
-	for _, id := range i.removed {
-		textIDs, texts = append(textIDs, id), append(texts, nil)
-	}
-	b.Queue(fmt.Sprintf("record the block texts of revision %d of %s %s", revision, kind, itemID), `
-		insert into `+tables.texts+` (`+tables.item+`, block_id, revision, text)
-		select $1::uuid, t.id, $2, t.text from unnest($3::text[], $4::text[]) as t (id, text)
-		on conflict (`+tables.item+`, block_id, revision) do update set text = excluded.text
-	`, itemID, revision, textIDs, texts)
 }
 
 // itemBlockColumns is rows as the parallel arrays an unnest reads.
-func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, types, sums, excerpts []string, makers []*string) {
+func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, types, sums, excerpts []string) {
 	for _, row := range rows {
 		ids = append(ids, row.id)
 		positions = append(positions, int32(row.position))
 		types = append(types, row.nodeType)
 		sums = append(sums, row.sum)
 		excerpts = append(excerpts, row.excerpt)
-		makers = append(makers, row.madeBy)
 	}
-	return ids, positions, types, sums, excerpts, makers
+	return ids, positions, types, sums, excerpts
 }
 
 // itemBlockPairs is each distinct link the mentions in located write from the block of next
@@ -1382,29 +1312,19 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 }
 
-// OwedItemBlock is one comment, message or ask owed a block index: its state row's owed_at is
-// set, by the trigger on a write no block-aware build indexed (a build without the index wrote
-// it, during the roll or after a rollback), or by rebuild-refs.
+// OwedItemBlock is one message that is owed a block index: its state row's owed_at is set, by the trigger on a
+// write that no index followed, or by rebuild-refs. A comment or a question has its mark in refs_forms_owed.
 type OwedItemBlock struct {
 	Kind ItemKind
 	ID   string
 }
 
-// OwedItemBlocks lists at most limit comments, messages and asks owed a block index, oldest
-// owed_at first, and locks nothing. Each table's read goes through its partial index on owed_at.
+// OwedItemBlocks lists at most limit messages owed a block index, oldest owed_at first, and locks nothing. The
+// read goes through the partial index on owed_at.
 func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItemBlock, error) {
 	rows, err := q.Query(ctx, `
-		select kind, id from (
-			(select 'comment' as kind, comment_id::text as id, owed_at from comment_block_state
-			 where owed_at is not null order by owed_at limit $1)
-			union all
-			(select 'message', message_id::text, owed_at from message_block_state
-			 where owed_at is not null order by owed_at limit $1)
-			union all
-			(select 'ask', ask_id::text, owed_at from ask_block_state
-			 where owed_at is not null order by owed_at limit $1)
-		) owed
-		order by owed_at, kind, id limit $1
+		select 'message', message_id::text from message_block_state
+		where owed_at is not null order by owed_at, message_id limit $1
 	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list the items owed a block index of their blocks: %w", err)
@@ -1476,11 +1396,11 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 // LockItemOwner takes the lock of the owner of comment, message or ask itemID - its issue, or
 // the document a comment or an ask on a document hangs on - which every writer of the item
 // takes, and returns it with whether the item is still there: one deleted since it was listed took
-// its state row with it (on delete cascade), so nothing is owed of it. A direct message, whose
+// the rows of its parts with it (on delete cascade), so nothing is owed of it. A direct message, whose
 // conversation is no owner, has none and needs none, since nothing rewrites a direct message's
 // body: only an issue message is edited or deleted.
 //
-// It is the lock every writer of a comment, a message, an ask or one of their block-state rows
+// It is the lock every writer of a comment, a message, an ask or one of the rows of their parts
 // takes before it writes that row, inside and outside this package: the window arm here
 // (WriteItemWindows), the serving routes through their own helpers (api's lockedComment and
 // lockCommentOwner, docs' lockArtifactOwner), and the anchor artifact spelling fill, which
@@ -1496,7 +1416,7 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 // What main's row lock covered and this lock does not: the row lock excluded every writer of
 // that row, whether or not that writer held the owner's lock, where an advisory lock excludes
 // exactly the writers that take it. So this lock rests on an invariant of the whole server -
-// every writer of a comment, a message, an ask or one of their block-state rows takes that
+// every writer of a comment, a message, an ask or one of the rows of their parts takes that
 // item's owner lock first. TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites (api's
 // item_row_owner_lock_test.go) holds the serving writers its table lists to it: it takes an item's
 // owner lock in a transaction of its own and requires each to queue behind it with nothing
@@ -1627,7 +1547,15 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 // where they do not pair - another count of blocks, or a block whose hash moved - which says the
 // rows were written from another reading of the text than this one.
 func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
-	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
+	var stored []itemblocks.Stored
+	var err error
+	if tables.revisions() {
+		var index ItemIndex
+		index, err = scanPresentEdition(tx.QueryRow(ctx, presentEditionStatement(tables), itemID), tables, itemID)
+		stored = index.stored
+	} else {
+		stored, _, err = storedItemBlocks(ctx, tx, kind, itemID)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -1645,67 +1573,32 @@ func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables i
 	return ids, true, nil
 }
 
-// markItemBlocksOwed marks the item owed a block index, keeping the time it has been owed since
-// when it already is, so the owed arm takes it oldest first as it takes every other.
 func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) error {
-	if _, err := tx.Exec(ctx, `
-		insert into `+tables.state+` (`+tables.item+`, owed_at)
-		select id, now() from `+tables.items+` where id = $1::uuid
-		on conflict (`+tables.item+`) do update set owed_at = coalesce(`+tables.state+`.owed_at, excluded.owed_at)
-	`, itemID); err != nil {
+	mark := `
+		insert into ` + tables.state + ` (` + tables.item + `, owed_at)
+		select id, now() from ` + tables.items + ` where id = $1::uuid
+		on conflict (` + tables.item + `) do update set owed_at = coalesce(` + tables.state + `.owed_at, excluded.owed_at)`
+	if tables.revisions() {
+		mark = `
+			insert into refs_forms_owed (kind, id) select '` + string(kind) + `', id from ` + tables.items + ` where id = $1::uuid
+			on conflict (kind, id) do nothing`
+	}
+	if _, err := tx.Exec(ctx, mark, itemID); err != nil {
 		return fmt.Errorf("mark %s %s owed a block index: %w", kind, itemID, err)
 	}
 	return nil
 }
 
-// ItemsOwedWindows lists the id of at most limit comments, messages or asks of kind whose
-// blocks the index holds - an item can hold none, and such a one is listed too - and whose
-// windows do not stand for those blocks, in id order past after (empty: from the start), for
-// the block-index tick's window arm. An item written before meaning search moved to windows
-// has blocks and no window, and so has one whose write failed between the two. One a build
-// without this change re-indexed during the deploy is the harder case: it keeps the windows of
-// its old text, so holding a window says nothing.
+// ItemsOwedWindows lists the id of at most limit comments, messages or asks of kind whose windows are owed, in id
+// order past after (empty: from the start), for the block-index tick's window arm.
 //
-// The read is of the kind's own marker, windows_owed_at (migration 20261107194001), which is
-// the question written down rather than asked of state:
+// It reads the mark for the windows alone: refs_forms_owed for a comment or a question, and windows_owed_at for
+// a message. Each write of a text sets that mark, by its trigger or by its index, and the one statement that
+// writes the windows clears it (WriteItemWindows), so the two cannot come apart. An item without a part has the
+// mark too, since it can still hold the windows of the words it had. The mark for the index is another question:
+// it lists the items whose parts are not read yet.
 //
-//   - the trigger on every write of the text an item's blocks are split from sets it, beside
-//     the block index's owed_at (item_blocks_owe). It is set in the trigger so that the
-//     release before this one marks the item too: that release writes the text, indexes the
-//     blocks and clears owed_at without naming this column, which is the rolling-deploy case,
-//     and it cannot clear a marker it does not know.
-//   - rebuild-refs sets it with owed_at (RebuildAll), and migration 20261107203841 set it
-//     once for every item whose windows were already stale when the column arrived, which no
-//     later write would have marked.
-//   - the one statement that writes an item's windows clears it, beside the stamp of the
-//     state those windows were written from (writeWindows, clearItemWindowsOwed), so the clear
-//     and the windows cannot come apart. An index of the item's blocks writes no window and
-//     clears nothing of this arm's (queueRecordIndexed), so every item an index records is
-//     left here for this arm, which windows it one tick behind. That statement's own
-//     `dropped` is the only delete of a window row in the server; a route that removes one
-//     otherwise marks its owner here, or this read will not see it.
-//
-// owed_at is no answer to this question: it marks the items owed a block index, which is
-// nearly the complement of the items whose windows do not stand for the blocks the index
-// already holds, so reading it would hand this arm the block arm's backlog and leave a drifted
-// item unwindowed for ever.
-//
-// Which marked rows are this arm's is the question the lateral join answers, as the documents'
-// does (documentsOwedWindowsQuery): an item the block index has reached - its state row
-// carries the sum of the text it was indexed from - and an item holding a current block, which
-// an index older than that sum left behind. An item indexed to no block at all is the first
-// kind and not the second: a comment whose body is empty, which api's WriteComment takes
-// when the comment carries a suggestion, and an item whose last block an edit removed, whose
-// block rows all read `position is null`. The arm windows such an item to no window, which
-// deletes the windows its old text left and clears the marker in the one statement
-// (WriteItemWindows, writeWindows); the semi-join this replaced dropped it, and since that
-// statement is the only one that clears the marker, it stayed marked for ever - an entry in
-// the partial index every later pass paid a probe for and no pass could ever remove
-// (INFRA-988).
-//
-// An item that is neither - one an older build wrote, marked for both arms at once, indexed by
-// no block-aware build and holding no block yet - is not this arm's: windows under no block
-// are not its to write, the block arm indexes it whole, windows included, and that index marks
+// A message that no index has read and that holds no part is left out. The block arm indexes it first, and marks
 // it here again.
 func ItemsOwedWindows(ctx context.Context, q store.Queryer, kind ItemKind, after string, limit int) ([]string, error) {
 	tables, err := kind.tables()
@@ -1723,25 +1616,13 @@ func ItemsOwedWindows(ctx context.Context, q store.Queryer, kind ItemKind, after
 	return items, nil
 }
 
-// itemsOwedWindowsQuery is the statement ItemsOwedWindows sends for the kind whose tables are
-// tables: $1 is the id its batch starts after and $2 the most ids it answers. The tests read
-// the statement from here rather than from a copy of it (item_windows_owed_test.go).
-//
-// The driving rows are the marked rows of the kind's state table, read through its partial
-// index on windows_owed_at, whose key is the item's id: the index holds the owed rows alone,
-// in the order the batch pages by, so the keyset cursor and the limit are both the index's own
-// and the read costs what the arm has to do rather than what the deployment has stored.
-//
-// The blocks are read through a lateral join rather than as `s.body_sha256 is not null or
-// exists (…)`: an EXISTS under an OR is a correlated subplan the planner runs per marked row,
-// which the plan test refuses, while the join is one probe for each marked row read, as the
-// semi-join before it was, and the inner limit stops it at the first current block row.
-//
-// The two readings this replaced both walked the whole state table to decide owedness from
-// state: the two correlated `not exists` probes under an `or`, 13.7 s a pass over the
-// load-test deployment's 511,595 comment state rows for an answer of no rows, and the same
-// predicate as anti-joins, 2.92 s a pass with 472 MB of temporary files written (INFRA-988).
 func itemsOwedWindowsQuery(tables itemTables) string {
+	if tables.revisions() {
+		return `
+			select o.id::text from refs_forms_owed o
+			where o.kind = '` + tables.kind.windowsMark() + `' and o.id > $1::uuid
+			order by o.id limit $2`
+	}
 	return `
 		select s.` + tables.item + `::text
 		from ` + tables.state + ` s

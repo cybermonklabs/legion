@@ -102,7 +102,7 @@ func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	defer tx.Rollback(r.Context())
 	previousBody := message.Body
-	history, err := postBodyHistoryStep(refs.ItemMessage, message.ID, previousBody, actor)
+	history, err := messageHistoryStep(message.ID, previousBody, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -110,7 +110,7 @@ func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	message.Body = input.Body
 	message.EditedAt = &editedAt
 	referenceChanges, index, err := s.planEditedItem(
-		r.Context(), tx, message.Author, refs.ItemMessage, message.ID, previousBody, message.Body, editedAt, nil)
+		r.Context(), tx, message.Author, actor, refs.ItemMessage, message.ID, previousBody, message.Body, editedAt, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
