@@ -31,9 +31,10 @@ const gapText = "The notification stream no longer holds some messages published
 	"or starts again after a stop. Look in Dispatch, in GitHub or with the sender for what you wait for."
 
 // MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
-// the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
-// message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
-// of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
+// the conversation has it for good, or with the reason why it never goes in, never before Put returns. Refused tells
+// the agent that sent a message why it never goes in, and answers false when the program ends before that. Reply
+// answers a frame with one of the bus.RelayReply words. Names is the file in which the names of the messages stay,
+// and the marks of the messages that the conversation has, or empty.
 type MailConfig struct {
 	Session    string
 	Names      string
@@ -47,8 +48,11 @@ type MailConfig struct {
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
-// only when the conversation has it. It keeps nothing on disk: the session's consumer in Envoy holds
-// every message that is not confirmed.
+// only when the conversation has it. The session's consumer in Envoy holds every message that is not
+// confirmed. A sender can name a message with a once member of its JSON payload, and then the agent
+// gets one copy of it from that sender: a later copy waits while the first is in flight, is confirmed
+// without being shown once the conversation has the first for good, also after a restart, and goes
+// in on its own when the first never does.
 type Mail struct {
 	cfg MailConfig
 
@@ -64,6 +68,7 @@ type Mail struct {
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
 	recent    []*Received
+	onces     map[string][]onceCopy
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -122,13 +127,20 @@ type delivery struct {
 	replies  []string
 	envelope listenerwire.Envelope
 	event    dispatchEvent
+	once     string
+}
+
+type onceCopy struct {
+	d       *delivery
+	message Message
 }
 
 func NewMail(cfg MailConfig) *Mail {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
-	m := &Mail{cfg: cfg, person: make(chan struct{}), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log)}
+	m := &Mail{cfg: cfg, person: make(chan struct{}), open: map[string]*delivery{}, gaps: map[string]bool{}, names: openNames(cfg.Names, cfg.Log),
+		onces: map[string][]onceCopy{}}
 	close(m.person)
 	m.Reconnected()
 	return m
@@ -225,14 +237,52 @@ func (m *Mail) take(d *delivery, data []byte) {
 	case e.SourceSession != "":
 		message.Writer = "agent:" + e.SourceSession
 	}
+	if d.once = onceOf(e); d.once != "" {
+		if m.names.isGiven(d.once) {
+			m.names.give(d.once, message.ID)
+			m.cfg.Log.Info("the agent has another copy of this message, so this one is confirmed unseen", "message", message.ID, "topic", d.topic)
+			m.close(d)
+			return
+		}
+		if earlier, open := m.onces[d.once]; open {
+			m.onces[d.once] = append(earlier, onceCopy{d: d, message: message})
+			return
+		}
+		m.onces[d.once] = nil
+	}
 	m.put(d, message)
+}
+
+func (m *Mail) settleOnce(once, id, refused string) {
+	if once == "" {
+		return
+	}
+	if refused == "" {
+		m.names.give(once, id)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	later := m.onces[once]
+	delete(m.onces, once)
+	if refused == "" {
+		for _, each := range later {
+			m.close(each.d)
+		}
+		return
+	}
+	if len(later) > 0 {
+		m.onces[once] = later[1:]
+		m.put(later[0].d, later[0].message)
+	}
 }
 
 func (m *Mail) put(d *delivery, message Message) {
 	message.Key, message.Role = d.envelope.DedupeKey, roleOf(d.envelope)
 	m.received(d, message)
+	once := d.once
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
+		m.settleOnce(once, message.ID, refused)
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {

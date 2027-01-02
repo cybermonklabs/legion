@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { renderInbound } from "../delivery";
+import { frameIdentity } from "./frame-identity";
 import {
   decideDelivery,
   digestOfWords,
+  findRepeat,
   type HandledIdentity,
   HandledIdentitySchema,
   heldAs,
+  joins,
   MAY_BE_A_REPEAT,
   mayRepeat,
+  namesOf,
   type PersonIdentity,
   repeats,
   sayingRepeat,
@@ -331,5 +336,97 @@ describe("a second copy of a message on record", () => {
     expect(decideDelivery(after(true), { ...post, silent: true }, undefined, T0).kind).toBe(
       "handled"
     );
+  });
+});
+
+describe("two stored copies of one CI-failure notice", () => {
+  const ONCE = "legion.ci-failure/LEG-1/task-a/org/repo/abc123/build";
+  const copy = (
+    eventId: string,
+    dedupeKey: string,
+    once: string | null = ONCE,
+    sender: Record<string, string> = { source: "agent", source_session: "ses_daemon" }
+  ): HandledIdentity =>
+    frameIdentity(
+      BINDING.sessionId,
+      renderInbound(
+        JSON.stringify({
+          event_id: eventId,
+          ...sender,
+          source_event_id: `source-${eventId}`,
+          topic: `notifications.agent.${BINDING.sessionId}`,
+          dedupe_key: dedupeKey,
+          issued_at: T0,
+          payload_summary: "CI failed on LEG-1.",
+          trace_id: `trace-${eventId}`,
+          payload: JSON.stringify(
+            once === null ? { body: "CI failed." } : { body: "CI failed.", once, check: "build" }
+          ),
+        }),
+        BINDING.sessionId
+      )
+    );
+  const old = copy("evt-old", "takeover.ses_old.evt-old");
+  const resent = copy("evt-new", "agent.ses_new.0123456789abcdef");
+  const after = (first: HandledIdentity, outcome: Parameters<typeof completion>[1]) =>
+    found(projectRecords(BINDING, [completion(first, outcome)]));
+  const live = (first: HandledIdentity) => [
+    { identity: first, work: { admitted: Promise.resolve(), effect: Promise.resolve(seen) } },
+  ];
+
+  test("a later copy is handled for good once the first copy was given", () => {
+    expect(decideDelivery(after(old, seen), resent, undefined, T0 + 100 * HOUR).kind).toBe(
+      "handled"
+    );
+  });
+
+  test("the daemon's copy given first hides the takeover copy that comes later, for good", () => {
+    expect(decideDelivery(after(resent, seen), old, undefined, T0 + 100 * HOUR).kind).toBe(
+      "handled"
+    );
+  });
+
+  test("a copy's own row is found by its own names alone, and a repeat's by the once name, its own row first", () => {
+    const byOnce = heldAs(old, T0);
+    const own = heldAs(resent, T0);
+    expect(findRepeat([byOnce], (row) => row, resent, Infinity)).toBeUndefined();
+    expect(findRepeat([byOnce], (row) => row, resent, T0 + 100 * HOUR)).toBe(byOnce);
+    expect(findRepeat([byOnce, own], (row) => row, resent, T0 + HOUR)).toBe(own);
+  });
+
+  test.each([
+    ["refused", { kind: "failed", shown: false, reason: "the session refused it" }],
+    ["passed over", { kind: "passed-over", shown: false, reason: "never shown" }],
+    ["withdrawn", { kind: "withdrawn", shown: false, reason: "a Stop" }],
+  ] as const)("a later copy shows when the first copy was %s", (_, outcome) => {
+    expect(decideDelivery(after(old, outcome), resent, undefined, T0 + HOUR).kind).toBe("unseen");
+  });
+
+  test.each([
+    ["another check", copy("evt-new", "agent.ses_new.1", ONCE.replace("/build", "/lint"))],
+    ["another head", copy("evt-new", "agent.ses_new.1", ONCE.replace("abc123", "def456"))],
+    ["another task", copy("evt-new", "agent.ses_new.1", ONCE.replace("task-a", "task-b"))],
+    ["no once", copy("evt-new", "agent.ses_new.1", null)],
+    [
+      "another sender",
+      copy("evt-new", "agent.ses_new.1", ONCE, { source: "agent", source_session: "ses_other" }),
+    ],
+  ] as const)("a copy with %s is its own message", (_, other) => {
+    expect(decideDelivery(after(old, seen), other, undefined, T0 + HOUR).kind).toBe("unseen");
+    expect(decideDelivery(found(projectRecords(BINDING, [])), other, live(old), T0).kind).toBe(
+      "unseen"
+    );
+  });
+
+  test("a message without once keeps its identity of today", () => {
+    const plain = copy("evt-plain", "agent.ses_new.2", null);
+    expect(plain.once).toBeUndefined();
+    expect(namesOf(plain).map(({ rule }) => rule)).toEqual(["event"]);
+  });
+
+  test("a later copy waits for the first copy in flight without sharing its outcome", () => {
+    const decision = decideDelivery(found(projectRecords(BINDING, [])), resent, live(old), T0);
+    expect(decision.kind).toBe("pending");
+    expect(joins(old, resent)).toBe(false);
   });
 });

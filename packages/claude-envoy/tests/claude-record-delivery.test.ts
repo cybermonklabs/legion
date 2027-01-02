@@ -1195,6 +1195,41 @@ test("a session's message whose payload is an object is completed by its row", a
   expect((await f.runtime.read()).completions[0]?.outcome.kind).toBe("conversation")
 })
 
+test.each([
+  ["the same check show one line", "build", 1],
+  ["another check show two lines", "lint", 2],
+] as const)("two stored copies of a CI-failure notice for %s", async (_, check, lines) => {
+  const f = await fixture()
+  const shown: string[] = []
+  const delivery = deliveryOn(f.runtime, {
+    async notification({ content }) {
+      shown.push(content)
+      await f.row(`row-${shown.length}`, content)
+    },
+  })
+  const notice = (eventId: string, dedupeKey: string, failed: string) => ({
+    subject,
+    raw: JSON.stringify({
+      source: "agent",
+      source_session: "ses_daemon",
+      event_id: eventId,
+      source_event_id: `source-${eventId}`,
+      topic: subject,
+      dedupe_key: dedupeKey,
+      payload_summary: "CI failed on LEG-1.",
+      payload: JSON.stringify({
+        body: "CI failed.",
+        once: `legion.ci-failure/LEG-1/task-a/org/repo/abc123/${failed}`,
+      }),
+    }),
+  })
+  const takeover = notice("evt-old", "takeover.ses_old.evt-old", "build")
+  const resent = notice("evt-new", "agent.ses_daemon.0123456789abcdef", check)
+  expect(await delivery.enqueue(takeover, openDelivery)).toBe(true)
+  expect(await delivery.enqueue(resent, openDelivery)).toBe(true)
+  expect(shown).toHaveLength(lines)
+})
+
 test("an outage after handover keeps the effect pending without another handover", async () => {
   const f = await fixture()
   let offline = false

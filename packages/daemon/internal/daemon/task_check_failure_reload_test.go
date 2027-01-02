@@ -1306,6 +1306,14 @@ func recordCIFailureSuccessor(t *testing.T, r *busRig, launch store.SavedTaskLau
 
 func requireCIFailureReceiptCount(t *testing.T, r *busRig, sessions *idleWakeRig, worker *idleRigController, want int) {
 	t.Helper()
+	awaitCIFailureObservation(t, r, sessions, worker)
+	if got := worker.framesOf(ciFailureSummary(reloadFailureHead)); got != want {
+		t.Errorf("session %s received %d notices, want %d", worker.session, got, want)
+	}
+}
+
+func awaitCIFailureObservation(t *testing.T, r *busRig, sessions *idleWakeRig, worker *idleRigController) {
+	t.Helper()
 	marker := "CI notice observation " + randomSuffix(t)
 	if err := notify.New(sessions.listener.url, "").Send(t.Context(), notify.Message{Target: worker.session,
 		SourceSession: dispatch.DaemonSession(r.cfg.Project), Text: marker, IdempotencyKey: marker, ConnectedOnly: true}); err != nil {
@@ -1314,22 +1322,58 @@ func requireCIFailureReceiptCount(t *testing.T, r *busRig, sessions *idleWakeRig
 	testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the worker to receive its observation marker", func() bool {
 		return worker.framesOf(marker) == 1
 	})
-	if got := worker.framesOf(ciFailureSummary(reloadFailureHead)); got != want {
-		t.Errorf("session %s received %d notices, want %d", worker.session, got, want)
-	}
 }
 
 func requireCIFailureEvents(t *testing.T, r *busRig, sessions *idleWakeRig, worker *idleRigController, want ...string) {
 	t.Helper()
+	if mismatch := ciFailureEventsMismatch(t, r, sessions, worker, want...); mismatch != "" {
+		t.Error(mismatch)
+	}
+}
+
+func ciFailureEventsMismatch(t *testing.T, r *busRig, sessions *idleWakeRig, worker *idleRigController, want ...string) string {
+	t.Helper()
 	summary := ciFailureSummary(reloadFailureHead)
 	testwait.Holds(15*time.Second, testwait.Poll, func() bool { return worker.framesOf(summary) >= len(want) })
-	requireCIFailureReceiptCount(t, r, sessions, worker, len(want))
+	awaitCIFailureObservation(t, r, sessions, worker)
 	got := worker.eventsOf(summary)
 	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("session %s received the events %q, want %q, each once", worker.session, got, want)
+	want = slices.Sorted(slices.Values(want))
+	if slices.Equal(got, want) {
+		return ""
 	}
+	return fmt.Sprintf("session %s received the events %q, want %q, each once", worker.session, got, want)
+}
+
+func requireOneCIFailureIdentity(t *testing.T, worker *idleRigController, want ciFailureNotice, copies int) {
+	t.Helper()
+	summary := ciFailureSummary(reloadFailureHead)
+	worker.mu.Lock()
+	var got []ciFailureNotice
+	var senders [][2]string
+	for _, frame := range worker.frames {
+		if frame.PayloadSummary != summary {
+			continue
+		}
+		senders = append(senders, [2]string{frame.Source, frame.SourceSession})
+		var notice ciFailureNotice
+		decoder := json.NewDecoder(strings.NewReader(frame.Payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&notice); err != nil {
+			t.Errorf("the notice %s carries the payload %q, want a CI failure's identity: %v", frame.EventID, frame.Payload, err)
+		}
+		got = append(got, notice)
+	}
+	worker.mu.Unlock()
+	if len(got) != copies || slices.ContainsFunc(got, func(notice ciFailureNotice) bool { return notice != want }) {
+		t.Errorf("session %s got the notices %+v, want %d copies of %+v", worker.session, got, copies, want)
+		return
+	}
+	if slices.ContainsFunc(senders, func(sender [2]string) bool { return sender != senders[0] }) {
+		t.Errorf("session %s got the notice from the senders %q, want one sender, whose copies the reader folds", worker.session, senders)
+		return
+	}
+	t.Logf("session %s got %d stored copies of the identity %s from %q", worker.session, copies, want.Once, senders[0])
 }
 
 func TestACIFailureSettlesWhenItsAttemptCloses(t *testing.T) {
@@ -1595,6 +1639,51 @@ func TestACIFailureReplaysAnAcceptedSendWhoseReplyWasLost(t *testing.T) {
 func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 	t.Parallel()
 	testCIFailureAfterLostReply(t, ciFailureLostReplyCase{forwarded: true, end: true})
+}
+
+func TestACIFailureEventCheckTellsASecondStoredNoticeFromAReplay(t *testing.T) {
+	t.Parallel()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	role := ciFailureClaim(t, r, issue, claim.RoleTester)
+	former := sessions.startController("ci-control-former-"+r.project, false)
+	registerCheckFailureSession(t, sessions.listener, former, string(role))
+	next := sessions.startController("ci-control-next-"+r.project, true)
+	message := workflow.CheckFailureMessage(issue, liveRepo, reloadFailurePull, reloadFailureCheck, reloadFailureHead)
+	publish := func(key, holder string, duplicate bool) string {
+		t.Helper()
+		status, body := sessions.listener.call("/v1/messages/publish", map[string]any{
+			"topic": notify.RoleTopicPrefix + string(role), "message": message, "dedupe_key": key, "keep": false, "handoff": false})
+		var answer struct {
+			EventID   string `json:"event_id"`
+			Holder    string `json:"holder"`
+			Duplicate bool   `json:"duplicate"`
+		}
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil || answer.Holder != holder || answer.EventID == "" || answer.Duplicate != duplicate {
+			t.Fatalf("publish under %s = %d %s, want an answer for %s with duplicate=%t", key, status, body, holder, duplicate)
+		}
+		return answer.EventID
+	}
+	first := publish("task-ci:control-first-"+r.project, former.session, false)
+	releaseCIFailureClaim(t, sessions, former)
+	former.end()
+	registerCheckFailureSession(t, sessions.listener, next, string(role))
+	second := publish("task-ci:control-second-"+r.project, next.session, false)
+	if first == second {
+		t.Fatalf("two keys stored one event %s", first)
+	}
+	if mismatch := ciFailureEventsMismatch(t, r, sessions, next, first, second); mismatch != "" {
+		t.Fatalf("the successor did not get the kept copy and the second send each once: %s", mismatch)
+	}
+	publish("task-ci:control-second-"+r.project, next.session, true)
+	if mismatch := ciFailureEventsMismatch(t, r, sessions, next, first, second); mismatch != "" {
+		t.Fatalf("a replay under the second key reached the worker again: %s", mismatch)
+	}
+	planted := publish("task-ci:control-planted-"+r.project, next.session, false)
+	mismatch := ciFailureEventsMismatch(t, r, sessions, next, first, second)
+	if mismatch == "" || !strings.Contains(mismatch, planted) {
+		t.Fatalf("a third stored notice %s passed the event check: %q", planted, mismatch)
+	}
+	t.Logf("the event check caught the planted notice: %s", mismatch)
 }
 
 func TestACIFailureWithALostReplyWhenTheTaskReturnsToItsFirstAgent(t *testing.T) {
@@ -2517,6 +2606,12 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 			want = append(want, first.event)
 		}
 		requireCIFailureEvents(t, r, sessions, other, want...)
+		requireOneCIFailureIdentity(t, other, ciFailureNotice{
+			Body:  workflow.CheckFailureMessage(issue, liveRepo, reloadFailurePull, reloadFailureCheck, reloadFailureHead),
+			Once:  "legion.ci-failure/" + issue + "/" + attempt.TaskKey + "/" + liveRepo + "/" + reloadFailureHead + "/" + reloadFailureCheck,
+			Issue: issue, Repository: liveRepo, Pull: reloadFailurePull, Head: reloadFailureHead, Check: reloadFailureCheck,
+			Task: attempt.TaskKey, Attempt: attempt.ID,
+		}, len(want))
 	} else {
 		if replay.target != checker.session || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate != forwarded {
 			t.Errorf("retry = %+v, want the original session and key, 200, duplicate=%t", replay, forwarded)

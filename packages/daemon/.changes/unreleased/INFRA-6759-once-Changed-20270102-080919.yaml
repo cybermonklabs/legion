@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A task's CI failure notice carries a JSON payload that names its issue, repository, pull request,
+  head, check, task and attempt, and a `once` member for the issue, task, repository, head and check.
+  The readers of the worker's messages show one copy for each `once`,
+  so a successor that gets both its predecessor's unread copy and the daemon's own copy
+  is given the notice once.
+  The message text of the notice stays the same, and the payload's `body` holds it too.
+  A worker now sees that JSON payload below the message's summary line, in place of the plain text.
+time: 2027-01-02T08:09:19Z
+custom:
+  Issue: INFRA-6759

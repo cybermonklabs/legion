@@ -17,17 +17,25 @@ export function deliveryTarget(sessionId: string, delivery: DispatchDelivery): s
 const field = (holder: unknown, key: string): unknown =>
   typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
 
-function editedAt(payload: string | undefined): string | undefined {
+function parsed(payload: string | undefined): unknown {
   if (payload === undefined) return undefined;
-  let value: unknown;
   try {
-    value = JSON.parse(payload);
+    return JSON.parse(payload);
   } catch {
     return undefined;
   }
+}
+
+function editedAt(value: unknown): string | undefined {
   const edited = field(field(field(value, "event") ?? value, "payload"), "edited_at");
-  const parsed = PersonIdentitySchema.shape.edited_at.safeParse(edited);
-  return parsed.success ? parsed.data : undefined;
+  const parsedTime = PersonIdentitySchema.shape.edited_at.safeParse(edited);
+  return parsedTime.success ? parsedTime.data : undefined;
+}
+
+function onceOf(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const once = field(value, "once");
+  return typeof once === "string" && once !== "" ? once : undefined;
 }
 
 const named = (value: string | undefined): string | undefined => (value === "" ? undefined : value);
@@ -51,7 +59,9 @@ export function frameIdentity(
     source === "envoy" && dedupeKey?.startsWith(TOO_LARGE_NOTICE_KEY) === true
       ? sourceEventId
       : undefined;
-  const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
+  const payload = parsed(envelope?.payload);
+  const edited = delivery === undefined ? undefined : editedAt(payload);
+  const once = onceOf(payload);
   const person =
     delivery === undefined || source !== "dispatch"
       ? undefined
@@ -90,6 +100,7 @@ export function frameIdentity(
     ...(sourceEventId === undefined ? {} : { sourceEventId }),
     ...(dedupeKey === undefined ? {} : { dedupeKey }),
     ...(replaced === undefined ? {} : { publicationDigest: digestOfWords(replaced) }),
+    ...(once === undefined ? {} : { once }),
     ...(person === undefined ? {} : { person }),
   };
 }

@@ -472,6 +472,12 @@ Each host supplies the session identity, working directory and shell environment
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
 
+- A message whose payload is a JSON object with a non-empty string `once` has one more name, `once`, which binds the recipient session, the source, the sender and that string, and neither the words, the event id nor the dedupe key (`frameIdentity`).
+  The Legion daemon gives one to a task's CI-failure notice, since after a role changes holder Envoy can keep two copies of it: the one that the listener hands over from the old holder, and a second send under a new key.
+  That name hides a later copy only where the agent saw the earlier one, and for good: a copy that was refused, failed, withdrawn or passed over hides none.
+  A later copy that comes while the earlier one is in work waits for the end of that copy and then decides by its own records, so it never shares that copy's outcome (`joins` leaves the name out).
+  A copy's own line is found by its own names alone: `findRepeat` at the time Infinity, which is how each host answers `findRow`, never takes another copy's line by the `once` name, and at any other time it takes the copy's own line before another copy's.
+
 - A command is decided where it starts (`begin`), by the id of its message alone: the look for an earlier start and the save of this one are one locked step of the store (`appendIf`), so once any copy has started, no other one runs, whatever words, mode, attempt or recipient it names.
   A start can name the process that saved it, and the host says whether that process still works (`CommandStarters`): while it does, a copy ends with the host's error, and nothing is saved or told.
   Once it does not, the records are read once more before the copy is recovered, since the result can have come just before the end.

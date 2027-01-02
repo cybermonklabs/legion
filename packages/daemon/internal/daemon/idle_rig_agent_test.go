@@ -457,6 +457,8 @@ const idleRigRegistrationRefresh = 5 * time.Second
 
 type idleRigEnvelope struct {
 	EventID        string `json:"event_id"`
+	Source         string `json:"source"`
+	SourceSession  string `json:"source_session"`
 	PayloadSummary string `json:"payload_summary"`
 	Payload        string `json:"payload"`
 }

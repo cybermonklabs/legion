@@ -202,6 +202,9 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if selected != nil {
 		row.TaskCheckFailure = selected
 	}
+	if row.TaskCheckFailure != nil {
+		payload = ciFailurePayload(row.Issue, message, *row.TaskCheckFailure)
+	}
 	var key string
 	if row.TaskCheckFailure != nil && (row.FirstPublish == nil ||
 		row.FirstPublish.TaskNoticeTarget.Session == "" && target.Session != "") {
@@ -236,6 +239,28 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 		}
 	}
 	return published, err
+}
+
+type ciFailureNotice struct {
+	Body       string `json:"body"`
+	Once       string `json:"once"`
+	Issue      string `json:"issue"`
+	Repository string `json:"repository"`
+	Pull       int    `json:"pull"`
+	Head       string `json:"head"`
+	Check      string `json:"check"`
+	Task       string `json:"task"`
+	Attempt    string `json:"attempt"`
+}
+
+func ciFailurePayload(issue, body string, check record.TaskCheckFailure) any {
+	if check.Check == "" || check.Head == "" {
+		return body
+	}
+	return ciFailureNotice{
+		Body: body, Once: fmt.Sprintf("legion.ci-failure/%s/%s/%s/%s/%s", issue, check.Task, check.Repository, check.Head, check.Check),
+		Issue: issue, Repository: check.Repository, Pull: check.Pull, Head: check.Head, Check: check.Check, Task: check.Task, Attempt: check.Attempt,
+	}
 }
 
 type undecidedTaskNoticeSend struct{ error }

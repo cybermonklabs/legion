@@ -2184,6 +2184,89 @@ describe("the order before the agent", () => {
     expect(world.read).toEqual([]);
   });
 
+  const CI_ONCE = "legion.ci-failure/LEG-1/task-a/org/repo/abc123/build";
+  const notice = (id: string, eventId: string, dedupeKey: string, once = CI_ONCE) => {
+    const { envelope } = message(id, "CI failed");
+    return message(id, "CI failed", {
+      envelope: {
+        ...envelope,
+        event_id: eventId,
+        dedupe_key: dedupeKey,
+        payload: JSON.stringify({ body: "CI failed", once }),
+      },
+    });
+  };
+
+  test("two stored copies of one CI-failure notice show once, also after a restart, and a later copy shows where the first never could", async () => {
+    const world = new World();
+    const process = await world.start();
+    expect(await process.handle(notice("m-1", "evt-old", "takeover.ses_old.evt-old"))).toBe(
+      "handled"
+    );
+    expect(await process.handle(notice("m-2", "evt-new", "agent.ses_new.1"))).toBe(
+      "handled-before"
+    );
+    const restarted = await world.start();
+    expect(await restarted.handle(notice("m-3", "evt-third", "agent.ses_new.2"))).toBe(
+      "handled-before"
+    );
+    expect(world.read).toEqual(["CI failed"]);
+    const lint = CI_ONCE.replace("/build", "/lint");
+    expect(await restarted.handle(notice("m-4", "evt-lint", "agent.ses_new.3", lint))).toBe(
+      "handled"
+    );
+    expect(world.read).toEqual(["CI failed", "CI failed"]);
+
+    const refused = new World();
+    refused.isNeverShown = true;
+    const first = await refused.start();
+    expect(await first.handle(notice("m-1", "evt-old", "takeover.ses_old.evt-old"))).toBe("never");
+    refused.isNeverShown = false;
+    expect(await first.handle(notice("m-2", "evt-new", "agent.ses_new.1"))).toBe("handled");
+    expect(refused.read).toEqual(["CI failed"]);
+  });
+
+  test("the daemon's copy that comes first shows, and the takeover copy that comes later is confirmed unseen, also after a restart", async () => {
+    const world = new World();
+    const process = await world.start();
+    expect(await process.handle(notice("m-1", "evt-new", "agent.ses_new.1"))).toBe("handled");
+    expect(await process.handle(notice("m-2", "evt-old", "takeover.ses_old.evt-old"))).toBe(
+      "handled-before"
+    );
+    expect(world.read).toEqual(["CI failed"]);
+
+    const restarted = new World();
+    expect(
+      await (await restarted.start()).handle(notice("m-1", "evt-new", "agent.ses_new.1"))
+    ).toBe("handled");
+    const after = await restarted.start();
+    expect(await after.handle(notice("m-2", "evt-old", "takeover.ses_old.evt-old"))).toBe(
+      "handled-before"
+    );
+    expect(restarted.read).toEqual(["CI failed"]);
+  });
+
+  test("a later copy waits while the first copy is in flight, and shows on its own once the first is refused", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.hasQueue = true;
+    world.isBusy = true;
+    const first = process.give(notice("m-1", "evt-old", "takeover.ses_old.evt-old"));
+    const later = process.give(notice("m-2", "evt-new", "agent.ses_new.1"));
+    await world.settle();
+    expect(world.shown).toHaveLength(1);
+    expect(process.answerTo(later)).toBeUndefined();
+
+    world.isNeverShown = true;
+    const freed = world.becomeFree();
+    world.isNeverShown = false;
+    await freed;
+    expect(process.answerTo(first)).toBe("never");
+    expect(process.answerTo(later)).toBe("handled");
+    expect(world.shown).toHaveLength(2);
+    expect(world.read).toEqual(["CI failed"]);
+  });
+
   test("a role's message that can never show is refused again where the program ended before its answer", async () => {
     const world = new World();
     world.isNeverShown = true;

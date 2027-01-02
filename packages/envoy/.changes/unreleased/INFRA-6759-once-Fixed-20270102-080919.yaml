@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  envoy-agent gives the agent one copy of a notice that a sender names with a `once` member
+  in a payload that is a JSON object,
+  also when Envoy stores two copies of it after the role it was sent to changes holder.
+  A later copy with the same `once` from the same sender waits while the first copy is in flight,
+  is confirmed without being shown once the conversation has the first copy for good,
+  and is shown on its own when the first copy never goes in.
+  The mark that the agent has the first copy is on the disk before envoy-agent confirms that copy,
+  and stays in the file of the message names for 30 days,
+  so a restart of envoy-agent keeps it.
+  A message that the launcher refuses without a reason now counts as refused, not as saved.
+time: 2027-01-02T08:09:19Z
+custom:
+  Issue: INFRA-6759

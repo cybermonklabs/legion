@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A message whose payload is a JSON object with a non-empty string `once` is one message
+  for each recipient and sender, whatever its event id and dedupe key,
+  so a task's CI failure notice that Envoy stores twice after a role changes holder is shown once.
+  A later copy waits while the first copy is in work, and is shown when the first copy was not.
+time: 2027-01-02T08:09:19Z
+custom:
+  Issue: INFRA-6759

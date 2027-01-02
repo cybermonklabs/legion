@@ -46,6 +46,7 @@ export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentity
       publicationDigest: z.string().min(1).optional(),
       sender: z.string().optional(),
       wordsDigest: z.string().min(1).optional(),
+      once: z.string().min(1).optional(),
       silent: z.literal(true).optional(),
       person: PersonIdentitySchema.optional(),
     })
@@ -58,7 +59,7 @@ export function digestOfWords(words: string): string {
 }
 
 export interface Name {
-  readonly rule: "publication" | "event" | "attempt" | "message" | "later-attempt";
+  readonly rule: "publication" | "event" | "attempt" | "message" | "later-attempt" | "once";
   readonly text: string;
   readonly editedAt?: number | undefined;
 }
@@ -103,6 +104,11 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
     names.push({ ...name("later-attempt", origin, "key", key), editedAt });
   else if (person !== undefined)
     names.push({ ...name("later-attempt", origin, person.id), editedAt });
+  if (identity.once !== undefined)
+    names.push({
+      rule: "once",
+      text: JSON.stringify(["once", sessionId, source, sender ?? null, identity.once]),
+    });
   return names;
 }
 
@@ -130,6 +136,7 @@ export function repeats(held: Held, next: HandledIdentity, now: number): boolean
   if (mode !== undefined && next.person !== undefined && next.person.mode !== mode) return false;
   return namesOf(next).some((name) => {
     if (seenAt === undefined && next.person !== undefined && name.rule !== "attempt") return false;
+    if (name.rule === "once" && (seenAt === undefined || seenAt === STILL_HELD)) return false;
     if (
       name.rule === "later-attempt" &&
       (seenAt === undefined || !(now - seenAt < DELIVERY_DUPLICATE_WINDOW_MS))
@@ -137,6 +144,14 @@ export function repeats(held: Held, next: HandledIdentity, now: number): boolean
       return false;
     return held.holds(name);
   });
+}
+
+export function sharesOnce(live: HandledIdentity, next: HandledIdentity): boolean {
+  const once = namesOf(next).find(({ rule }) => rule === "once");
+  return (
+    once !== undefined &&
+    namesOf(live).some(({ rule, text }) => rule === "once" && text === once.text)
+  );
 }
 
 export function mayRepeat(held: HandledIdentity, next: HandledIdentity): boolean {
@@ -170,8 +185,11 @@ export function findRepeat<Candidate>(
   next: HandledIdentity,
   now: number
 ): Candidate | undefined {
+  const { once: _, ...own } = next;
+  const isOwn = (candidate: Candidate): boolean => repeats(heldBy(candidate), own, Infinity);
+  if (now === Infinity) return candidates.find(isOwn);
   const found = candidates.filter((candidate) => repeats(heldBy(candidate), next, now));
-  return found.find((candidate) => repeats(heldBy(candidate), next, Infinity)) ?? found[0];
+  return found.find(isOwn) ?? found[0];
 }
 
 export function attemptKey(identity: HandledIdentity): string | undefined {
@@ -302,6 +320,7 @@ export function decideDelivery<Outcome = RecordedOutcome>(
     live?.filter((open) => isSame(open.identity)).at(-1);
   const delivery =
     newest((open) => joins(open, identity)) ??
-    newest((open) => repeats(heldAs(open, STILL_HELD), identity, now));
+    newest((open) => repeats(heldAs(open, STILL_HELD), identity, now)) ??
+    newest((open) => sharesOnce(open, identity));
   return delivery === undefined ? { kind: "unseen" } : { kind: "pending", delivery };
 }

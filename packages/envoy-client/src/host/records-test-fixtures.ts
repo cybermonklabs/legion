@@ -1,4 +1,4 @@
-import { type HandledIdentity, heldAs, repeats } from "./identity";
+import { findRepeat, type HandledIdentity, heldAs } from "./identity";
 import {
   type Binding,
   type ConfirmedHostRecords,
@@ -142,10 +142,11 @@ export function deterministicStore(seed = true) {
     calls.push("findRow");
     if (!addressed(requested) || outage === "findRow")
       return { kind: "unavailable", reason: "transcript unavailable" };
-    const row = rows.find(
-      (candidate) =>
-        (!activeOnly || candidate.active) &&
-        repeats(heldAs(candidate.identity, candidate.at), identity, at)
+    const row = findRepeat(
+      rows.filter((candidate) => !activeOnly || candidate.active),
+      (candidate) => heldAs(candidate.identity, candidate.at),
+      identity,
+      at
     );
     return row === undefined
       ? { kind: "absent" }
