@@ -159,11 +159,21 @@ func (r sizeRoom) requireTextBytes(t *testing.T, when string, want int) {
 
 func requireSaved(t *testing.T, page *statusFramePage, what string, update []byte) {
 	t.Helper()
+	requireAnswer(t, page, what, update, 1)
+}
+
+func requireWaits(t *testing.T, page *statusFramePage, what string, update []byte) {
+	t.Helper()
+	requireAnswer(t, page, what, update, 0)
+}
+
+func requireAnswer(t *testing.T, page *statusFramePage, what string, update []byte, want uint64) {
+	t.Helper()
 	answered := len(page.statuses)
 	page.sendSync(ygsync.EncodeUpdate(update))
 	page.readUntil("the answer to "+what, func() bool { return len(page.statuses) > answered })
-	if page.statuses[answered] != 1 {
-		t.Fatalf("%s was answered %d, want 1", what, page.statuses[answered])
+	if page.statuses[answered] != want {
+		t.Fatalf("%s was answered %d, want %d", what, page.statuses[answered], want)
 	}
 }
 
@@ -228,6 +238,7 @@ func insertedText(t *testing.T, doc *crdt.Doc, text string, marks crdt.Attribute
 }
 
 const (
+	deletedContent     = 1
 	binaryContent      = 3
 	stringContent      = 4
 	formatContent      = 6
@@ -235,8 +246,11 @@ const (
 	anyContent         = 8
 	jsonContent        = 2
 	subdocumentContent = 9
+	hasKey             = 0x20
 
-	xmlTextType = 6
+	xmlElementType = 3
+	xmlHookType    = 5
+	xmlTextType    = 6
 )
 
 func craftedItem(client, clock uint64, kind byte, place, content func(*encoding.Encoder)) []byte {
@@ -302,7 +316,7 @@ func lastTextID(text *crdt.YXmlText) crdt.ID {
 func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 	t.Parallel()
 	const start, large, smallMark = 1_047_000, 1_100_000, 980
-	r := openSizeRoom(t, textOfBytes("```go\ncode\n```\n\n", start), nil)
+	r := openSizeRoom(t, textOfBytes("---\ntitle: One\n---\n\n```go\ncode\n```\n\n", start), nil)
 	other := r.dial(t, currentPageCapabilities)
 	r.requireTextBytes(t, "before the edits", start)
 	for index, row := range []struct {
@@ -400,6 +414,47 @@ func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 					e.WriteAny(strings.Repeat("\x01", 200_000))
 				})
 			}},
+		{name: "an element in the root of the marks with a name of 1,100,000 bytes", change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItemInMarks(client, typeContent, func(e *encoding.Encoder) {
+				e.WriteUint8(xmlElementType)
+				e.WriteVarString(strings.Repeat("e", large))
+			})
+		}},
+		{name: "a hook in the root of the marks with a name of 1,100,000 bytes", change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItemInMarks(client, typeContent, func(e *encoding.Encoder) {
+				e.WriteUint8(xmlHookType)
+				e.WriteVarString(strings.Repeat("h", large))
+			})
+		}},
+		{name: "a deleted entry of the marks with a key of 1,100,000 bytes", change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItem(client, 0, deletedContent|hasKey, func(e *encoding.Encoder) {
+				e.WriteVarUint(1)
+				e.WriteVarString(marksMapName)
+				e.WriteVarString(strings.Repeat("k", large))
+			}, func(e *encoding.Encoder) { e.WriteVarUint(1) })
+		}},
+		{name: "two ends of an author mark with a key of 600,000 bytes", change: func(t *testing.T, d *crdt.Doc, client uint64) []byte {
+			end := func(e *encoding.Encoder) {
+				e.WriteVarString("proofAuthored--" + strings.Repeat("k", 600_000))
+				e.WriteVarString("null")
+			}
+			return mergedEdits(t, craftedItemAfter(client, 0, lastTextID(editedText(t, d)), formatContent, end),
+				craftedItemAfter(client, 1, crdt.ID{Client: crdt.ClientID(client)}, formatContent, end))
+		}},
+		{name: "1,100,000 bytes in the link title of an image without a link", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
+			paragraph := elementOfType(t, d.GetXmlFragment(fragmentName), "paragraph")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) {
+				image := crdt.NewYXmlElement("image")
+				paragraph.InsertElement(tx, paragraph.Len(), image)
+				image.SetAttribute(tx, "src", "https://example.com/a.png")
+				image.SetAttribute(tx, "linkTitle", strings.Repeat("t", large))
+			})
+		}},
+		{name: "1,100,000 bytes in the title of a link in the front matter", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
+			run := elementOfType(t, d.GetXmlFragment(fragmentName), "frontmatter").Children()[0].(*crdt.YXmlText)
+			link := crdt.Attributes{"link": map[string]any{"href": "https://example.com", "title": strings.Repeat("t", large)}}
+			return docspeer.Transact(d, func(tx *crdt.Transaction) { run.Format(tx, 0, len("title"), link) })
+		}},
 		{name: "1,100,000 bytes in the root of the marks", change: func(_ *testing.T, d *crdt.Doc, _ uint64) []byte {
 			root := d.GetText(marksMapName)
 			return docspeer.Transact(d, func(tx *crdt.Transaction) { root.Insert(tx, 0, strings.Repeat("r", large), nil) })
@@ -537,21 +592,51 @@ func TestAPageThatSendsItsWholeDocumentAgainIsSavedPastTheLimit(t *testing.T) {
 	r.requireTextBytes(t, "after the document came again", start+1)
 }
 
+func lastBlockReplacedByText(t *testing.T, writer *crdt.Doc, characters int) []byte {
+	t.Helper()
+	fragment, run := writer.GetXmlFragment(fragmentName), editedText(t, writer)
+	return docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		fragment.Delete(tx, fragment.Len()-1, 1)
+		run.Insert(tx, 0, strings.Repeat("s", characters), nil)
+	})
+}
+
 func TestATextThatDoesNotRenderKeepsItsSizeLimit(t *testing.T) {
 	t.Parallel()
 	const start = 1_047_000
 	r := openSizeRoom(t, textOfBytes("", start), nil)
-	breaking, deleting, other := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
+	breaking, ending, deleting, other := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
 	requireSaved(t, breaking, "a callout with no content", pageChild("", "callout")(t, r.writer(t, 860)))
 	if verdict := r.service.renderingOf(r.service.srv.GetDoc(r.room)).verdictUnder(pmdoc.ServedSchema()); verdict != verdictOutsideSchema {
 		t.Fatalf("the document with the empty callout is %s the schema, want outside", verdict)
 	}
 	r.requireRefused(t, breaking, other, "4,096 characters", "DOC_TOO_LARGE",
 		insertedText(t, r.writer(t, 861), strings.Repeat("x", 4096), nil), [][2]uint64{{861, 0}})
-	writer := r.writer(t, 862)
+	r.requireRefused(t, ending, other, "the end of the callout and 4,096 characters in one edit", "DOC_TOO_LARGE",
+		lastBlockReplacedByText(t, r.writer(t, 862), 4096), [][2]uint64{{862, 0}})
+	writer := r.writer(t, 863)
 	fragment := writer.GetXmlFragment(fragmentName)
-	requireSaved(t, deleting, "a deletion", docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 1, 1) }))
-	requireSaved(t, deleting, "900 characters", insertedText(t, writer, strings.Repeat("s", 900), nil))
+	requireSaved(t, deleting, "the deletion of 11 paragraphs", docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 2, 11) }))
+	requireSaved(t, deleting, "the same edit of a shorter text", lastBlockReplacedByText(t, writer, 4096))
+	r.requireTextBytes(t, "after the edits", start-11*1001+4096)
+}
+
+func TestAnEditThatMakesATextRenderAgainIsHeldToWhatTheTextShows(t *testing.T) {
+	t.Parallel()
+	r := openSizeRoom(t, textOfBytes("", 500_000), nil)
+	page, ending, other := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
+	requireSaved(t, page, "a callout with no content", pageChild("", "callout")(t, r.writer(t, 864)))
+	for _, client := range []crdt.ClientID{865, 866} {
+		writer := r.writer(t, client)
+		paragraph := elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph")
+		requireSaved(t, page, "1,000,000 bytes that the text does not show", docspeer.Transact(writer, func(tx *crdt.Transaction) {
+			paragraph.SetAttribute(tx, "note", strings.Repeat("n", 1_000_000))
+		}))
+	}
+	r.requireRefused(t, ending, other, "the end of the callout and 1,900,000 characters in one edit", "DOC_TOO_LARGE",
+		lastBlockReplacedByText(t, r.writer(t, 867), 1_900_000), [][2]uint64{{867, 0}})
+	requireSaved(t, page, "the end of the callout and 500,000 characters in one edit", lastBlockReplacedByText(t, r.writer(t, 868), 500_000))
+	r.requireTextBytes(t, "after the edits", 1_000_000)
 }
 
 func TestAnEditThatStopsATextFromRenderingIsHeldToTheTextBeforeIt(t *testing.T) {
@@ -792,7 +877,6 @@ func TestAStoredWaitingEditIsJudgedForSizeAsTheRoomJudgesIt(t *testing.T) {
 
 func TestTextInsideAnAttributeIsHeldToTheLimitOfWhatTheTextDoesNotShow(t *testing.T) {
 	t.Parallel()
-	const hasKey = 0x20
 	for _, key := range []string{"note", ""} {
 		t.Run(fmt.Sprintf("the attribute %q", key), func(t *testing.T) {
 			t.Parallel()

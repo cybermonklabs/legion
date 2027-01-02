@@ -304,7 +304,7 @@ func (s *Service) refuseWholeMessage(room string, judge *roomRendering, check fu
 		items := slices.Concat(refused.Items, firstClocks(message.ranges))
 		judge.messages.mu.Unlock()
 		stored := s.refuseMessages(room, judge, judge.refusedBy(refused.Items, message),
-			refusalDecision{items: refused.Items, cause: refused, applied: clocksBefore(view)})
+			refusalDecision{items: refused.Items, cause: refused, applied: clocksBefore(view), sender: judge.instance.senderAdmission(origin)})
 		return &crdt.RefusedItemsError{Items: items, Cause: &decidedRefusal{error: refused.Cause, stored: stored}}
 	}
 }
@@ -322,32 +322,34 @@ func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*w
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
 	from := refusedClocks(items)
-	waiting := slices.Clone(r.messages.waiting)
 	var refused []*waitingMessage
-	take := func(message *waitingMessage) {
+	if message != nil {
 		lowerRefusedClocks(from, firstClocks(message.ranges))
 		refused = append(refused, message)
 	}
-	if message != nil {
-		take(message)
-		waiting = slices.DeleteFunc(waiting, func(other *waitingMessage) bool { return other == message })
+	edits := make([][]guardedRange, len(r.messages.waiting))
+	for index, other := range r.messages.waiting {
+		if other != message {
+			edits[index] = other.ranges
+		}
 	}
-	for more := true; more; {
-		more = false
-		waiting = slices.DeleteFunc(waiting, func(other *waitingMessage) bool {
-			if !anyRefused(from, other.ranges) {
-				return false
-			}
-			held := guardedRangesOf(idsForRanges(other.ranges))
-			if !other.unfinished() && slices.ContainsFunc(items, func(item crdt.ID) bool { return hasClock(held, item) }) {
-				return false
-			}
-			take(other)
-			more = true
-			return true
-		})
+	ordered := inOrder(items)
+	for _, index := range fallenWith(from, edits, func(index int) bool {
+		return !r.messages.waiting[index].unfinished() && holdsAny(ordered, edits[index])
+	}) {
+		refused = append(refused, r.messages.waiting[index])
 	}
 	return refused
+}
+
+func (r *roomRendering) waitingRanges() [][]guardedRange {
+	r.messages.mu.Lock()
+	defer r.messages.mu.Unlock()
+	waiting := make([][]guardedRange, len(r.messages.waiting))
+	for index, message := range r.messages.waiting {
+		waiting[index] = slices.Clone(message.ranges)
+	}
+	return waiting
 }
 
 func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*waitingMessage, decision refusalDecision) <-chan error {
@@ -361,28 +363,7 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 			decision.rest = append(decision.rest, message.ranges...)
 		}
 	}
-	decision.stored, decision.waits = make(map[crdt.ID]int64), make(map[crdt.ID][]guardedRange)
-	from := refusedClocks(decision.items)
-	for _, message := range judge.messages.waiting {
-		if !anyRefused(from, message.ranges) {
-			continue
-		}
-		held, version, holds := guardedRangesOf(idsForRanges(message.ranges)), message.record.version.Load(), false
-		for _, item := range decision.items {
-			if !hasClock(held, item) {
-				continue
-			}
-			holds = true
-			if version != 0 {
-				decision.stored[item] = version
-			} else {
-				decision.waits[item] = rangesAfter(message.ranges, item)
-			}
-		}
-		if holds && decision.alone && !slices.Contains(messages, message) {
-			message.record.standBeside(refusedRanges(from))
-		}
-	}
+	decision.noteWaiting(judge.messages.waiting, messages)
 	judge.messages.mu.Unlock()
 	write := judge.instance.beginRefusal(slices.Concat(decision.items, rest))
 	judge.knowRefused(decision.items, decision.cause)
