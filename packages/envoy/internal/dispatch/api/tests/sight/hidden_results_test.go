@@ -286,14 +286,15 @@ func TestTheChecksOfAParentAnswerForThePlanOfItsChild(t *testing.T) {
 			{current, http.StatusConflict, "DOC_SCHEMA", "document is outside the Proof schema: block default: " + read},
 		} {
 			if reader != apitest.SightControl {
-				row.status, row.code, row.words = http.StatusInternalServerError, "INTERNAL", "internal server error"
+				row.status, row.code = http.StatusConflict, "DOC_SCHEMA"
+				row.words = "document is outside the Proof schema: it is the selected plan of an issue, and you cannot read it. "
 			}
 			answer := results.read(t, row.path, reader)
 			code, words := testserver.RefusalOf(t, answer)
 			if answer.Code != row.status || code != row.code || !strings.HasPrefix(words, row.words) {
 				t.Errorf("GET %s as %s answered %d %s %q, want %d %s %q", row.path, reader, answer.Code, code, words, row.status, row.code, row.words)
 			}
-			for _, named := range []string{plan.ID, results.child, "plan_task", "outside"} {
+			for _, named := range []string{plan.ID, results.child, "plan_task", "needs"} {
 				if strings.Contains(answer.Body.String(), named) && reader != apitest.SightControl {
 					t.Errorf("GET %s as %s answered %s, want no %q in it", row.path, reader, answer.Body, named)
 				}

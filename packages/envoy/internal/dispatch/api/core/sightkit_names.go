@@ -592,6 +592,10 @@ func SeenProjects(ctx context.Context, named []string) []string {
 	return sightkit.SeenProjects(ctx, named)
 }
 
+func SelectedPlanFault(ctx context.Context, q store.Queryer, plan workflowstore.PlanDocument, err error) error {
+	return sightkit.SelectedPlanFault(ctx, q, plan, err)
+}
+
 func ServiceSubjectOf(caller model.Actor) (sightkit.ServiceSubject, bool) {
 	return sightkit.ServiceSubjectOf(caller)
 }
