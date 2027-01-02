@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -75,8 +76,9 @@ func (p sightPlanter) plantConversation() {
 	}
 
 	upload, sent := p.wrote("a file of HIDDEN's first issue", apitest.MultipartRequest(p.t, p.tour.Handler, "/api/v1/issues/"+p.f.Hidden.Issue+"/artifacts",
-		map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("A log."+p.f.Plant("planted38filetext", "the text of a file of an issue", p.f.Hidden.Issue+", log.txt")+"\n"), "alice"),
-		http.StatusCreated, "planted38filetext")
+		map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("A log."+p.f.Plant("planted38filetext", "the text of a file of an issue", p.f.Hidden.Issue+", log.txt")+"\n"+
+			strings.Repeat("A line of the log.\n", filetext.FirstPart/16)+"Its end."+p.f.Plant("planted93laterfiletext", "the text behind the first part of a long file of an issue", p.f.Hidden.Issue+", log.txt")+"\n"), "alice"),
+		http.StatusCreated, "planted38filetext", "planted93laterfiletext")
 	if sent {
 		p.keep("artifact", upload.Artifact.ID)
 	}

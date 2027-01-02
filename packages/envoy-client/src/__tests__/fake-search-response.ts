@@ -4,6 +4,10 @@ import type {
   SearchResultsPage,
   SearchResultsPageAbsentAs,
 } from "@legion/contracts";
+import type {
+  LongFileSearchResults,
+  SearchResult as SearchResultV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 type SearchResponseOverrides = { readonly took_ms?: number } & (
   | SearchResultsPageAbsentAs<never>
@@ -44,4 +48,19 @@ export function fakeSearchResponse(
     );
   }
   return merged as SearchResponse;
+}
+
+export function fakeLongFileResults(
+  hits: readonly SearchResultV2[] = [],
+  overrides: Partial<LongFileSearchResults> = {}
+): LongFileSearchResults {
+  return {
+    items: [...hits],
+    total: hits.length,
+    limit: 5,
+    offset: 0,
+    state: "read",
+    filling: false,
+    ...overrides,
+  };
 }

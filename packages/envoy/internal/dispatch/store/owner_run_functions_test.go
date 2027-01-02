@@ -50,6 +50,7 @@ var ownerRunFunctions = []string{
 	"event_recipients_comment_id",
 	"event_recipients_kept",
 	"events_session_projects_inserted",
+	"file_text_pieces_owe",
 	"file_text_search_items_queue",
 	"going_request_guard",
 	"going_requests_fill",

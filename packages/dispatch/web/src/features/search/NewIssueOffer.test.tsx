@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
 import { lateEndings } from "../../__tests__/late-endings";
+import { longFilesResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -76,6 +77,7 @@ interface Stubs {
 
 function openBar(settings: { label: string; session: string }, answerCard?: "off" | "on"): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const longFiles = spyOn(api, "searchLongFiles").mockResolvedValue(longFilesResponse());
   const newIssueSettings = spyOn(api, "getNewIssueSettings").mockResolvedValue(settings);
   const createIssue = spyOn(api, "createIssue").mockResolvedValue(issue("CORE-7"));
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(
@@ -118,6 +120,7 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
     restore: () => {
       for (const stub of [
         search,
+        longFiles,
         newIssueSettings,
         createIssue,
         uploadArtifact,

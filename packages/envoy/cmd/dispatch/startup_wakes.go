@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
@@ -110,6 +111,7 @@ func (state *startupState) configureWakes() {
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
+	filePiecesWake := wakeFor(jobFilePieces, store.FilePiecesOwedChannel)
 	var versionWordsWakes [search.VersionWordsBuilders]<-chan struct{}
 	for builder := range versionWordsWakes {
 		versionWordsWakes[builder] = wakeFor(jobVersionWords, events.SearchQueueChannel)
@@ -148,6 +150,7 @@ func (state *startupState) configureWakes() {
 		pushReleased:           pushReleased,
 		searchItemsQueue:       searchItemsQueueWake,
 		fileText:               fileTextWakes,
+		filePieces:             filePiecesWake,
 		versionWords:           versionWordsWakes,
 		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,

@@ -27,6 +27,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { pictureDocument } from "../../__tests__/document-rows";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { longFilesResponse } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
 import { AgentThread } from "../agent-view/AgentThread";
 import { dispatchMetadata, type KeyedMessage, turnKey } from "../agent-view/dispatch-marks";
@@ -552,6 +553,7 @@ test("a search hit's snippet renders formatted with the matched words still high
     snippet_tree: marked.snippet,
   };
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+  const longFiles = spyOn(api, "searchLongFiles").mockResolvedValue(longFilesResponse());
   const view = render(
     <Providers>
       <KeymapProvider>
@@ -574,6 +576,7 @@ test("a search hit's snippet renders formatted with the matched words still high
   } finally {
     view.unmount();
     search.mockRestore();
+    longFiles.mockRestore();
     getIssueSummary.mockRestore();
   }
 });
@@ -1000,6 +1003,7 @@ describe("a Dispatch picture on every surface", () => {
       snippet_tree: marked.snippet,
     };
     const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+    const longFiles = spyOn(api, "searchLongFiles").mockResolvedValue(longFilesResponse());
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
     const view = render(
       <Providers>
@@ -1022,6 +1026,7 @@ describe("a Dispatch picture on every surface", () => {
     } finally {
       view.unmount();
       search.mockRestore();
+      longFiles.mockRestore();
       listProjects.mockRestore();
     }
   });

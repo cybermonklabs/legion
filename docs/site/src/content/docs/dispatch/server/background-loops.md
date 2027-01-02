@@ -76,6 +76,10 @@ Nothing wakes the coverage loop when the last such process stops, so the loop lo
 
 With `DISPATCH_FILE_SEARCH` at `off` or `uploads`, the backlog lane of the file text extractor still reads each text that is owed, and rows left in `file_text_search_owed` do not make it run.
 
+The loop that writes the pieces of long files waits on a channel of its own, `dispatch_file_pieces_owed`, which the trigger `file_text_pieces_owe` notifies.
+The wake of the event log would not do, because a text that the file text extractor writes appends no event.
+Its [fill of the files stored before](/legion/dispatch/server/backfills/#backfilling-the-pieces-of-long-files) takes no lease: the processes take turns through `next_at` of `file_text_pieces_fill`, which also gives all of them one pace.
+
 With `DISPATCH_SEARCH_FILL=off`, the boot reads whether the keyword table and its cursor table each hold a row.
 The read can still scan dead rows before it finds a live one, so it runs under a statement timeout as well as a lock timeout.
 PostgreSQL reports a lock timeout of that read as SQLSTATE `55P03` and a statement timeout as `57014`, and the boot goes on after either.

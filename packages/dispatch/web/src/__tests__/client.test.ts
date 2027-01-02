@@ -37,6 +37,7 @@ import {
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { longFilesResponse } from "./search-fixture";
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -2083,6 +2084,19 @@ test("every search goes to /api/v2/search-results, whatever narrows it", async (
     "/api/v2/search-results?q=astrolabe&number_project=INFRA&keywords_only=true",
     "/api/v2/search-results?q=astrolabe&author=sami%40example.com&from=2026-11-01T00%3A00%3A00Z",
     "/api/v2/search-results?q=astrolabe&kind=issue&kind=document",
+  ]);
+});
+
+test("the long files of a search are asked for with its filters and a place to go on from", async () => {
+  const stub = stubFetch(() => Response.json(longFilesResponse()));
+  const api = createApiClient(stub.fetch);
+
+  await api.searchLongFiles("astrolabe");
+  await api.searchLongFiles("astrolabe", { offset: 10, project: ["LEGION"], status: "done" });
+
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/long-file-search-results?q=astrolabe",
+    "/api/v2/long-file-search-results?q=astrolabe&offset=10&project=LEGION&status=done",
   ]);
 });
 

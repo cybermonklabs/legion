@@ -1,6 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
 import {
+  LONG_FILES_FAILED_NOTICE,
+  LONG_FILES_FILLING_NOTICE,
+  LONG_FILES_HEADING,
+  longFilesOnlyNotice,
+  longFilesTimedOutNotice,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
@@ -9,6 +14,7 @@ import {
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
 import type {
+  LongFileSearchResults,
   SearchOpenedHit,
   SearchOpenedHitInput,
   SearchResult,
@@ -33,8 +39,9 @@ import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { longFilesResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
@@ -49,7 +56,7 @@ import { appKeymap } from "../shell/keymap";
 import { ShellSearch } from "../shell/ShellDialogs";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { searchAnswer } from "./search-fixture";
-import { optionId } from "./search-model";
+import { longFileOptionId, optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
 
 beforeAll(async () => {
@@ -92,8 +99,10 @@ beforeEach(() => {
 afterEach(realClock);
 
 let getIssueSummary: Mock<typeof api.getIssueSummary>;
+let longFiles: Mock<typeof api.searchLongFiles>;
 
 beforeEach(() => {
+  longFiles = spyOn(api, "searchLongFiles").mockImplementation(async () => longFilesResponse());
   getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
     Promise.resolve({
       documents: [],
@@ -107,6 +116,7 @@ beforeEach(() => {
 
 afterEach(() => {
   getIssueSummary.mockRestore();
+  longFiles.mockRestore();
 });
 
 function CurrentRoute(): ReactNode {
@@ -1998,6 +2008,11 @@ test("a chip narrows the search, reads back in the person's words, and comes off
         aborts
       )
     );
+    expect(longFiles).toHaveBeenLastCalledWith(
+      "astrolabe",
+      { offset: 0, status: "in_progress" },
+      aborts
+    );
 
     const chip = within(bar()).getByRole("button", { name: "Remove Status In progress filter" });
     expect(chip.textContent).toContain("Status In progress");
@@ -2303,6 +2318,7 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
       { keywords_only: true, number_project: "LEGION" },
       aborts
     );
+    expect(longFiles.mock.calls).toEqual([["astrolabe", { offset: 0 }, aborts]]);
     expect(screen.queryByRole("button", { name: /^Remove Project/ })).toBeNull();
     await openFilters(user);
     expect(screen.getByRole("button", { name: "Project" })).not.toBeNull();
@@ -2804,4 +2820,266 @@ test("with the answer card preview off, links in a hit's snippet and in its ask'
 
 test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
   expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
+});
+
+function fileHit(number: number): SearchResult {
+  const snippet = `an <mark>issue</mark> at line ${number}`;
+  return {
+    artifact: { name: `run-${number}.log`, slug: `run-${number}-log` },
+    href: `/issues/LEGION-7/run-${number}-log?q=issue`,
+    id: `file-${number}`,
+    kind: "document",
+    owner: { key: "LEGION-7", kind: "issue", status: "todo", title: "Nightly runs" },
+    rank: 1,
+    snippet,
+    snippet_tree: snippetTree(snippet),
+  };
+}
+
+function fileHits(from: number, to: number): SearchResult[] {
+  return Array.from({ length: to - from + 1 }, (_, index) => fileHit(from + index));
+}
+
+const fileIds = (from: number, to: number) => fileHits(from, to).map(longFileOptionId);
+
+const readingLongFiles = () => screen.queryByTestId("search-long-files-reading");
+const longFilesList = () => screen.queryByRole("listbox", { name: LONG_FILES_HEADING });
+
+test("the long files found come in below the results and what follows them, and take no highlight but the arrows'", async () => {
+  const user = userOnFakeClock();
+  const unregister = registerClose([]);
+  const hit = issueHit("LEGION-3");
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer([hit]),
+    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
+    search_id: "a-search",
+  });
+  const opened = spyOn(api, "reportOpenedHit").mockImplementation(storedHit);
+  const answer = Promise.withResolvers<LongFileSearchResults>();
+  longFiles.mockReturnValue(answer.promise);
+  const view = renderPaletteHost();
+
+  try {
+    const input = await searchFor(user, "issue");
+    await waitFor(() => expect(optionIds()).toEqual([optionId(hit), CLOSE_ROW]));
+    expect(readingLongFiles()).toBeInTheDocument();
+    expect(longFilesList()).not.toBeInTheDocument();
+    expect(longFiles.mock.calls).toEqual([["issue", { offset: 0 }, aborts]]);
+
+    await act(async () => answer.resolve(longFilesResponse(fileHits(1, 2))));
+    await waitFor(() => expect(optionIds()).toEqual([optionId(hit), CLOSE_ROW, ...fileIds(1, 2)]));
+    expect(readingLongFiles()).not.toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+    const list = longFilesList() as HTMLElement;
+    expect(
+      screen.getByTestId("search-degraded").compareDocumentPosition(list) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(input.getAttribute("aria-controls")?.split(" ")).toContain(list.id);
+    expect(within(list).getByText("run-1.log")).toBeVisible();
+    await waitFor(() =>
+      expect(within(list).getAllByText("issue", { selector: "mark" })).toHaveLength(2)
+    );
+
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", fileIds(2, 2)[0]);
+    await user.keyboard("{ArrowDown}");
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(hit));
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(screen.getByTestId("current-route").textContent).toBe(fileHit(1).href);
+    expect(opened).not.toHaveBeenCalled();
+  } finally {
+    search.mockRestore();
+    opened.mockRestore();
+    unregister();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("long files that answer before the results are drawn with them, and a search whose results fail still draws them", async () => {
+  const user = userOnFakeClock();
+  const answer = Promise.withResolvers<SearchResultsV2>();
+  const search = spyOn(api, "search").mockReturnValue(answer.promise);
+  longFiles.mockResolvedValue(longFilesResponse([fileHit(1)]));
+  const view = renderPalette();
+
+  try {
+    await typeAndWait(user, "issue", KEYSTROKE_DEBOUNCE_MS);
+    await waitFor(() => expect(longFiles).toHaveBeenCalled());
+    await settle();
+    expect(optionIds()).toEqual([]);
+
+    await act(async () => answer.reject(new Error("503")));
+    await waitFor(() => expect(optionIds()).toEqual(fileIds(1, 1)));
+    expect(screen.getByRole("alert")).toHaveTextContent("Search failed.");
+    const input = screen.getByRole("combobox", { name: "Search" });
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("Show more reads on in the long files while more can match, and the highlight goes on to the first new one", async () => {
+  const user = userOnFakeClock();
+  const hit = issueHit("LEGION-3");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+  const pages: (() => Promise<LongFileSearchResults>)[] = [
+    async () => longFilesResponse(fileHits(1, 10), { total: 12 }),
+    ...Array.from({ length: 3 }, () => () => Promise.reject(new Error("503"))),
+    async () =>
+      longFilesResponse([fileHit(10), fileHit(11)], { offset: 10, total: 12, total_capped: true }),
+    async () => longFilesResponse([], { offset: 12, total: 12, total_capped: true }),
+  ];
+  longFiles.mockImplementation(async () => await (pages.shift() as (typeof pages)[number])());
+  const view = renderPalette();
+  const more = () => screen.queryByRole("option", { name: "Show more" });
+
+  try {
+    const input = await searchFor(user, "issue");
+    await waitFor(() => expect(more()).toBeInTheDocument());
+    expect(optionIds()).toEqual([optionId(hit), ...fileIds(1, 10), more()?.id as string]);
+
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveAttribute("aria-activedescendant", more()?.id);
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(LONG_FILES_FAILED_NOTICE)).toBeVisible();
+    expect(optionIds()).toEqual([optionId(hit), ...fileIds(1, 10), more()?.id as string]);
+
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(optionIds()).toEqual([optionId(hit), ...fileIds(1, 11), more()?.id as string])
+    );
+    expect(screen.queryByText(LONG_FILES_FAILED_NOTICE)).not.toBeInTheDocument();
+    expect(input).toHaveAttribute("aria-activedescendant", fileIds(11, 11)[0]);
+
+    await user.click(more() as HTMLElement);
+    await waitFor(() => expect(more()).not.toBeInTheDocument());
+    expect(optionIds()).toEqual([optionId(hit), ...fileIds(1, 11)]);
+    expect(input).toHaveAttribute("aria-activedescendant", fileIds(11, 11)[0]);
+    expect(longFiles.mock.calls.map(([, options]) => options?.offset)).toEqual([
+      0, 10, 10, 10, 10, 12,
+    ]);
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test.each<[string, () => Promise<LongFileSearchResults>, readonly string[]]>([
+  [
+    "the time ran out with files found",
+    async () =>
+      longFilesResponse([fileHit(1)], { filling: true, state: "timed_out", total_capped: true }),
+    [LONG_FILES_HEADING, longFilesTimedOutNotice(1), LONG_FILES_FILLING_NOTICE],
+  ],
+  [
+    "the time ran out with none found",
+    async () => longFilesResponse([], { state: "timed_out", total_capped: true }),
+    [LONG_FILES_HEADING, longFilesTimedOutNotice(0)],
+  ],
+  [
+    "older files still wait to be prepared",
+    async () => longFilesResponse([], { filling: true }),
+    [LONG_FILES_HEADING, LONG_FILES_FILLING_NOTICE],
+  ],
+  ["the request failed", () => Promise.reject(new Error("503")), [LONG_FILES_FAILED_NOTICE]],
+  ["nothing was found", async () => longFilesResponse(), []],
+  ["the server searches no files", async () => longFilesResponse([], { state: "off" }), []],
+  ["the server has no such list", () => Promise.reject(notOfferedYetError()), []],
+])("where %s, the bar says so below its results, and nothing more", async (_, answer, said) => {
+  const user = userOnFakeClock();
+  const hit = issueHit("LEGION-3");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([hit]));
+  const held = Promise.withResolvers<void>();
+  longFiles.mockImplementation(async () => {
+    await held.promise;
+    return await answer();
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "issue");
+    expect(readingLongFiles()).toBeInTheDocument();
+    await act(async () => held.resolve());
+    await waitFor(() => expect(readingLongFiles()).not.toBeInTheDocument());
+
+    const shown = [
+      LONG_FILES_HEADING,
+      longFilesTimedOutNotice(0),
+      longFilesTimedOutNotice(1),
+      LONG_FILES_FILLING_NOTICE,
+      LONG_FILES_FAILED_NOTICE,
+    ].filter((words) => screen.queryByText(words) !== null);
+    expect(shown).toEqual([...said]);
+    expect(optionIds()[0]).toBe(optionId(hit));
+    expect(screen.queryByTestId("search-long-files") !== null).toBe(said.length > 0);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a search that another replaces stops reading its long files, and its late answer is not drawn", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([issueHit("LEGION-3")]));
+  const late = Promise.withResolvers<LongFileSearchResults>();
+  const signals: (AbortSignal | undefined)[] = [];
+  longFiles.mockImplementation((words, _options, init) => {
+    signals.push(init?.signal);
+    return words === "issue" ? late.promise : Promise.resolve(longFilesResponse([fileHit(2)]));
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "issue");
+    await waitFor(() => expect(readingLongFiles()).toBeInTheDocument());
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false]);
+
+    await typeAndWait(user, "issues", KEYSTROKE_DEBOUNCE_MS);
+    expect(signals[0]?.aborted).toBe(true);
+    await act(async () => late.resolve(longFilesResponse([fileHit(1)])));
+    await waitFor(() => expect(optionIds()).toContain(fileIds(2, 2)[0]));
+    expect(optionIds()).not.toContain(fileIds(1, 1)[0]);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a search with no result says so only once its long files hold none either", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  const none = 'No results for "issue"';
+  const answer = Promise.withResolvers<LongFileSearchResults>();
+  longFiles.mockReturnValueOnce(answer.promise);
+  const view = renderPalette();
+
+  try {
+    await typeAndWait(user, "issue", KEYSTROKE_DEBOUNCE_MS);
+    await waitFor(() => expect(readingLongFiles()).toBeInTheDocument());
+    expect(screen.queryByText(none)).not.toBeInTheDocument();
+
+    await act(async () => answer.resolve(longFilesResponse([fileHit(1)])));
+    expect(await screen.findByText(longFilesOnlyNotice("issue"))).toBeVisible();
+    const boxes = screen.getAllByRole("listbox").map((box) => box.id);
+    expect(boxes).toEqual([longFilesList()?.id ?? ""]);
+    expect(
+      screen.getByRole("combobox", { name: "Search" }).getAttribute("aria-controls")?.split(" ")
+    ).toEqual(boxes);
+    expect(screen.queryByText(none)).not.toBeInTheDocument();
+
+    await typeAndWait(user, "issues", KEYSTROKE_DEBOUNCE_MS);
+    expect(await screen.findByText('No results for "issues"')).toBeVisible();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
 });

@@ -523,6 +523,8 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobFileTextExtractor, seed: (*workerAloneRig).seedFileText, check: workerAloneSQL(`select exists (
 		select from file_text f join artifacts a on a.id = f.artifact_id
 		where a.slug = 'alone.txt' and f.number = 1 and f.state = 'text' and f.text = 'A file the worker reads.')`)},
+	{job: jobFilePieces, seed: (*workerAloneRig).seedStoredLongFile, after: (*workerAloneRig).addLongFile, check: workerAloneSQL(`select count(distinct a.slug) = 2
+		from file_text_pieces p join artifacts a on a.id = p.artifact_id where a.slug in ('fresh.log', 'stored-before.log')`)},
 	{job: jobSearchCounts, seed: (*workerAloneRig).seedSearchCounts, check: workerAloneSQL(`select
 		(select done from search_items_bm25_terms_fill)
 		and exists (select from search_items_bm25_terms where kind = 'comment' and id = '` + bm25OwedItem + `')

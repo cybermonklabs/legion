@@ -31,6 +31,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/search-coverage":                     filteredBefore,
 	"GET /api/v2/search-records":                      filteredBefore,
 	"GET /api/v2/search-results":                      filteredBefore,
+	"GET /api/v2/long-file-search-results":            filteredBefore,
 	"GET /api/v2/settings/new-issue":                  filteredBefore,
 	"GET /api/v2/snippets":                            "it answers what GET /api/v2/repositories/{owner}/{repo}/snippet answers, by the same function",
 	"GET /api/v2/workflow-changes":                    filteredBefore,

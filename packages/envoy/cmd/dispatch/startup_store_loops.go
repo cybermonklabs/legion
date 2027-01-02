@@ -41,6 +41,12 @@ var bm25CountsPauseLines = textversions.PauseLines{
 	ReadError: "dispatch: BM25 count fill could not read database load",
 }
 
+var filePiecesPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: the fill of the long files' pieces paused: database load reached the bound",
+	Continues: "dispatch: the fill of the long files' pieces continues: database load fell below the bound",
+	ReadError: "dispatch: the fill of the long files' pieces could not read database load",
+}
+
 func (startup *startupState) fillPause(database store.Queryer, lines textversions.PauseLines) func(context.Context) error {
 	return textversions.NewPause(textversions.NewLoadSignal(database), startup.boot.TextFillPauseBackends, clock.Real(), slog.Default(), lines)
 }
@@ -90,6 +96,9 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobFileTextExtractor, func() {
 		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
+	})
+	runner.startJob(jobFilePieces, func() {
+		documents.RunFilePieces(ctx, database, startup.fillPause(database.Pool, filePiecesPauseLines), wakes.filePieces)
 	})
 	runner.startJob(jobSearchCounts, func() {
 		search.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)

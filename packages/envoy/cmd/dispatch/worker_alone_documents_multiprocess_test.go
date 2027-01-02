@@ -26,7 +26,6 @@ func (r *workerAloneRig) seedPlainRefreshToken() {
 	r.exec(`insert into people (email, refresh_token, confirmed_at) values ('plain-token@example.com', 'plain', now())`)
 }
 
-// checkTokenRepair: a worker with no sign-in pool cannot revoke the token, so the repair ends with its one failure.
 func (r *workerAloneRig) checkTokenRepair() {
 	ended := logLine("dispatch: retired the refresh tokens stored in plain text", "retired", "0", "failed", "1")
 	r.waitFor("the token repair to end", func() bool { return r.p.loggedLine(ended) })
@@ -124,6 +123,20 @@ func (r *workerAloneRig) seedFileText() {
 	r.exec(`insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		values ($1, 1, $2::bytea, 'text/plain', length($2::bytea), encode(sha256($2::bytea), 'hex'), '[]')`, id, []byte("A file the worker reads."))
 }
+
+func (r *workerAloneRig) insertLongFile(slug string) {
+	r.exec(`with file as (
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('ACME-1', 'ACME', $1, $1, 'file', `+workerAloneActor+`) returning id)
+		insert into file_text (artifact_id, number, state, text) select id, 1, 'text', repeat('a line of a log ', 5000) from file`, slug)
+}
+
+func (r *workerAloneRig) seedStoredLongFile() {
+	r.insertLongFile("stored-before.log")
+	r.exec(`delete from file_text_pieces_owed`)
+}
+
+func (r *workerAloneRig) addLongFile() { r.insertLongFile("fresh.log") }
 
 func (r *workerAloneRig) seedDocument(slug, markdown string) string {
 	r.t.Helper()
@@ -286,8 +299,6 @@ const (
 	workerAloneTesterWaitArchitect = "worker-alone-architect"
 )
 
-// seedTesterWait stores a tester report that has waited eleven minutes for its decision, under a
-// task plan, with a proven architect: the tester wait notices owe that architect one notice.
 func (r *workerAloneRig) seedTesterWait() {
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
 		textversionstest.InsertIssue(r.t, tx, 40, "Tester report waits for its checks")

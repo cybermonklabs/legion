@@ -447,9 +447,10 @@ var deletedRoutes = map[string]deletedRoute{
 }
 
 var deletedSearchTargets = map[string]string{
-	"GET /api/v1/search":         "/api/v1/search?q=" + apitest.DeletedSearchWord + "&project=",
-	"GET /api/v1/search/results": "/api/v1/search/results?q=" + apitest.DeletedSearchWord + "&keywords_only=true&project=",
-	"GET /api/v2/search-results": "/api/v2/search-results?q=" + apitest.DeletedSearchWord + "&project=",
+	"GET /api/v1/search":                   "/api/v1/search?q=" + apitest.DeletedSearchWord + "&project=",
+	"GET /api/v1/search/results":           "/api/v1/search/results?q=" + apitest.DeletedSearchWord + "&keywords_only=true&project=",
+	"GET /api/v2/search-results":           "/api/v2/search-results?q=" + apitest.DeletedSearchWord + "&project=",
+	"GET /api/v2/long-file-search-results": "/api/v2/long-file-search-results?q=" + apitest.DeletedSearchWord + "&project=",
 }
 
 func (route deletedRoute) TargetOf(name string, f *deletedFixture, s deletedSubject) string {

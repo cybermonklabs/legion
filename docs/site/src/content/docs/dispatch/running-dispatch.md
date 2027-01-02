@@ -1796,10 +1796,10 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-Both search fills, the keyword fill and the BM25 counts fill, run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` act only there, and only their logs hold the lines of a pause.
+The three search fills, which are the keyword fill, the BM25 counts fill and the [fill of the long files' pieces](/legion/dispatch/server/backfills/#backfilling-the-pieces-of-long-files), run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` act only there, and only their logs hold the lines of a pause.
 [Moving the search fills to `worker`](#moving-the-search-fills-to-worker) says what to do for a deploy or a rollback that crosses the release which moved them there.
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
-The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
+The three fills pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
 Where their logs show a pause most of the time and no failed read of that number, the setting is too low for the ordinary load of your database: its description says how to choose the number.
 A running build of the meaning graphs, a running step of the search index compaction and a running write-out of a keyword index do not count.
 The walk does not pause, and it goes first: while the fill works or pauses, the job looks about once a minute for a project whose counts are owed, and where it finds one the fill stops until the walk is done.

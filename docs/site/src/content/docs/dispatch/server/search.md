@@ -63,6 +63,30 @@ Dispatch reads and stores the text of files at every value, so a later `all` bri
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
 No window of a file is embedded, so a search by meaning finds none, and a search at a past time covers no file.
 
+### Further back in long files
+
+`GET /api/v2/long-file-search-results` finds uploaded text files by what stands behind their first 64 KiB, and the page and `dispatch search` show them under the results as "Further back in long files".
+It is a read of its own with its own time limit, so the results never wait for it.
+A file is listed when the text behind its first 64 KiB (`filetext.FirstPart`) holds a word of the query that the first 64 KiB lack, or completes a quoted phrase or an `OR`.
+A file can therefore stand in both lists.
+Words, quoted phrases, `OR` and a leading minus hold over the whole stored text, which is the file's first 1 MiB: an excluded word takes the file out wherever it stands.
+
+`file_text_pieces` holds each text longer than 64 KiB in pieces of at most 32 KiB, as a 64-bit number for each word (`store.FilePieceWordsSQL`), with no copy of the text and no positions.
+A GIN index finds the files by word.
+It holds the words of the first 64 KiB and those of the rest as one set each (`part_words`), and its keys start with the number of a segment that 1,000 files share, so that writing a file changes few pages of it.
+Two words can share a number, and two words of a phrase can stand apart, so a phrase is then tested in the file's own text, for the best files first and only until the page is full.
+That is why `total_capped` can say that more files match than `total` counts.
+A piece repeats the last words of the one before, so that a phrase across the cut is found.
+PostgreSQL keeps at most 255 positions of a word in one vector, so a phrase with a more frequent word is tested again over short windows of the piece.
+
+The order is the sum of the weights of the query's words that the whole file holds, where a word that fewer of the reader's files hold weighs more, and then the newest version.
+The access rule stands in the statement that finds the files, before the weights, the order and the count, so a file that the reader may not see changes none of them.
+No request may read `file_text_pieces`: the server finds the files as itself, and reads the name and the passage of each listed file as the caller, under the row policies.
+
+With `DISPATCH_FILE_SEARCH=off` the answer's `state` is `off` and the list is not shown.
+The pieces are written at every value of the setting, so the list is whole once the setting lets it be read.
+`filling` is true while the [fill of the files stored before](/legion/dispatch/server/backfills/#backfilling-the-pieces-of-long-files) still has files to write.
+
 **Rebuilding the search table.**
 
 Keep a Dispatch server with the `worker` role running while the queue worker rebuilds the rows.

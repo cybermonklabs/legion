@@ -40,6 +40,11 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
+    request: "GET //stub/api/v2/long-file-search-results?offset=0&q=operations",
+    row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
+  },
+  {
+    project: "stub",
     request: "GET //stub/api/v1/issues?open=true&project=CORE",
     row: "a board card's row runs on the card that opened the palette",
   },
@@ -55,6 +60,11 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
+    request: "GET //stub/api/v2/long-file-search-results?offset=0&q=open+the+row",
+    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
+  },
+  {
+    project: "stub",
     request: "GET //stub/api/v1/issues?open=true&project=OPS",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
@@ -66,6 +76,11 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
+    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/long-file-search-results?offset=0&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   }
 );

@@ -29,6 +29,7 @@ func newStoredTextWorld(t *testing.T) *routedrives.DriveWorld {
 		t.Fatalf("seed a command-bar run, whose node carries its words: %v", err)
 	}
 	world.Values["runRef"] = url.QueryEscape("dispatch://interaction/" + run.ID)
+	world.SeedLongFile(t)
 	testserver.AwaitSettledDocuments(t, world.Raw)
 	apitest.DrainSearchItems(t, t.Context(), world.Raw)
 	return world

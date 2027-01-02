@@ -1,7 +1,7 @@
 import type { Actor } from "@legion/contracts";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { issueEndpoints } from "../endpoints/issues";
-import { searchResults } from "../endpoints/search";
+import { longFileSearchResults, searchResults } from "../endpoints/search";
 import { shellEndpoints } from "../endpoints/shell";
 import { askReply, threadEndpoints, threadReadMark } from "../endpoints/threads";
 import { agentSession, askThread, type Issue, person, project, world } from "../world";
@@ -76,6 +76,7 @@ export function shellScenario(): Scenario {
       ...agentEndpoints,
       agentStates,
       searchResults,
+      longFileSearchResults,
     ],
     start: "/",
     world: world({

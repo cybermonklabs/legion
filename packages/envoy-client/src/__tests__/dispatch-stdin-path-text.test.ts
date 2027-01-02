@@ -8,6 +8,7 @@ import { z } from "zod";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags, commandName, type ParsedCommand, parseCommand } from "../dispatch-command";
 import { realZodSchemaApi } from "../zod-schema-api";
+import { fakeLongFileResults, fakeSearchResponse } from "./fake-search-response";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const noFiles = {
@@ -512,6 +513,8 @@ const lookups: Record<string, unknown> = {
     primary_artifact_id: ARTIFACT_ID,
     artifacts: [{ id: ARTIFACT_ID, name: "spec.md", slug: "spec", kind: "doc", primary: true }],
   },
+  "/api/v1/search": fakeSearchResponse([]),
+  "/api/v2/long-file-search-results": fakeLongFileResults(),
 };
 interface Recorded {
   readonly line: string;
@@ -629,7 +632,11 @@ describe("the command against a server that records every request", () => {
         "body",
         ["message", "--issue", "INFRA-6037", "--body", prose],
       ],
-      [["GET /api/v1/search"], "q", ["search", "--query", prose]],
+      [
+        ["GET /api/v1/search", "GET /api/v2/long-file-search-results"],
+        "q",
+        ["search", "--query", prose],
+      ],
       [
         [`POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`],
         "summary",
@@ -648,14 +655,16 @@ describe("the command against a server that records every request", () => {
         const given = form(prose).join(" ");
         const carriers = requests.filter((request) => JSON.stringify(request).includes(prose));
         expect(
-          carriers.map(
-            ({ line, fields }) =>
-              `${line} ${
-                Object.keys(fields)
-                  .filter((key) => fields[key] === prose)
-                  .join(",") || "?"
-              }`
-          ),
+          carriers
+            .map(
+              ({ line, fields }) =>
+                `${line} ${
+                  Object.keys(fields)
+                    .filter((key) => fields[key] === prose)
+                    .join(",") || "?"
+                }`
+            )
+            .sort(),
           given
         ).toEqual(targets.map((target) => `${target} ${field}`));
         for (const path of STDIN_SPELLINGS) {

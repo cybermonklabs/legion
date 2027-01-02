@@ -41,7 +41,7 @@ import {
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeLongFileResults, fakeSearchResponse } from "./fake-search-response";
 
 const GOLDEN = path.resolve(import.meta.dir, "fixtures/command-surface.json");
 const UPDATE = process.env["UPDATE_COMMAND_SURFACE"] === "1";
@@ -147,6 +147,8 @@ function answerFor(
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
+    case "GET /api/v2/long-file-search-results":
+      return response(fakeLongFileResults());
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
     case "GET /api/v2/agents/states":

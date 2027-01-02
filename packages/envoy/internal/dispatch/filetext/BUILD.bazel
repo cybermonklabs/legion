@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "filetext",
-    srcs = ["text.go"],
+    srcs = [
+        "pieces.go",
+        "text.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/filetext",
     visibility = ["//packages/envoy:__subpackages__"],
 )
@@ -10,6 +13,9 @@ go_library(
 go_test(
     name = "filetext_test",
     size = "small",
-    srcs = ["text_test.go"],
+    srcs = [
+        "pieces_test.go",
+        "text_test.go",
+    ],
     deps = [":filetext"],
 )

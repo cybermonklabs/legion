@@ -296,7 +296,7 @@ describe("each read command with and without --as-of", () => {
 
   test("search at a cut names an ask hit's link and snippet left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.search, {
-      noHistory: [],
+      noHistory: ["GET /api/v2/long-file-search-results"],
       parts: [],
       fields: [
         "the link of each ask hit whose document changed since",

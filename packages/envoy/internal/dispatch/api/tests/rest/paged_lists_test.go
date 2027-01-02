@@ -55,6 +55,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 
 var listsWithoutAFixedOrder = map[string]string{
 	"/api/v2/agents/{session_id}/answers": "until comments and their deliveries are one table",
+	"/api/v2/long-file-search-results":    "each page is ranked again",
 	"/api/v2/search-results":              "each page is ranked again",
 }
 
@@ -112,6 +113,7 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/issues/{key}/subscribers",
 	"/api/v2/known-sessions",
 	"/api/v2/lens-kinds",
+	"/api/v2/long-file-search-results",
 	"/api/v2/machine-logins",
 	"/api/v2/me/agent-tokens",
 	"/api/v2/me/answers",
@@ -304,8 +306,9 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 // change between two pages (pageFaults). It offers an order that no change moves, and is read in such
 // an order where the query names none.
 //
-// A list that is paged by offset alone stands in listsPagedByOffsetAlone, which only gets shorter: a
-// list that is not on it declares its orders and has a fixture here. A list on it that is deleted may
+// A list that is paged by offset alone stands in listsPagedByOffsetAlone, which gets longer only by a
+// search, whose rank is no order of columns: a list that is not on it declares its orders and has a
+// fixture here. A list on it that is deleted may
 // stay there, where routes/v2/ended says that its route ended.
 func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 	t.Parallel()

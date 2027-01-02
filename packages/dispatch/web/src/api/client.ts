@@ -1820,6 +1820,14 @@ export class DispatchApiClient {
     return this.read("/api/v2/search-results", {}, { q: query, ...options }, init);
   }
 
+  searchLongFiles(
+    query: string,
+    options: Omit<Query<"/api/v2/long-file-search-results", "get">, "q"> = {},
+    init: { signal?: AbortSignal } = {}
+  ) {
+    return this.read("/api/v2/long-file-search-results", {}, { q: query, ...options }, init);
+  }
+
   reportOpenedHit(
     searchId: string,
     input: Body<"/api/v2/search-records/{id}/opened-hits", "post">,

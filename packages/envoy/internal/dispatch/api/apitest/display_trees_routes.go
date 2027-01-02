@@ -225,6 +225,7 @@ const (
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
 		"(searchkit's RelatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
 		"(searchkit's suggestionFromResult)"
+	noAskAmongLongFiles        = "the list holds uploaded files alone (searchkit's SearchLongFiles), and an ask's answer and resolution are an ask's"
 	noTextOnTheIssuesDocuments = "the issue read builds its document rows with no include " +
 		"(ArtifactRowsV2 with an empty ArtifactV2Include), and a markdown and its asks are include=text's"
 	noBlockAboveABroadcastCopy = "each recipient's message is the copy the broadcast sent, which replies to " +

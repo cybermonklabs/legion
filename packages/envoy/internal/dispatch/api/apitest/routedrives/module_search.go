@@ -12,6 +12,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 			{Path: "kinds.*.oldest_lacking_seconds", Reason: "how long the oldest item lacking a vector has waited, counted to the moment of the read"},
 			{Path: "total.oldest_lacking_seconds", Reason: "the same wait, over every kind"},
 		}},
+	"GET /api/v2/long-file-search-results": {Target: "/api/v2/long-file-search-results?q=drive", Statement: apitest.StatementOf(`\bfrom\s+file_text_pieces\s+p\s+where\b`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{

@@ -151,6 +151,7 @@ import {
   type IssueReadV2,
   type IssueRuns,
   type IssueTreeRead,
+  type LongFileSearchResults,
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
@@ -2119,6 +2120,17 @@ export class DispatchClient {
       ? ["api", "v1", "search"]
       : ["api", "v1", "search", "results"];
     return this.#read(path, request, read);
+  }
+
+  async searchLongFiles(
+    query: string,
+    options: Omit<SearchOptions, "offset"> = {}
+  ): Promise<LongFileSearchResults> {
+    return this.#read(
+      ["api", "v2", "long-file-search-results"],
+      { q: query, ...options },
+      { noRouteStands: true }
+    );
   }
 
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {

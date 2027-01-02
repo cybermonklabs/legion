@@ -520,5 +520,12 @@ Results are grouped by the issue or document they belong to. Choosing a document
 document and highlights the first place the words appear. Text typed into a live document can take
 about two seconds to show up in search.
 
+Where Dispatch searches uploaded text files, a second list stands below the results: **Further back
+in long files**. It holds the files that match by what comes after their first 64 KiB. This search
+takes longer, so the results come first and the list follows. The palette shows 10 files at a time,
+and **Show more** adds the next ones. `dispatch search` prints the first 5 and says how many more
+match. Both say when the time ran out before every long file was searched, and when older files are
+still being prepared for the list.
+
 [Keyboard shortcuts](/legion/dispatch/keyboard/#the-help-and-the-palette) covers the palette's
 other modes.

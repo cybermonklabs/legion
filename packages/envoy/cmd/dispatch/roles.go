@@ -59,6 +59,7 @@ const (
 	jobMeaningVectorPrewarm
 	jobSearchItemsWorker
 	jobFileTextExtractor
+	jobFilePieces
 	jobSearchCounts
 	jobAnchorArtifactSpellingFill
 	jobSearchIndexBuild
@@ -165,6 +166,7 @@ var jobs = [...]struct {
 	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
+	jobFilePieces:                     {"long file pieces", workerRole, nil, nil},
 	jobSearchCounts:                   {"search counts", workerRole, []string{"search counts"}, []string{search.BM25CountsFillLease, search.SearchWordCountsFillLease}},
 	jobAnchorArtifactSpellingFill:     {"anchor artifact spelling fill", workerRole, []string{"anchor artifact spelling fill"}, []string{"anchor-artifact-spelling-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},

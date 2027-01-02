@@ -188,6 +188,7 @@ type startupWakes struct {
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsQueue, outboxEvents                    <-chan struct{}
 	fileText                                          documents.FileTextWakes
+	filePieces                                        <-chan struct{}
 	versionWords                                      [search.VersionWordsBuilders]<-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}

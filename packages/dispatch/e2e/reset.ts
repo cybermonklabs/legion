@@ -540,6 +540,11 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "the one turn the file text extractor's backlog lanes share, which its migration inserts and the server only updates: without it no lane takes a turn, so no file of the backlog is read (internal/dispatch/store/file_text.go)",
   },
+  file_text_pieces_fill: {
+    class: "server",
+    reason:
+      "the one row of the fill of the long files' pieces (migration 20270102041116), its pace, its pause and the turn that its processes share, which its migration inserts and the server only updates: without it the fill ends at once, and no file stored before is found by what stands behind its first 64 KiB (internal/dispatch/store/file_text_pieces.go)",
+  },
   meaning_vectors_fill: {
     class: "server",
     reason:

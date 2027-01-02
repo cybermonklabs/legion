@@ -94,14 +94,15 @@ func (p SearchParameters) projectArgument() any {
 	return p.Project
 }
 
-func (p SearchParameters) readableProjects() []string {
-	named := p.Projects
-	if p.projectScope() == searchOneProject {
-		if p.Project == "" {
-			return nil
-		}
-		named = []string{p.Project}
+func (p SearchParameters) namedProjects() []string {
+	if p.projectScope() == searchOneProject && p.Project != "" {
+		return []string{p.Project}
 	}
+	return p.Projects
+}
+
+func (p SearchParameters) readableProjects() []string {
+	named := p.namedProjects()
 	if p.Viewer.All {
 		return named
 	}

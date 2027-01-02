@@ -27,7 +27,7 @@ import {
   issueReadBody,
   issueResultsBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeLongFileResults, fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const SESSION = WHOAMI_NO_CUT.session;
@@ -86,6 +86,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/coverage",
   "/api/v2/agents/states",
   "/api/v2/credential-requests",
+  "/api/v2/long-file-search-results",
 ];
 
 const WHOAMI_ROUTE = "/api/v1/whoami";
@@ -684,6 +685,8 @@ function answerFor(
       return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
     case "GET /api/v2/credential-requests":
       return { body: { items: [], total: 0, limit: 200, offset: 0 } };
+    case "GET /api/v2/long-file-search-results":
+      return { body: fakeLongFileResults() };
   }
   return undefined;
 }

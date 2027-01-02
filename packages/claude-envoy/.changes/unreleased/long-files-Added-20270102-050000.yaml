@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `dispatch search` shows, under its results and headed "Further back in long files", uploaded text
+  files that it finds by what stands behind their first 64 KiB: the first five, each with a passage
+  and its link, and how many more there are. A Dispatch that does not have this list, or whose
+  `DISPATCH_FILE_SEARCH` is `off`, leaves the output as it was.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-9261

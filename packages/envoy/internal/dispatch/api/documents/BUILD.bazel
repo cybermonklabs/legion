@@ -53,6 +53,7 @@ go_library(
         "document_socket.go",
         "document_socket_caller.go",
         "document_test_hooks.go",
+        "file_pieces.go",
         "file_text.go",
         "going_catalogue.go",
         "handler_errors.go",

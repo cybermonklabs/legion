@@ -1,12 +1,17 @@
 import type { Project } from "@legion/contracts";
 import {
+  LONG_FILES_FAILED_NOTICE,
+  LONG_FILES_FILLING_NOTICE,
+  LONG_FILES_HEADING,
+  longFilesOnlyNotice,
+  longFilesTimedOutNotice,
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
-import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
+import type { SearchOwner, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   Badge,
@@ -20,7 +25,6 @@ import {
 } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Fragment,
   type KeyboardEvent,
   lazy,
   type ReactNode,
@@ -89,7 +93,9 @@ import {
 import {
   groupResults,
   kindLabel,
+  longFileOptionId,
   optionId,
+  ownerId,
   searchOperators,
   searchResultKind,
   searchResultProse,
@@ -97,6 +103,7 @@ import {
   snippetCut,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
+import { type LongFiles, useLongFiles } from "./useLongFiles";
 import { useTieredSearch } from "./useTieredSearch";
 
 const GoingCard = lazy(() => import("./GoingCard"));
@@ -107,6 +114,9 @@ const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const RECENT_GROUP_ID = "search-group-recent";
+const LONG_FILES_LIST_ID = "search-long-files";
+const LONG_FILES_HEADING_ID = "search-long-files-heading";
+const MORE_LONG_FILES_ID = "search-option-more-long-files-";
 const TYPED_ISSUE_KEY = new RegExp(`^${issueKeyPattern}$`, "iu");
 
 interface ActionRow {
@@ -124,9 +134,20 @@ interface ProjectRow {
 interface ResultRow {
   id: string;
   kind: "result";
-  rank: number;
+  place?: { rank: number; searchId: string };
   result: SearchResult;
-  searchId: string | undefined;
+}
+
+interface ResultRowGroup {
+  id: string;
+  owner: SearchOwner;
+  rows: readonly ResultRow[];
+}
+
+interface MoreRow {
+  id: string;
+  kind: "more";
+  select: () => void;
 }
 
 interface RecentRow {
@@ -135,7 +156,7 @@ interface RecentRow {
   kind: "recent";
 }
 
-type PaletteRow = ActionRow | OfferRow | ProjectRow | RecentRow | ResultRow;
+type PaletteRow = ActionRow | MoreRow | OfferRow | ProjectRow | RecentRow | ResultRow;
 
 function PaletteOption({
   active,
@@ -172,12 +193,14 @@ function PaletteOption({
 
 function ResultOption({
   active,
+  id,
   muted,
   onSelect,
   preview,
   result,
 }: {
   active: boolean;
+  id: string;
   muted: boolean;
   onSelect: () => void;
   preview: boolean;
@@ -191,7 +214,7 @@ function ResultOption({
   return (
     <PaletteOption
       active={active}
-      id={optionId(result)}
+      id={id}
       onSelect={onSelect}
       reference={nodeRouteFromHref(result.href)}
     >
@@ -247,7 +270,7 @@ function CommandOption({
   onSelect,
 }: {
   active: boolean;
-  children: ReactNode;
+  children?: ReactNode;
   id: string;
   label: string;
   onSelect: () => void;
@@ -331,6 +354,140 @@ function CommandGroup({
         ))}
       </ListboxGroup>
     </>
+  );
+}
+
+function ResultGroup({
+  activeId,
+  group: { id, owner, rows },
+  onSelect,
+  preview,
+}: {
+  activeId: string | undefined;
+  group: ResultRowGroup;
+  onSelect: (row: PaletteRow) => void;
+  preview: boolean;
+}): ReactNode {
+  const header =
+    owner.kind === "issue"
+      ? { key: owner.key, name: owner.title, status: owner.status }
+      : { key: owner.project, name: owner.name, status: undefined };
+  const muted = header.status === "done";
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        aria-label={`${header.key}: ${header.name}`}
+        className={`flex min-w-0 items-center gap-2 border-b px-3 py-1 text-xs ${borderDefault} ${surfaceMutedBg} ${
+          muted ? textMutedOnSurfaceMuted : ""
+        }`}
+        data-status={header.status}
+        id={id}
+        role="presentation"
+      >
+        <span className="font-semibold">{header.key}</span>
+        <span
+          className={`min-w-0 flex-1 truncate ${
+            muted ? textMutedOnSurfaceMuted : textSecondaryOnSurfaceMuted
+          }`}
+        >
+          {header.name}
+        </span>
+        {header.status === undefined ? null : <StatusBadge status={header.status} />}
+      </div>
+      <ListboxGroup aria-labelledby={id}>
+        {rows.map((row) => (
+          <ResultOption
+            active={activeId === row.id}
+            id={row.id}
+            key={row.id}
+            muted={muted}
+            onSelect={() => onSelect(row)}
+            preview={preview}
+            result={row.result}
+          />
+        ))}
+      </ListboxGroup>
+    </>
+  );
+}
+
+function LongFilesSection({
+  activeId,
+  files,
+  groups,
+  more,
+  onSelect,
+  preview,
+}: {
+  activeId: string | undefined;
+  files: LongFiles;
+  groups: readonly ResultRowGroup[];
+  more: MoreRow | undefined;
+  onSelect: (row: PaletteRow) => void;
+  preview: boolean;
+}): ReactNode {
+  const { failed, filling, reading, readingMore, timedOut } = files;
+  if (reading) {
+    return (
+      <p
+        className={`border-t ${borderDefault} ${barNoteClassName}`}
+        data-testid="search-long-files-reading"
+        role="status"
+      >
+        Still searching long files…
+      </p>
+    );
+  }
+  const found = groups.reduce((count, { rows }) => count + rows.length, 0);
+  const notes = [
+    ...(timedOut ? [longFilesTimedOutNotice(found)] : []),
+    ...(filling ? [LONG_FILES_FILLING_NOTICE] : []),
+    ...(failed ? [LONG_FILES_FAILED_NOTICE] : []),
+  ];
+  if (found === 0 && notes.length === 0) return null;
+  return (
+    <section className={`shrink-0 border-t ${borderDefault}`} data-testid="search-long-files">
+      {found > 0 || timedOut || filling ? (
+        <h2 className="px-3 pt-3 pb-2 text-sm font-semibold" id={LONG_FILES_HEADING_ID}>
+          {LONG_FILES_HEADING}
+        </h2>
+      ) : null}
+      {found === 0 ? null : (
+        <Listbox
+          aria-labelledby={LONG_FILES_HEADING_ID}
+          className={`border-t ${borderDefault}`}
+          grouped
+          id={LONG_FILES_LIST_ID}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {groups.map((group) => (
+            <ResultGroup
+              activeId={activeId}
+              group={group}
+              key={group.id}
+              onSelect={onSelect}
+              preview={preview}
+            />
+          ))}
+          {more === undefined ? null : (
+            <div className="p-1" role="presentation">
+              <CommandOption
+                active={more.id === activeId}
+                id={more.id}
+                label={readingMore ? "Loading…" : "Show more"}
+                onSelect={() => onSelect(more)}
+              />
+            </div>
+          )}
+        </Listbox>
+      )}
+      {notes.map((note) => (
+        <p className={barNoteClassName} key={note} role="status">
+          {note}
+        </p>
+      ))}
+    </section>
   );
 }
 
@@ -445,7 +602,7 @@ export function SearchPalette({
   return (
     <AppDialog
       backdrop={50}
-      className="flex flex-col [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height)"
+      className="flex flex-col"
       initialFocusRef={inputRef}
       label="Search"
       onClose={onClose}
@@ -504,6 +661,11 @@ function PaletteContents({
     search,
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
+  const longFiles = useLongFiles({
+    enabled: queryEnabled && !waitingForQuery,
+    request: searchRequest(filters),
+    words: searchText,
+  });
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
@@ -561,21 +723,51 @@ function PaletteContents({
       placeOf.set(result, place);
     }
   }
-  const hitGroups =
+  const hitGroups: readonly ResultRowGroup[] =
     shown === undefined
       ? []
       : groups.map(({ owner, results: ownerResults }) => ({
+          id: `search-group-${ownerId(owner)}`,
           owner,
           rows: ownerResults.map(
             (result): ResultRow => ({
               id: optionId(result),
               kind: "result",
-              rank: shown.offset + (placeOf.get(result) ?? -1) + 1,
+              place:
+                shown.search_id === undefined
+                  ? undefined
+                  : {
+                      rank: shown.offset + (placeOf.get(result) ?? -1) + 1,
+                      searchId: shown.search_id,
+                    },
               result,
-              searchId: shown.search_id,
             })
           ),
         }));
+  const showsLongFiles =
+    queryEnabled && !waitingForQuery && (search.data !== undefined || search.isError);
+  const longFileGroups: readonly ResultRowGroup[] = showsLongFiles
+    ? longFiles.pages.flatMap((page, index) =>
+        groupResults(page).map(({ owner, results: files }) => ({
+          id: `search-group-long-files-${index}-${ownerId(owner)}`,
+          owner,
+          rows: files.map(
+            (result): ResultRow => ({ id: longFileOptionId(result), kind: "result", result })
+          ),
+        }))
+      )
+    : [];
+  const longFileRows = longFileGroups.flatMap((group) => group.rows);
+  const moreLongFiles: MoreRow | undefined =
+    longFileRows.length === 0 || longFiles.more === undefined
+      ? undefined
+      : {
+          id: `${MORE_LONG_FILES_ID}${longFileRows.length}`,
+          kind: "more",
+          select: longFiles.more,
+        };
+  const listRows: readonly PaletteRow[] =
+    moreLongFiles === undefined ? longFileRows : [...longFileRows, moreLongFiles];
   const newIssue = useNewIssueOffer({
     firstMessage: !answerCard,
     offered: showHits && results.length === 0,
@@ -630,13 +822,21 @@ function PaletteContents({
     ...commandSections.flatMap((section) => section.options.map((option) => option.row)),
     ...hitGroups.flatMap((group) => group.rows),
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
+    ...listRows,
   ];
+  const resultRows = rows.length - listRows.length;
+  const firstMore = resultRows - footRows;
   const listedQuery = showHits ? asked : "";
   const reranked = listedQuery !== "" && listedQuery === markedIn;
   const list = useListboxRows({
-    marksFirst: !reranked && rows.length > footRows,
+    marksFirst: !reranked && firstMore > 0,
     onPick: () => {
       if (activeRow !== undefined) selectRow(activeRow);
+    },
+    rowOf: (marked) => {
+      if (!marked.startsWith(MORE_LONG_FILES_ID)) return undefined;
+      const shownBefore = Number(marked.slice(MORE_LONG_FILES_ID.length));
+      return (longFileRows[shownBefore] ?? longFileRows.at(-1))?.id;
     },
     rows: rows.map((row) => row.id),
   });
@@ -666,20 +866,19 @@ function PaletteContents({
   useCloseOnNavigation(true, onClose);
 
   const selectRow = (row: PaletteRow) => {
-    if (row.kind === "offer") {
+    if (row.kind === "offer" || row.kind === "more") {
       row.select();
       return;
     }
     if (row.kind === "action") {
       onAction(row.action.run);
     } else {
-      if (row.kind === "result" && row.searchId !== undefined) {
+      if (row.kind === "result" && row.place !== undefined) {
         reportOpenedHit({
+          ...row.place,
           id: row.result.id,
           kind: row.result.kind,
           login: signedInLogin(queryClient),
-          rank: row.rank,
-          searchId: row.searchId,
         });
       }
       navigate(
@@ -700,7 +899,6 @@ function PaletteContents({
   });
   useEffect(() => openEntered(), []);
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
-  const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (list.keys(event, { within: walkable })) return;
@@ -714,242 +912,220 @@ function PaletteContents({
 
   return (
     <>
-      {scope.header}
-      <div
-        className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
-      >
-        <ControlRow
-          chips={narrowings.map(({ label, name }) => ({
-            key: name,
-            label,
-            remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-          }))}
-          search={{
-            combobox: {
-              activeId: activeRow?.id,
-              controls: "search-results",
-              expanded: rows.length > 0,
-            },
-            label: "Search",
-            maxLength: null,
-            onChange: (value) => {
-              setQuery(value);
-              setMarkedIn("");
-              list.setActive(undefined);
-            },
-            onKeyDown: handleKeyDown,
-            placeholder: "Search Dispatch",
-            ref: takeCaret,
-            value: query,
-          }}
-          trigger={{ ...narrowing, count: narrowings.length }}
+      <div className="flex max-h-[inherit] not-last:shrink-0 flex-col overflow-y-auto [--search-field-height:--spacing(16)] in-data-dialog-foot:scroll-pt-(--search-field-height)">
+        {scope.header}
+        <div
+          className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
+        >
+          <ControlRow
+            chips={narrowings.map(({ label, name }) => ({
+              key: name,
+              label,
+              remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
+            }))}
+            search={{
+              combobox: {
+                activeId: activeRow?.id,
+                controls:
+                  longFileRows.length === 0
+                    ? "search-results"
+                    : resultRows === 0
+                      ? LONG_FILES_LIST_ID
+                      : `search-results ${LONG_FILES_LIST_ID}`,
+                expanded: rows.length > 0,
+              },
+              label: "Search",
+              maxLength: null,
+              onChange: (value) => {
+                setQuery(value);
+                setMarkedIn("");
+                list.setActive(undefined);
+              },
+              onKeyDown: handleKeyDown,
+              placeholder: "Search Dispatch",
+              ref: takeCaret,
+              value: query,
+            }}
+            trigger={{ ...narrowing, count: narrowings.length }}
+          />
+        </div>
+        <div className={`shrink-0 border-b ${borderDefault}`}>
+          <SearchOperators inUse={operators} />
+        </div>
+        {answerAllowed && configured === false ? (
+          <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
+            {NO_MODEL_WORDS}
+          </p>
+        ) : null}
+        {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
+          <Suspense
+            fallback={
+              <p className={barNoteClassName} role="status">
+                Answering…
+              </p>
+            }
+          >
+            <GoingCard
+              input={cardInput}
+              inputRef={inputRef}
+              key={`${project}\0${login}\0${searchText}`}
+              login={login}
+              project={project}
+              started={pausedAt}
+              stopRef={stopAnswer}
+              words={searchText}
+            />
+          </Suspense>
+        ) : null}
+        {resultRows === 0 ? null : (
+          <Listbox
+            aria-label="Search results"
+            className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
+            grouped
+            id="search-results"
+            onMouseDown={(event) => event.preventDefault()}
+            ref={listRef}
+          >
+            {commandSections.map((section) => (
+              <CommandGroup
+                activeId={activeRow?.id}
+                key={section.id}
+                onSelect={selectRow}
+                section={section}
+              />
+            ))}
+            {hitGroups.map((group) => (
+              <ResultGroup
+                activeId={activeRow?.id}
+                group={group}
+                key={group.id}
+                onSelect={selectRow}
+                preview={answerCard}
+              />
+            ))}
+            {footSections.map((section) => (
+              <CommandGroup
+                activeId={activeRow?.id}
+                key={section.id}
+                onSelect={selectRow}
+                section={section}
+              />
+            ))}
+          </Listbox>
+        )}
+        {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
+        {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
+        {tooShort ? (
+          <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+            Type at least 2 characters
+          </p>
+        ) : tooLong ? (
+          <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
+            Search with a short phrase: {searchText.length} characters is over the{" "}
+            {SEARCH_QUERY_MAX}
+            -character limit
+          </p>
+        ) : waitingForQuery || search.isPending ? (
+          <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
+        ) : search.isError && search.data === undefined ? (
+          <div className="shrink-0 p-3">
+            <QueryError
+              error={search.error}
+              message="Search failed."
+              onRetry={() => search.refetch()}
+              retrying={search.isFetching}
+            />
+          </div>
+        ) : results.length === 0 ? (
+          <p
+            className={`shrink-0 px-3 py-3 text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+          >
+            {longFileRows.length > 0
+              ? longFilesOnlyNotice(searchText)
+              : `No results for "${searchText}"${longFiles.reading ? " yet" : ""}`}
+          </p>
+        ) : search.data?.total !== undefined &&
+          (search.data.total > results.length || search.data.total_capped === true) ? (
+          <p className={barNoteClassName}>
+            Showing the best {results.length} of {search.data.total}
+            {search.data.total_capped === true ? "+" : ""} matches
+          </p>
+        ) : projects.isError && needle !== "" ? (
+          <div className="shrink-0 p-3">
+            <QueryError
+              error={projects.error}
+              message="Could not load projects."
+              onRetry={() => projects.refetch()}
+              retrying={projects.isFetching}
+            />
+          </div>
+        ) : null}
+        {degraded ? (
+          <p
+            className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+            data-testid="search-degraded"
+            role="status"
+          >
+            {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
+              "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+            ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
+              "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
+            ) : (
+              <>
+                Searching words only: meaning search{" "}
+                {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so
+                a hit that uses other words may be missing.
+              </>
+            )}
+          </p>
+        ) : null}
+        {broadened ? (
+          <p
+            className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+            data-testid="search-broadened"
+            role="status"
+          >
+            {SEARCH_BROADENED_NOTICE}
+          </p>
+        ) : null}
+        {wordsLeftOut > 0 ? (
+          <p
+            className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+            data-testid="search-words-left-out"
+            role="status"
+          >
+            {searchWordsLeftOutNotice(wordsLeftOut)}
+          </p>
+        ) : null}
+        <div
+          className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
+          data-testid="search-keyboard-hints"
+        >
+          <span className="inline-flex items-center gap-1">
+            <Kbd>↑</Kbd>
+            <Kbd>↓</Kbd>
+            to move
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>Enter</Kbd>
+            to open
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Kbd>Esc</Kbd>
+            to close
+          </span>
+        </div>
+      </div>
+      {showsLongFiles ? (
+        <LongFilesSection
+          activeId={activeRow?.id}
+          files={longFiles}
+          groups={longFileGroups}
+          more={moreLongFiles}
+          onSelect={selectRow}
+          preview={answerCard}
         />
-      </div>
-      <div className={`shrink-0 border-b ${borderDefault}`}>
-        <SearchOperators inUse={operators} />
-      </div>
-      {answerAllowed && configured === false ? (
-        <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
-          {NO_MODEL_WORDS}
-        </p>
       ) : null}
-      {answerAllowed && configured && login !== undefined && pausedAt !== undefined ? (
-        <Suspense
-          fallback={
-            <p className={barNoteClassName} role="status">
-              Answering…
-            </p>
-          }
-        >
-          <GoingCard
-            input={cardInput}
-            inputRef={inputRef}
-            key={`${project}\0${login}\0${searchText}`}
-            login={login}
-            project={project}
-            started={pausedAt}
-            stopRef={stopAnswer}
-            words={searchText}
-          />
-        </Suspense>
-      ) : null}
-      {rows.length === 0 ? null : (
-        <Listbox
-          aria-label="Search results"
-          className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
-          grouped
-          id="search-results"
-          onMouseDown={(event) => event.preventDefault()}
-          ref={listRef}
-        >
-          {commandSections.map((section) => (
-            <CommandGroup
-              activeId={activeRow?.id}
-              key={section.id}
-              onSelect={selectRow}
-              section={section}
-            />
-          ))}
-          {hitGroups.map(({ owner, rows: hitRows }) => {
-            const header =
-              owner.kind === "issue"
-                ? {
-                    id: `issue:${owner.key}`,
-                    key: owner.key,
-                    name: owner.title,
-                    status: owner.status,
-                  }
-                : {
-                    id: `document:${owner.artifact_id}`,
-                    key: owner.project,
-                    name: owner.name,
-                    status: undefined,
-                  };
-            const muted = header.status === "done";
-            return (
-              <Fragment key={header.id}>
-                <div
-                  aria-hidden="true"
-                  aria-label={`${header.key}: ${header.name}`}
-                  className={`flex min-w-0 items-center gap-2 border-b px-3 py-1 text-xs ${borderDefault} ${surfaceMutedBg} ${
-                    muted ? textMutedOnSurfaceMuted : ""
-                  }`}
-                  data-status={header.status}
-                  id={`search-group-${header.id}`}
-                  role="presentation"
-                >
-                  <span className="font-semibold">{header.key}</span>
-                  <span
-                    className={`min-w-0 flex-1 truncate ${
-                      muted ? textMutedOnSurfaceMuted : textSecondaryOnSurfaceMuted
-                    }`}
-                  >
-                    {header.name}
-                  </span>
-                  {header.status === undefined ? null : <StatusBadge status={header.status} />}
-                </div>
-                <ListboxGroup aria-labelledby={`search-group-${header.id}`}>
-                  {hitRows.map((row) => (
-                    <ResultOption
-                      active={activeRow?.id === row.id}
-                      muted={muted}
-                      key={row.id}
-                      onSelect={() => selectRow(row)}
-                      preview={answerCard}
-                      result={row.result}
-                    />
-                  ))}
-                </ListboxGroup>
-              </Fragment>
-            );
-          })}
-          {footSections.map((section) => (
-            <CommandGroup
-              activeId={activeRow?.id}
-              key={section.id}
-              onSelect={selectRow}
-              section={section}
-            />
-          ))}
-        </Listbox>
-      )}
-      {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
-      {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
-      {tooShort ? (
-        <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-          Type at least 2 characters
-        </p>
-      ) : tooLong ? (
-        <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
-          Search with a short phrase: {searchText.length} characters is over the {SEARCH_QUERY_MAX}
-          -character limit
-        </p>
-      ) : waitingForQuery || search.isPending ? (
-        <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
-      ) : search.isError && search.data === undefined ? (
-        <div className="shrink-0 p-3">
-          <QueryError
-            error={search.error}
-            message="Search failed."
-            onRetry={() => search.refetch()}
-            retrying={search.isFetching}
-          />
-        </div>
-      ) : results.length === 0 ? (
-        <p className={`shrink-0 px-3 py-3 text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
-          No results for &quot;{searchText}&quot;
-        </p>
-      ) : search.data?.total !== undefined &&
-        (search.data.total > results.length || search.data.total_capped === true) ? (
-        <p className={barNoteClassName}>
-          Showing the best {results.length} of {search.data.total}
-          {search.data.total_capped === true ? "+" : ""} matches
-        </p>
-      ) : projects.isError && needle !== "" ? (
-        <div className="shrink-0 p-3">
-          <QueryError
-            error={projects.error}
-            message="Could not load projects."
-            onRetry={() => projects.refetch()}
-            retrying={projects.isFetching}
-          />
-        </div>
-      ) : null}
-      {degraded ? (
-        <p
-          className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-          data-testid="search-degraded"
-          role="status"
-        >
-          {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
-            "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
-          ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
-            "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
-          ) : (
-            <>
-              Searching words only: meaning search{" "}
-              {degraded === SEARCH_DEGRADED_MEANING_TIMEOUT ? "timed out" : "is not running"}, so a
-              hit that uses other words may be missing.
-            </>
-          )}
-        </p>
-      ) : null}
-      {broadened ? (
-        <p
-          className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-          data-testid="search-broadened"
-          role="status"
-        >
-          {SEARCH_BROADENED_NOTICE}
-        </p>
-      ) : null}
-      {wordsLeftOut > 0 ? (
-        <p
-          className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
-          data-testid="search-words-left-out"
-          role="status"
-        >
-          {searchWordsLeftOutNotice(wordsLeftOut)}
-        </p>
-      ) : null}
-      <div
-        className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
-        data-testid="search-keyboard-hints"
-      >
-        <span className="inline-flex items-center gap-1">
-          <Kbd>↑</Kbd>
-          <Kbd>↓</Kbd>
-          to move
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <Kbd>Enter</Kbd>
-          to open
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <Kbd>Esc</Kbd>
-          to close
-        </span>
-      </div>
     </>
   );
 }

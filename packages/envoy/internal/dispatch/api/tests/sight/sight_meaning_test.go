@@ -64,6 +64,12 @@ func windowSightTexts(t *testing.T, tour *testserver.RouteTour) {
 		if _, err := tour.Database.ExtractFileTexts(t.Context(), documents.FileObjectOpenerForTest(deps.Files), store.FileTextLane{}); err != nil {
 			t.Fatalf("read the text of the planted files: %v", err)
 		}
+		for wrote := true; wrote; {
+			var err error
+			if wrote, err = tour.Database.WriteFreshFilePieces(t.Context()); err != nil {
+				t.Fatalf("write the pieces of the planted long file: %v", err)
+			}
+		}
 	})
 	wait()
 }
@@ -114,6 +120,7 @@ func (p sightPlanter) askByMeaning() {
 			p.ask(pattern, url.Values{"q": {word}})
 		}
 	}
+	p.ask("/long-file-search-results", url.Values{"q": {"planted93laterfiletext"}})
 }
 
 func (w *sightWalk) meaning(writer sightCaller) {

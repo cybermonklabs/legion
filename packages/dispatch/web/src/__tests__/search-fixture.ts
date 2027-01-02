@@ -1,6 +1,7 @@
 import type { Agent, IssueCollaborators } from "@legion/contracts";
 import type {
   ArchitectureTree,
+  LongFileSearchResults,
   SearchOwner,
   SearchResult,
   SearchResultsV2,
@@ -25,6 +26,21 @@ export function searchResponse(
     query: { broadened: false, operators: [] },
     reachable: hits.length,
     took_ms: 1,
+    total: hits.length,
+    ...fields,
+  };
+}
+
+export function longFilesResponse(
+  hits: readonly SearchResult[] = [],
+  fields: Partial<LongFileSearchResults> = {}
+): LongFileSearchResults {
+  return {
+    filling: false,
+    items: [...hits],
+    limit: 10,
+    offset: 0,
+    state: "read",
     total: hits.length,
     ...fields,
   };

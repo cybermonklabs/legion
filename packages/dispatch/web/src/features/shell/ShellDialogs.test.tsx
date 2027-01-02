@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { heldSession } from "../../__tests__/held-session";
+import { longFilesResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
@@ -27,6 +28,7 @@ let load: Mock<typeof loader.importDialogParts>;
 let projects: Mock<typeof api.listProjects>;
 let create: Mock<typeof api.createIssue>;
 let find: Mock<typeof api.search>;
+let findLongFiles: Mock<typeof api.searchLongFiles>;
 let related: Mock<typeof api.relatedItems>;
 
 beforeEach(async () => {
@@ -37,6 +39,7 @@ beforeEach(async () => {
   projects = spyOn(api, "listProjects").mockResolvedValue([]);
   create = spyOn(api, "createIssue").mockResolvedValue({ key: "CORE-9" } as unknown as Issue);
   find = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  findLongFiles = spyOn(api, "searchLongFiles").mockResolvedValue(longFilesResponse());
   related = spyOn(api, "relatedItems").mockReturnValue(new Promise(() => {}));
 });
 
@@ -46,6 +49,7 @@ afterEach(async () => {
   projects.mockRestore();
   create.mockRestore();
   find.mockRestore();
+  findLongFiles.mockRestore();
   related.mockRestore();
   resetDialogParts();
   await loadDialogParts();

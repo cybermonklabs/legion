@@ -16,6 +16,10 @@ import {
   type GraphReferences,
   IDEMPOTENCY_KEY_PATTERN,
   type IssueComponents,
+  LONG_FILES_FAILED_NOTICE,
+  LONG_FILES_FILLING_NOTICE,
+  LONG_FILES_HEADING,
+  NO_ROUTE_MESSAGE_PREFIX,
   overCapMessage,
   POST_HISTORY_PAGE_LIMIT,
   PROJECT_KEY_RULE,
@@ -73,10 +77,11 @@ import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeLongFileResults, fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-execute");
+const LONG_FILES_PATH = "/api/v2/long-file-search-results";
 
 function executeDispatchTool(
   input: Parameters<typeof executeTool>[0] & { readonly layer?: KeyedLayerOptions }
@@ -2933,6 +2938,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
+      if (target.pathname === LONG_FILES_PATH) return response(fakeLongFileResults());
       if (target.pathname !== "/api/v1/search")
         throw new Error(`unexpected request: ${target.pathname}`);
       return response(fakeSearchResponse(results, { took_ms: 12 }));
@@ -2964,9 +2970,116 @@ describe("executeDispatchTool", () => {
       reachable: 3,
       offset: 0,
       limit: 20,
+      long_files: fakeLongFileResults(),
     });
     expect(followedAsk(result.details)).toBeNull();
-    expect(requests).toEqual(["/api/v1/search?q=astrolabe"]);
+    expect(requests).toEqual([
+      "/api/v1/search?q=astrolabe",
+      `${LONG_FILES_PATH}?q=astrolabe&limit=5`,
+    ]);
+  });
+
+  const searchWith = (args: Record<string, unknown>, longFiles: () => Promise<Response>) => {
+    const requests: string[] = [];
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      requests.push(target.pathname + target.search);
+      if (target.pathname === LONG_FILES_PATH) return await longFiles();
+      const answer = response(fakeSearchResponse([], { took_ms: 4 }));
+      const asOf = target.searchParams.get("as_of");
+      if (asOf !== null) answer.headers.set(DISPATCH_AS_OF_HEADER, asOf);
+      return answer;
+    };
+    return {
+      requests,
+      result: executeDispatchTool({
+        tool: "dispatch_search",
+        args: { query: "astrolabe", ...args },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      }),
+    };
+  };
+
+  test("dispatch_search asks for the long files while the results are still out, in the same scope", async () => {
+    const requests: string[] = [];
+    const longFilesAsked = Promise.withResolvers<void>();
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      requests.push(target.pathname + target.search);
+      if (target.pathname === LONG_FILES_PATH) {
+        longFilesAsked.resolve();
+        return response(fakeLongFileResults([], { filling: true }));
+      }
+      await longFilesAsked.promise;
+      return response(fakeSearchResponse([]));
+    };
+
+    const { text } = await executeDispatchTool({
+      tool: "dispatch_search",
+      args: { query: "astrolabe", project: "CORE", kind: ["document", "issue"], limit: 2 },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(text.split("\n").slice(-2)).toEqual([LONG_FILES_HEADING, LONG_FILES_FILLING_NOTICE]);
+    expect(requests.filter((request) => request.startsWith(LONG_FILES_PATH))).toEqual([
+      `${LONG_FILES_PATH}?q=astrolabe&project=CORE&kind=document&kind=issue&limit=5`,
+    ]);
+  });
+
+  test.each([
+    ["one page deeper", { offset: 20 }],
+    ["at a past time", { as_of: "2026-11-15T16:30:00Z" }],
+    ["of kinds without documents", { kind: ["issue", "comment"] }],
+  ])("a dispatch_search %s asks for no long files", async (_, args) => {
+    const { requests, result } = searchWith(args, async () => response(fakeLongFileResults()));
+
+    expect((await result).details).not.toHaveProperty("long_files");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toStartWith("/api/v1/search");
+  });
+
+  test.each([
+    ["searches no files", () => response(fakeLongFileResults([], { state: "off" }))],
+    [
+      "has no such list",
+      () =>
+        problemAnswer(404, {
+          code: "NOT_FOUND",
+          error: `${NO_ROUTE_MESSAGE_PREFIX}GET ${LONG_FILES_PATH}`,
+        }),
+    ],
+  ])(
+    "a dispatch_search of a server that %s says nothing about long files",
+    async (_, longFiles) => {
+      const { requests, result } = searchWith({}, async () => longFiles());
+
+      expect(await result).toEqual({
+        text: 'No results for "astrolabe".',
+        details: expect.not.objectContaining({ long_files: expect.anything() }),
+      });
+      expect(requests).toHaveLength(2);
+    }
+  );
+
+  test("a dispatch_search whose long files cannot be read still answers its results", async () => {
+    const { result } = searchWith({}, async () =>
+      problemAnswer(500, { code: "INTERNAL", error: "it broke" })
+    );
+
+    expect((await result).text.split("\n")).toEqual([
+      'No results for "astrolabe".',
+      LONG_FILES_FAILED_NOTICE,
+    ]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -3117,8 +3230,9 @@ describe("executeDispatchTool", () => {
       expect(messageFor(failure)).not.toMatch(/try again/i);
       expect(messageFor(failure)).toMatch(/do not run this search again/i);
       expect(messageFor(failure)).toMatch(/continue without its results/i);
-      expect(requests).toHaveLength(1);
-      expect(requests[0]).toStartWith(route);
+      const searches = requests.filter((request) => !request.startsWith(LONG_FILES_PATH));
+      expect(searches).toHaveLength(1);
+      expect(searches[0]).toStartWith(route);
     }
   );
 
@@ -3127,7 +3241,9 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response(fakeSearchResponse([]));
+      return response(
+        target.pathname === LONG_FILES_PATH ? fakeLongFileResults() : fakeSearchResponse([])
+      );
     };
 
     const result = await executeDispatchTool({
@@ -3149,8 +3265,9 @@ describe("executeDispatchTool", () => {
       reachable: 0,
       offset: 0,
       limit: 20,
+      long_files: fakeLongFileResults(),
     });
-    expect(requests).toEqual(["/api/v1/search?q=the"]);
+    expect(requests).toEqual(["/api/v1/search?q=the", `${LONG_FILES_PATH}?q=the&limit=5`]);
   });
 
   test("dispatch_search rejects a one-character query before any request", async () => {

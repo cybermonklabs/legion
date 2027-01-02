@@ -189,6 +189,9 @@ event_write_ids event | which event a daemon's write with a given name made, so 
 events event | the changes that Dispatch recorded, in order: what happened, to what, who did it, and where Envoy was sent it
 file_text text | the text of an uploaded text file, such as a log, up to a limit, and the state of its reading
 file_text_backlog_turn duty | when the next older files may be read for the search
+file_text_pieces view | the words of each part of a file text that is longer than 64 KiB | from file_text | nearest search_items: a row there is one item with one list of words, and its index ranks an item by the first 64 KiB of a file
+file_text_pieces_fill duty | whether and how fast the parts of the long files stored before are written | nearest key_fill_control: it paces another fill, which an operator pauses and starts apart from this one
+file_text_pieces_owed duty | the long files whose parts are still to be written | nearest file_text_search_owed: a row there owes the file's place among the search's items, which another worker writes at another pace
 file_text_search_owed duty | the older files whose words the search still has to take in
 github_connections actor | the GitHub account that a person linked, with its tokens
 github_pending_links duty | each linking of a GitHub account that a person began and has not finished

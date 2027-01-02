@@ -947,6 +947,22 @@ export function searchWordsLeftOutNotice(count: number): string {
   return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
 }
 
+export const LONG_FILES_HEADING = "Further back in long files";
+
+export const LONG_FILES_FILLING_NOTICE =
+  "Older files are still being prepared for this list, so some can be missing.";
+
+export const LONG_FILES_FAILED_NOTICE = "Long files could not be searched.";
+
+export function longFilesTimedOutNotice(found: number): string {
+  const stopped = "The time ran out before every long file was searched.";
+  return found === 0 ? stopped : `${stopped} These are the files found until then.`;
+}
+
+export function longFilesOnlyNotice(query: string): string {
+  return `No results for "${query}" except further back in long files.`;
+}
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
  *  an older build
