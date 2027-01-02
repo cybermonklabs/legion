@@ -207,24 +207,37 @@ func TestEachListedEnvironmentAdmitsItsJob(t *testing.T) {
 }
 
 func TestTwoTopLevelEntriesOfOneRepositoryStaySeparate(t *testing.T) {
-	p := topLevelProvider(t, topLevelEntry(passWorkflow, "deploy", passSession)+" "+topLevelEntry(rootWorkflow, "seed-root", rootSession))
+	p := topLevelProvider(t, topLevelEntry(passWorkflow, "deploy@schedule,workflow_dispatch", passSession)+" "+topLevelEntry(rootWorkflow, "seed-root@workflow_dispatch", rootSession))
+	run := func(caller, job, environment, event string) map[string]any {
+		token := jobToken(caller, job, environment)
+		token["event_name"] = event
+		return token
+	}
 	for _, c := range []struct {
 		caller, environment, session, otherEnvironment string
+		scheduled                                      bool
 	}{
-		{passWorkflow, "deploy", passSession, "seed-root"},
-		{rootWorkflow, "seed-root", rootSession, "deploy"},
+		{passWorkflow, "deploy", passSession, "seed-root", true},
+		{rootWorkflow, "seed-root", rootSession, "deploy", false},
 	} {
 		t.Run(c.caller, func(t *testing.T) {
-			claims, err := decide(p, jobToken(c.caller, c.caller, c.environment), "", nil)
+			claims, err := decide(p, run(c.caller, c.caller, c.environment, "workflow_dispatch"), "", nil)
 			if want := deployClaims(c.caller, c.session); err != nil || !reflect.DeepEqual(claims, want) {
 				t.Fatalf("decide = %+v, %v; want %+v", claims, err, want)
 			}
-			if _, err := decide(p, jobToken(c.caller, c.caller, c.otherEnvironment), "", nil); !errors.Is(err, exchange.ErrNoEntry) {
+			claims, err = decide(p, run(c.caller, c.caller, c.environment, "schedule"), "", nil)
+			if c.scheduled && (err != nil || !reflect.DeepEqual(claims, deployClaims(c.caller, c.session))) {
+				t.Errorf("a scheduled run: decide = %+v, %v; want it admitted", claims, err)
+			}
+			if !c.scheduled && !errors.Is(err, exchange.ErrNoEntry) {
+				t.Errorf("a scheduled run: err = %v, want no entry", err)
+			}
+			if _, err := decide(p, run(c.caller, c.caller, c.otherEnvironment, "workflow_dispatch"), "", nil); !errors.Is(err, exchange.ErrNoEntry) {
 				t.Errorf("the job in the other entry's environment: err = %v, want no entry", err)
 			}
 		})
 	}
-	if _, err := decide(p, jobToken(passWorkflow, rootWorkflow, "seed-root"), "", nil); !errors.Is(err, exchange.ErrNoEntry) {
+	if _, err := decide(p, run(passWorkflow, rootWorkflow, "seed-root", "workflow_dispatch"), "", nil); !errors.Is(err, exchange.ErrNoEntry) {
 		t.Errorf("%s called from %s in seed-root: err = %v, want no entry", rootWorkflow, passWorkflow, err)
 	}
 }

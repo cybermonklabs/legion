@@ -225,7 +225,7 @@ func checkDeployEntry(entry DeployEntry) error {
 	}
 	for i, event := range entry.Events {
 		if !deployEventPattern.MatchString(event) {
-			return fmt.Errorf("the event %q must be a GitHub event name, 1 to 64 lowercase letters and '_'", event)
+			return fmt.Errorf("the event %q must be a GitHub event name: a lowercase letter, then up to 63 lowercase letters and '_'", event)
 		}
 		if slices.Contains(entry.Events[:i], event) {
 			return fmt.Errorf("the event %q is listed twice", event)

@@ -81,14 +81,15 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// `.github/workflows/` too, or `-` for a job written in the caller itself, whose
 	// job_workflow_ref is its workflow_ref. Either may be followed by `:` and a comma-separated
 	// list of GitHub environments, each of letters, digits, `.`, `_` and `-`, and then by `@`
-	// and a comma-separated list of GitHub events, each of lowercase letters and `_`, such as
-	// `-:production@schedule,workflow_dispatch` or `.github/workflows/record.yaml@push`. With
-	// environments, the run's environment claim must be present and equal one of them exactly,
-	// case included; with events, so must its event_name claim. Each listed environment must be
-	// reserved for the entry's recorder job, because every job of the caller that runs in a
-	// listed environment gets the token. A `-` recorder must list at least one environment: a
-	// workflow runs many jobs, and the environment is what tells its deploying job from the
-	// others. Without a list, a run in any environment or of any event, or with none, matches.
+	// and a comma-separated list of GitHub events, each a lowercase letter and then up to 63
+	// lowercase letters and `_`, such as `-:production@schedule,workflow_dispatch` or
+	// `.github/workflows/record.yaml@push`. With environments, the run's environment claim must
+	// be present and equal one of them exactly, case included; with events, so must its
+	// event_name claim. Each listed environment must be reserved for the entry's recorder job,
+	// because every job that matches the rest of the entry and runs in a listed environment
+	// gets the token. A `-` recorder must list at least one environment: a workflow runs many
+	// jobs, and the environment is what tells its deploying job from the others. Without a
+	// list, a run in any environment or of any event, or with none, matches.
 	// The run's signed repository name and ID, caller and recorder paths, and ref must match
 	// exactly.
 	// The token names the caller as its service, carries the entry's fixed session, and holds
