@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch can give comments and questions the place in a document back that an agent's edit
+  took from them, under the same ids. After the update the server only counts them, in the row
+  `lost_places_control`. An operator reads the numbers in `result` and starts the return with
+  `update public.lost_places_control set step = 'return' where step = 'counted'`.
+  A comment goes back only on words that it stood on before, and only while its thread is open.
+  A suggestion stays as it is. No document gets a version, no approval changes and nobody gets
+  a notice. The edit tokens of each document that gets a mark back change, so an agent that holds
+  an older one reads the document again before its next edit. The step `take back` undoes the
+  return.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7430

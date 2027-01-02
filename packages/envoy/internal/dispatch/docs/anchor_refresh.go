@@ -489,6 +489,10 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			written = append(written, anchor)
 		}
 	}
+	return s.writeRefreshedAnchors(ctx, tx, artifactID, written, actor)
+}
+
+func (s *Service) writeRefreshedAnchors(ctx context.Context, tx pgx.Tx, artifactID string, written []changedAnchor, actor model.Actor) error {
 	if len(written) == 0 {
 		return nil
 	}

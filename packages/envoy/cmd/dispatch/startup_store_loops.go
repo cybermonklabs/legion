@@ -96,6 +96,7 @@ func (startup *startupState) startStoreLoops() {
 	})
 	runner.startJob(jobAnchorArtifactSpellingFill, func() {
 		documents.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
+		documents.RunLostPlaces(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
