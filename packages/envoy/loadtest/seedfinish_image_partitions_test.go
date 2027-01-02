@@ -117,12 +117,26 @@ func TestTheReadinessAsksForThePartitionsThatThisServerGives(t *testing.T) {
 	}
 }
 
+// migrationHidingProjects is the migration by which readiness-graphs.sql knows a server that gives a
+// hidden project no partition.
+const migrationHidingProjects = 20261229064000
+
 // TestTheReadinessAsksAnOlderServerForEveryPartition: a server that hides no project gives a private
-// one its partition too, and never takes it away.
+// one its partition too, and never takes it away. A recorded server that hides projects is none of these:
+// TestTheReadinessAsksForThePartitionsThatThisServerGives holds its rule.
 func TestTheReadinessAsksAnOlderServerForEveryPartition(t *testing.T) {
 	t.Parallel()
+	older := 0
 	for _, commit := range fillCompatibilityServers(t) {
 		db := openFillCompatibilityDatabase(t, commit)
+		var hides bool
+		if err := db.Pool.QueryRow(t.Context(), `select exists (select from public.schema_migrations where version = $1)`, migrationHidingProjects).Scan(&hides); err != nil {
+			t.Fatal(err)
+		}
+		if hides {
+			continue
+		}
+		older++
 		partition, _ := settleImageFixture(t, db)
 		var project string
 		if err := db.Pool.QueryRow(t.Context(), `select key from projects where meaning_vectors_partition_name(key) = $1`, partition).Scan(&project); err != nil {
@@ -135,5 +149,8 @@ func TestTheReadinessAsksAnOlderServerForEveryPartition(t *testing.T) {
 		if got, want := readGraphsAfter(t, db, private+`alter table meaning_vectors detach partition `+pgx.Identifier{partition}.Sanitize()), "pending:"+project+" has no partition (this server gives one to each project)"; got != want {
 			t.Errorf("%s: a private project without a partition reads %q, want %q", commit, got, want)
 		}
+	}
+	if older == 0 {
+		t.Fatal("each recorded server hides private projects, so no older one was asked")
 	}
 }
