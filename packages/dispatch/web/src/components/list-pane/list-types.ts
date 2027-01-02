@@ -6,7 +6,7 @@ export const ROW_ATTRIBUTE = "data-inbox-row";
 
 export const ROW_SELECTOR = `[${ROW_ATTRIBUTE}]`;
 
-export type AskAnswered = (askId: string) => void;
+export type AskAnswered = (askId: string, act?: "decline") => void;
 
 export interface InboxDismissRow {
   readonly id: string;

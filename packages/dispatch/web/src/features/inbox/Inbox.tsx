@@ -1102,14 +1102,15 @@ function InboxBody({
   };
   /** Whether a write of the reader's own that takes the row with this id - an Assign to me, a
    *  hand-on, an Answer or a decline, a question back, a Snooze of the row's own or the bar's, or
-   *  a Priority pick of its issue - is out, landed, or ended leaving open whether it was made,
-   *  under a press that is still theirs (`pressStillReaders`): the later read that draws such a
-   *  write is the reader's doing as its landing is. One Dispatch refused with its verdict is
-   *  none. */
+   *  a Priority pick of its issue, or its check-in given or taken away - is out, landed, or ended
+   *  leaving open whether it was made, under a press that is still theirs (`pressStillReaders`):
+   *  the later read that draws such a write is the reader's doing as its landing is. One Dispatch
+   *  refused with its verdict is none. */
   const writeStillTakes = (id: string): boolean => {
     const issueKey = issueOfRow(id);
     const presses = [
       ...askPressesOfThread(id),
+      done ? changeEndPress(id) : null,
       assignPress(id),
       handOnPress(id),
       answers.pressOf(id),
@@ -1117,7 +1118,12 @@ function InboxBody({
       questionsBack.pressOf(id),
       snoozeWrites.pressOf(id),
       bulkSnoozePress(id),
-      ...(issueKey === undefined ? [] : pickPressesOf(writes, { field: "priority", issueKey })),
+      ...(issueKey === undefined
+        ? []
+        : [
+            askWrites.checkInPresses.get(issueKey) ?? null,
+            ...pickPressesOf(writes, { field: "priority", issueKey }),
+          ]),
     ];
     return presses.some(pressStillReaders);
   };

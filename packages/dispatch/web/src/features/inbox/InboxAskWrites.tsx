@@ -1,13 +1,14 @@
 import type { AskRead } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { askThreadQuery } from "../../api/queries";
+import type { WritePress } from "../../components/focus-place";
 import type { ListPaneState, ListRow } from "../../components/list-pane/ListPane";
 import type { RowSend, SendHoldInput } from "../../components/list-pane/own-send-landing";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { useNotedPresses } from "../writes/second-press";
 import { AskAssignWritesContext, AskAssignWritesProvider } from "./AssignToMe";
-import { useInboxWrites } from "./ask-writes";
+import { CheckInPressesContext, useInboxWrites } from "./ask-writes";
 import { INBOX_THREAD_SEND, inboxThreadSentBy } from "./inbox-row";
 import { inboxRowOf } from "./list-row";
 import {
@@ -36,6 +37,7 @@ export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode
   const declines = useOutstandingAnswerWrites();
   const clarifications = useOutstandingAnswerWrites();
   const replies = useOutstandingAnswerWrites();
+  const [checkInPresses] = useState(() => new Map<string, WritePress>());
   return (
     <AskSnoozeWritesProvider>
       <AskAssignWritesProvider>
@@ -43,7 +45,9 @@ export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode
           <AskAnswerWritesContext value={answers}>
             <AskDeclineWritesContext value={declines}>
               <AskClarificationWritesContext value={clarifications}>
-                <AskReplyWritesContext value={replies}>{children}</AskReplyWritesContext>
+                <AskReplyWritesContext value={replies}>
+                  <CheckInPressesContext value={checkInPresses}>{children}</CheckInPressesContext>
+                </AskReplyWritesContext>
               </AskClarificationWritesContext>
             </AskDeclineWritesContext>
           </AskAnswerWritesContext>
@@ -60,13 +64,23 @@ export function useAskWritesOut() {
   const declines = useInboxWrites(AskDeclineWritesContext);
   const questionsBack = useInboxWrites(AskClarificationWritesContext);
   const replies = useInboxWrites(AskReplyWritesContext);
+  const checkInPresses = useInboxWrites(CheckInPressesContext);
   const askWriteOut = (id: string, own: { readonly leaving: (id: string) => boolean }) =>
     assigns.out.has(id) ||
     handOns.out.has(id) ||
     (answers.out.has(id) && !own.leaving(id)) ||
     declines.out.has(id) ||
     questionsBack.out.has(id);
-  return { answers, askWriteOut, assigns, declines, handOns, questionsBack, replies };
+  return {
+    answers,
+    askWriteOut,
+    assigns,
+    checkInPresses,
+    declines,
+    handOns,
+    questionsBack,
+    replies,
+  };
 }
 
 export function useListSendHold<Row extends ListRow>(

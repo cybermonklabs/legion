@@ -105,6 +105,7 @@ import {
   ASK_MENU_WORDS,
 } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
+import type { AskAnswered } from "./ask-writes";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
 import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
@@ -285,7 +286,7 @@ export interface AskBodyProps {
   frame: AskFrame;
   markRecord?: DwellRef;
   marks?: TextMarks;
-  onAnswered?: (id: string) => void;
+  onAnswered?: AskAnswered;
   owner?: DocumentOwner;
   palette?: AskPalette;
   quote?: { readonly answer: MutationKey; readonly record: QuoteRef };
@@ -611,7 +612,7 @@ export function AskBody({
     form,
     formRef,
     marks,
-    onDeclined: onAnswered,
+    onDeclined: (id) => onAnswered?.(id, "decline"),
     palette,
     rewriting,
     root,

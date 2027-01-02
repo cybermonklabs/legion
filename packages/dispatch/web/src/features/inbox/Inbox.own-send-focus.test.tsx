@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import type { Ask, Comment, InboxRow, Issue, MyReplyRow } from "@legion/contracts";
+import type { Ask, Comment, CommentRead, InboxRow, Issue, MyReplyRow } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
@@ -21,6 +21,7 @@ import {
 import { pickIn } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { watchMoves } from "../../__tests__/laid-out-rows";
+import { answerMyInbox } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -34,8 +35,8 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
-import { askThreadQuery, inboxQuery, inboxThreadsQuery } from "../../api/queries";
+import { ApiError, api, type IssueCheckInPart } from "../../api/client";
+import { askThreadQuery, inboxQuery, inboxThreadsKey, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -46,6 +47,7 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
+  mockCommentThreadReads,
   postedComment,
   threadsAnswer,
 } from "./inbox-fixture";
@@ -1688,6 +1690,59 @@ test.each(
 );
 
 test.each(
+  OWN_SEND_SIZES.flatMap((size) =>
+    (
+      [
+        "the landing, then the read",
+        "the landing with its own reads, then the read",
+        "the read, then the landing",
+      ] as const
+    ).map((order) => [size, order] as const)
+  )
+)(
+  "Decline of a question's own card in the drawer's list with %s listed hands the focus on as the row goes, through %s",
+  async (size, order) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const take = THREAD_TAKES.Decline();
+    const ys = size === "two rows" ? [inboxIssue("ask-b", "CORE-2", "Which format?")] : [];
+    let asks: readonly InboxRow[] = [take.ask, ...ys];
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...asks]);
+    const getAsk = mockAskReads([take.ask, ...ys]);
+    const getIssue = mockIssueReads();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { queryClient, unmount } = renderInbox("/", { main: true, pane: false });
+    const readList = async () => {
+      void queryClient.invalidateQueries({ queryKey: ["inbox"] });
+      await afterFrameAndTasks();
+    };
+    try {
+      const card = await waitFor(() => shortRow("ask-a"));
+      await take.press(user, card);
+      await afterFrameAndTasks();
+      asks = ys;
+      if (order === "the read, then the landing") await act(readList);
+      await act(take.land);
+      if (order === "the landing with its own reads, then the read") {
+        await act(afterFrameAndTasks);
+      }
+      if (order !== "the read, then the landing") await act(readList);
+      await waitFor(() => expect(rowIds()).toEqual(ys.map(({ id }) => id)));
+      await act(afterFrameAndTasks);
+      expect(focusLost()).toBe(false);
+    } finally {
+      unmount();
+      stopFocusFixup();
+      narrow();
+      take.restore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each(
   (["column", "view"] as const).flatMap((layout) =>
     OWN_SEND_SIZES.map((size) => [layout, size] as const)
   )
@@ -1733,6 +1788,180 @@ test.each(
       getAsk.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
+    }
+  }
+);
+
+const CHECK_IN_TURNS = {
+  "Turn off": {
+    press: async (user: UserEvent, pane: HTMLElement) => {
+      const foot = await waitFor(() => {
+        const control = pane.querySelector<HTMLElement>("[data-check-in-foot-line] button");
+        if (control === null) throw new Error("the thread drew no check-in under it");
+        return control;
+      });
+      await user.click(foot);
+      await user.click(await screen.findByRole("menuitem", { name: "Turn off" }));
+    },
+    type: "check-in",
+  },
+  "Turn on": {
+    press: async (user: UserEvent, pane: HTMLElement) => {
+      await user.click(within(pane).getByRole("button", { name: "More" }));
+      const offer = await screen.findByRole("group", { name: /^Get a check-in from / });
+      const [first] = within(offer).getAllByRole("menuitem");
+      if (first === undefined) throw new Error("the menu offered no check-in");
+      await user.click(first);
+    },
+    type: "reply",
+  },
+} as const;
+
+function threadRead(id: string, issueKey: string): CommentRead {
+  const root: Comment = { ...postedComment(issueKey, id, `Root of ${id}`), ask_id: null, id };
+  return {
+    comment: root,
+    replies: [
+      { ...root, author: { id: "planner", kind: "session" }, id: `${id}-reply`, reply_to: id },
+    ],
+  };
+}
+
+function checkInPart(issueKey: string, threadId: string): IssueCheckInPart {
+  return {
+    check_in: {
+      id: `check-in-${issueKey}`,
+      interval_hours: 4,
+      mark: { kind: "", since: null },
+      next_due_at: "2026-10-12T16:00:00Z",
+      now: "2026-10-12T12:00:00Z",
+      owner: "alice",
+      prompt: "What is ready?",
+      session_id: "planner",
+      session_title: "Planner",
+      state: "active",
+      thread_id: threadId,
+    },
+  };
+}
+
+test.each(
+  (Object.keys(CHECK_IN_TURNS) as (keyof typeof CHECK_IN_TURNS)[]).flatMap((turn) =>
+    (["column", "view"] as const).flatMap((layout) =>
+      OWN_SEND_SIZES.flatMap((size) =>
+        (["the landing, then the read", "the read, then the landing"] as const).map(
+          (order) => [turn, CHECK_IN_TURNS[turn].type, layout, size, order] as const
+        )
+      )
+    )
+  )
+)(
+  "%s of a thread's check-in, which takes the row out of type=%s, in the reading %s with %s listed hands the focus on, through %s",
+  async (turn, type, layout, size, order) => {
+    const user = userEvent.setup();
+    const narrow =
+      layout === "column" ? widenToReadingPane() : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+    const startsOn = turn === "Turn off";
+    let on = startsOn;
+    const row = (id: string, key: string, checked: boolean) =>
+      replyRow(id, {
+        issue: { key, title: `Issue ${key}` },
+        ref: `/issues/${key}/comments/${id}`,
+        subject: id,
+        ...(checked
+          ? {
+              check_in: {
+                id: `check-in-${key}`,
+                mark: { kind: "", since: null },
+                next_due_at: null,
+                state: "active",
+              },
+            }
+          : {}),
+      });
+    const ys = size === "two rows" ? [row("other", "CORE-2", startsOn)] : [];
+    const threads = () => [row("quiet", "CORE-1", on), ...ys];
+    const getMyInbox = spyOn(api, "getMyInbox").mockImplementation(async (query) => {
+      const read = await answerMyInbox(query);
+      if (!query?.check_ins) return read;
+      const checked = threads().filter((thread) => thread.check_in !== undefined);
+      return {
+        ...read,
+        answer: {
+          ...read.answer,
+          items: checked.map((thread) => ({
+            at: read.asOf,
+            kind: "thread",
+            labels: [],
+            thread: { ...thread, issue_status: "todo" },
+            type: "thread",
+          })),
+          total: checked.length,
+        },
+      };
+    });
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
+      threadsAnswer(threads())
+    );
+    const getIssue = mockIssueReads();
+    const comments = mockCommentThreadReads([
+      threadRead("quiet", "CORE-1"),
+      threadRead("other", "CORE-2"),
+    ]);
+    const getCheckIn = spyOn(api, "getIssueCheckIn").mockImplementation(async (issueKey) => {
+      if (issueKey === "CORE-1") return on ? checkInPart(issueKey, "quiet") : { check_in: null };
+      return startsOn ? checkInPart(issueKey, "other") : { check_in: null };
+    });
+    const reminders = spyOn(api, "getIssueCheckInReminders").mockResolvedValue({ reminders: [] });
+    const sent = Promise.withResolvers<void>();
+    const turned = async () => {
+      await sent.promise;
+      on = !startsOn;
+      return on ? checkInPart("CORE-1", "quiet") : { check_in: null };
+    };
+    const remove = spyOn(api, "removeIssueCheckIn").mockImplementation(turned);
+    const put = spyOn(api, "putIssueCheckIn").mockImplementation(turned);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const { queryClient, unmount } = renderInbox(`/?type=${type}`, { main: true });
+    try {
+      await waitFor(() => expect(rowIds()).toContain("reply:quiet"));
+      await user.click(shortRow("reply:quiet"));
+      const pane = await screen.findByTestId(
+        layout === "column" ? "inbox-pane" : "inbox-reading-view"
+      );
+      await CHECK_IN_TURNS[turn].press(user, pane);
+      await waitFor(() => expect(remove.mock.calls.length + put.mock.calls.length).toBe(1));
+      await afterFrameAndTasks();
+      if (order === "the read, then the landing") {
+        on = !startsOn;
+        await act(async () => {
+          await queryClient.invalidateQueries({ queryKey: inboxThreadsKey });
+        });
+        await act(afterFrameAndTasks);
+      }
+      await act(async () => {
+        sent.resolve();
+        await afterFrameAndTasks();
+      });
+      await waitFor(() => expect(rowIds()).toEqual(size === "two rows" ? ["reply:other"] : []));
+      await act(afterFrameAndTasks);
+      expect(focusLost()).toBe(false);
+    } finally {
+      unmount();
+      stopFocusFixup();
+      narrow();
+      for (const mock of [
+        put,
+        remove,
+        reminders,
+        getCheckIn,
+        comments,
+        getIssue,
+        listMyReplies,
+        getMyInbox,
+      ]) {
+        mock.mockRestore();
+      }
     }
   }
 );

@@ -40,7 +40,7 @@ import {
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { pressMadeIn } from "../../components/focus-place";
+import { focusLost, pressMadeIn } from "../../components/focus-place";
 import { appKeymap } from "../../hooks/keymap";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -476,7 +476,13 @@ test("in Done, e on the issue link of an answered ask's thread moves the thread 
   }
 });
 
-function changeReads(): AnswerAskInput[] {
+function changeReads({
+  alone = false,
+  given = {},
+}: {
+  alone?: boolean;
+  given?: Parameters<typeof answerEntry>[0];
+} = {}): AnswerAskInput[] {
   const holdAnswer: AskAnswer = {
     at: "2026-10-08T09:00:00Z",
     selected: ["Hold"],
@@ -488,14 +494,19 @@ function changeReads(): AnswerAskInput[] {
     answers: () =>
       answersPage([
         ...(changed ? [answerEntry({ answer: holdAnswer, at: holdAnswer.at, event_id: 105 })] : []),
-        answerEntry({
-          ask_id: "ask-newer",
-          at: "2026-10-08T05:00:00Z",
-          event_id: 104,
-          question: "Freeze billing?",
-          ref: "/issues/CORE-1/asks/ask-newer",
-        }),
-        answerEntry({ current: !changed, event_id: 101 }),
+        ...(alone
+          ? []
+          : [
+              answerEntry({
+                ask_id: "ask-newer",
+                at: "2026-10-08T05:00:00Z",
+                event_id: 104,
+                question: "Freeze billing?",
+                ref: "/issues/CORE-1/asks/ask-newer",
+                ...given,
+              }),
+            ]),
+        answerEntry({ current: !changed, event_id: 101, ...given }),
       ]),
   });
   restores.push(
@@ -601,6 +612,43 @@ test("the column's Change answer keeps the list's place after a save", async () 
     widthWas();
   }
 });
+
+test.each(
+  (["column", "view"] as const).flatMap((layout) =>
+    (["two rows", "the only row"] as const).map((size) => [layout, size] as const)
+  )
+)(
+  "a changed answer that an agent gave, in Done's answers by agents, in the %s with %s, hands the focus on as its row goes",
+  async (layout, size) => {
+    const widthWas =
+      layout === "column" ? widenToReadingPane() : setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+    const user = userEvent.setup();
+    const alone = size === "the only row";
+    const sent = changeReads({ alone, given: { through_token: throughToken(["approve"]) } });
+    const stopFixup = emulateChromiumFocusFixup();
+    const { queryClient, unmount } = renderInbox("/?show=done&answered_by=agent", { main: true });
+    try {
+      await waitFor(() => expect(rowIds()).toContain("ask-1"));
+      await user.click(within(row("ask-1")).getByText("Which release path?"));
+      const pane = await screen.findByTestId(
+        layout === "column" ? "inbox-pane" : "inbox-reading-view"
+      );
+      await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
+      await saveHold(user, pane);
+      await waitFor(() => expect(sent).toHaveLength(1));
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(rowIds()).toEqual(alone ? [] : ["ask-newer"]));
+      await act(afterFrameAndTasks);
+      expect(focusLost()).toBe(false);
+    } finally {
+      unmount();
+      stopFixup();
+      widthWas();
+    }
+  }
+);
 
 test("r on a drawer card opens that card's change form, and a save keeps the list's place", async () => {
   const user = userEvent.setup();

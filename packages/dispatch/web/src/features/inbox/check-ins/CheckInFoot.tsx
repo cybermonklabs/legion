@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 
 import type { IssueCheckIn } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
-import { focusLost, focusOwnStop } from "../../../components/focus-place";
+import { focusLost, focusOwnStop, keepFocusThroughRedraw } from "../../../components/focus-place";
 import { useRelativeTimeTick } from "../../../components/list/age";
 import { QueryError } from "../../../components/QueryError";
 import { pageMenu, pageMenuItem } from "../../../theme/classes";
@@ -95,7 +95,7 @@ function FootMenu({
     null
   );
   const trigger = useRef<HTMLButtonElement>(null);
-  const write = useCheckInWrite(issueKey, (act) => {
+  const write = useCheckInWrite(issueKey, (act, press) => {
     setOpened(null);
     if (act.kind !== "remove") return;
     const landing = removal.current;
@@ -104,6 +104,7 @@ function FootMenu({
     const active = document.activeElement;
     if (!focusLost() && active !== landing.pressed && !footer.current?.contains(active)) return;
     focusOwnStop(landing.thread);
+    keepFocusThroughRedraw(press, landing.thread);
   });
   const agents = useAgentText(checkIn);
   const agent = agents.sessionText(

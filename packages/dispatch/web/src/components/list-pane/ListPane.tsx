@@ -588,8 +588,8 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   // not be pulled back off the row it moved to. A Request changes names its row as reviewed
   // (`ownSend.reviewLanded`), which is the mark its removal is read against; no own Send's mark
   // is made for it, so the hand-off lands here rather than wait for that read.
-  const recordAnswered: AskAnswered = (id) => {
-    if (!ownSend.reviewLanded(id)) ownSend.markOtherAnswer(id);
+  const recordAnswered: AskAnswered = (id, act) => {
+    if (!ownSend.reviewLanded(id)) ownSend.markOtherAnswer(id, act === "decline");
     if (keysOnShownRow && ownSend.isRowOfAsk(paneSelection.selectedNow.current, id)) {
       paneSelection.select(paneSelection.nextAfterSelected());
     }
@@ -598,7 +598,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   useLayoutEffect(() => {
     answerDrawn.current = recordAnswered;
   });
-  const answered: AskAnswered = useCallback((id) => answerDrawn.current(id), []);
+  const answered: AskAnswered = useCallback((...landing) => answerDrawn.current(...landing), []);
   const { noteFocus, dismissThread, pressHandlers } = useInboxHandOff({
     byId: rowsById,
     dismissRows,

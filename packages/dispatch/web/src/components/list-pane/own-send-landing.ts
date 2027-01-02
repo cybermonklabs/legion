@@ -63,6 +63,7 @@ interface SendMark {
   readonly ask: AskSendMark | undefined;
   readonly press?: WritePress;
   readonly takesRow: boolean;
+  readonly declined?: boolean;
   settledAt: number | undefined;
 }
 
@@ -280,11 +281,8 @@ export function useInboxOwnSend<Row extends ListRow>({
     return { leaving: marked, took: marked && mark?.takesRow === true };
   };
   const leaving = (id: string): boolean => sendOf(id).leaving;
-  const formLands = (id: string): boolean => {
-    const ask = sentHere.current.get(id)?.ask;
-    const threadAnswered = id !== askOfRow(id) && ask !== undefined && ask.press === undefined;
-    return leaving(id) && !threadAnswered;
-  };
+  const formLands = (id: string): boolean =>
+    leaving(id) && sentHere.current.get(id)?.declined !== true;
   const tookRow = (id: string): boolean => sendOf(id).took;
   const replyOut = (id: string): boolean => {
     const pending = pendingAsks.current.get(askOfRow(id));
@@ -300,10 +298,11 @@ export function useInboxOwnSend<Row extends ListRow>({
   return {
     isRowOfAsk: (row: string | undefined, id: string): boolean =>
       row === id || row === askReplyRow(id),
-    markOtherAnswer: (id: string) => {
+    markOtherAnswer: (id: string, declined = false) => {
       for (const row of [id, askReplyRow(id)]) {
         sentHere.current.set(row, {
           ask: markAsk(id),
+          declined,
           settledAt: renders.current,
           takesRow: true,
         });

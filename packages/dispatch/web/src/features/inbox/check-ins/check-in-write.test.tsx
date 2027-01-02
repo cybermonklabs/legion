@@ -1,13 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 
+import { onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCheckInQuery } from "../../../api/check-ins";
-import type { IssueCheckInPart } from "../../../api/client";
-import { issueQuery } from "../../../api/queries";
+import { api, type IssueCheckInPart, REQUEST_DEADLINE_MS } from "../../../api/client";
+import { inboxThreadsQuery, issueQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { issue } from "../../margin/margin-fixture";
 import { writesOf } from "../../writes/useWrites";
@@ -184,3 +185,46 @@ test("a saved check-in whose answer was lost rereads the check-in but leaves the
     client.clear();
   }
 });
+
+test.each(["create", "move"] as const)(
+  "the menu that gave a thread its check-in (%s) closes at the bound of a list read that never answers",
+  async (kind) => {
+    await onFakeClock(async () => {
+      const saved = spyOn(api, "putIssueCheckIn").mockResolvedValue({ check_in: checkIn });
+      const client = new DispatchQueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      });
+      client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      const close = mock();
+      const list = inboxThreadsQuery().queryKey;
+      client.setQueryData(list, { rows: [] } as never);
+      const hook = renderHook(
+        () => {
+          useQuery({
+            queryFn: () => Promise.withResolvers<never>().promise,
+            queryKey: list as readonly unknown[],
+            staleTime: Number.POSITIVE_INFINITY,
+          });
+          return useCheckInWrite(issue.key, close);
+        },
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+          ),
+        }
+      );
+      try {
+        act(() => hook.result.current.mutate({ change: { thread_id: checkIn.thread_id }, kind }));
+        await tick(REQUEST_DEADLINE_MS - 1_000);
+        expect(saved).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+        await tick(2_000);
+        expect(close).toHaveBeenCalledTimes(1);
+      } finally {
+        hook.unmount();
+        client.clear();
+        saved.mockRestore();
+      }
+    });
+  }
+);

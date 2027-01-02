@@ -171,6 +171,8 @@ export function useAskWrites<TData, P, TContext = unknown, D = null>(
 
 export const InAskRowContext = createContext(false);
 
+export const CheckInPressesContext = createContext<Map<string, WritePress> | undefined>(undefined);
+
 interface AskHeldRetry extends HeldRetry {
   readonly ask: string;
 }
