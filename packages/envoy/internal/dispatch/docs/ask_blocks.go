@@ -232,12 +232,7 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 type blockRepair struct {
 	blockID   string
 	blockType string
-	waiting   bool
 	set       func(*pmdoc.Node) bool
-}
-
-func askRepair(blockID string, set func(*pmdoc.Node) bool) blockRepair {
-	return blockRepair{blockID: blockID, waiting: true, set: set}
 }
 
 type copiedBlock struct {
@@ -304,11 +299,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		if holder == nil {
 			continue
 		}
-		matches := holder.Type == repair.blockType
-		if repair.waiting {
-			matches = pmdoc.TypeWaitsOnPerson(holder.Type)
-		}
-		if matches && repair.set(holder) {
+		if holder.Type == repair.blockType && repair.set(holder) {
 			changed = true
 		}
 	}

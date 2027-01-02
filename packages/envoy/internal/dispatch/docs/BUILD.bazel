@@ -499,6 +499,7 @@ go_test(
         "append_round_trips_hooks_test.go",
         "append_round_trips_test.go",
         "append_waiters_test.go",
+        "apply_live_test.go",
         "apply_operations_test.go",
         "approval_ask_test.go",
         "approval_carry_act_test.go",

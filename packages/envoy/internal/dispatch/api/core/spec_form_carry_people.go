@@ -22,7 +22,7 @@ func deferredCarryViewer(ctx context.Context, tx pgx.Tx, document model.AskAppro
 		}
 	}
 	var logins []string
-	for _, actors := range [][]model.Actor{authors, docs.CopiedCarryActors(ctx)} {
+	for _, actors := range [][]model.Actor{authors, docs.CarryActors(ctx)} {
 		for _, actor := range actors {
 			if login, ok := ActorPerson(actor); ok && login != "" {
 				logins = append(logins, login)

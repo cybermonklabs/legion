@@ -108,7 +108,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 		return nil
 	}
 	if len(decision.actors) != 0 {
-		ctx = context.WithValue(ctx, copiedCarryActorsKey{}, decision.actors)
+		ctx = context.WithValue(ctx, carryActorsKey{}, decision.actors)
 	}
 	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, version, newest, decision.reason, decision.origin, sink)
 }
@@ -171,7 +171,7 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID
 	if err != nil || !carried {
 		return restored, nil
 	}
-	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: copiedCarryActors(shown, earlier)}, nil
+	return carryDecision{reason: fmt.Sprintf(carriedReasonPrefix, origin) + change, origin: origin, actors: decidedSince(shown, earlier)}, nil
 }
 
 func restoredReason(newest model.ArtifactReview) (string, int) {
@@ -237,23 +237,23 @@ func readVersionAsks(ctx context.Context, tx pgx.Tx, artifactID string, nodes ma
 	return versionAsks{nodes: nodes, rows: read.rows, answers: answers, sources: read.sources}, nil
 }
 
-type copiedCarryActorsKey struct{}
+type carryActorsKey struct{}
 
-// CopiedCarryActors names the people whose decisions a carry is applying to a copy.
-// These are not document authors. The caller must not modify the slice.
-func CopiedCarryActors(ctx context.Context) []model.Actor {
-	actors, _ := ctx.Value(copiedCarryActorsKey{}).([]model.Actor)
+// CarryActors names the people whose decisions a carry applies to a version, whose authors they need not be.
+// The caller must not modify the slice.
+func CarryActors(ctx context.Context) []model.Actor {
+	actors, _ := ctx.Value(carryActorsKey{}).([]model.Actor)
 	return actors
 }
 
-func copiedCarryActors(shown versionAsks, approved readVersion) []model.Actor {
-	if len(shown.sources) == 0 {
-		return nil
-	}
+func decidedSince(shown versionAsks, approved readVersion) []model.Actor {
 	before, _ := askNodes(approved.tree)
 	var actors []model.Actor
-	for id, source := range shown.sources {
-		ask := source.ask
+	for id := range shown.nodes {
+		ask, indexed := shown.rows[id]
+		if !indexed {
+			ask = shown.sources[id].ask
+		}
 		shown.answers[ask.ID].ApplyTo(&ask)
 		if before[id] != nil && !endedAfter(ask, approved.at) {
 			continue

@@ -60,7 +60,7 @@ func (s *Service) WriteBrowserMarkForTest(ctx context.Context, artifactID string
 	if mark.Type == string(MarkComment) {
 		ctx = commentMarkOperation(ctx)
 	}
-	return s.applyLive(ctx, artifactID, model.Actor{}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	return s.applyLiveOperation(ctx, artifactID, model.Actor{}, liveWriteOptions{}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
@@ -76,7 +76,7 @@ func (s *Service) WriteBrowserMarkForTest(ctx context.Context, artifactID string
 			markErr = pmdoc.MarkRange(txn, fragment, at, mark)
 		})
 		return markErr
-	})
+	}))
 }
 
 // HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
