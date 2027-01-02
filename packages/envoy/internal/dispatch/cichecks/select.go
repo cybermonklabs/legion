@@ -216,6 +216,9 @@ func (s *selection) absenceEligible(name string, c choice) bool {
 
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
+	if runs := s.runs[name]; len(runs) > 0 && !slices.ContainsFunc(runs, func(run Run) bool { return run.Conclusion != "success" }) {
+		return choice{answer: s.decide(name, runs), held: true, app: app}
+	}
 	if s.head.Unread != nil {
 		if reason, touched := s.head.Unread(name, app); touched {
 			return choice{answer: Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}, held: true, app: app}
