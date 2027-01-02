@@ -28,6 +28,7 @@ type FixtureStartup struct {
 	TimelineChanges string `json:",omitempty"`
 	Refresh         []string
 	Rows            []PartCount
+	Extra           string
 }
 
 type PartCount struct {
