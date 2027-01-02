@@ -71,16 +71,8 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt, usePublishedScope bo
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
 }
 
-func (w *TaskWorkflow) inputCanStandAgain(input *TaskAttempt) bool {
-	slot := w.Slot(input.TaskKey)
-	if slot == nil || slot.Cancelled || slot.ClosedAt != nil || input.Report == nil || input.Report.Commit == "" {
-		return false
-	}
-	fix := w.TaskResultAttempt(slot)
-	if fix == nil {
-		fix = w.releasedFix(slot)
-	}
-	return fix != nil && fix.FixCheck != "" && fix.Report == nil && w.reportedBefore(fix) == input
+func (w *TaskWorkflow) inputCanStandAgain(*TaskAttempt) bool {
+	return false
 }
 
 func (w *TaskWorkflow) testPassBeforeScopeSettlement(a *TaskAttempt) bool {
