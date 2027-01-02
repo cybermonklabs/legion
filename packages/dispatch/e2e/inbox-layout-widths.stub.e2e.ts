@@ -1210,7 +1210,7 @@ async function auditsOnPhone(page: Page): Promise<void> {
 // A last step of a recorded row below, on the page that row left open.
 async function barHoldsLargeText(page: Page, widths: readonly number[]): Promise<void> {
   const controls = page
-    .locator('.bar-control, [data-control="control-row"] :is(button, a[href])')
+    .locator('[data-search-frame], [data-control="control-row"] :is(button, a[href])')
     .filter({ visible: true });
   const low = () =>
     controls.evaluateAll((drawn) =>
