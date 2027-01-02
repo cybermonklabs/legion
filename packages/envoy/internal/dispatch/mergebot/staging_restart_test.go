@@ -308,7 +308,7 @@ func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testi
 		t.Fatalf("the staging concluded after the restart = %+v, departures %+v; want passed with every member; facts %+v; %s",
 			st, departures(t, r, st.ID), r.readiness.Snapshot.PullRequests, r.logs.String())
 	}
-	r.step(t)
+	r.landSteps(t, g, 4)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 		t.Fatalf("merges after the restart = %v, landed %t, failure %q; want %v; %s", got, landed(t, r), landingFailure(t, r), want, r.logs.String())
