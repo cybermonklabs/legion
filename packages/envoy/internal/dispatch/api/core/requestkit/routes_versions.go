@@ -36,14 +36,12 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 		StatusChangeForm: declaration.StatusChangeForm,
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
 	if declaration.Describe != nil {
 		row.Description = declaration.Describe(s)
 	}
 	switch {
-	case declaration.HandlerKey != "":
-		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
 	case declaration.Recovery != nil:
 		row.Recovery = declaration.Recovery(s)
 		row.Handler = row.Recovery.Handler
@@ -67,10 +65,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{core.RefPrefixAmbiguousRefusal}
 	}
-	return core.ApiRoute{
-		RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor,
-		HandlerKey: declaration.HandlerKey,
-	}
+	return core.ApiRoute{RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor}
 }
 
 func MountRow(row core.RouteRow) []core.ApiRoute {
@@ -119,7 +114,7 @@ func InternalAddressFaults(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range ServedInternally(routes) {
 		address := route.Method + " " + route.Pattern
-		if len(route.Internal.Programs) == 0 {
+		if len(route.Internal.Programs) == 0 || slices.Contains(route.Internal.Programs, "") {
 			faults = append(faults, address+" names no program that it is for")
 		}
 		if held, want := routing.PatternWildcards(route.Pattern), routing.PatternWildcards(route.OfRow.Pattern); !slices.Equal(held, want) {

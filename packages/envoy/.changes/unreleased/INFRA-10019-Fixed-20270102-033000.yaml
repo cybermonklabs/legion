@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  An issue stays claimed while the agent that holds it works.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10019

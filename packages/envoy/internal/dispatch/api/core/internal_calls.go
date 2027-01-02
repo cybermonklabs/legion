@@ -6,20 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// The programs that call /api/internal.
-const (
-	DispatchCommand      Program = "the dispatch command"
-	Launcher             Program = "the worker's launcher"
-	Worker               Program = "the worker of the launch"
-	AgentPlugin          Program = "the plugin of an agent's session"
-	CtxMemory            Program = "ctx-memory"
-	SessionDatabaseGuard Program = "the guard of the session databases"
-	SecretsBroker        Program = "the secrets broker"
-	SearchMeasure        Program = "scripts/search-measure"
-	CoverageProbe        Program = "the probe of the search index"
-	MergeBotCheck        Program = "merge-bot-check"
-)
-
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule
 // that looks a route up by its method and path looks it up by this one. An address under
 // InternalPrefix may be another than its row's, so that mount alone keeps the row's.
@@ -41,8 +27,12 @@ func (route ApiRoute) CalledAddress() (method, pattern string) {
 
 // KeyedAddress is the method and the pattern that the digest of a keyed write covers. A row with a
 // public address and an internal one gives its public address at both, so a write that got no answer
-// at one of them gets its first answer at the other.
+// at one of them gets its first answer at the other. A route that shares the keys of another address
+// (SharedKeysOf) gives that one.
 func (route ApiRoute) KeyedAddress() (method, pattern string) {
+	if method, pattern, shared := strings.Cut(route.SharedKeysOf, " "); shared {
+		return method, pattern
+	}
 	if route.AtSecondAddress() {
 		row := route.RowAddress()
 		return row.Method, VersionPrefix(route.Version) + row.Pattern

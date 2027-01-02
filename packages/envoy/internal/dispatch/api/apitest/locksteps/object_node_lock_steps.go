@@ -9,15 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -98,45 +94,13 @@ func (r *StoreWriterRig) BroadcastCopy() apitest.StoreWriter {
 			Name: "the broadcast's row", Order: apitest.OwnerStep,
 			Hold: holdTableWrites(r, "broadcasts"), At: "insert into broadcasts (",
 			Takes: []apitest.TableLock{{Table: "broadcasts", Mode: apitest.RowExclusiveMode}},
-		}}, r.ObjectNodeSteps("the copy", "messages", "insert into messages (")...),
+		}}, r.ObjectNodeSteps("the copy", "comments", "insert into comments (")...),
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return apitest.StoreWriterRun{Write: func() error {
 				_, _, _, err := api.ServerWriteBroadcastForTest(r.Direct, ctx, actor, "A broadcast the lock steps hold.", "btw",
 					[]conversations.BroadcastTargetForTest{*conversations.NewBroadcastTargetForTest(conversations.BroadcastTargetFieldsForTest{SessionID: "s1", Title: "planner"})}, []core.BroadcastExclusionForTest{}, core.RecoveryHandle[core.BroadcastRecoveryForTest]{})
 				return err
-			}}
-		},
-	}
-}
-
-const attemptRowStatement = "select " + conversationkit.MessageDeliveryColumnsForTest + " from message_deliveries where message_id = $1 and attempt = $2 for update"
-
-func (r *StoreWriterRig) SessionReply() apitest.StoreWriter {
-	var parent string
-	return apitest.StoreWriter{
-		Name: "insertSessionReply",
-		Steps: append([]apitest.StoreStep{
-			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
-			{
-				Name: "the answered attempt's row", Order: apitest.ProjectionStep,
-				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ apitest.StoreWriterRun) {
-					apitest.HoldRow(t, ctx, holder, `select 1 from message_deliveries where message_id = $1::uuid and attempt = 1 for update`, parent)
-				},
-				At:    attemptRowStatement,
-				Takes: []apitest.TableLock{{Table: "message_deliveries", Mode: apitest.RowShareMode}},
-			},
-		}, r.ObjectNodeSteps("the reply", "messages", "insert into messages (")...),
-		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
-			parent = apitest.CreateIssueMessage(t, r.Handler, r.Issue, map[string]any{
-				"body": "Does the reply take the lock order?", "target": "session:s1", "delivery": "steer",
-			}, "alice").ID
-			testserver.RelaySeededIntents(t, r.Served, r.Database, parent)
-			answered := parent
-			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.BearerRequest(t, r.call, http.MethodPost, "/api/v1/messages/"+answered+"/reply", map[string]any{
-					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "It does.",
-				}), http.StatusCreated)
 			}}
 		},
 	}
@@ -150,7 +114,7 @@ func (r *StoreWriterRig) DocumentRemoval() apitest.StoreWriter {
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			document := apitest.EmptyDocument(t, r.Handler, r.Issue, r.fresh("Lock steps removal")+".md")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice"),
 					http.StatusNoContent)
 			}}
 		},
@@ -195,7 +159,7 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 			}
 			refKey, lens, finding = document.RefKey, invoked.ID, invoked.Findings[0].ID
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"),
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice"),
 					http.StatusNoContent)
 			}}
 		},

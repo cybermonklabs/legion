@@ -15,16 +15,9 @@ import (
 )
 
 type AnswerSet struct {
-	Status             int
-	Response           any
-	Headers            map[string]string
-	Nullable           bool
-	Advice             any
-	OtherAdvice        []any
-	Also, Refusals     []StatusBody
-	Opaque             string
-	OpaqueContentTypes []string
-	NoETag, TaggedAtV1 string
+	Status   int
+	Response any
+	AnswerForm
 }
 
 type ResponseEntry struct {
@@ -215,26 +208,6 @@ func SchemaName(t reflect.Type) string {
 	return strings.ToUpper(name[:1]) + name[1:]
 }
 
-// StatusResponse is the response object of one status as JSON, from its entry, the schema of
-// each of its bodies and errorBody's schema (plain): the shape it answers, or one of the shapes it
-// answers, beside every content type its bytes are served as, with the headers its success sets.
-// The server's document adds the header of every answer itself, so only the entry's own are here.
-func StatusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
-	response, err := statusResponse(entry, bodies, plain)
-	if err != nil {
-		return nil, err
-	}
-	delete(response, "headers")
-	if len(entry.Headers) != 0 {
-		headers := map[string]any{}
-		for name, description := range entry.Headers {
-			headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
-		}
-		response["headers"] = headers
-	}
-	return response, nil
-}
-
 func statusResponse(entry ResponseEntry, bodies []map[string]any, plain map[string]any) (map[string]any, error) {
 	var schemas []map[string]any
 	hold := func(schema map[string]any) error {
@@ -337,9 +310,6 @@ func UnionSchema(arms []UnionArm, mapping map[string]any, key string, keyInPath 
 func openAPIQualifier() *regexp.Regexp {
 	return regexp.MustCompile(`[\w./-]*\.(\w+)`)
 }
-
-const DefaultRefusalDescription = "A refusal: its code and its message, which every refusal this route does " +
-	"not give a richer body writes (writeError)."
 
 // CallerHeader is the header in which each answer names the caller its request's credential resolved to.
 const CallerHeader = "Dispatch-Caller"

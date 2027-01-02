@@ -40,7 +40,7 @@ func (p gracePod) release(t *testing.T, role, holder string) string {
 	case claim.Revision == 0:
 		release = ExpiredRoleClaimMissing
 	case claim.HolderSessionID == holder:
-		if release, err = p.releaseReadExpiredRoleClaim(context.Background(), role, claim, graceTestTTL); err != nil {
+		if release, err = p.releaseReadExpiredRoleClaim(context.Background(), role, claim, graceTestTTL, nil); err != nil {
 			t.Fatalf("release %s's expired claim: %v", role, err)
 		}
 	}

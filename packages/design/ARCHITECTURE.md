@@ -34,8 +34,9 @@ This package has no `AGENTS.md`.
   Inside `TooltipsOff` a `Person` has no tooltip and its plain name takes no Tab stop; a `Time` whose value has no `full` date has neither anywhere.
   `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
   A `Person` and a `Time` take the size and the colour of the line they stand in.
-  `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
-  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker and its Artifacts tab with it.
+  `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/ui/kind-signs.ts`.
+  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker, its Artifacts tab and the files in an issue's details with it.
+  A `Chip` that is a choice on a page takes the name of a sign as `sign` and draws it before its words, as the box at the foot of an issue does.
   A sign without a class takes the size and the colour of its text.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
