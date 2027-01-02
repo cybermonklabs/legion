@@ -374,7 +374,11 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 					case <-ctx.Done():
 					}
 					mu.Lock()
-					return []string{fmt.Sprintf("select pg_sleep(%.3f)", (core.MeaningItemSeenShareForTest(&seen) + time.Second).Seconds())}
+					share := core.MeaningItemSeenShareForTest(&seen)
+					mu.Unlock()
+					time.Sleep(500 * time.Millisecond)
+					mu.Lock()
+					return []string{fmt.Sprintf("select pg_sleep(%.3f)", (share + time.Second).Seconds())}
 				}
 				if core.MeaningItemSeenConnForTest(&seen) == coldConn && !coldTaken {
 					coldTaken = true
