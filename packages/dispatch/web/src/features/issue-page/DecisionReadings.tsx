@@ -8,6 +8,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { deciderOf } from "../decision-card/adapters";
+import { isPersonDecision } from "../issue/decision-entries";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -17,7 +18,7 @@ export type DecisionReadingRead = DecisionReading & { readonly created_at?: stri
 type Drawn = DecisionReadingRead & { readonly text: string };
 
 function drawnReadings(entry: DecisionEntry): readonly Drawn[] {
-  if (entry.kind !== "agent") return [];
+  if (entry.kind !== "agent" || isPersonDecision(entry)) return [];
   const readings: readonly DecisionReadingRead[] = entry.readings ?? [];
   return readings.filter((reading): reading is Drawn => typeof reading.text === "string");
 }
@@ -81,11 +82,10 @@ export function DecisionReadings({
   readonly entry: DecisionEntry;
 }): ReactNode {
   const readings = drawnReadings(entry);
-  if (readings.length === 0) return children;
   return (
     <div className="min-w-0">
       {children}
-      <ReadingList entry={entry} readings={readings} />
+      {readings.length === 0 ? null : <ReadingList entry={entry} readings={readings} />}
     </div>
   );
 }

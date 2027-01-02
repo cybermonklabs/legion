@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { DecisionEntry, IssueDecisions } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
@@ -49,7 +49,7 @@ function agentDecision(readings: DecisionEntry["readings"]): DecisionEntry {
   return {
     ...entryOf(
       decision("store", {
-        decided_by: { id: AGENT.id, kind: "session", title: "Architect" },
+        decided_by: decider,
         heading: "Store notices in a table",
         text: ":::decision{#store}\n## Store notices in a table\n\nA table keeps them queryable.\n:::\n",
         waiting_review: false,
@@ -69,15 +69,18 @@ function answeredAsk(readings: DecisionEntry["readings"]): DecisionEntry {
   };
 }
 
-function drawn(entries: readonly DecisionEntry[]): () => void {
-  const read: IssueDecisions = {
-    decisions: [],
-    document: null,
-    entries: [...entries],
-    open_questions: [],
-  };
+function readOf(entries: readonly DecisionEntry[]): IssueDecisions {
+  return { decisions: [], document: null, entries: [...entries], open_questions: [] };
+}
+
+interface Drawn {
+  readonly client: QueryClient;
+  readonly restore: () => void;
+}
+
+function drawn(entries: readonly DecisionEntry[]): Drawn {
   const spies = [
-    spyOn(api, "getIssueDecisions").mockResolvedValue(read),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(readOf(entries)),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -100,8 +103,11 @@ function drawn(entries: readonly DecisionEntry[]): () => void {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return () => {
-    for (const spy of spies) spy.mockRestore();
+  return {
+    client,
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+    },
   };
 }
 
@@ -113,10 +119,10 @@ async function itemOf(heading: string): Promise<HTMLElement> {
 }
 
 test("an agent decision's readings stand under its card, each whole with its author and time, in the order given", async () => {
-  const restore = drawn([
+  const { restore } = drawn([
     agentDecision([
-      readingOf("reading-1", FIRST, "2026-11-10T13:00:00Z"),
-      readingOf("reading-2", SECOND, "2026-11-10T14:00:00Z"),
+      readingOf("reading-9", FIRST, "2026-11-10T13:00:00Z"),
+      readingOf("reading-1", SECOND, "2026-11-10T14:00:00Z"),
     ]),
   ]);
   try {
@@ -129,6 +135,8 @@ test("an agent decision's readings stand under its card, each whole with its aut
     );
     expect(card?.contains(readings[0] as Node)).toBe(false);
     const [first, second] = readings as [HTMLElement, HTMLElement];
+    expect(first.getAttribute("data-decision-reading")).toEndWith("#reading-9");
+    expect(second.getAttribute("data-decision-reading")).toEndWith("#reading-1");
     expect(first.textContent).toContain("Reads the decision as a yes.");
     expect(first.textContent).toContain("And as urgent, since the deploy is on Monday.");
     expect(second.textContent).toContain(SECOND);
@@ -143,7 +151,7 @@ test("an agent decision's readings stand under its card, each whole with its aut
 });
 
 test("an answered ask draws none of its readings", async () => {
-  const restore = drawn([
+  const { restore } = drawn([
     answeredAsk([readingOf("reading-3", "Reads the answer as a yes.", "2026-11-10T13:00:00Z")]),
   ]);
   try {
@@ -158,7 +166,7 @@ test("an answered ask draws none of its readings", async () => {
 
 test("a decision with no reading draws its card alone, as before", async () => {
   for (const readings of [null, []] as const) {
-    const restore = drawn([agentDecision(readings === null ? null : [...readings])]);
+    const { restore } = drawn([agentDecision(readings === null ? null : [...readings])]);
     try {
       const item = await itemOf("Store notices in a table");
       expect(item.children).toHaveLength(1);
@@ -168,5 +176,27 @@ test("a decision with no reading draws its card alone, as before", async () => {
       restore();
       cleanup();
     }
+  }
+});
+
+test("the card stays in place when its first reading arrives and when its last one goes", async () => {
+  const { client, restore } = drawn([agentDecision([])]);
+  try {
+    const item = await itemOf("Store notices in a table");
+    const card = item.querySelector("[data-decision-card]");
+    expect(card).not.toBeNull();
+    act(() =>
+      client.setQueryData(
+        ["decisions", KEY],
+        readOf([agentDecision([readingOf("reading-5", SECOND, "2026-11-10T13:00:00Z")])])
+      )
+    );
+    await waitFor(() => expect(item.querySelector("[data-decision-reading]")).not.toBeNull());
+    expect(item.querySelector("[data-decision-card]")).toBe(card);
+    act(() => client.setQueryData(["decisions", KEY], readOf([agentDecision([])])));
+    await waitFor(() => expect(item.querySelector("[data-decision-reading]")).toBeNull());
+    expect(item.querySelector("[data-decision-card]")).toBe(card);
+  } finally {
+    restore();
   }
 });
