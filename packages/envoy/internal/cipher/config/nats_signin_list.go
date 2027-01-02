@@ -3,9 +3,7 @@ package config
 import (
 	"crypto/ed25519"
 	"encoding/base64"
-	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"unicode"
 )
@@ -23,7 +21,8 @@ const NATSSignInListSourceVariable = "BROKER_NATS_SIGNIN_LIST_SOURCE"
 const NATSSignInListKeysVariable = "BROKER_NATS_SIGNIN_LIST_KEYS"
 
 // SignInList is where the list of ends of the sign-in service is, and whose signature it carries. The zero
-// SignInList is that of a login that reads none.
+// SignInList is that of a login that reads none. Whether the address is one that the login may ask says
+// signinclient.New alone, and the broker does not start with another.
 type SignInList struct {
 	URL, Source string
 	Keys        map[string]ed25519.PublicKey
@@ -44,10 +43,6 @@ func loadNATSSignInList(getenv func(string) string, settings *NATSCallout) error
 	if list.URL == "" || list.Source == "" || list.Keys == nil {
 		return fmt.Errorf("%s, %s and %s are set together or not at all: the list of ends of a sign-in service counts only under its name and a key of it",
 			NATSSignInListURLVariable, NATSSignInListSourceVariable, NATSSignInListKeysVariable)
-	}
-	address, err := url.Parse(list.URL)
-	if err != nil || !signInIssuerOK(list.URL) || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
-		return errors.New(NATSSignInListURLVariable + " must be an absolute https URL, or http to a loopback host, with no user, query or fragment; the value it holds is not printed")
 	}
 	if settings.ServerNames == nil {
 		return fmt.Errorf("%s is set, and %s is not: an end of the sign-in service has to close the connections that stand, so name every server of the hub too", NATSSignInListURLVariable, NATSServerNamesVariable)

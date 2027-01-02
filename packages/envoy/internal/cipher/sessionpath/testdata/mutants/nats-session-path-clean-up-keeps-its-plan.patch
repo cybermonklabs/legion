@@ -5,10 +5,10 @@
 +++ b/packages/envoy/internal/cipher/logindb/rows.go
 @@ -29,7 +29,7 @@
  // round once the table is full.
- func DeleteInBatches(ctx context.Context, pool *pgxpool.Pool, statement string) error {
+ func DeleteInBatches(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
  	for range 10 {
--		tag, err := pool.Exec(ctx, statement, pgx.QueryExecModeExec, deleteBatch)
-+		tag, err := pool.Exec(ctx, statement, pgx.QueryExecModeCacheStatement, deleteBatch)
+-		tag, err := pool.Exec(ctx, statement, append([]any{pgx.QueryExecModeExec, deleteBatch}, args...)...)
++		tag, err := pool.Exec(ctx, statement, append([]any{pgx.QueryExecModeCacheStatement, deleteBatch}, args...)...)
  		if err != nil || tag.RowsAffected() < deleteBatch {
  			return err
  		}

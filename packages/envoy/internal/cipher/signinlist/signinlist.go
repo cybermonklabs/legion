@@ -26,17 +26,36 @@ import (
 	"github.com/sjawhar/envoy/signinends"
 )
 
-// Cause is the cause of each row that Apply writes. No other row may have it, since Sweep deletes by it.
+// Cause is the cause of each row that Apply writes. No other row may have it, since ends.Store.SweepCause deletes by
+// it: each end itself stays in a table of the list, so such a row is needed no more once its connections are cut.
 const Cause = "signin_list"
 
-// Contact is how long a sign-in may rest on the last confirmation of the list, counted from the time of its
-// request: ten minutes, less two seconds for the clocks and for the way of an answer.
-const Contact = 10*time.Minute - 2*time.Second
+// LabelKind is the kind of the label that each connection carries which was let in by the list, with the list's source as
+// its record. A row of nats_cuts with both has all of them cut.
+const LabelKind = "signin_list"
 
+// Margin is how much sooner than its real deadline a login by the list ends. The hub can send its last byte up to 3.04
+// seconds after the time that the auth service means: up to one second as the service rounds what is left up to a whole
+// second, up to one as the hub counts from the start of the current second while an answer takes that long, and a little
+// more than one for a reader that is slow. The rest is for a slower answer and the network.
+const Margin = 5 * time.Second
+
+// Contact is how long a sign-in may rest on the last confirmation of the list, counted from the time of its
+// request: ten minutes, less Margin.
+const Contact = 10*time.Minute - Margin
+
+// The database keeps these words, and a later release compares them.
 const (
-	caughtUp       = "the whole list is read, and no confirmation came after it"
-	inDoubt        = "in doubt: "
-	unnamedHistory = "unnamed"
+	caughtUp = "caught_up"
+	inDoubt  = "doubt: "
+
+	// doubtHistory is the history of two rows of signin_list_seen, with one number and two entries, doubtEntry and the
+	// reason. They have a list in doubt before its first position is applied, as no row of signin_list_positions can
+	// then. No service has such a history: signinclient refuses each one with a control character.
+	doubtHistory = "\tdoubt"
+	doubtEntry   = "doubt"
+
+	contradiction = "the service has signed two entries of one number, or two histories"
 )
 
 // ErrNoDoubt is the error of a ClearDoubt where no stop of the source waits for somebody to look at it.
@@ -80,13 +99,21 @@ func (s Store) positions() string { return s.table("signin_list_positions") }
 
 func (s Store) seen() string { return s.table("signin_list_seen") }
 
-// contradicted is the condition that two entries are stored for one number, or two histories, of which one can be that
-// of the applied position. It is for a statement whose $1 is the source.
+// contradicted is the condition that two entries are stored for one number, or two histories, of which one can be that of
+// the applied position. The two rows of doubtHistory meet it as well. It is for a statement whose $1 is the source.
 func (s Store) contradicted() string {
 	return `(select count(*) > count(distinct (history, number)) or count(distinct history) > 1 from (
 		select history, number, entry from ` + s.seen() + ` where source = $1
-		union select history, number, entry from ` + s.positions() + ` where source = $1) as signed)`
+		union select history, number, entry from ` + s.positions() + ` where source = $1) as stored)`
 }
+
+// doubted is the condition of a stop that only ClearDoubt ends. It is for a statement whose $1 is the source too.
+func (s Store) doubted() string {
+	return `(` + s.contradicted() + ` or exists (select from ` + s.positions() + ` where source = $1 and starts_with(stopped_why, '` + inDoubt + `')))`
+}
+
+// signed is the condition of a row of signin_list_seen that the service has signed.
+const signed = `history <> '` + doubtHistory + `'`
 
 // Start answers where the next read of the list begins, with the database's time, and when the request of the
 // last confirmation was sent. That is the zero time where the list does not count as read.
@@ -98,7 +125,7 @@ func (s Store) Start(ctx context.Context) (start signinends.Start, confirmed tim
 	if err := s.Pool.QueryRow(ctx, `select clock_timestamp(), held.history, held.number, held.entry,
 			held.stopped_why, case when held.stopped_at is null then held.sent_at end,
 			(select coalesce(jsonb_agg(jsonb_build_object('history', history, 'number', number, 'entry_id', entry) order by number, entry), '[]')
-				from `+s.seen()+` where source = $1), `+s.contradicted()+`
+				from `+s.seen()+` where source = $1 and `+signed+`), `+s.contradicted()+`
 		from (values (1)) as one left join `+s.positions()+` held on held.source = $1`, s.Source).
 		Scan(&start.Asked, &history, &number, &entry, &stopped, &sent, &start.Seen, &contradicted); err != nil {
 		return signinends.Start{}, time.Time{}, fmt.Errorf("signinlist: read how far the list is applied: %w", err)
@@ -133,64 +160,113 @@ func (s Store) Apply(ctx context.Context, reply signinends.Reply) error {
 }
 
 func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) error {
-	const follows = ` where source = $1 and history = $2 and number = $3 and entry = $4 and sent_at < $5`
-	at := reply.Start.Position
-	from := []any{s.Source, at.History, at.Number, at.EntryID, reply.Start.Asked}
-	to := []any{reply.Position.History, reply.Position.Number, reply.Position.EntryID, reply.Signed, caughtUp}
-	first := at == signinends.Position{}
-	var statement string
-	var args []any
+	at, first := reply.Start.Position, reply.Start.Position == signinends.Position{}
+	if err := s.hold(ctx, tx, reply.Start); err != nil {
+		return err
+	}
 	switch reply.Step {
-	case signinends.Current:
-		statement = `update ` + s.positions() + ` set history = $6, number = $7, entry = $8, state = $9, sent_at = $5, stopped_at = null, stopped_why = null` +
-			follows + ` and (stopped_why is null or stopped_why = $10) and not ` + s.contradicted()
-		args = append(from, to...)
-	case signinends.CaughtUp:
-		statement = `update ` + s.positions() + ` set history = $6, number = $7, entry = $8, state = $9, sent_at = $5,
-			stopped_at = coalesce(stopped_at, clock_timestamp()), stopped_why = $10` + follows + `
-			and (stopped_why is null or not starts_with(stopped_why, $11)) and not ` + s.contradicted()
-		args = append(append(from, to...), inDoubt)
+	case signinends.Broken:
 		if first {
-			statement = `insert into ` + s.positions() + ` (source, sent_at, history, number, entry, state, stopped_at, stopped_why)
-				select $1::text, $2::timestamptz, $3::text, $4::bigint, $5::text, $6::bytea, clock_timestamp(), $7::text where not ` + s.contradicted() + `
-				on conflict (source) do nothing`
-			args = append([]any{s.Source, reply.Start.Asked}, to...)
+			return nil
 		}
-	case signinends.Broken, signinends.Doubted:
-		why := reply.Why
-		if reply.Step == signinends.Doubted {
-			why = inDoubt + why
+		return s.stop(ctx, tx, first, reply.Why)
+	case signinends.Doubted:
+		if first {
+			fresh, err := s.keep(ctx, tx, doubtHistory, 1, doubtEntry, reply.Why)
+			if err != nil || !fresh {
+				return err
+			}
 		}
-		statement = `update ` + s.positions() + ` set stopped_at = coalesce(stopped_at, clock_timestamp()),
-			stopped_why = case when starts_with(stopped_why, $7) then stopped_why else $6 end` + follows
-		args = append(from, why, inDoubt)
-	case signinends.Whole, signinends.Seen, signinends.Unknown:
-		statement = `select from ` + s.positions() + follows + ` for no key update`
-		args = from
+		return s.stop(ctx, tx, first, inDoubt+reply.Why)
+	}
+	if err := s.undoubted(ctx, tx); err != nil {
+		return err
+	}
+	switch reply.Step {
+	case signinends.Seen:
+		return s.see(ctx, tx, first, reply.Position)
+	case signinends.Whole, signinends.Unknown:
+		return nil
+	case signinends.Current, signinends.CaughtUp:
 	default:
 		return fmt.Errorf("signinlist: no step %q of the list is known", reply.Step)
 	}
-	if first {
-		if err := s.takeTurns(ctx, tx); err != nil {
-			return err
-		}
-		if reply.Step != signinends.CaughtUp && reply.Step != signinends.Current {
-			statement = `select where not exists (select from ` + s.positions() + ` where source = $1)`
-			args = []any{s.Source}
-		}
+	statement := `update ` + s.positions() + ` set history = $2, number = $3, entry = $4, state = $5, sent_at = $6, stopped_at = null, stopped_why = null
+		where source = $1 and (stopped_why is null or stopped_why = $7)`
+	switch {
+	case reply.Step == signinends.CaughtUp && first:
+		statement = `insert into ` + s.positions() + ` (source, history, number, entry, state, sent_at, stopped_at, stopped_why)
+			values ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7)`
+	case reply.Step == signinends.CaughtUp:
+		statement = `update ` + s.positions() + ` set history = $2, number = $3, entry = $4, state = $5, sent_at = $6,
+			stopped_at = coalesce(stopped_at, clock_timestamp()), stopped_why = $7 where source = $1`
 	}
-	moved, err := tx.Exec(ctx, statement, args...)
+	moved, err := tx.Exec(ctx, statement, s.Source, reply.Position.History, reply.Position.Number, reply.Position.EntryID, reply.Signed, reply.Start.Asked, caughtUp)
 	switch {
 	case err != nil:
 		return fmt.Errorf("signinlist: store the position of the list: %w", err)
 	case moved.RowsAffected() == 0:
 		return ErrSuperseded
-	case reply.Step == signinends.Seen:
-		return s.see(ctx, tx, reply.Position)
-	case reply.Step == signinends.Current && reply.Position != at, reply.Step == signinends.CaughtUp:
-		return s.reach(ctx, tx, reply)
+	case reply.Step == signinends.Current && reply.Position == at:
+		return nil
+	}
+	return s.reach(ctx, tx, reply)
+}
+
+// hold has each other copy wait until the end of tx, and answers ErrSuperseded where one has moved the list on from start.
+func (s Store) hold(ctx context.Context, tx pgx.Tx, start signinends.Start) error {
+	statement := `select from ` + s.positions() + ` where source = $1 and history = $2 and number = $3 and entry = $4 and sent_at < $5 for no key update`
+	args := []any{s.Source, start.Position.History, start.Position.Number, start.Position.EntryID, start.Asked}
+	if start.Position == (signinends.Position{}) {
+		if err := s.takeTurns(ctx, tx); err != nil {
+			return err
+		}
+		statement, args = `select where not exists (select from `+s.positions()+` where source = $1)`, args[:1]
+	}
+	held, err := tx.Exec(ctx, statement, args...)
+	switch {
+	case err != nil:
+		return fmt.Errorf("signinlist: read the position of the list: %w", err)
+	case held.RowsAffected() == 0:
+		return ErrSuperseded
 	}
 	return nil
+}
+
+// undoubted answers ErrSuperseded during a doubt: an end is for good, and such a list proves none. It asks in a statement
+// of its own. The one of hold can have waited for another copy, and PostgreSQL answers it by what was stored before that
+// wait. A later statement sees what that copy has stored only while the transaction is read committed, as that of Apply
+// is.
+func (s Store) undoubted(ctx context.Context, tx pgx.Tx) error {
+	var doubted bool
+	if err := tx.QueryRow(ctx, `select `+s.doubted(), s.Source).Scan(&doubted); err != nil {
+		return fmt.Errorf("signinlist: read whether the list is in doubt: %w", err)
+	}
+	if doubted {
+		return ErrSuperseded
+	}
+	return nil
+}
+
+// stop stores that the list stops for why, which takes the place of each other reason but a doubt. As the stop begins, it
+// has each connection cut that was let in by the list. Nobody is let in until it is over, so a stop that goes on for
+// another reason needs no second row, and the cut spares a connection that is younger than the row. Before the first
+// position there is no row that could say when a stop begins.
+func (s Store) stop(ctx context.Context, tx pgx.Tx, first bool, why string) error {
+	if !first {
+		begun, err := tx.Exec(ctx, `update `+s.positions()+` set stopped_at = clock_timestamp(), stopped_why = $2 where source = $1 and stopped_at is null`, s.Source, why)
+		if err != nil {
+			return fmt.Errorf("signinlist: stop the list: %w", err)
+		}
+		if begun.RowsAffected() == 0 {
+			if _, err := tx.Exec(ctx, `update `+s.positions()+` set stopped_why = $2 where source = $1 and not starts_with(stopped_why, $3)`, s.Source, why, inDoubt); err != nil {
+				return fmt.Errorf("signinlist: store why the list is stopped: %w", err)
+			}
+			return nil
+		}
+	}
+	_, err := ends.Store{Schema: s.Schema}.Write(ctx, tx, LabelKind, s.Source, Cause)
+	return err
 }
 
 // takeTurns has the copies wait for each other until the end of tx while no row of the source stands that they could
@@ -202,18 +278,29 @@ func (s Store) takeTurns(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// see stores at, and stops the list where another entry is stored for its number.
-func (s Store) see(ctx context.Context, tx pgx.Tx, at signinends.Position) error {
-	if _, err := tx.Exec(ctx, `insert into `+s.seen()+` (source, history, number, entry) values ($1, $2, $3, $4) on conflict do nothing`,
-		s.Source, at.History, at.Number, at.EntryID); err != nil {
-		return fmt.Errorf("signinlist: store a position that the service has signed: %w", err)
+// see stores at, and stops the list where another entry is stored for its number, or another history.
+func (s Store) see(ctx context.Context, tx pgx.Tx, first bool, at signinends.Position) error {
+	fresh, err := s.keep(ctx, tx, at.History, at.Number, at.EntryID)
+	if err != nil || !fresh {
+		return err
 	}
-	if _, err := tx.Exec(ctx, `update `+s.positions()+` set stopped_at = coalesce(stopped_at, clock_timestamp()),
-			stopped_why = case when starts_with(stopped_why, $2) then stopped_why else $2::text || $3::text end
-		where source = $1 and `+s.contradicted(), s.Source, inDoubt, fmt.Sprintf("entry %d has another ID than before", at.Number)); err != nil {
-		return fmt.Errorf("signinlist: stop the list whose entries have changed: %w", err)
+	var contradicted bool
+	if err := tx.QueryRow(ctx, `select `+s.contradicted(), s.Source).Scan(&contradicted); err != nil {
+		return fmt.Errorf("signinlist: read whether the stored positions contradict each other: %w", err)
 	}
-	return nil
+	if !contradicted {
+		return nil
+	}
+	return s.stop(ctx, tx, first, inDoubt+contradiction)
+}
+
+func (s Store) keep(ctx context.Context, tx pgx.Tx, history string, number int64, entries ...string) (fresh bool, err error) {
+	kept, err := tx.Exec(ctx, `insert into `+s.seen()+` (source, history, number, entry) select $1::text, $2::text, $3::bigint, unnest($4::text[]) on conflict do nothing`,
+		s.Source, history, number, entries)
+	if err != nil {
+		return false, fmt.Errorf("signinlist: store a position that the service has signed: %w", err)
+	}
+	return kept.RowsAffected() > 0, nil
 }
 
 // reach deletes each position up to the one of reply, which all have to be among those that its read has found in
@@ -252,7 +339,7 @@ func (s Store) end(ctx context.Context, tx pgx.Tx, reply signinends.Reply) ([]en
 		select kind, record, $1::text, $2::text, number, entry, ended_at
 		from unnest($3::text[], $4::text[], $5::bigint[], $6::text[], $7::timestamptz[]) as ended (kind, record, number, entry, ended_at)
 		order by number on conflict (kind, record) do nothing returning kind, record`,
-		s.Source, cmp.Or(reply.History, unnamedHistory), kinds, records, numbers, entries, times)
+		s.Source, reply.History, kinds, records, numbers, entries, times)
 	if err != nil {
 		return nil, fmt.Errorf("signinlist: store %d ends: %w", count, err)
 	}
@@ -269,7 +356,7 @@ func (s Store) end(ctx context.Context, tx pgx.Tx, reply signinends.Reply) ([]en
 
 // Doubt is a stop that no reply ends: the list had gone back, contradicted itself or begun another history. At is
 // the position that was applied before it, and zero where none was. Seen are the others that the service had signed.
-// Since is zero where only those say that the list is in doubt.
+// Since is zero where only rows of signin_list_seen have the list in doubt.
 type Doubt struct {
 	At    signinends.Position
 	Seen  []signinends.Position
@@ -279,50 +366,42 @@ type Doubt struct {
 
 // ClearDoubt ends the doubt in the list and answers it. It forgets the position and each one that the service has
 // signed, so nobody gets in by the list until it is read whole and confirmed. Each end that the list has named
-// stays. Where the list has no such stop it changes nothing and answers ErrNoDoubt. Before the first position is
-// applied, no row says whether a position that was signed is in doubt, so it forgets each of those all the same.
+// stays. Where the list has no such stop it changes nothing and answers ErrNoDoubt.
 func (s Store) ClearDoubt(ctx context.Context) (Doubt, error) {
 	var cleared Doubt
-	var history, entry, why *string
+	var stands bool
+	var history, entry, why, before *string
 	var number *int64
 	var since *time.Time
-	err := s.Pool.QueryRow(ctx, `with cleared as (
-			delete from `+s.positions()+` where source = $1 and (starts_with(stopped_why, $2) or `+s.contradicted()+`) returning history, number, entry, stopped_at, stopped_why
+	err := s.Pool.QueryRow(ctx, `with doubt as materialized (
+			select `+s.doubted()+` as stands
+		), cleared as (
+			delete from `+s.positions()+` where source = $1 and (select stands from doubt) returning history, number, entry, stopped_at, stopped_why
 		), forgotten as (
-			delete from `+s.seen()+` where source = $1
-				and (exists (select from cleared) or not exists (select from `+s.positions()+` where source = $1))
-			returning history, number, entry
+			delete from `+s.seen()+` where source = $1 and (select stands from doubt) returning history, number, entry
 		)
-		select cleared.*, (select coalesce(jsonb_agg(jsonb_build_object('history', history, 'number', number, 'entry_id', entry) order by number, entry), '[]') from forgotten)
-		from (values (1)) as one left join cleared on true`, s.Source, inDoubt).
-		Scan(&history, &number, &entry, &since, &why, &cleared.Seen)
+		select stands, cleared.*, (select min(entry) from forgotten where not (`+signed+`) and entry <> '`+doubtEntry+`'),
+			(select coalesce(jsonb_agg(jsonb_build_object('history', history, 'number', number, 'entry_id', entry) order by number, entry), '[]')
+				from forgotten where `+signed+`)
+		from doubt left join cleared on true`, s.Source).
+		Scan(&stands, &history, &number, &entry, &since, &why, &before, &cleared.Seen)
 	switch {
 	case err != nil:
 		return Doubt{}, fmt.Errorf("signinlist: end the doubt in the list: %w", err)
-	case history == nil && len(cleared.Seen) == 0:
+	case !stands:
 		return Doubt{}, ErrNoDoubt
 	case history != nil:
 		cleared.At = signinends.Position{History: *history, Number: *number, EntryID: *entry}
 	}
-	cleared.Why = "the service has signed what was not applied"
-	if why != nil && strings.HasPrefix(*why, inDoubt) {
+	switch {
+	case why != nil && strings.HasPrefix(*why, inDoubt):
 		cleared.Since, cleared.Why = *since, strings.TrimPrefix(*why, inDoubt)
+	case before != nil:
+		cleared.Why = *before
+	default:
+		cleared.Why = contradiction
 	}
 	return cleared, nil
-}
-
-// Sweep deletes the rows of the list's ends that had their connections cut a day ago, the oldest first and at
-// most 10,000. Each end itself stays, so unlike a row that the broker wrote, such a row is needed no more. The
-// rows of tokens and paths go with ends.Store.Sweep.
-func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
-		where cause = '`+Cause+`' and finished_at <= now() - interval '1 day' and kind not in ('token', 'path')
-		order by finished_at limit $1 for update skip locked)
-		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
-	if err != nil {
-		return fmt.Errorf("signinlist: delete the finished rows of the list's ends: %w", err)
-	}
-	return nil
 }
 
 func (s Store) selectStanding() string {

@@ -27,9 +27,9 @@ const deleteBatch = 1000
 //
 // No connection keeps the plan: one that was made while the table held a single row takes seconds for each
 // round once the table is full.
-func DeleteInBatches(ctx context.Context, pool *pgxpool.Pool, statement string) error {
+func DeleteInBatches(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) error {
 	for range 10 {
-		tag, err := pool.Exec(ctx, statement, pgx.QueryExecModeExec, deleteBatch)
+		tag, err := pool.Exec(ctx, statement, append([]any{pgx.QueryExecModeExec, deleteBatch}, args...)...)
 		if err != nil || tag.RowsAffected() < deleteBatch {
 			return err
 		}

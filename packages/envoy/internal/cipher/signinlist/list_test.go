@@ -7,12 +7,16 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -205,14 +209,28 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 }
 
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-func TestADoubtIsStoredAndToldAlsoWhereNoCutCanBegin(t *testing.T) {
-	for name, ends := range map[string]func(*signinendstest.Service){
-		"beside-good-ends": func(s *signinendstest.Service) { s.End("token", "token-1"); s.End("token", "") },
-		"beside-an-unknown-kind": func(s *signinendstest.Service) {
-			s.End("token", "")
+func TestADoubtAndAnUnknownKindAreToldAlsoWhereNoCutCanBegin(t *testing.T) {
+	long, noServer := strings.Repeat("e", signinends.MaxPlaceID+1), errors.New("no server of the hub can be reached")
+	for name, row := range map[string]struct {
+		ends  func(*signinendstest.Service)
+		tells map[string]int
+		want  error
+	}{
+		"a-doubt-beside-good-ends": {func(s *signinendstest.Service) {
+			s.End("token", "token-1")
+			s.End("token", "token-2")
+			s.Rename(2, long)
+		}, map[string]int{doubtedMessage: 1, unknownKindMessage: 0}, signinends.ErrBroken},
+		"a-doubt-beside-an-unknown-kind": {func(s *signinendstest.Service) {
+			s.End("token", "token-1")
+			s.Rename(1, long)
 			s.End(signinendstest.UnknownKind, "room-2")
 			s.End("token", "token-3")
-		},
+		}, map[string]int{doubtedMessage: 1, unknownKindMessage: 1}, signinends.ErrBroken},
+		"an-unknown-kind-beside-good-ends": {func(s *signinendstest.Service) {
+			s.End("token", "token-1")
+			s.End(signinendstest.UnknownKind, "room-2")
+		}, map[string]int{doubtedMessage: 0, unknownKindMessage: 1}, noServer},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logged logtest.Buffer
@@ -224,21 +242,148 @@ func TestADoubtIsStoredAndToldAlsoWhereNoCutCanBegin(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			ends(service)
-			noServer := errors.New("no server of the hub can be reached")
+			row.ends(service)
 			list.begun = func(context.Context) error { return noServer }
 			_, err := list.read(t.Context())
 			list.log(err)
-			if !errors.Is(err, noServer) {
-				t.Errorf("the read ended with %v, want %v", err, noServer)
+			if !errors.Is(err, row.want) {
+				t.Errorf("the read ended with %v, want %v", err, row.want)
 			}
-			if start, _, err := list.store.Start(t.Context()); err != nil || !start.Doubted {
-				t.Errorf("the doubt is stored: %v (%v), want it stored", start.Doubted, err)
-			}
-			if got := strings.Count(logged.String(), doubtedMessage); got != 1 {
-				t.Errorf("the log tells of the doubt %d times, want once:\n%s", got, logged.String())
+			for message, times := range row.tells {
+				if got := strings.Count(logged.String(), message); got != times {
+					t.Errorf("the log has %d lines with %q, want %d:\n%s", got, message, times, logged.String())
+				}
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestAnEndThatWaitsForItsCutIsToldOnceAndGoesOn(t *testing.T) {
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	service := signinendstest.New("h1")
+	list, _ := openList(t, service)
+	began := time.Now()
+	fake := clocktest.New(began)
+	list.clock = fake
+	for range 2 {
+		if _, err := list.read(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	begins := make(chan struct{})
+	list.begun = func(ctx context.Context) error {
+		select {
+		case <-begins:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	service.End("token", "token-1")
+	ended := make(chan error, 1)
+	go func() {
+		_, err := list.read(t.Context())
+		ended <- err
+	}()
+	fake.AwaitArmedAt(t, "the alert of a cut that does not begin", began.Add(tellAfter))
+	if text := logged.String(); strings.Contains(text, "level=ERROR") {
+		t.Errorf("the log tells of the wait at once:\n%s", text)
+	}
+	fake.Advance(tellAfter)
+	testwait.Eventually(t, "the log to tell of the wait", func() bool { return strings.Contains(logged.String(), WaitsMessage) })
+	close(begins)
+	if err := testwait.Receive(t, "the read to go on", ended); err != nil {
+		t.Error(err)
+	}
+	for _, message := range []string{WaitsMessage, GoesOnMessage} {
+		if got := strings.Count(logged.String(), message); got != 1 {
+			t.Errorf("the log has %d lines with %q, want one:\n%s", got, message, logged.String())
+		}
+	}
+}
+
+// skipping is a clock on which nobody sleeps: its time goes on at once.
+type skipping struct{ *clocktest.Fake }
+
+func (c skipping) Sleep(ctx context.Context, d time.Duration) error {
+	c.Advance(max(d, 0))
+	return ctx.Err()
+}
+
+// paced is the service of a list that runs on a clock of its own. It asks for longestWait after each reply, and ends a
+// token just after it has made one, the worst moment. late is the longest time until such an end was stored.
+type paced struct {
+	*signinendstest.Service
+	list    *List
+	clock   skipping
+	until   time.Time
+	stop    context.CancelFunc
+	waiting map[int64]time.Time
+	stored  int
+	late    time.Duration
+}
+
+func (p *paced) Changes(ctx context.Context, after, highest signinends.Position) (signinends.Changes, error) {
+	if !p.clock.Now().Before(p.until) {
+		p.stop()
+		return signinends.Changes{}, ctx.Err()
+	}
+	changes, err := p.Service.Changes(ctx, after, highest)
+	p.waiting[p.End("token", "token-"+strconv.FormatInt(p.Position().Number+1, 10)).Number] = p.clock.Now()
+	var unknown *signinends.UnsupportedKindError
+	if errors.As(err, &unknown) {
+		unknown.Wait = longestWait
+	}
+	changes.Wait = longestWait
+	return changes, err
+}
+
+func (p *paced) begun(ctx context.Context) error {
+	rows, err := p.list.store.Pool.Query(ctx, `select number from `+p.list.store.table("signin_list_ends")+` where number = any($1)`, slices.Collect(maps.Keys(p.waiting)))
+	if err != nil {
+		return err
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	for _, number := range stored {
+		p.late = max(p.late, p.clock.Now().Sub(p.waiting[number]))
+		p.stored++
+		delete(p.waiting, number)
+	}
+	return err
+}
+
+func TestAnUnknownKindInEachReplyDelaysNoKnownEndAndConfirmsNothing(t *testing.T) {
+	t.Parallel()
+	const fromCommitToCut, untilALookBegins = 10 * time.Second, 2 * time.Second
+	service := signinendstest.New("h1")
+	list, _ := openList(t, service)
+	p := &paced{Service: service, list: list, clock: skipping{clocktest.New(time.Now())}, waiting: map[int64]time.Time{}}
+	list.clock = p.clock
+	for range 2 {
+		if _, err := list.read(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	position := func() (held string) {
+		t.Helper()
+		if err := list.store.Pool.QueryRow(t.Context(), `select to_jsonb(held)::text from `+list.store.positions()+` held`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	before := position()
+	service.End(signinendstest.UnknownKind, "room-1")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	list.reader.Client, p.stop, p.until = p, stop, p.clock.Now().Add(5*time.Minute)
+	list.Run(ctx, p.begun)
+	if p.stored < 50 || p.late != longestWait || p.late+untilALookBegins >= fromCommitToCut {
+		t.Errorf("%d ends were stored, the slowest after %s, want %s, and a look less than %s after the end", p.stored, p.late, longestWait, fromCommitToCut)
+	}
+	if after := position(); after != before {
+		t.Errorf("the ends moved the position or its confirmation from %s to %s", before, after)
 	}
 }
 

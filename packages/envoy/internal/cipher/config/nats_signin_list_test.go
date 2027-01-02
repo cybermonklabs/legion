@@ -27,14 +27,10 @@ func TestTheSignInListIsReadWithItsNameAndItsKeysOrNotAtAll(t *testing.T) {
 			want: SignInList{URL: address, Source: source, Keys: map[string]ed25519.PublicKey{"k1": first, "k2": second}}},
 		"this-machine": {url: "http://127.0.0.1:8080", source: source, keys: one, servers: hub,
 			want: SignInList{URL: "http://127.0.0.1:8080", Source: source, Keys: map[string]ed25519.PublicKey{"k1": first}}},
-		"no-encryption":   {url: "http://signin.example.com", source: source, keys: one, servers: hub, refused: NATSSignInListURLVariable},
 		"no-cut":          {url: address, source: source, keys: one, refused: NATSServerNamesVariable},
 		"no-address":      {source: source, keys: one, servers: hub, refused: NATSSignInListURLVariable},
 		"no-source":       {url: address, keys: one, servers: hub, refused: NATSSignInListSourceVariable},
 		"no-key":          {url: address, source: source, servers: hub, refused: NATSSignInListKeysVariable},
-		"no-host":         {url: "https:///ends", source: source, keys: one, servers: hub, refused: NATSSignInListURLVariable},
-		"another-scheme":  {url: "nats://signin.example.com", source: source, keys: one, servers: hub, refused: NATSSignInListURLVariable},
-		"a-password":      {url: "https://a:secret@signin.example.com", source: source, keys: one, servers: hub, refused: NATSSignInListURLVariable},
 		"a-key-of-no-id":  {url: address, source: source, keys: one[2:], servers: hub, refused: "entry 1"},
 		"a-short-key":     {url: address, source: source, keys: one + " k2=AAAA", servers: hub, refused: "entry 2"},
 		"one-id-two-keys": {url: address, source: source, keys: one + "," + "k1=" + two[3:], servers: hub, refused: "entry 2"},
@@ -47,7 +43,6 @@ func TestTheSignInListIsReadWithItsNameAndItsKeysOrNotAtAll(t *testing.T) {
 			}), &settings)
 			if row.refused != "" {
 				require.ErrorContains(t, err, row.refused)
-				require.NotContains(t, err.Error(), "secret")
 			} else {
 				require.NoError(t, err)
 			}

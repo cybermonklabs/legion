@@ -104,7 +104,10 @@ func (s *Service) Learn(kind signinends.Kind) {
 // Forget has the service answer no request any more that names a position before number.
 func (s *Service) Forget(number int64) { s.change(func() { s.kept = number }) }
 
-// Skip has each later reply to Changes lack its first entry.
+// Rename gives entry number another ID.
+func (s *Service) Rename(number int64, id string) { s.change(func() { s.entries[number-1].ID = id }) }
+
+// Skip has each later reply to Changes lack its first entry, which a signinclient.Client takes for malformed.
 func (s *Service) Skip(skips bool) { s.change(func() { s.skips = skips }) }
 
 // Restore begins the new list history, with the ends of the old one.
@@ -200,7 +203,6 @@ func (s *Service) unknown(at signinends.Position, entries []signinends.Entry) er
 	return &signinends.UnsupportedKindError{Count: len(entries) - len(known), Kinds: kinds, Known: known, Latest: at}
 }
 
-// after waits for an entry after the position, and is to be called with the lock held.
 func (s *Service) after(ctx context.Context, after signinends.Position) ([]signinends.Entry, error) {
 	over := time.NewTimer(s.Hold)
 	defer over.Stop()
@@ -264,6 +266,9 @@ func (s *Service) Changes(ctx context.Context, after, highest signinends.Positio
 	request := s.asked(fmt.Sprintf("changes %s %d", after.History, after.Number))
 	entries, err := s.after(ctx, after)
 	at := s.position()
+	if err == nil && len(entries) > 0 && entries[0].Number != after.Number+1 {
+		err = fmt.Errorf("%w: its entries are not consecutive", signinends.ErrMalformed)
+	}
 	if err == nil {
 		err = s.against(highest, at)
 	}

@@ -178,7 +178,7 @@ func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	cuts, failing := ends.Store{Pool: p.store.Pool, Schema: p.store.Schema}, false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping), signinlist.Store{Pool: p.store.Pool, Schema: p.store.Schema}.Sweep(sweeping))
+		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping), cuts.SweepCause(sweeping, signinlist.Cause))
 		cancel()
 		switch {
 		case ctx.Err() != nil:

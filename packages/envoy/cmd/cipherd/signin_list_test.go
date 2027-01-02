@@ -29,6 +29,8 @@ type signInRig struct {
 	service *signinendstest.Service
 	cut     *connectionCut
 	deps    natscallout.Deps
+	// looks has each look wait at the hub until the channel that it sends here is closed. It is nil for looks that go on.
+	looks chan chan struct{}
 
 	mu    sync.Mutex
 	away  bool
@@ -53,7 +55,16 @@ func (r *signInRig) hubIsAway(away bool) {
 	r.away = away
 }
 
-func (r *signInRig) askHub(_ context.Context, rows []closer.Row, _ ...closer.Inquiry) (closer.Report, error) {
+func (r *signInRig) askHub(ctx context.Context, rows []closer.Row, _ ...closer.Inquiry) (closer.Report, error) {
+	if r.looks != nil {
+		release := make(chan struct{})
+		select {
+		case r.looks <- release:
+			<-release
+		case <-ctx.Done():
+			return closer.Report{}, ctx.Err()
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	report := closer.Report{States: make([]closer.State, len(rows))}
@@ -166,6 +177,33 @@ func TestACopyConfirmsTheEndsOfAnotherOneOnlyAfterALookOfItsOwn(t *testing.T) {
 	r.requireBefore(t, "hub label-of-token-token-1", "changes from h1-1")
 }
 
+func TestALookThatBeganBeforeACallerAsksIsNotItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newSignInRig(t, signinendstest.New("h1"))
+	r.cut.list, r.looks = nil, make(chan chan struct{})
+	if _, err := r.ends.Pool.Exec(t.Context(), `insert into nats_cuts (kind, record, cause) values ('token', 'token-1', 'revoked')`); err != nil {
+		t.Fatal(err)
+	}
+	r.run(t)
+	first := testwait.Receive(t, "the first look", r.looks)
+	returned := make(chan error, 1)
+	go func() { returned <- r.cut.waits.wait(t.Context()) }()
+	testwait.Eventually(t, "the caller to wait", func() bool {
+		r.cut.waits.mu.Lock()
+		defer r.cut.waits.mu.Unlock()
+		return len(r.cut.waits.waiting) > 0
+	})
+	close(first)
+	second := testwait.Receive(t, "the second look", r.looks)
+	if len(returned) > 0 {
+		t.Error("a look that began before the caller asked has confirmed its end")
+	}
+	close(second)
+	if err := testwait.Receive(t, "the caller to go on", returned); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestTheSignInClientNeedsAnAddressThatItCanTrust(t *testing.T) {
 	t.Parallel()
 	if client, err := openSignInClient(config.SignInList{}); client != nil || err != nil {
@@ -180,9 +218,19 @@ func TestTheSignInClientNeedsAnAddressThatItCanTrust(t *testing.T) {
 	if client, err := openSignInClient(list); client == nil || err != nil {
 		t.Errorf("with an address the client is %v (%v), want one", client, err)
 	}
-	list.URL = "http://localhost:8080/ends"
-	if client, err := openSignInClient(list); client != nil || err == nil || !strings.Contains(err.Error(), config.NATSSignInListURLVariable) {
-		t.Errorf("at a name that can lead elsewhere the client is %v (%v), want a refusal that names the setting", client, err)
+	for what, address := range map[string]string{
+		"at a name that can lead elsewhere": "http://localhost:8080/ends",
+		"with no encryption":                "http://signin.example.com",
+		"with no host":                      "https:///ends",
+		"with another scheme":               "nats://signin.example.com",
+		"with a password":                   "https://a:secret@signin.example.com",
+		"with a fragment":                   "https://signin.example.com/ends#first",
+	} {
+		list.URL = address
+		client, err := openSignInClient(list)
+		if client != nil || err == nil || !strings.Contains(err.Error(), config.NATSSignInListURLVariable) || strings.Contains(err.Error(), address) {
+			t.Errorf("%s the client is %v (%v), want a refusal that names the setting and not its value", what, client, err)
+		}
 	}
 }
 

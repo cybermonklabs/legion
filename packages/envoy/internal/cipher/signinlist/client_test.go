@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -96,6 +97,20 @@ func signed(t *testing.T, ends int) *signedList {
 		l.requireRound(t, nil)
 	}
 	l.requireOpen(t, true)
+	return l
+}
+
+// cleared is a program that has run the command after a doubt in such a list, and has read nothing since.
+func cleared(t *testing.T, ends int) *signedList {
+	t.Helper()
+	l := signed(t, ends)
+	taken := l.service.Rewind(ends - 1)
+	l.requireRound(t, signinends.ErrBroken)
+	l.service.Return(taken)
+	if _, err := l.store.ClearDoubt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	l.restart(t)
 	return l
 }
 
@@ -331,7 +346,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.service.Forget(0)
 			row.restored(l)
 			l.requireRound(t, signinends.ErrBroken)
-			if want := []signinclient.Reason{signinclient.ReasonConflict, signinclient.ReasonConflict}; !slices.Equal(l.refused, want) {
+			if want := []signinclient.Reason{signinclient.ReasonConflict}; !slices.Equal(l.refused, want) {
 				t.Errorf("the client refused the replies with %q, want %q", l.refused, want)
 			}
 			l.requireAlert(t, row.why)
@@ -407,7 +422,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.requireCut(t, 13, true)
 		})
 	}
-	for name, row := range map[string]struct{ unknown, replaced int }{"that-the-client-finds": {4, 12}, "that-the-reply-names": {1, 9}} {
+	for name, row := range map[string]struct{ unknown, replaced, told int }{"that-the-client-finds": {4, 12, 0}, "that-the-reply-names": {4, 9, 1}} {
 		t.Run("an-unknown-kind-before-another-entry-at-a-signed-position-leaves-no-end/"+name, func(t *testing.T) {
 			l := signed(t, 2)
 			before := l.applied(t)
@@ -415,14 +430,14 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.replace(row.unknown, signinendstest.UnknownKind, fmt.Sprintf("token-%d", row.unknown))
 			l.replace(row.replaced, "token", fmt.Sprintf("token-%d", row.replaced))
 			l.grow(13)
-			for range 2 {
+			for _, told := range []int{row.told, 0} {
 				l.requireRound(t, signinends.ErrBroken)
-				for _, message := range []string{doubtedMessage, unknownKindMessage} {
-					if got := strings.Count(l.logged.String(), message); got != 1 {
-						t.Errorf("the log has %d lines with %q, want one:\n%s", got, message, l.logged)
+				for message, want := range map[string]int{doubtedMessage: 1, unknownKindMessage: told} {
+					if got := strings.Count(l.logged.String(), message); got != want {
+						t.Errorf("the log has %d lines with %q, want %d:\n%s", got, message, want, l.logged)
 					}
 				}
-				requireSeries(t, l.registry, "after the doubt", map[string]string{"unknown_ends_total": "1", "breaks_total": "1"})
+				requireSeries(t, l.registry, "after the doubt", map[string]string{"unknown_ends_total": strconv.Itoa(told), "breaks_total": "1"})
 				l.requireOpen(t, false)
 				l.requireCut(t, 3, false)
 				l.requireCut(t, 13, false)
@@ -524,7 +539,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.requireCut(t, 15, true)
 		})
 	}
-	t.Run("a-good-reply-during-the-operators-stop-adds-its-end-and-renews-nothing", func(t *testing.T) {
+	t.Run("a-good-reply-during-the-operators-stop-brings-no-end-and-renews-nothing", func(t *testing.T) {
 		l := signed(t, 9)
 		before := l.applied(t)
 		taken := l.service.Rewind(5)
@@ -534,7 +549,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.restart(t)
 			l.grow(number)
 			l.requireRound(t, signinends.ErrBroken)
-			l.requireCut(t, number, true)
+			l.requireCut(t, number, false)
 			if got := l.start(t); !got.Doubted || l.applied(t) != before {
 				t.Errorf("the list is at %v, confirmed for %q, want it in doubt at %q", got, l.applied(t), before)
 			}
@@ -579,7 +594,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			t.Errorf("the list is at %v, want %v and nothing signed beyond", got, l.service.Position())
 		}
 	})
-	t.Run("a-stored-doubt-is-told-after-a-restart-also-beside-an-unknown-kind", func(t *testing.T) {
+	t.Run("a-stored-doubt-is-told-once-after-a-restart", func(t *testing.T) {
 		l := signed(t, 9)
 		taken := l.service.Rewind(5)
 		l.requireRound(t, signinends.ErrBroken)
@@ -589,13 +604,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		for range 2 {
 			l.requireRound(t, signinends.ErrBroken)
 		}
-		for _, message := range []string{doubtedMessage, unknownKindMessage} {
-			if got := strings.Count(l.logged.String(), message); got != 1 {
-				t.Errorf("the log has %d lines with %q, want one:\n%s", got, message, l.logged)
-			}
-		}
-		requireSeries(t, l.registry, "after the restart", map[string]string{"unknown_ends_total": "1", "breaks_total": "1"})
-		l.requireOpen(t, false)
+		l.requireAlert(t, "it is in doubt until somebody has looked at the service")
 		l.service.Learn("person")
 		l.requireStopLasts(t)
 	})
@@ -629,7 +638,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.restart(t)
 		l.requireRound(t, signinends.ErrBroken)
 		l.requireAlert(t, "entry 9 has another ID than before")
-		if got, want := l.start(t), []signinends.Position{nine, l.service.Position()}; got.Position != (signinends.Position{}) || !slices.Equal(got.Seen, want) {
+		if got, want := l.start(t), []signinends.Position{nine}; got.Position != (signinends.Position{}) || !slices.Equal(got.Seen, want) {
 			t.Errorf("the list is at %v, want no applied position, and %v signed", got, want)
 		}
 		l.service.Rewind(8)
@@ -639,6 +648,111 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 		l.requireCut(t, 1, false)
 		l.requireStopLasts(t)
 		l.requireCut(t, 1, true)
+	})
+	for begins, begin := range map[string]func(*testing.T, int) *signedList{"from-an-empty-start": unread, "right-after-the-command": cleared} {
+		t.Run("a-doubt-before-the-first-applied-position-stays-until-the-command/"+begins, func(t *testing.T) {
+			again := func(t *testing.T, l *signedList) {
+				t.Helper()
+				l.restart(t)
+				l.requireRound(t, signinends.ErrBroken)
+				l.requireCut(t, 3, begins == "right-after-the-command")
+				l.requireStopLasts(t)
+			}
+			t.Run("the-list-goes-back-and-returns", func(t *testing.T) {
+				l := begin(t, 9)
+				l.signsBeyond(t, 9)
+				taken := l.service.Rewind(5)
+				l.requireRound(t, signinends.ErrBroken)
+				l.requireAlert(t, "has gone back from entry 9 to entry 5")
+				l.service.Return(taken)
+				again(t, l)
+			})
+			t.Run("another-entry-comes-at-the-lower-one-of-two-signed-positions", func(t *testing.T) {
+				l := begin(t, 4)
+				l.signsBeyond(t, 4, 9)
+				l.replace(4, "token", "token-4")
+				l.requireRound(t, signinends.ErrBroken)
+				l.requireAlert(t, "entry 4 has another ID than before")
+				again(t, l)
+			})
+			t.Run("another-history-comes-and-goes", func(t *testing.T) {
+				l := begin(t, 9)
+				l.signsBeyond(t, 9)
+				l.service.Restore("h2")
+				l.requireRound(t, signinends.ErrBroken)
+				l.requireAlert(t, "has begun another history")
+				l.service.Restore("h1")
+				again(t, l)
+			})
+			t.Run("the-first-reply-contradicts-itself", func(t *testing.T) {
+				l := begin(t, 4)
+				l.service.Rename(3, "h1-2")
+				l.requireRound(t, signinends.ErrBroken)
+				l.requireAlert(t, "entry 3 has the ID of another entry")
+				l.service.Rename(3, "h1-3")
+				again(t, l)
+			})
+		})
+	}
+	t.Run("another-history-stops-the-list-after-an-applied-position-too", func(t *testing.T) {
+		l := signed(t, 9)
+		l.service.Restore("h2")
+		l.grow(10)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireAlert(t, "has begun another history")
+		l.requireCut(t, 10, false)
+		l.service.Restore("h1")
+		l.restart(t)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireStopLasts(t)
+	})
+	for name, applied := range map[string]int{"before-the-first-applied-position": 0, "after-an-applied-position": 2} {
+		t.Run("another-entry-of-an-unknown-kind-at-the-highest-stored-position-leaves-no-end/"+name, func(t *testing.T) {
+			begin := signed
+			if applied == 0 {
+				begin = unread
+			}
+			l := begin(t, applied)
+			l.signsBeyond(t, 4)
+			l.replace(4, signinendstest.UnknownKind, "token-4")
+			l.grow(5)
+			l.requireRound(t, signinends.ErrBroken)
+			l.requireOpen(t, false)
+			for number := applied + 1; number <= 5; number++ {
+				l.requireCut(t, number, false)
+			}
+			l.service.Learn("person")
+			l.requireStopLasts(t)
+		})
+	}
+	t.Run("the-position-of-a-reply-during-a-stop-finds-the-list-behind-it", func(t *testing.T) {
+		l := signed(t, 2)
+		l.grow(8)
+		l.service.Forget(8)
+		l.endsAfter = 0
+		l.requireRound(t, errProgramEnds)
+		l.service.Forget(0)
+		l.grow(9)
+		nine := l.service.Position()
+		l.restart(t)
+		l.answered = func() {
+			l.answered = nil
+			l.service.Rewind(5)
+		}
+		l.requireRound(t, signinends.ErrBroken)
+		if got := l.start(t).Seen; !slices.Contains(got, nine) {
+			t.Errorf("%v are signed, want %v among them", got, nine)
+		}
+		l.requireAlert(t, "has gone back from entry 9 to entry 5")
+		l.requireCut(t, 3, false)
+		l.requireStopLasts(t)
+	})
+	t.Run("no-service-has-the-history-of-a-stored-doubt", func(t *testing.T) {
+		l := unread(t, 1)
+		l.service.Restore(doubtHistory)
+		if _, err := l.client.Snapshot(t.Context(), signinends.Cursor{}, signinends.Position{}); !errors.Is(err, signinends.ErrMalformed) {
+			t.Errorf("the page ended with %v, want %v", err, signinends.ErrMalformed)
+		}
 	})
 	t.Run("the-operators-command-takes-a-restored-list-and-keeps-each-end", func(t *testing.T) {
 		l := signed(t, 9)

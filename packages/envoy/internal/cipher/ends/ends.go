@@ -88,7 +88,7 @@ type Ended struct {
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
 // Write writes the row of a record that ends in tx, and answers its number. The cause goes to the log, and
-// signinlist.Store.Sweep deletes the finished rows with the cause of its own.
+// SweepCause deletes the finished rows by it.
 func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
 	return s.write(ctx, tx, kind, record, cause, nil)
 }
@@ -222,6 +222,20 @@ func (s Store) Sweep(ctx context.Context) error {
 		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
 	if err != nil {
 		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
+	}
+	return nil
+}
+
+// SweepCause deletes the rows of cause that finished a day ago, the oldest first and at most 10,000. It is for a cause
+// whose ends stay in a table of their own, unlike those of the broker's own rows. Those of tokens and paths go with
+// Sweep.
+func (s Store) SweepCause(ctx context.Context, cause string) error {
+	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
+		where cause = $2 and finished_at <= now() - interval '1 day' and kind not in ('token', 'path')
+		order by finished_at limit $1 for update skip locked)
+		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`, cause)
+	if err != nil {
+		return fmt.Errorf("ends: delete the finished rows of the cause %s: %w", cause, err)
 	}
 	return nil
 }

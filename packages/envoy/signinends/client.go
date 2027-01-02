@@ -22,10 +22,6 @@ type (
 // ErrMalformed is the error of a signed reply that breaks the rules of the list.
 var ErrMalformed = signinclient.ErrMalformed
 
-// MaxRecordID is the most bytes that the ID of a record has. An entry with a longer one puts the list in doubt,
-// since an end that a program cannot store is an end that it cannot hold to.
-const MaxRecordID = signinclient.MaxRecordIDBytes
-
 // MaxPlaceID is the most bytes that the ID of a history or of an entry has. A caller finds a Seen by both, and an
 // index of PostgreSQL takes 2,704 bytes. A longer one puts the list in doubt.
 const MaxPlaceID = 1024
@@ -34,6 +30,17 @@ const MaxPlaceID = 1024
 // position, or for about a second. highest is the highest position that the service has signed so far, and zero before
 // the first one. Where the list is behind it, has another entry at its number or has another history, the answer is a
 // RestartError with no entry.
+//
+// A Read rests on what a signinclient.Client has checked of each answer without an error, and of an
+// UnsupportedKindError, and a client of a test has to hold to it:
+//   - The entries follow one by one on the position or the page before, each with an ID of its own in that answer. A
+//     page says where the next one begins, and Changes and the last page end at their Position.
+//   - Each page of one list has the same Position. It contains highest, and so does that of Changes.
+//   - Each ID, kind and history is text that a database stores, and the ID of a record has
+//     signinclient.MaxRecordIDBytes at most.
+//
+// An answer that breaks one of them is ErrMalformed. Three things are left to Read: an ID of more than MaxPlaceID bytes,
+// an entry ID that stands on two pages, and another entry at a stored position below highest.
 type Client interface {
 	Changes(ctx context.Context, after, highest Position) (Changes, error)
 	Snapshot(ctx context.Context, from Cursor, highest Position) (Page, error)

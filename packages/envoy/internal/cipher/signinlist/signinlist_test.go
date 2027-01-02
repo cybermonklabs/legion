@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	cutrows "github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,7 +77,13 @@ func standing(t *testing.T, s signinlist.Store, records ...signinlist.Record) si
 
 func cuts(t *testing.T, s signinlist.Store) []string {
 	t.Helper()
-	return value[[]string](t, s, `select coalesce(array_agg(kind || ' ' || record || ' ' || cause order by number), '{}') from nats_cuts`)
+	return value[[]string](t, s, `select coalesce(array_agg(kind || ' ' || record || ' ' || cause order by number), '{}') from nats_cuts where kind <> $1`, signinlist.LabelKind)
+}
+
+// stops is how many times each connection of the list was to be cut.
+func stops(t *testing.T, s signinlist.Store) int {
+	t.Helper()
+	return value[int](t, s, `select count(*) from nats_cuts where kind = $1 and record = $2 and cause = $3`, signinlist.LabelKind, source, signinlist.Cause)
 }
 
 func stored(t *testing.T, s signinlist.Store) string {
@@ -382,35 +389,147 @@ func TestAnUnknownKindStoresTheKnownEndsAndLeavesTheLastConfirmation(t *testing.
 
 func TestAnUnknownKindEndsNoStop(t *testing.T) {
 	t.Parallel()
-	for _, step := range []signinends.Step{signinends.Broken, signinends.Doubted} {
-		t.Run(string(step), func(t *testing.T) {
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	following(t, s, service)
+	start, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Start: start, Why: "a fault"}))
+	before := stop(t, s)
+	service.End("token", "token-1")
+	service.End(signinendstest.UnknownKind, "room-2")
+	require.Error(t, read(t, s, service))
+	require.Equal(t, before, stop(t, s))
+	held := standing(t, s, signinlist.Record{Kind: "token", ID: "token-1"})
+	require.True(t, held.Ended)
+	require.LessOrEqual(t, held.Left, time.Duration(0))
+}
+
+func TestADoubtBeforeTheFirstPositionStaysUntilTheCommand(t *testing.T) {
+	t.Parallel()
+	dsn := storetest.URL(t)
+	s, service := storeAt(t, dsn), signinendstest.New("h1")
+	service.End("token", "token-1")
+	before := stored(t, s)
+	start, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Start: start, Why: "a gap"}), "the one that asked is told that its reply counts")
+	require.Equal(t, before, stored(t, s))
+	for range 2 {
+		require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Doubted, Start: start, Why: "a fault"}))
+	}
+
+	s = storeAt(t, dsn)
+	stopped, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []any{true, true, 0}, []any{stopped.Doubted, stopped.Broken, len(stopped.Seen)}, "no request names the rows of the doubt")
+	require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "a good list")
+	for _, step := range []signinends.Step{signinends.Whole, signinends.Unknown, signinends.CaughtUp} {
+		require.ErrorIs(t, s.Apply(t.Context(), signinends.Reply{
+			Step: step, Start: start, History: "h1", Ends: ends(1), Unknown: 1, Position: service.Position(), Signed: []byte("signed"),
+		}), signinlist.ErrSuperseded, "what another copy read before the doubt")
+	}
+	require.Empty(t, cuts(t, s))
+	doubt, err := s.ClearDoubt(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, doubt.Seen)
+	doubt.Seen = nil
+	require.Equal(t, signinlist.Doubt{Why: "a fault"}, doubt)
+	require.Equal(t, 1, stops(t, s))
+	following(t, s, service)
+}
+
+func TestTheWholeListEndsNoDoubtThatAnotherCopyStoredMeanwhile(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	following(t, s, service)
+	start, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Start: start, Why: "a gap"}))
+	gap, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Doubted, Start: gap, Why: "the list has gone back"}))
+	before := stored(t, s)
+	require.ErrorIs(t, s.Apply(t.Context(), signinends.Reply{
+		Step: signinends.CaughtUp, Start: gap, Position: signinends.Position{History: "h1", Number: 1, EntryID: "h1-1"}, Signed: []byte("signed"),
+	}), signinlist.ErrSuperseded)
+	require.Equal(t, before, stored(t, s))
+}
+
+func TestAnotherEntryThatACopyStoresDuringTheWholeListLeavesNoEnd(t *testing.T) {
+	t.Parallel()
+	for name, applied := range map[string]bool{"from an empty start": false, "after an applied position": true} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
-			following(t, s, service)
+			service.End("token", "token-1")
+			service.End("token", "token-2")
+			if applied {
+				following(t, s, service)
+			}
+			for number := 3; number <= 9; number++ {
+				service.End("token", fmt.Sprintf("token-%d", number))
+			}
+			service.Forget(9)
+			before := cuts(t, s)
 			start, _, err := s.Start(t.Context())
 			require.NoError(t, err)
-			require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: step, Start: start, Why: "a fault"}))
-			before := stop(t, s)
-			service.End("token", "token-1")
-			service.End(signinendstest.UnknownKind, "room-2")
-			require.Error(t, read(t, s, service))
-			require.Equal(t, before, stop(t, s))
-			held := standing(t, s, signinlist.Record{Kind: "token", ID: "token-1"})
-			require.True(t, held.Ended)
-			require.LessOrEqual(t, held.Left, time.Duration(0))
+			_, err = signinends.Reader{Client: service}.Read(t.Context(), start, func(ctx context.Context, reply signinends.Reply) error {
+				if reply.Step == signinends.Whole {
+					other := signinends.Position{History: "h1", Number: 9, EntryID: "other"}
+					if err := s.Apply(ctx, signinends.Reply{Step: signinends.Seen, Start: start, Position: other}); err != nil {
+						return err
+					}
+				}
+				return s.Apply(ctx, reply)
+			})
+			require.ErrorIs(t, err, signinlist.ErrSuperseded)
+			require.Equal(t, before, cuts(t, s))
 		})
 	}
 }
 
-func TestAListThatContradictsItselfAtTheFirstStartStoresNothing(t *testing.T) {
+func TestEndsWaitForTheCopyThatStoresAContradiction(t *testing.T) {
 	t.Parallel()
-	s := storeAt(t, storetest.URL(t))
-	before := stored(t, s)
-	start, _, err := s.Start(t.Context())
-	require.NoError(t, err)
-	for _, step := range []signinends.Step{signinends.Broken, signinends.Doubted} {
-		require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: step, Start: start, Why: "a fault"}), "the one that asked is told that its reply counts")
-		require.Equal(t, before, stored(t, s))
+	for name, applied := range map[string]bool{"before the first position": false, "after an applied position": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dsn := storetest.URL(t)
+			s, other, holder, service := storeAt(t, dsn), storeAt(t, dsn), storeAt(t, dsn), signinendstest.New("h1")
+			if applied {
+				following(t, s, service)
+			}
+			start, _, err := s.Start(t.Context())
+			require.NoError(t, err)
+			seen := func(entry string) signinends.Reply {
+				return signinends.Reply{Step: signinends.Seen, Start: start, Position: signinends.Position{History: "h1", Number: 9, EntryID: entry}}
+			}
+			require.NoError(t, s.Apply(t.Context(), seen("A")))
+
+			held, err := holder.Pool.Begin(t.Context())
+			require.NoError(t, err)
+			defer func() { _ = held.Rollback(context.Background()) }()
+			_, err = held.Exec(t.Context(), `lock table signin_list_seen in share mode`)
+			require.NoError(t, err)
+			var pid int
+			require.NoError(t, held.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid))
+			apply := func(copyOf signinlist.Store, reply signinends.Reply, waiting int) <-chan error {
+				ended := make(chan error, 1)
+				go func() { ended <- copyOf.Apply(t.Context(), reply) }()
+				testwait.Eventually(t, fmt.Sprintf("%d transactions to wait, or the last one to end", waiting), func() bool {
+					return len(ended) > 0 || value[int](t, holder, `with recursive blocked as (
+							select pid from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))
+							union select more.pid from pg_stat_activity more join blocked on blocked.pid = any(pg_blocking_pids(more.pid)))
+						select count(*) from blocked`, pid) >= waiting
+				})
+				return ended
+			}
+			contradicts := apply(other, seen("B"), 1)
+			ended := apply(s, signinends.Reply{Step: signinends.Whole, Start: start, History: "h1", Ends: ends(1)}, 2)
+			require.NoError(t, held.Commit(t.Context()))
+			require.NoError(t, testwait.Receive(t, "the copy with the other entry", contradicts))
+			require.ErrorIs(t, testwait.Receive(t, "the copy with the end", ended), signinlist.ErrSuperseded)
+			require.Empty(t, cuts(t, s))
+		})
 	}
 }
 
@@ -435,7 +554,7 @@ func TestADoubtOutlivesEachGoodReplyAndANewHistory(t *testing.T) {
 	t.Parallel()
 	s, service := inDoubt(t)
 	doubt := stop(t, s)
-	require.Contains(t, doubt, "in doubt: the list has gone back from entry 3 to entry 1")
+	require.Contains(t, doubt, "doubt: the list has gone back from entry 3 to entry 1")
 	for _, token := range []string{"token-4", "token-5", "token-6"} {
 		service.End("token", token)
 		require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "a list that is longer again, with other entries")
@@ -489,7 +608,8 @@ func TestASignedPositionIsStoredUntilTheListHasPassedIt(t *testing.T) {
 	require.Equal(t, []signinends.Position{seen(2, "h1-2").Position, seen(4, "h1-4").Position}, restarted.Seen)
 
 	current := signinends.Reply{
-		Step: signinends.Current, Start: restarted, Position: signinends.Position{History: "h1", Number: 3, EntryID: "h1-3"}, Signed: []byte("signed"), Ends: ends(1, 2, 3),
+		Step: signinends.Current, Start: restarted, Position: signinends.Position{History: "h1", Number: 3, EntryID: "h1-3"}, Signed: []byte("signed"),
+		History: "h1", Ends: ends(1, 2, 3),
 	}
 	require.ErrorIs(t, s.Apply(t.Context(), current), signinlist.ErrSuperseded, "a read that began before the position was stored")
 	require.Empty(t, cuts(t, s))
@@ -511,7 +631,7 @@ func TestTwoEntriesOfOneNumberAreAStopUntilTheCommand(t *testing.T) {
 			}
 			start, _, err := s.Start(t.Context())
 			require.NoError(t, err)
-			for _, entry := range []string{"A", "B", "A"} {
+			for _, entry := range []string{"A", "B"} {
 				require.NoError(t, s.Apply(t.Context(), signinends.Reply{
 					Step: signinends.Seen, Start: start, Position: signinends.Position{History: "h1", Number: 2, EntryID: entry},
 				}))
@@ -528,6 +648,11 @@ func TestTwoEntriesOfOneNumberAreAStopUntilTheCommand(t *testing.T) {
 					Step: step, Start: start, Position: signinends.Position{History: "h1", Number: 1, EntryID: "h1-1"}, Signed: []byte("signed"), Ends: ends(1),
 				}), signinlist.ErrSuperseded, "a reply that another copy asked for before")
 			}
+			for _, step := range []signinends.Step{signinends.Whole, signinends.Unknown} {
+				require.ErrorIs(t, s.Apply(t.Context(), signinends.Reply{Step: step, Start: start, History: "h1", Ends: ends(1), Unknown: 1}), signinlist.ErrSuperseded)
+			}
+			require.Empty(t, cuts(t, s), "an end is for good, so none of such a list counts")
+			require.Equal(t, 1, stops(t, s))
 			require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
 			doubt, err := s.ClearDoubt(t.Context())
 			require.NoError(t, err)
@@ -597,6 +722,7 @@ func TestOnlyADoubtIsClearedAndItTakesThePositionWithIt(t *testing.T) {
 		refused(t, s)
 		start, _, err := s.Start(t.Context())
 		require.NoError(t, err)
+		require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Seen, Start: start, Position: signinends.Position{History: "h1", Number: 5, EntryID: "h1-5"}}))
 		require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Start: start, Why: "a gap"}))
 		refused(t, s)
 	})
@@ -611,7 +737,7 @@ func TestOnlyADoubtIsClearedAndItTakesThePositionWithIt(t *testing.T) {
 		refused(t, signinlist.Store{Pool: s.Pool, Schema: s.Schema, Source: "another-source"})
 		doubt, err := s.ClearDoubt(t.Context())
 		require.NoError(t, err)
-		require.Equal(t, signinlist.Doubt{Seen: []signinends.Position{signed}, Why: "the service has signed what was not applied"}, doubt)
+		require.Equal(t, signinlist.Doubt{Seen: []signinends.Position{signed}, Why: "the list has gone back from entry 1 to entry 0"}, doubt)
 		refused(t, s)
 		following(t, s, service)
 	})
@@ -648,7 +774,7 @@ func TestTheSweepDeletesTheListsFinishedRowsAndNoneOfTheBroker(t *testing.T) {
 		('person', 'months ago', $1, now() - interval '90 days'),
 		('signin', 'today', $1, now() - interval '23 hours'),
 		('binding', 'open', $1, null)`, signinlist.Cause)
-	require.NoError(t, s.Sweep(t.Context()))
+	require.NoError(t, cutrows.Store{Pool: s.Pool, Schema: s.Schema}.SweepCause(t.Context(), signinlist.Cause))
 	require.Equal(t, []string{"of the broker", "today", "open"}, value[[]string](t, s, `select array_agg(record order by number) from nats_cuts`))
 }
 
@@ -686,27 +812,59 @@ func TestAnEndedPersonIsFoundWhateverTheCapitalsOfTheEnd(t *testing.T) {
 	require.Equal(t, []string{"person some.person@example.com signin_list", "service Example-Fleet signin_list"}, cuts(t, s))
 }
 
-func TestAnEntryThatTheTablesRefuseStopsTheListAndKeepsTheOtherEnds(t *testing.T) {
+func TestAnEntryWithALongIDStopsTheListAndLeavesNoEnd(t *testing.T) {
 	t.Parallel()
-	for name, record := range map[string]string{"no record": "", "a zero byte": "token\x002", "damaged text": "token\xff2", "too long": strings.Repeat("a", signinends.MaxRecordID+1)} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
-			following(t, s, service)
-			service.End("token", "token-1")
-			service.End("token", record)
-			service.End("signin", "signin-3")
-			want := []string{"token token-1 signin_list", "signin signin-3 signin_list"}
-			for range 2 {
-				require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
-				require.Equal(t, want, cuts(t, s))
-				require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "sessions still get in")
-			}
-			service.End("token", "token-4")
-			require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
-			require.Equal(t, append(want, "token token-4 signin_list"), cuts(t, s), "an end that came after the doubt")
-		})
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	following(t, s, service)
+	service.End("token", "token-1")
+	service.End("token", "token-2")
+	service.Rename(2, strings.Repeat("e", signinends.MaxPlaceID+1))
+	for range 2 {
+		require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
+		require.Empty(t, cuts(t, s))
+		require.Equal(t, 1, stops(t, s))
+		require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "sessions still get in")
 	}
+}
+
+func TestEachStopHasTheConnectionsOfTheListCutOnce(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	service.End("token", "token-1")
+	gap := func() {
+		service.End("token", "one more")
+		service.Forget(service.Position().Number)
+	}
+	apply := func(step signinends.Step) {
+		t.Helper()
+		start, _, err := s.Start(t.Context())
+		require.NoError(t, err)
+		require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: step, Start: start, Why: "a fault"}))
+	}
+	following(t, s, service)
+	require.Zero(t, stops(t, s), "the first read of a setup")
+	service.End(signinendstest.UnknownKind, "room-2")
+	require.Error(t, read(t, s, service))
+	service.Learn("person")
+	require.NoError(t, read(t, s, service))
+	require.Zero(t, stops(t, s), "an unknown kind")
+	for want := 1; want <= 2; want++ {
+		gap()
+		following(t, s, service)
+		require.Equal(t, want, stops(t, s), "a gap")
+	}
+	apply(signinends.Broken)
+	apply(signinends.Doubted)
+	apply(signinends.Doubted)
+	require.Equal(t, 3, stops(t, s), "a gap and the doubt after it")
+	_, err := s.ClearDoubt(t.Context())
+	require.NoError(t, err)
+	following(t, s, service)
+	require.Equal(t, 3, stops(t, s), "the command and the list after it")
+	service.Rewind(1)
+	require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
+	require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
+	require.Equal(t, 4, stops(t, s), "a doubt")
 }
 
 func TestAnUnknownKindOnTheFirstPageStoresTheKnownEnds(t *testing.T) {
@@ -824,7 +982,9 @@ func TestEachStatementFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) 
 						(values ('revoked', interval '2 days'), ($3::text, interval '1 hour')) as finished (cause, age)`, prefix, count, signinlist.Cause)
 			}
 			turns := map[string]func(){
-				"a sweep":                func() { require.NoError(t, login.Sweep(t.Context())) },
+				"a sweep": func() {
+					require.NoError(t, cutrows.Store{Pool: pool, Schema: s.Schema}.SweepCause(t.Context(), signinlist.Cause))
+				},
 				"a read of the standing": func() { standing(t, login, signinlist.Record{Kind: "token", ID: "many-10000"}) },
 				"a confirmation": func() {
 					service.End("token", fmt.Sprintf("token-%d", service.Position().Number))
