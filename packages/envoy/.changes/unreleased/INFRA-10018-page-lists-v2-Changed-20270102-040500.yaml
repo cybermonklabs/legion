@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The web page reads the projects and the lists of issues of a limited member from `/api/v2`, and those of a full member from `/api/v1`, as before. `GET /auth/whoami` answers `member_kind`, `full` or `restricted`, as `GET /api/v2/me` does. A long list of a limited member arrives in pages. If its issues change during each of three readings, the page says "The issues kept changing while they were read. Try again."
+time: 2027-01-02T04:05:00Z
+custom:
+  Issue: INFRA-10018
