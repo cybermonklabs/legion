@@ -1244,7 +1244,7 @@ export async function collect(args: CollectArgs): Promise<void> {
         );
       }
     } else if (args.transcripts.kind === "dir") {
-      transcripts = directoryTranscripts ??= directorySessions(args.transcripts.path);
+      directoryTranscripts ??= directorySessions(args.transcripts.path);
     }
 
     const collected = await mapLimit(found, 4, async (row) =>
