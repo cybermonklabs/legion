@@ -161,8 +161,9 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if err != nil {
 		return true, err
 	}
+	_, tmuxStart := s.runtime.(runtime.TaskProcessStartFencer)
 	recovering := !c.UnfinishedLaunch() && (!supervise.IsGone(c.State) || c.Locator != nil)
-	if recovering && !taskProcessSearchOwed(c, launches) {
+	if recovering && !taskProcessSearchOwed(c, launches, tmuxStart) {
 		return true, nil
 	}
 	sameStart := func(held supervise.Claim) bool {
@@ -194,7 +195,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if ready, err := reload(m.WriteOwedTaskStartRefusal(ctx, c.Generation)); !ready {
 		return true, err
 	}
-	if c.State == supervise.StateLaunching && c.NativeTaskStartBinding != "" {
+	if !tmuxStart && c.State == supervise.StateLaunching && c.NativeTaskStartBinding != "" {
 		if index := slices.IndexFunc(launches, func(launch store.SavedTaskLaunch) bool {
 			return nativeTaskStartIsUnbound(c, launch)
 		}); index >= 0 {
@@ -219,7 +220,12 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if !ok {
 		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
 	}
-	loc, found, readErr := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	var loc runtime.Locator
+	var found bool
+	var readErr error
+	if !c.ProcessStartUnissued() {
+		loc, found, readErr = finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	}
 	if !sameStart(m.Claim()) {
 		return true, nil
 	}
@@ -233,7 +239,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	verifier, verifiesAbsence := finder.(runtime.TaskProcessAbsenceVerifier)
 	_, readsPreparedPod := finder.(runtime.PreparedTaskPodReader)
 	cleanMiss := readErr == nil && !found
-	unlocatedAbsent := cleanMiss && verifiesAbsence && verifier.TaskProcessMissProvesAbsence()
+	unlocatedAbsent := !c.ProcessStartUnissued() && cleanMiss && verifiesAbsence && verifier.TaskProcessMissProvesAbsence()
 	for _, launch := range launches {
 		if launch.ProcessGeneration != c.Generation || !isOutsideTaskLaunch(launch) || launch.ProcessLocator == nil {
 			continue
@@ -271,7 +277,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		}
 		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
-	if recovering && !taskProcessSearchOwed(c, launches) {
+	if recovering && !taskProcessSearchOwed(c, launches, tmuxStart) {
 		return true, nil
 	}
 	prepared, podErr := s.readPreparedTaskStarts(ctx, c, launches, readsPreparedPod && cleanMiss)
@@ -339,6 +345,16 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 			readErr = unprovedEnd{readErr, launches[i]}
 		}
 	}
+	unproved := func(err error) error {
+		if err != nil && tmuxStart {
+			if i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool {
+				return l.Claim == c.Token && l.ProcessGeneration == c.Generation
+			}); i >= 0 {
+				return unprovedEnd{err, launches[i]}
+			}
+		}
+		return err
+	}
 	settle := func(ctx context.Context) error {
 		if exited != nil {
 			wrote := false
@@ -354,11 +370,14 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				return nil
 			}
 		}
-		cleared, err := st.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation, unlocatedAbsent, prepared.absent)
+		cleared, err := st.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation, unlocatedAbsent, tmuxStart, prepared.absent)
 		if err != nil {
-			return errors.Join(err, readErr)
+			return unproved(errors.Join(err, readErr))
 		}
 		if !cleared {
+			if readErr == nil && tmuxStart && c.Generation != 0 {
+				return fmt.Errorf("claim %s generation %d has no proof that its tmux start did not run or that its writer scope ended", c.Token, c.Generation)
+			}
 			return readErr
 		}
 		return nil
@@ -467,8 +486,17 @@ func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) b
 
 // A binding without a locator can belong to a process whose start was never recorded.
 // Recovery searches for that exact generation without treating a miss as an execution end.
-func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) bool {
-	if c.Locator != nil || c.Generation == 0 || !slices.Contains(supervise.RunsNothingStates(), c.State) {
+func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch, tmuxStart bool) bool {
+	if c.Locator != nil || c.Generation == 0 {
+		return false
+	}
+	if tmuxStart {
+		return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
+			return l.ProcessLocator == nil && l.ProcessGeneration == c.Generation &&
+				(l.ScopeEnd == nil || l.ScopeEnd.Generation != c.Generation)
+		})
+	}
+	if !slices.Contains(supervise.RunsNothingStates(), c.State) {
 		return false
 	}
 	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
