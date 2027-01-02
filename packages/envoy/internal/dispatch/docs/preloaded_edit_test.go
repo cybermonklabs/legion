@@ -1862,18 +1862,19 @@ func TestAnEditAsksTheOpenDocumentWhetherItsTextStands(t *testing.T) {
 		page      func(*pmdoc.Node)
 		renames   string
 		readWhole int
+		changed   bool
 		lost      bool
 	}{
 		{name: "the page types in another paragraph", op: replace("Alpha paragraph"), page: types("Bravo paragraph.")},
-		{name: "the page types in the edited paragraph", op: replace("Alpha paragraph"), page: types("Alpha paragraph.")},
-		{name: "the page types in another cell", op: replace("Charlie"), page: types("Delta")},
+		{name: "the page types in the edited paragraph", op: replace("Alpha paragraph"), page: types("Alpha paragraph."), changed: true},
+		{name: "the page types in another cell", op: replace("Charlie"), page: types("Delta"), changed: true},
 		{name: "the page deletes another paragraph", op: replace("Alpha paragraph"), page: deletes("Bravo paragraph.", 0)},
 		{name: "the page renames another paragraph", op: replace("Bravo paragraph"), renames: "Alpha paragraph."},
 		{name: "the page types beside a new paragraph", op: model.EditOp{Op: "insert", After: "start", Markdown: "New paragraph."}, page: types("Alpha paragraph.")},
-		{name: "the page deletes the edited paragraph", op: replace("Alpha paragraph"), page: deletes("Alpha paragraph.", 0), readWhole: 1, lost: true},
-		{name: "the page deletes the edited paragraph in a quote", op: replace("Echo paragraph"), page: deletes("Echo paragraph.", 0), readWhole: 1, lost: true},
-		{name: "the page deletes the quote around the edited paragraph", op: replace("Echo paragraph"), page: deletes("Echo paragraph.", 1), readWhole: 1, lost: true},
-		{name: "the page renames the edited paragraph", op: replace("Alpha paragraph"), renames: "Alpha paragraph.", readWhole: 1, lost: true},
+		{name: "the page deletes the edited paragraph", op: replace("Alpha paragraph"), page: deletes("Alpha paragraph.", 0), readWhole: 1, changed: true, lost: true},
+		{name: "the page deletes the edited paragraph in a quote", op: replace("Echo paragraph"), page: deletes("Echo paragraph.", 0), readWhole: 1, changed: true, lost: true},
+		{name: "the page deletes the quote around the edited paragraph", op: replace("Echo paragraph"), page: deletes("Echo paragraph.", 1), readWhole: 1, changed: true, lost: true},
+		{name: "the page renames the edited paragraph", op: replace("Alpha paragraph"), renames: "Alpha paragraph.", readWhole: 1, changed: true, lost: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1933,12 +1934,19 @@ func TestAnEditAsksTheOpenDocumentWhetherItsTextStands(t *testing.T) {
 			reads := 0
 			hook := func(string) { reads++ }
 			service.commitHooks.beforeReadPointDrain.Store(&hook)
-			_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+			err := edit.snapshot(edit.ctx)
+			var met *ErrBlockChanging
+			if errors.As(err, &met) != row.changed {
+				t.Errorf("the version after the page's change answers %v, want the block refused: %t", err, row.changed)
+			}
+			if row.changed {
+				err = edit.judgeLoss()
+			}
 			service.commitHooks.beforeReadPointDrain.Store(nil)
 
 			var lost *ErrEditLost
 			if errors.As(err, &lost) != row.lost || err != nil && !row.lost {
-				t.Errorf("the version after the page's change answers %v, want the edit lost: %t", err, row.lost)
+				t.Errorf("the judgement after the page's change answers %v, want the edit lost: %t", err, row.lost)
 			}
 			if reads != row.readWhole {
 				t.Errorf("the lost-write check read the whole open document %d times, want %d", reads, row.readWhole)

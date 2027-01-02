@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch no longer mixes an agent's edit with words that somebody types in the same paragraph while
+  the edit is under way. The server makes the edit again on the newest text, for up to 3 seconds. If
+  the block still changes, it stores nothing of the edit and answers 503 with the first words of that
+  block. The request line of an edit has a new field, `edit_commit_ms`.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-7430

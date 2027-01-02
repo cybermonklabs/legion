@@ -3,10 +3,13 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -17,6 +20,7 @@ import (
 
 const (
 	roomQueryWait      = 500 * time.Millisecond
+	roomLastQueryWait  = 100 * time.Millisecond
 	roomShareLimit     = 64 << 10
 	roomQuestionWindow = roombus.ReplayWindow
 	roomQuestionLimit  = 1024
@@ -68,12 +72,63 @@ func (s *Service) askRoomOwner(ctx context.Context, standing roomowner.Standing,
 	var answers []roombus.Answer
 	err := s.roomBus.Ask(asking, standing.Owner, roombus.Query{Room: standing.Room, Kind: kind, Fence: standing.Fence}, func(answer roombus.Answer) {
 		answers = append(answers, answer)
-		if answer.TooLarge {
-			s.log().Warn("dispatch: another process's room holds more not-yet-stored updates than one query shares; judging without them",
-				"room", standing.Room, "process", answer.Process, "limit_bytes", roomShareLimit)
-		}
+		s.warnOfLargeAnswer(standing.Room, answer)
 	})
 	return answers, err
+}
+
+func (s *Service) askWhoHolds(ctx context.Context, tx pgx.Tx, write *liveWrite, wait time.Duration) ([]roombus.Answer, error) {
+	room := write.artifactID
+	if write.owner == nil {
+		owner, err := roomowner.Read(ctx, tx, room)
+		if err != nil {
+			return nil, fmt.Errorf("read the document's owner to judge the write: %w", err)
+		}
+		write.owner, write.silent = &owner, silentBefore(ctx)
+	}
+	processes := s.awarenessRelay.processesWithPages(room)
+	if owner := write.owner.Owner; owner != "" && owner != s.processID && !slices.Contains(processes, owner) {
+		processes = append(processes, owner)
+	}
+	processes = slices.DeleteFunc(processes, func(process string) bool { return slices.Contains(write.silent, process) })
+	if len(processes) == 0 {
+		return nil, nil
+	}
+	defer accesslog.EditOf(ctx).AskServers()()
+	asking, cancel := s.clock.WithTimeout(ctx, wait)
+	defer cancel()
+	var mu sync.Mutex
+	var answers []roombus.Answer
+	var asked sync.WaitGroup
+	for _, process := range processes {
+		asked.Go(func() {
+			err := s.roomBus.Ask(asking, process, roombus.Query{Room: room, Kind: roombus.QueryShare, Fence: write.owner.Fence}, func(answer roombus.Answer) {
+				mu.Lock()
+				defer mu.Unlock()
+				answers = append(answers, answer)
+				s.warnOfLargeAnswer(room, answer)
+			})
+			if err == nil {
+				return
+			}
+			s.log().Warn("dispatch: judge a write without the changes that another process has not stored yet",
+				"room", room, "process", process, "error", err)
+			if !errors.Is(err, roombus.ErrOwnerGone) {
+				mu.Lock()
+				defer mu.Unlock()
+				write.silent = append(write.silent, process)
+			}
+		})
+	}
+	asked.Wait()
+	return answers, nil
+}
+
+func (s *Service) warnOfLargeAnswer(room string, answer roombus.Answer) {
+	if answer.TooLarge {
+		s.log().Warn("dispatch: another process's room holds more not-yet-stored updates than one query shares; judging without them",
+			"room", room, "process", answer.Process, "limit_bytes", roomShareLimit)
+	}
 }
 
 func (s *Service) probeRoomOwner(ctx context.Context, process string) error {

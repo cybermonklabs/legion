@@ -25,6 +25,13 @@ func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement
 	return (&treeReader{text: viewTextReader(view), inexact: &inexactNodes{}}).element(element, nil, 1)
 }
 
+func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*Node, error) {
+	if txn == nil || element == nil {
+		return nil, fmt.Errorf("%w: ReadBlockInTransaction requires a transaction and an element", ErrSchema)
+	}
+	return (&treeReader{text: readTextInTransaction, inexact: &inexactNodes{}}).element(element, nil, 1)
+}
+
 func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
 	return readDocument(frag, viewTextReader(view), false)
 }

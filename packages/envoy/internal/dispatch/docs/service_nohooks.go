@@ -133,6 +133,8 @@ func (*serviceSeams) runAwaitingRecovery(string) {}
 
 func (*serviceSeams) runAwaitingLoads(string) {}
 
+func (*serviceSeams) runAwaitingBlockChange(string) {}
+
 func (*serviceSeams) runInServiceTransaction(*crdt.Transaction) {}
 
 func (*serviceSeams) runBeforePeerApply(string) {}
