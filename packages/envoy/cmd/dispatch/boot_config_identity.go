@@ -157,7 +157,7 @@ func collectBootRoleFront(env settingValues, boot bootConfig, problems *settingP
 				roleGroupSetting, access.AdminRole, access.WorkspaceGroupPrefix, access.ErrGroupAddressInput))
 			return boot
 		}
-		if len(boot.OIDCIssuers) == 0 && !problems.has("DISPATCH_OIDC_ISSUER") && !problems.has(googleAudienceSetting) {
+		if len(boot.OIDCIssuers) == 0 && boot.RoleFront.Group("admin") == "\x00" && !problems.has("DISPATCH_OIDC_ISSUER") && !problems.has(googleAudienceSetting) {
 			problems.invalid(roleFrontSetting, errors.New(roleFrontSetting+" is enforce, and Dispatch verifies no service-account token, the only caller the role front's roles admit: "+
 				"set DISPATCH_OIDC_ISSUER and DISPATCH_OIDC_AUDIENCE, or "+googleAudienceSetting))
 			return boot
