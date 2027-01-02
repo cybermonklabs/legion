@@ -59,12 +59,12 @@ type Deps struct {
 	Metrics        *Metrics
 	Hold           *HoldView
 	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator,
-	// the topology service and the login that moves the log is answered its grant less any stream create, update, delete or
+	// the topology service and the service of the log's move is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
 	// the create and update of each stream of its table by name, the update of the log, to which it
 	// adds lanes, and the delete of topology.LeftoverStream, since the topology Job makes the first
-	// and removes the last. The login that moves the log keeps natslayout.Layout.LogMove whole too. It is for a hub whose every other program beside the auth service
+	// and removes the last. The service of the log's move keeps natslayout.Layout.LogStores whole too. It is for a hub whose every other program beside the auth service
 	// starts with ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the
 	// default, answers each its grant whole, stream calls included, so a program that makes its own
 	// streams keeps the calls its start sends.
@@ -133,7 +133,7 @@ type Decision struct {
 	Owner    natsgrant.ConsumerOwner
 	Families natsgrant.FamilyGrant
 	Labels   []string
-	// The operator keeps its own limit, topology's tool does not reconnect, and the login that moves the log
+	// The operator keeps its own limit, topology's tool does not reconnect, and the service of the log's move
 	// should end as seldom as it can during the move. None of the three gets a drawn length.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
@@ -297,6 +297,9 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSLogMove:
 		grant, _ := natslayout.Layout{}.LogMove(natscred.ServiceUser)
 		return grant
+	case config.NATSLogStores:
+		grant, _ := natslayout.Layout{}.LogStores(natscred.ServiceUser)
+		return grant
 	case config.NATSSessionWatch:
 		return natsgrant.SessionWatch()
 	case config.NATSProbe:
@@ -340,8 +343,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.FanoutOwner()
 	case config.NATSCatchupStore:
 		return natsgrant.CatchupStoreOwner()
-	case config.NATSLogMove:
-		return natsgrant.LogMoveOwner()
+	case config.NATSLogStores:
+		return natsgrant.LogStoresOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -476,11 +479,11 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // service is refused but the operator's; the connection-cut login gets in too then, since an
 // unread end would else keep ended connections. Both last a minute at most then (loginEnd).
 // While Deps.StreamsOperatorMade is true, every answer but the operator's, the topology service's
-// and that of the login that moves the log is the grant so decided less any stream create, update, delete or restore
+// and that of the service of the log's move is the grant so decided less any stream create, update, delete or restore
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
-// but those two and the one that moves the log (natslayout.Layout.LogMove, kept whole) makes or changes a
+// but those two and the one of the log's move (natslayout.Layout.LogStores, kept whole) makes or changes a
 // stream, and only the operator's and that one remove one, beside the topology
 // service's delete of topology.LeftoverStream, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
@@ -910,9 +913,13 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 		account, placed = natslayout.SystemAccount, true
 	case config.NATSJSRead:
 		account, placed = placeOfReader(layout, user)
-	case config.NATSLogMove:
-		if grant, placed = layout.LogMove(user); placed {
-			account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindLogMove, User: user})
+	case config.NATSLogMove, config.NATSLogStores:
+		gives := layout.LogMove
+		if entry.Kind == config.NATSLogStores {
+			gives = layout.LogStores
+		}
+		if grant, placed = gives(user); placed {
+			account = layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: user})
 		}
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
@@ -924,7 +931,7 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 }
 
 func operatesStreams(kind config.NATSServiceKind) bool {
-	return kind == config.NATSTopology || kind == config.NATSLogMove
+	return kind == config.NATSTopology || kind == config.NATSLogStores
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {

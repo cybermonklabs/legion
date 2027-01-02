@@ -196,6 +196,8 @@ func keptFanoutCalls(t *testing.T, layout natslayout.Layout, occupant natslayout
 		grant, onReaders = natsgrant.Topology(), []string{"CREATE."}
 	case natsgrant.KindLogMove:
 		grant, _ = layout.LogMove(occupant.User)
+	case natsgrant.KindLogStores:
+		grant, _ = layout.LogStores(occupant.User)
 		onReaders = []string{"CREATE."}
 	case natsgrant.KindOperator:
 		switch account, store := layout.Account(layout.Place(occupant)); {

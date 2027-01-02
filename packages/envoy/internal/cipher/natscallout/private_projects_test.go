@@ -151,9 +151,11 @@ func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket
 			},
 			string(config.NATSLogMove): {
 				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
-				"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
 				"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
-				"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch",
+			},
+			string(config.NATSLogStores): {
+				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+				"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
 			},
 		}
 		got := map[string][]string{}

@@ -62,7 +62,7 @@ func (s *natsSets) close() {
 }
 
 // onNewServers is deps for the new servers: sessions get in on native alone, each server names the step native, and
-// no program makes a store but the topology Job and, while its entry stands, the command that moves the log. The writer hold is that of today's servers alone.
+// no program makes a store but the topology Job and, while its entry stands, the service of the log's move. The writer hold is that of today's servers alone.
 func onNewServers(deps natscallout.Deps) natscallout.Deps {
 	deps.Log, deps.Metrics, deps.Hub = deps.Log.With("hub", "native"), deps.Metrics.On("native"), "native"
 	deps.Hold = nil

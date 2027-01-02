@@ -113,7 +113,7 @@ func (j *judge) capturedFamilies(account string) []reviewed.Family {
 }
 
 func (j *judge) movesTheLog(o occupant) bool {
-	return j.onNewServers() && o.Kind == natsgrant.KindLogMove && len(natslayout.LogMoveStores()[o.account]) > 0
+	return j.onNewServers() && (o.Kind == natsgrant.KindLogMove || o.Kind == natsgrant.KindLogStores) && len(natslayout.LogMoveStores()[o.account]) > 0
 }
 
 func (j *judge) onNewServers() bool { return j.l.Step == natslayout.StepNative }
@@ -644,7 +644,7 @@ func (j *judge) creators(account, s string) []creator {
 		}
 	}
 	for _, o := range j.placed(account) {
-		if o.hasGrant && !j.movesTheLog(o) && createsOn(o.grant, s) {
+		if o.hasGrant && !(o.Kind == natsgrant.KindLogStores && j.movesTheLog(o)) && createsOn(o.grant, s) {
 			out = append(out, creator{occupantName(o.Occupant), o.grant})
 		}
 	}
@@ -692,9 +692,6 @@ func fiveTokenCreate(j *judge) {
 		return
 	}
 	for _, o := range j.occupants() {
-		if j.movesTheLog(o) {
-			continue
-		}
 		for _, allow := range o.grant.Publish {
 			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
 			if publishes(allowed, jsAPI+"CONSUMER.CREATE.*") || publishes(allowed, jsAPI+"CONSUMER.DURABLE.CREATE.>") {

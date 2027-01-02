@@ -53,6 +53,7 @@ const (
 	NATSConnectionCut     NATSServiceKind = natsgrant.KindConnectionCut
 	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
 	NATSLogMove           NATSServiceKind = natsgrant.KindLogMove
+	NATSLogStores         NATSServiceKind = natsgrant.KindLogStores
 	NATSFanout            NATSServiceKind = natsgrant.KindFanout
 	NATSFanoutAnswer      NATSServiceKind = natsgrant.KindFanoutAnswer
 	NATSSessionWatch      NATSServiceKind = natsgrant.KindSessionWatch
@@ -64,7 +65,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSCatchupStore: false, NATSCatchupAnswer: false, NATSFanout: false, NATSFanoutAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
-	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSLogMove: false, NATSRoleService: false,
+	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSLogMove: false, NATSLogStores: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 	NATSBrokerWake: false, NATSSessionWatch: false,
@@ -76,7 +77,7 @@ func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsS
 // says what the entry must name. The kinds here need an account that belongs to one program.
 func (kind NATSServiceKind) CheckAccount(account identity.Kind) error {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut, NATSLogMove, NATSSessionWatch:
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut, NATSLogMove, NATSLogStores, NATSSessionWatch:
 		if !boot.IsPodKind(account) {
 			return errors.New("must name a Kubernetes ServiceAccount")
 		}
@@ -90,7 +91,7 @@ func (kind NATSServiceKind) CheckAccount(account identity.Kind) error {
 
 func onlyOne(kind NATSServiceKind) bool {
 	switch kind {
-	case NATSOperator, NATSProbe, NATSProofFrontier, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer, NATSSessionWatch, NATSLogMove:
+	case NATSOperator, NATSProbe, NATSProofFrontier, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer, NATSSessionWatch, NATSLogMove, NATSLogStores:
 		return true
 	}
 	return false
@@ -142,7 +143,7 @@ func (s NATSService) Users() []string {
 		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
 	case NATSJSRead:
 		return append([]string{natscred.ServiceUser}, natslayout.JSReadUsers()...)
-	case NATSLogMove:
+	case NATSLogMove, NATSLogStores:
 		return natslayout.LogMoveUsers()
 	}
 	return []string{s.User()}
@@ -152,7 +153,7 @@ func (s NATSService) HasUser(user string) bool {
 	switch s.Kind {
 	case NATSOperator:
 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
-	case NATSJSRead, NATSLogMove:
+	case NATSJSRead, NATSLogMove, NATSLogStores:
 		return slices.Contains(s.Users(), user)
 	}
 	return user == s.User()
@@ -331,8 +332,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the login that ends connections to its exchange projects, which its grant cannot be held to: it lists every connection of the hub, so write *", NATSServicesVariable, text)
 		case NATSSessionMove:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
-		case NATSLogMove:
-			return NATSService{}, fmt.Errorf("%s entry %q holds the login that moves the message log to its exchange projects, which its grant cannot be held to: the log carries every project's messages, so write *", NATSServicesVariable, text)
+		case NATSLogMove, NATSLogStores:
+			return NATSService{}, fmt.Errorf("%s entry %q holds a login of the message log's move to its exchange projects, which its grant cannot be held to: the log carries every project's messages, so write *", NATSServicesVariable, text)
 		case NATSFanout, NATSFanoutAnswer:
 			return NATSService{}, fmt.Errorf("%s entry %q scopes fan-out to exchange projects; it serves every project's sessions, so write *", NATSServicesVariable, text)
 		case NATSSessionWatch:

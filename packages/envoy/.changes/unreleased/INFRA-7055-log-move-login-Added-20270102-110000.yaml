@@ -1,13 +1,18 @@
 kind: Added
 body: |-
-  `BROKER_NATS_SERVICES` takes an entry `log-move/-/*=<account>` for the command `envoy-infra log-move`.
-  The Kubernetes service account that it names may copy the message log and the stores beside it, hold them
-  on the servers that they leave, and make them on the new ones. No other login gets these rights, the
-  operator's neither. Add the entry for the move and take it out afterwards: with it the command may also
-  delete the log.
+  `BROKER_NATS_SERVICES` takes two entries for the move of the message log to other servers, each with a
+  Kubernetes service account of its own. `log-move/-/*=<account>` is for the command
+  `envoy-infra log-move`: it may read the log and the stores beside it, and ask for changes.
+  `log-stores/-/*=<account>` is for the service that makes those changes: it may hold the stores on the
+  servers that they leave, and make them on the new ones, and it reads no message. No other login gets
+  these rights, the operator's neither. Add the entries for the move and take them out afterwards: with
+  the second, a program may also delete the log.
 
-  An older release of a program that reads this list refuses the whole list and does not start. So add the
-  entry only once each of them runs this release.
+  A hub beside the auth service now refuses a static user that can hear the command's answers or write
+  such a request.
+
+  An older release of a program that reads this list refuses the whole list and does not start. So add
+  the entries only once each of them runs this release.
 time: 2027-01-02T11:00:00Z
 custom:
     Issue: INFRA-7055

@@ -67,6 +67,8 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"ConnectionCut()":     ConnectionCut(),
 		"LogMoveSource()":     LogMoveSource([]string{bus.Stream}),
 		"LogMoveTarget()":     LogMoveTarget([]string{bus.Stream}),
+		"LogStoresSource()":   LogStoresSource([]string{bus.Stream}),
+		"LogStoresTarget()":   LogStoresTarget([]string{bus.Stream}),
 		"HeldDaemon()":        HeldDaemon(),
 		"HeldSession()":       HeldSession(),
 		"HeldAPI(Measure())":  HeldAPI(Measure()),

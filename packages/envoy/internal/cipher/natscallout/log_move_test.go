@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -17,140 +18,196 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
+var loginsOfTheMove = []config.NATSServiceKind{config.NATSLogMove, config.NATSLogStores}
+
+func loginOfTheMove(t *testing.T, kind config.NATSServiceKind, user string, layout natslayout.Layout) (natsgrant.Permissions, Decision, bool) {
+	entry := config.NATSService{Kind: kind, Account: inCluster(listenerAccount), AllProjects: true}
+	decision, placed := serviceDecision(entry, user, serviceGrant(entry), layout)
+	return issued(fixtureInventory(t), decision), decision, placed
+}
+
+// The command that moves the log reads the stores and asks for each change. The service changes them and reads no
+// message. Each of the two may make the calls named here, for the stores that move, and no others.
+func TestEachLoginOfTheLogsMoveMakesItsOwnCallsAlone(t *testing.T) {
 	t.Parallel()
-	entry := config.NATSService{Kind: config.NATSLogMove, Account: inCluster(listenerAccount), AllProjects: true}
-	inventory := fixtureInventory(t)
+	const api, store = "$JS.API.", "<store>"
+	readers := []string{"log-stores-compare-1", "log-stores-compare-2", "log-stores-compare-3", bus.DispatchCIDurable, "legion-go-INFRA-dispatch"}
+	each := func(call string, names []string) (calls []string) {
+		for _, name := range names {
+			calls = append(calls, strings.ReplaceAll(call, "<reader>", name))
+		}
+		return calls
+	}
+	const (
+		next, makes     = api + "CONSUMER.MSG.NEXT.<store>.<reader>", api + "CONSUMER.CREATE.<store>.<reader>"
+		filtered, place = api + "CONSUMER.CREATE.<store>.<reader>.notifications.ci", api + "CONSUMER.RESET.<store>.<reader>"
+		removes         = api + "CONSUMER.DELETE.<store>.<reader>"
+		asks            = "envoy.log_stores.v1.<store>.hold"
+	)
+	state := []string{api + "STREAM.INFO.<store>", api + "CONSUMER.LIST.<store>"}
+	may := map[config.NATSServiceKind]map[natslayout.Step][]string{
+		config.NATSLogMove: {
+			natslayout.StepNone:   slices.Concat(state, []string{api + "STREAM.MSG.GET.<store>"}, each(next, readers[:1])),
+			natslayout.StepNative: slices.Concat(state, []string{api + "STREAM.MSG.GET.<store>", asks}, each(next, readers[:3])),
+		},
+		config.NATSLogStores: {
+			natslayout.StepNone: slices.Concat(state, []string{api + "STREAM.UPDATE.<store>"}, each(makes, readers[:1]), each(removes, readers[:1])),
+			natslayout.StepNative: slices.Concat(state, []string{api + "STREAM.CREATE.<store>", api + "STREAM.UPDATE.<store>", api + "STREAM.DELETE.<store>", api + "STREAM.PURGE.<store>"},
+				each(makes, readers), each(filtered, readers), each(place, readers), each(removes, readers[:3])),
+		},
+	}
+	calls := []string{asks, "$JS.ACK.<store>.log-stores-compare-1.1.1.1.1.1", api + "DIRECT.GET.<store>", api + "CONSUMER.NAMES.<store>", api + "CONSUMER.CREATE.<store>"}
+	for _, call := range []string{"INFO", "CREATE", "UPDATE", "DELETE", "PURGE", "RESTORE", "SNAPSHOT", "MSG.GET", "MSG.DELETE", "LEADER.STEPDOWN", "PEER.REMOVE"} {
+		calls = append(calls, api+"STREAM."+call+".<store>")
+	}
+	calls = append(calls, api+"CONSUMER.LIST.<store>")
+	calls = slices.Concat(calls, each(filtered, readers))
+	for _, call := range []string{"INFO", "CREATE", "DURABLE.CREATE", "DELETE", "RESET", "PAUSE", "UNPIN", "MSG.NEXT", "LEADER.STEPDOWN"} {
+		calls = slices.Concat(calls, each(api+"CONSUMER."+call+".<store>.<reader>", readers))
+	}
+	for _, steps := range may {
+		for _, named := range steps {
+			for _, call := range named {
+				require.Contains(t, calls, call)
+			}
+		}
+	}
+
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
-	asked := func(layout natslayout.Layout, user string) (may func(subject string) bool, decision Decision, placed bool) {
-		decision, placed = serviceDecision(entry, user, serviceGrant(entry), layout)
-		grant := issued(inventory, decision)
-		return func(subject string) bool { return admits(grant, subject) }, decision, placed
-	}
-	const read, pull, remove, create, reset = "$JS.API.STREAM.MSG.GET.", "$JS.API.CONSUMER.MSG.NEXT.", "$JS.API.CONSUMER.DELETE.", "$JS.API.CONSUMER.CREATE.", "$JS.API.CONSUMER.RESET."
+	layouts = maps.Clone(layouts)
+	layouts[natslayout.StepNone] = natslayout.Layout{}
 	stores := natslayout.LogMoveStores()
-
-	may, decision, placed := asked(natslayout.Layout{}, natscred.ServiceUser)
-	require.True(t, placed)
-	require.Empty(t, decision.Account)
-	for _, streams := range stores {
-		for _, stream := range streams {
-			for _, call := range []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.UPDATE." + stream, read + stream, create + stream, pull + stream + ".own", remove + stream + ".own"} {
-				require.True(t, may(call), "the login moves no log without %s on the servers that it leaves", call)
-			}
-			for _, call := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.DELETE." + stream, "$JS.API.STREAM.PURGE." + stream, create + stream + ".own", reset + stream + ".own"} {
-				require.False(t, may(call), "%s on the servers that the log leaves", call)
+	every := slices.Concat(slices.Collect(maps.Values(stores))...)
+	require.Len(t, every, 15)
+	held := func(step natslayout.Step, user string) (account string, streams []string) {
+		if step == natslayout.StepNone && user == natscred.ServiceUser {
+			return "", every
+		}
+		for account, streams := range stores {
+			if step == natslayout.StepNative && user == natslayout.OperatorUser(account) {
+				return account, streams
 			}
 		}
+		return "", nil
 	}
-	require.False(t, decision.Drawn)
-	const events = topology.CIEventsStream
-	eventsState := []string{"$JS.API.STREAM.INFO." + events, "$JS.API.CONSUMER.INFO." + events + "." + topology.ClickHouseCIDurable}
-	for _, call := range eventsState {
-		require.True(t, may(call), "the login can't tell without %s whether the events of CI are read", call)
-	}
-	for _, call := range []string{read + events, "$JS.API.STREAM.UPDATE." + events, create + events, pull + events + ".own", "$JS.API.CONSUMER.LIST." + events} {
-		require.False(t, may(call), "%s on the servers that the log leaves", call)
-	}
-	for _, call := range []string{pull + bus.Stream + "." + bus.DispatchCIDurable, remove + bus.Stream + "." + bus.DispatchCIDurable, "$JS.API.STREAM.UPDATE.KV_envoy_role_leases", "notifications.agent.ses_a", "$JS.API.STREAM.NAMES"} {
-		require.False(t, may(call), "%s on the servers that the log leaves", call)
-	}
-	for _, user := range natslayout.LogMoveUsers()[1:] {
-		_, _, placed = asked(natslayout.Layout{}, user)
-		require.False(t, placed, "%s on servers with no step", user)
-	}
-
-	const list = "$JS.API.CONSUMER.LIST."
-	require.True(t, may(list+bus.Stream), "the login moves no log without the readers of the servers that it leaves")
-	native := layouts[natslayout.StepNative]
-	for account, streams := range stores {
-		user := natslayout.OperatorUser(account)
-		may, decision, placed = asked(native, user)
-		require.True(t, placed, user)
-		require.Equal(t, account, decision.Account)
-		for _, stream := range streams {
-			for _, call := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream, "$JS.API.STREAM.DELETE." + stream, "$JS.API.STREAM.PURGE." + stream, read + stream} {
-				require.True(t, may(call), "%s moves no store without %s", user, call)
-			}
-			require.True(t, may(create+stream) && may(pull+stream+".own") && may(remove+stream+".own"), "%s compares no message of %s", user, stream)
-			require.False(t, may(list+stream), "%s lists the readers of %s", user, stream)
-		}
-		for _, call := range eventsState {
-			require.False(t, may(call), "%s asks for the events of CI, which don't move: %s", user, call)
-		}
-		for other, held := range stores {
-			for _, stream := range held {
-				if other != account {
-					require.False(t, may("$JS.API.STREAM.INFO."+stream), "%s asks for %s, which %s holds", user, stream, other)
+	users := append(natslayout.LogMoveUsers(), natslayout.OperatorUser(natslayout.MailboxesAccount))
+	for _, kind := range loginsOfTheMove {
+		signedIn := 0
+		for step, layout := range layouts {
+			for _, user := range users {
+				account, own := held(step, user)
+				grant, decision, placed := loginOfTheMove(t, kind, user, layout)
+				require.Equal(t, len(own) > 0, placed, "%s as %s at %q", kind, user, step)
+				if !placed {
+					continue
 				}
+				signedIn++
+				require.Equal(t, account, decision.Account)
+				require.False(t, decision.Drawn)
+				for _, stream := range append(slices.Clone(every), topology.CIEventsStream, "ENVOY_MAILBOXES", "KV_envoy_role_leases") {
+					for _, call := range calls {
+						want := slices.Contains(own, stream) && slices.Contains(may[kind][step], call)
+						subject := strings.ReplaceAll(call, store, stream)
+						if kind == config.NATSLogMove && step == natslayout.StepNone {
+							want = want || subject == api+"STREAM.INFO.ENVOY_CI_EVENTS" || subject == api+"CONSUMER.INFO.ENVOY_CI_EVENTS."+topology.ClickHouseCIDurable
+						}
+						require.Equal(t, want, admits(grant, subject), "%s as %s at %q: %s", kind, user, step, subject)
+					}
+				}
+				for _, subject := range []string{api + "INFO", api + "STREAM.NAMES", api + "STREAM.LIST", "notifications.agent.ses_a", "$KV.envoy_role_groups.group.small", "_INBOX.any", "_INBOX_envoy.listener.any", "_INBOX_envoy._log_stores.any", "_INBOX_envoy._role_lease.any", "envoy.log_stores.v1", "envoy.log_stores.v2." + own[0] + ".hold"} {
+					require.False(t, admits(grant, subject), "%s as %s at %q: %s", kind, user, step, subject)
+				}
+				require.Equal(t, kind == config.NATSLogStores && step == natslayout.StepNative, admits(grant, "_INBOX_envoy._log_move.any.1"), "%s as %s at %q answers the command", kind, user, step)
 			}
 		}
-		operator, admitted, err := operatorDecision(operatorEntry, user, native, natsgrant.OperatorPhaseReleased)
+		require.Equal(t, 1+len(stores), signedIn, kind)
+	}
+	grant, _, _ := loginOfTheMove(t, config.NATSLogMove, natscred.ServiceUser, natslayout.Layout{})
+	require.True(t, admits(grant, api+"CONSUMER.INFO.ENVOY_CI_EVENTS."+topology.ClickHouseCIDurable), "the command can't tell whether the events of CI are read")
+	for account, streams := range stores {
+		operator, admitted, err := operatorDecision(operatorEntry, natslayout.OperatorUser(account), layouts[natslayout.StepNative], natsgrant.OperatorPhaseReleased)
 		require.NoError(t, err)
 		require.True(t, admitted)
 		for _, stream := range streams {
-			require.False(t, admits(operator.Grant, "$JS.API.STREAM.PURGE."+stream), "the operator of %s purges %s", account, stream)
-		}
-	}
-	may, _, _ = asked(native, natslayout.OperatorUser(natslayout.JetStreamAccount))
-	for _, durable := range []string{bus.DispatchCIDurable, "legion-go-INFRA-dispatch", bus.ClickHouseDurable} {
-		reader := bus.Stream + "." + durable
-		require.True(t, may(create+reader) && may(reset+reader), "the login can't bring the reader %s along", durable)
-		require.False(t, may(pull+reader) || may(remove+reader), "the login pulls for the reader %s, or deletes it", durable)
-	}
-	for _, user := range []string{natscred.ServiceUser, natslayout.OperatorUser(natslayout.MailboxesAccount)} {
-		_, _, placed = asked(native, user)
-		require.False(t, placed, "%s on the new servers", user)
-	}
-	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-		for _, user := range natslayout.LogMoveUsers() {
-			_, _, placed = asked(layouts[step], user)
-			require.False(t, placed, "%s at %s", user, step)
+			require.False(t, admits(operator.Grant, api+"STREAM.PURGE."+stream), "the operator of %s purges %s", account, stream)
 		}
 	}
 }
 
-// Each login of an account hears what comes to the addresses that its own grant names. The answers to the move hold
-// every message of the log and the names of the private projects, so they come to an address that no other grant names.
-func TestNoOtherLoginHearsTheAnswersOfTheLoginThatMovesTheLog(t *testing.T) {
+// Each login of an account hears what comes to the addresses that its own grant names. The answers to the command hold
+// every message of the log and the names of the private projects, and the service changes the stores for whoever can
+// write a request. So one login alone hears each of the three subjects, and one alone writes the requests.
+func TestNoOtherLoginHearsTheMoveOfTheLogOrAsksForItsChanges(t *testing.T) {
 	t.Parallel()
-	const answers = natsgrant.LogMoveInbox + ".>"
-	hears := func(grant natsgrant.Permissions) bool {
-		return len(grant.Subscribe) == 0 || slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], answers) })
+	const answers, toTheService, requests = "_INBOX_envoy._log_move.>", "_INBOX_envoy._log_stores.>", "envoy.log_stores.v1.>"
+	reaches := func(entries []string, subject string) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], subject) })
 	}
+	touches := func(grant natsgrant.Permissions) (found []string) {
+		for _, subject := range []string{answers, toTheService, requests} {
+			if len(grant.Subscribe) == 0 || reaches(grant.Subscribe, subject) {
+				found = append(found, "hears "+subject)
+			}
+		}
+		if len(grant.Publish) == 0 || reaches(grant.Publish, requests) {
+			found = append(found, "writes "+requests)
+		}
+		return found
+	}
+	for _, wide := range []string{">", "_INBOX_envoy.>"} {
+		require.Contains(t, touches(natsgrant.Permissions{Publish: []string{"a"}, Subscribe: []string{wide}}), "hears "+answers, "the check finds a subscription to %s", wide)
+	}
+	require.Equal(t, []string{"writes " + requests}, touches(natsgrant.Permissions{Publish: []string{"envoy.*.v1.>"}, Subscribe: []string{"a"}}))
+	require.Len(t, touches(natsgrant.Permissions{}), 4, "a login with no list of its own reaches everything")
+
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
 	native := layouts[natslayout.StepNative]
-	movers := 0
-	for _, layout := range []natslayout.Layout{{}, native} {
-		for _, user := range natslayout.LogMoveUsers() {
-			if grant, placed := layout.LogMove(user); placed {
-				require.Equal(t, []string{answers}, grant.Subscribe, "%s at %q", user, layout.Step)
-				movers++
+	own := map[config.NATSServiceKind]map[natslayout.Step][]string{
+		config.NATSLogMove:   {natslayout.StepNone: {"hears " + answers}, natslayout.StepNative: {"hears " + answers, "writes " + requests}},
+		config.NATSLogStores: {natslayout.StepNone: {"hears " + toTheService}, natslayout.StepNative: {"hears " + toTheService, "hears " + requests}},
+	}
+	signedIn := 0
+	for _, kind := range loginsOfTheMove {
+		for _, layout := range []natslayout.Layout{{}, native} {
+			for _, user := range natslayout.LogMoveUsers() {
+				if grant, _, placed := loginOfTheMove(t, kind, user, layout); placed {
+					require.Equal(t, own[kind][layout.Step], touches(grant), "%s as %s at %q", kind, user, layout.Step)
+					signedIn++
+				}
 			}
 		}
 	}
-	require.Equal(t, len(natslayout.LogMoveUsers()), movers)
+	require.Equal(t, len(loginsOfTheMove)*len(natslayout.LogMoveUsers()), signedIn)
+	for _, stream := range slices.Concat(slices.Collect(maps.Values(natslayout.LogMoveStores()))...) {
+		grant, _, _ := loginOfTheMove(t, config.NATSLogStores, natslayout.OperatorUser(natslayout.JetStreamAccount), native)
+		if slices.Contains(natslayout.LogMoveStores()[natslayout.JetStreamAccount], stream) {
+			require.Contains(t, grant.Subscribe, "envoy.log_stores.v1."+stream+".> log-stores", "two copies of the service take one request")
+		}
+	}
+
 	for _, admitted := range everyAdmittedGrant(t) {
-		if !strings.HasPrefix(admitted.name, string(config.NATSLogMove)+" ") {
-			require.False(t, hears(admitted.grant), "%s hears the answers to the move", admitted.name)
+		if kind, _, _ := strings.Cut(admitted.name, " "); !slices.Contains(loginsOfTheMove, config.NATSServiceKind(kind)) {
+			require.Empty(t, touches(admitted.grant), admitted.name)
 		}
 	}
 	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, natslayout.StoreAccountWords(), natslayout.AccountWord(natslayout.JetStreamAccount), "system:serviceaccount:example:daemon")
 	require.NoError(t, err)
 	for name, grant := range grants {
-		require.Equal(t, strings.HasPrefix(name, "LogMove"), hears(grant), name)
+		if !strings.HasPrefix(name, "LogMove") && !strings.HasPrefix(name, "LogStores") {
+			require.Empty(t, touches(grant), name)
+		}
 	}
 	placed := 0
 	for _, kind := range config.NATSServiceKinds() {
-		if kind == config.NATSLogMove || kind == config.NATSOperator {
+		if slices.Contains(loginsOfTheMove, kind) || kind == config.NATSOperator {
 			continue
 		}
 		entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 		for _, user := range entry.Users() {
 			if decision, in := serviceDecision(entry, user, serviceGrant(entry), native); in {
-				require.False(t, hears(decision.Grant), "%s hears the answers to the move as %s on the new servers", kind, user)
+				require.Empty(t, touches(decision.Grant), "%s as %s on the new servers", kind, user)
 				placed++
 			}
 		}
@@ -165,7 +222,11 @@ func TestNoOtherLoginHearsTheAnswersOfTheLoginThatMovesTheLog(t *testing.T) {
 			operator, admitted, err := operatorDecision(operatorEntry, user, native, phase)
 			require.NoError(t, err)
 			require.True(t, admitted, "%s while the hold is %s", user, phase)
-			require.False(t, hears(operator.Grant), "the operator %s hears the answers to the move while the hold is %s", user, phase)
+			require.Empty(t, touches(operator.Grant), "the operator %s while the hold is %s", user, phase)
 		}
 	}
+	for _, store := range topology.Declared() {
+		require.False(t, reaches(store.Config().Subjects, requests), "%s stores the requests", store.Name())
+	}
+	require.False(t, reaches(bus.StreamConfig().Subjects, requests), "the log stores the requests")
 }

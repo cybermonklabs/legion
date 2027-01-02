@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,10 @@ func user(name, password string, grant natsgrant.Permissions) string {
 	return fmt.Sprintf(`{user: %s, password: %s, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}`, name, password, list(grant.Publish), list(grant.PublishDeny), list(grant.Subscribe))
 }
 
+func both(job, service natsgrant.Permissions) natsgrant.Permissions {
+	return natsgrant.Permissions{Publish: slices.Concat(job.Publish, service.Publish), Subscribe: slices.Concat(job.Subscribe, service.Subscribe)}
+}
+
 const authAccount = "AUTH"
 
 func authService(keys testnats.CalloutKeys, step natslayout.Step, users ...string) (account, section string) {
@@ -72,7 +77,7 @@ func newServers(keys testnats.CalloutKeys) string {
 		account(name, fmt.Sprintf("{user: %[1]s, password: %[1]s}", name))
 		static = append(static, name)
 	}
-	account("MOVED", "{user: moved, password: moved}", user("mover", "mover", natsgrant.LogMoveTarget([]string{"*"})))
+	account("MOVED", "{user: moved, password: moved}", user("mover", "mover", both(natsgrant.LogMoveTarget([]string{"*"}), natsgrant.LogStoresTarget([]string{"*"}))))
 	auth, section := authService(keys, natslayout.StepNative, static...)
 	return fmt.Sprintf(`
 %[4]saccounts {
@@ -103,7 +108,7 @@ func startHubs(t *testing.T) *hubs {
 		remotes = append(remotes, fmt.Sprintf("%q", "nats-leaf://link:link@127.0.0.1:"+strconv.Itoa(varz(t, server).LeafNode.Port)))
 	}
 	auth, section := authService(keys, natslayout.StepNone, "plain", "mover")
-	mover := natsgrant.LogMoveSource([]string{"*"})
+	mover := both(natsgrant.LogMoveSource([]string{"*"}), natsgrant.LogStoresSource([]string{"*"}))
 	mover.Publish = append(mover.Publish, apiPrefix+"CONSUMER.INFO.*.*")
 	h.old = storeRoom.StartNamedCluster(t, "old", 3, fmt.Sprintf(`
 %saccounts {
@@ -131,15 +136,26 @@ const (
 	jobToken   = "the-token-of-the-job"
 )
 
+// Until the service runs, the command makes its own changes. So the login service answers it with what both logins of
+// the move may do in the accounts that they stand in, and not with the command's own grant.
 func (h *hubs) startAuthServices(t *testing.T) {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})
 	keys, tokens := t.TempDir(), t.TempDir()
 	require.NoError(t, h.keys.WriteSeeds(keys))
 	require.NoError(t, os.WriteFile(filepath.Join(tokens, jobAccount), []byte(jobToken), 0o600))
+	all := slices.Concat(slices.Collect(maps.Values(accounts))...)
 	for set, native := range map[*testnats.Cluster]bool{h.old: false, h.new: true} {
+		grant := both(natsgrant.LogMoveSource(all), natsgrant.LogStoresSource(all))
+		if native {
+			grant = both(natsgrant.LogMoveTarget(all), natsgrant.LogStoresTarget(all))
+		}
+		raw, err := json.Marshal(grant)
+		require.NoError(t, err)
+		grants := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(grants, natsgrant.KindLogMove+".json"), raw, 0o600))
 		process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, "-keys", keys, "-nats", set.URL(), "-account", "ALL", "-native="+strconv.FormatBool(native),
-			"-streams-operator-made", "-service-tokens", tokens, "-services", "log-move/-/*="+jobAccount+" connection-cut/-/*="+jobAccount))
+			"-streams-operator-made", "-service-grants", grants, "-service-tokens", tokens, "-services", "log-move/-/*="+jobAccount+" connection-cut/-/*="+jobAccount))
 		process.WaitForOutput(t, "calloutd: ready")
 	}
 }

@@ -260,6 +260,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
 	{natsgrant.KindSessionMove, "session-move/-/*", natscred.ServiceUser, natsgrant.SessionMoveInbox},
 	{natsgrant.KindLogMove, "log-move/-/*", natscred.ServiceUser, natsgrant.LogMoveInbox},
+	{natsgrant.KindLogStores, "log-stores/-/*", natscred.ServiceUser, natsgrant.LogStoresInbox},
 	{natsgrant.KindFanout, "fanout/-/*", natscred.FanoutUser, natsgrant.FanoutInbox},
 	{natsgrant.KindFanoutAnswer, "fanout-answer/-/*", natscred.FanoutAnswerUser, ""},
 }

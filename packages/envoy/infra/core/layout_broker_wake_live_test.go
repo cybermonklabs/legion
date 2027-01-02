@@ -77,7 +77,7 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 				}
 			}
 			for _, entry := range rigServices {
-				if entry.kind != natsgrant.KindBrokerWake && (entry.kind != natsgrant.KindLogMove || row.step == natslayout.StepNone) {
+				if entry.kind != natsgrant.KindBrokerWake && (entry.kind != natsgrant.KindLogMove && entry.kind != natsgrant.KindLogStores || row.step == natslayout.StepNone) {
 					t.Run("forged by "+entry.kind, forged(func(t *testing.T) (*rigClient, error) { return service(t, s.url, entry.kind, "", "") }))
 				}
 			}

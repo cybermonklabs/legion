@@ -546,26 +546,32 @@ func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
 	}
 }
 
-func TestParseNATSServicesReadsTheLogMoveKind(t *testing.T) {
-	const account = "system:serviceaccount:example-ns:example-log-move"
-	const raw = "log-move/-/*=" + account
-	services, err := ParseNATSServices(raw+" connection-cut/-/*="+account, noIssuers)
-	require.NoError(t, err, "one account holds both logins of the move")
-	require.Equal(t, NATSService{Kind: NATSLogMove, Account: inCluster(account), AllProjects: true, Text: raw}, services[0])
-	for user, admitted := range map[string]bool{"service": true, "operator-notifications": true, "operator-cistate": true, "operator-store": true, "operator-mailboxes": false, "connection-cut": false} {
-		require.Equal(t, admitted, services[0].HasUser(user), user)
+func TestParseNATSServicesReadsTheKindsOfTheLogsMove(t *testing.T) {
+	const account, other = "system:serviceaccount:example-ns:example-log-move", "system:serviceaccount:example-ns:example-log-stores"
+	for _, kind := range []NATSServiceKind{NATSLogMove, NATSLogStores} {
+		raw := string(kind) + "/-/*=" + account
+		services, err := ParseNATSServices(raw+" connection-cut/-/*="+account, noIssuers)
+		require.NoError(t, err, "one account may cut connections too")
+		require.Equal(t, NATSService{Kind: kind, Account: inCluster(account), AllProjects: true, Text: raw}, services[0])
+		for user, admitted := range map[string]bool{"service": true, "operator-notifications": true, "operator-cistate": true, "operator-store": true, "operator-mailboxes": false, "connection-cut": false} {
+			require.Equal(t, admitted, services[0].HasUser(user), user)
+		}
+		for _, tc := range []struct{ name, raw, why string }{
+			{"machine ID", string(kind) + "/host-a/*=" + account, "names a machine id, which a " + string(kind) + "'s grant does not take"},
+			{"exchange scope", string(kind) + "/-/-=" + account, "the log carries every project's messages"},
+			{"two accounts", raw + " " + string(kind) + "/-/*=" + other, "lists a second " + string(kind) + " entry"},
+			{"beside the operator", raw + " operator/-/*=" + account, "one account connects as one service for each CONNECT user"},
+		} {
+			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
+				_, err := ParseNATSServices(tc.raw, noIssuers)
+				require.ErrorContains(t, err, tc.why)
+			})
+		}
 	}
-	for _, tc := range []struct{ name, raw, why string }{
-		{"machine ID", "log-move/host-a/*=" + account, "names a machine id, which a log-move's grant does not take"},
-		{"exchange scope", "log-move/-/-=" + account, "the log carries every project's messages"},
-		{"two accounts", raw + " log-move/-/*=system:serviceaccount:example-ns:other", "lists a second log-move entry"},
-		{"beside the operator", raw + " operator/-/*=" + account, "one account connects as one service for each CONNECT user"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParseNATSServices(tc.raw, noIssuers)
-			require.ErrorContains(t, err, tc.why)
-		})
-	}
+	_, err := ParseNATSServices("log-move/-/*="+account+" log-stores/-/*="+other, noIssuers)
+	require.NoError(t, err)
+	_, err = ParseNATSServices("log-move/-/*="+account+" log-stores/-/*="+account, noIssuers)
+	require.ErrorContains(t, err, "one account connects as one service for each CONNECT user", "one account holds both, so the command can sign in as the service")
 }
 
 func TestParseNATSServicesReadsTheSessionWatchKind(t *testing.T) {
@@ -663,7 +669,7 @@ func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {
 	for entry, taken := range map[string]bool{
 		"fanout/-/*": true, "fanout-answer/-/*": true, "catchup-store/-/*": true, "catchup-answer/-/*": true,
 		"capture-read/-/*": false, "audit-read/-/*": false, "audit-drill/-/*": false, "audit-drill-control/-/*": false,
-		"connection-cut/-/*": false, "session-watch/-/*": false, "log-move/-/*": false, "proof-frontier/-/EXAMPLE": false,
+		"connection-cut/-/*": false, "session-watch/-/*": false, "log-move/-/*": false, "log-stores/-/*": false, "proof-frontier/-/EXAMPLE": false,
 	} {
 		services, err := ParseNATSServices(entry+"="+role, settings)
 		if !taken {

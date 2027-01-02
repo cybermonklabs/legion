@@ -104,6 +104,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleStorage()
 		case natsgrant.KindLogMove:
 			grant, _ = l.LogMove(p.User)
+		case natsgrant.KindLogStores:
+			grant, _ = l.LogStores(p.User)
 		case natsgrant.KindSessionMove:
 			grant = natsgrant.SessionMove()
 		case natsgrant.KindClickHouse:
@@ -401,7 +403,7 @@ func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
 		for _, grants := range []Grants{in.Grants, in.CutWriters} {
 			for occupant, grant := range grants {
 				require.False(t, publishes(grant, notificationsDelete), "%s at %s holds %s", occupantName(occupant), step, notificationsDelete)
-				mover := step == natslayout.StepNative && occupant == natslayout.Occupant{Kind: natsgrant.KindLogMove, User: natslayout.OperatorUser(natslayout.JetStreamAccount)}
+				mover := step == natslayout.StepNative && occupant == natslayout.Occupant{Kind: natsgrant.KindLogStores, User: natslayout.OperatorUser(natslayout.JetStreamAccount)}
 				require.Equal(t, mover, publishes(grant, notificationsPurge), "%s at %s, %s", occupantName(occupant), step, notificationsPurge)
 			}
 		}

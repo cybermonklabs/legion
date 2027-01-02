@@ -623,7 +623,7 @@ connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox
 subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
 whole, and of the logins that the auth service answers, only it, the operator and, while its entry stands,
-[the command that moves the log](#moving-the-log-to-the-new-servers) can create or update
+[the service of the log's move](#moving-the-log-to-the-new-servers) can create or update
 a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
 which it can update and not create. It can delete `ENVOY_CI_REVISIONS` and no other stream. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
@@ -641,7 +641,7 @@ closed to every other login once each server has loaded the new rules and 15 min
 since the last broker replica without the setting stopped.
 
 **The stores that the Job does not make.** With both settings `true`, no other login can make a store
-outside the writer hold, except the one that [moves the log](#moving-the-log-to-the-new-servers) while its entry
+outside the writer hold, except the service of [the log's move](#moving-the-log-to-the-new-servers) while its entry
 stands: the operator's grant holds a stream create or update only while the hold is held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
@@ -1400,21 +1400,30 @@ take nothing, and each sender sends again. Use it once every session is on the p
 - **The link:** the new servers reach the old ones' JetStream API as `$JS.OLD.API`, in each account that
   gets a store, and the old servers deliver there on `MIRROR.<stream>`.
 - **A Service of the type `ExternalName`** whose name every program uses for the log. The command turns it.
-- **One token,** that of a Kubernetes service account which runs nothing but this command.
-  Two entries of `BROKER_NATS_SERVICES` name that account: `log-move/-/*=<account>` and `connection-cut/-/*=<account>`.
-  With the first the command may do what `natsgrant.LogMoveSource` permits on the old servers, and what `natsgrant.LogMoveTarget` permits in each account on the new ones.
-  That includes deleting the log, so add both entries for the move and take them out after it.
-  The operator's login gets none of these rights, and hears no answer to the command: these come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names.
-  The promise of [the login level](#the-login-level) does not cover this login: on the new servers it may make the reader of each program and set its place.
+- **Two Kubernetes service accounts,** one for this command and one for the service `envoy-infra log-stores`, each of which runs nothing else.
+  Three entries of `BROKER_NATS_SERVICES` name them: `log-move/-/*=<the command's>`, `connection-cut/-/*=<the command's>` and `log-stores/-/*=<the service's>`.
+
+  - The command may do what `natsgrant.LogMoveSource` permits on the old servers, and what `natsgrant.LogMoveTarget` permits in each account on the new ones.
+    It reads every message of the log and changes no store.
+    For each change it asks the service, on `envoy.log_stores.v1.<store>.<act>`.
+  - The service may do what `natsgrant.LogStoresSource` and `natsgrant.LogStoresTarget` permit.
+    That includes changing each store on the old servers and deleting the log on the new ones, so it checks each request itself.
+    It reads no message.
+
+  Add the entries for the move and take them out after it.
+  The operator's login gets none of these rights.
+  The answers to the command come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names, and no other grant may publish a request.
+  A static user of a hub with the auth service can do neither: the hub refuses it.
+  The promise of [the login level](#the-login-level) does not cover the service: on the new servers it may make the reader of each program and set its place.
   A login that is in keeps its grant until it ends, after 15 minutes at most.
-  While a copy of the broker has the entry, the command signs in again after its connection ends.
+  While a copy of the broker has the entry, the service signs in again after its connection ends.
   So first let no copy of the broker have the entry.
-  Then wait 15 minutes, or until the command's connections have ended.
+  Then wait 15 minutes, or until the service's connections have ended.
   Before that, take no answer of `envoy-infra barrier-read` about such a call as proof.
 
   Before you add them:
 
-  - Every program that reads the list must run a release that knows `log-move`.
+  - Every program that reads the list must run a release that knows `log-move` and `log-stores`.
     An older one refuses the whole list and does not start.
 
   - The broker must already cut connections on this stack ([The cut of a connection](#the-cut-of-a-connection)): without `BROKER_NATS_SERVER_NAMES` it does not start with a `connection-cut` entry.
@@ -3546,7 +3555,7 @@ So change both together.
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
 level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
 in at that level can publish on a subject of the list, except one with an exempt grant, and
-[the command that moves the log](#moving-the-log-to-the-new-servers) while its entry stands.
+[the service of the log's move](#moving-the-log-to-the-new-servers) while its entry stands.
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers, unless
 [the judge's queue](#the-judges-queue) is on.

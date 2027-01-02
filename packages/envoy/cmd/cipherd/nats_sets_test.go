@@ -64,7 +64,8 @@ func programsOnNewServers() []program {
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 		if moved := natslayout.LogMoveStores()[account]; len(moved) > 0 {
 			programs = append(programs, program{kind: config.NATSLogMove, user: natslayout.OperatorUser(account), account: account, inbox: natsgrant.LogMoveInbox,
-				describes: moved, reads: moved})
+				describes: moved, reads: moved},
+				program{kind: config.NATSLogStores, user: natslayout.OperatorUser(account), account: account, inbox: natsgrant.LogStoresInbox, describes: moved})
 		}
 	}
 	return programs
@@ -171,7 +172,7 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 
 func userOnTodaysServers(p program) string {
 	switch {
-	case p.kind == config.NATSJSRead, p.kind == config.NATSLogMove:
+	case p.kind == config.NATSJSRead, p.kind == config.NATSLogMove, p.kind == config.NATSLogStores:
 		return natscred.ServiceUser
 	case strings.HasPrefix(p.user, natscred.OperatorUserPrefix):
 		return ""
@@ -187,7 +188,7 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 	s.awaitIn(t, s.native.url(), program{kind: config.NATSRoleService, user: "role-service", inbox: natsgrant.RoleServiceInbox})
 	without := []config.NATSServiceKind{
 		config.NATSBrokerWake, config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead,
-		config.NATSLogMove, config.NATSMeasure, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
+		config.NATSLogMove, config.NATSLogStores, config.NATSMeasure, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
 	}
 	for _, p := range everyProgramAs() {
 		if !slices.Contains(without, p.kind) {

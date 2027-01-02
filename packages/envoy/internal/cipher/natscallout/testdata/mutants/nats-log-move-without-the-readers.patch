@@ -1,13 +1,13 @@
-# nats-log-move-without-the-readers: the login that moves the log may make no reader that belongs to another program.
+# nats-log-move-without-the-readers: the service of the log's move may make no reader that belongs to another program.
 # package: ./internal/cipher/natscallout/
-# must fail: TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone
+# must fail: TestEachLoginOfTheLogsMoveMakesItsOwnCallsAlone
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -333,7 +333,7 @@
+@@ -344,7 +344,7 @@
  	case config.NATSCatchupStore:
  		return natsgrant.CatchupStoreOwner()
- 	case config.NATSLogMove:
--		return natsgrant.LogMoveOwner()
+ 	case config.NATSLogStores:
+-		return natsgrant.LogStoresOwner()
 +		return natsgrant.ConsumerOwner{}
  	default:
  		return natsgrant.ConsumerOwner{}

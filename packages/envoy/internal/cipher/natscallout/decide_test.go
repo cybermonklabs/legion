@@ -905,11 +905,11 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 }
 
 // Two services keep their whole grant while streams are operator-made: the topology Job makes and updates its table's
-// streams, and the move of the log makes, changes and removes those that move.
+// streams, and the service of the log's move makes, changes and removes those that move.
 func TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	moves, placed := natslayout.Layout{}.LogMove(natscred.ServiceUser)
+	changes, placed := natslayout.Layout{}.LogStores(natscred.ServiceUser)
 	require.True(t, placed)
 	for _, row := range []struct {
 		kind    config.NATSServiceKind
@@ -918,7 +918,7 @@ func TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade(t
 		owner   natsgrant.ConsumerOwner
 	}{
 		{config.NATSTopology, "system:serviceaccount:envoy:topology", natsgrant.Topology(), natsgrant.TopologyOwner()},
-		{config.NATSLogMove, "system:serviceaccount:envoy:log-move", moves, natsgrant.LogMoveOwner()},
+		{config.NATSLogStores, "system:serviceaccount:envoy:log-stores", changes, natsgrant.LogStoresOwner()},
 	} {
 		require.NotEmpty(t, streamWriters(row.grant), "the grant of %s holds no stream call, so the setting could change nothing of it", row.kind)
 		for _, operatorMade := range []bool{false, true} {
