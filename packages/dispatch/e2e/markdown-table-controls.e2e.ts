@@ -2662,6 +2662,24 @@ async function openAndCloseSearchByTab(table: Locator): Promise<void> {
   await expect(trigger).toBeFocused();
 }
 
+async function sortHeadersByTab(table: Locator): Promise<void> {
+  const { keyboard } = table.page();
+  for (const [index, heading] of KEYBOARD_HEADERS.entries()) {
+    await keyboard.press("Tab");
+    await expect(
+      table.getByRole("button", { exact: true, name: `Sort by ${heading}` }),
+      `Tab reaches Sort by ${heading}`
+    ).toBeFocused();
+    const key = index % 2 === 0 ? "Space" : "Enter";
+    await keyboard.press(key);
+    await expect(
+      table.getByRole("columnheader", { name: new RegExp(`^${heading}\\b`, "u") }),
+      `${key} sorts ${heading}`
+    ).toHaveAttribute("aria-sort", "ascending");
+    await expect(table.locator("th[aria-sort]")).toHaveCount(1);
+  }
+}
+
 // SLOW(>=2s): opens a stored comment and walks its real tab stops.
 test("keyboard reaches search, sort and the scrolling table in a comment", async ({ page }) => {
   await page.setViewportSize(PLACE_VIEWPORT);
@@ -2685,17 +2703,7 @@ test("keyboard reaches search, sort and the scrolling table in a comment", async
   await expect(scroller).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-  for (const heading of KEYBOARD_HEADERS) {
-    await page.keyboard.press("Tab");
-    await expect(
-      frame.getByRole("button", { exact: true, name: `Sort by ${heading}` })
-    ).toBeFocused();
-  }
-  await page.keyboard.press("Enter");
-  await expect(table.getByRole("columnheader", { name: /^Check 12\b/u })).toHaveAttribute(
-    "aria-sort",
-    "ascending"
-  );
+  await sortHeadersByTab(table);
 });
 
 async function reachRowControl(row: Locator, target: Locator, name: string): Promise<string[]> {
@@ -2934,17 +2942,7 @@ test("keyboard reaches live editor table controls and moves the caret to the las
   await expect(editor).toBeFocused();
   await page.keyboard.press("Control+m");
   await openAndCloseSearchByTab(table);
-  for (const heading of KEYBOARD_HEADERS) {
-    await page.keyboard.press("Tab");
-    await expect(
-      table.getByRole("button", { exact: true, name: `Sort by ${heading}` })
-    ).toBeFocused();
-  }
-  await page.keyboard.press("Enter");
-  await expect(table.getByRole("columnheader", { name: /^Check 12\b/u })).toHaveAttribute(
-    "aria-sort",
-    "ascending"
-  );
+  await sortHeadersByTab(table);
 });
 
 // SLOW(>=2s): waits for a second reader's comment edit to replace the painted table.
