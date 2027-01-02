@@ -415,6 +415,8 @@ The six share one module, which pins their dependency versions, and one image; t
     It gets values and the time, and it returns the next record or a refusal.
 
     A limited member's session sees a public project only where its login names it (`Caller.Limited`): it holds and reads roles of its own projects alone, gets no message that names another, and holds no role that belongs to no project, since nobody can say what the messages of such a role speak of.
+    It is told who holds a role only where the holder is the session itself or a login of the holder names a project of its own.
+    For every other holder, a read answers as for a role that nobody holds, and a refused claim and the answer of a send name nobody.
     Only a session that calls the service itself is judged so: a listener passes no member on, so no agent of a limited member may come through one.
     The stored lease of such a holder carries the word `limited`, which a build that does not know it cannot read.
 

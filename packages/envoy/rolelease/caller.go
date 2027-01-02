@@ -123,7 +123,7 @@ func (c Caller) seesSession(h Holder, public Public) Answer {
 		return Yes
 	case !h.Sees.Known:
 		return No
-	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known:
+	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known && !c.Limited:
 		return Yes
 	}
 	seen := No
