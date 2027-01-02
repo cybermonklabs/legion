@@ -196,7 +196,7 @@ const (
 )
 
 var legionHoldBases = map[string]legionHoldBasis{
-	"label_off": holdOnItself, "task_stopped": holdOnItself, "close_waits": holdOnItself, "at_work": holdOnItself, "unclassified": holdOnItself,
+	"label_off": holdOnItself, "task_stopped": holdOnItself, "close_waits": holdOnItself, "at_work": holdOnItself, "at_rest": holdOnItself, "unclassified": holdOnItself,
 	"dispatch_blocker": holdOnBlockers,
 	"children_first":   holdOnChildren, "awaiting_children": holdOnChildren,
 	legion.HoldDesignGate: holdOnIssuesAbove, "tree_closed": holdOnIssuesAbove, "tree_parked": holdOnIssuesAbove,
