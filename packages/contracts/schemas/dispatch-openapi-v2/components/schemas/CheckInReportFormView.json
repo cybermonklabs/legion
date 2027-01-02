@@ -38,7 +38,7 @@
       "type": "string"
     },
     "tasks": {
-      "description": "The tasks under way, in the order of the issue's tasks: the report gives each a line, or names it in blocked.",
+      "description": "The tasks under way that every reader of the issue sees, in the order of the issue's tasks: the report gives each a line, or names it in blocked.",
       "items": {
         "$ref": "#/components/schemas/CheckInReportFormTask"
       },
