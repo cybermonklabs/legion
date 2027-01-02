@@ -5,6 +5,8 @@ package store
 import (
 	"context"
 	"errors"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func TestAWriteSentAgainHasWaitedAsLongAsItsRequestsTogether(t *testing.T) {
 	call := WithTurnClock(turnBackground(t))
 	first, stop := context.WithCancel(WithTurnRequest(call))
 	ended := process.start(first, "the first request", lockEach(free, stuck))
-	process.awaitCounts("the first request in line for the stuck issue", turnCounts{inLine: 1})
+	process.awaitAtLock("the first request", database)
 	stop()
 	if got := testwait.Receive(t, "the first request to end", ended); !errors.Is(got.err, context.Canceled) {
 		t.Fatalf("the first request ended with %v, want its context's end", got.err)
@@ -62,6 +64,54 @@ func TestAWriteSentAgainHasWaitedAsLongAsItsRequestsTogether(t *testing.T) {
 	release()
 	requireTurnCommit(t, process.granted(again, "the second request"))
 	process.requireNobodyLeft()
+}
+
+func TestAWriteWhoseServerIsGoneLeavesItsLocksWhileItWaitsInLine(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(2)
+	free, stuck := issues[0], issues[1]
+	config := database.Pool.Config()
+	var server lostServer
+	config.ConnConfig.DialFunc = server.dial
+	process := openTurnProcess(t, config, "turn-server-gone", defaultTurnLimits)
+	holdOutside(t, database, stuck)
+	write := process.start(turnRequestContext(t), "the write", lockEach(free, stuck))
+	process.awaitAtLock("the write", database)
+	server.lose()
+	if got := testwait.Receive(t, "the write to end", write); got.err == nil {
+		t.Fatal("the write got its turn while another process held its lock")
+	}
+	next := newTurnProcess(t, database, "turn-next-server", defaultTurnLimits)
+	requireTurnCommit(t, next.begin(turnRequestContext(t), "a write of the free issue", free))
+}
+
+type lostServer struct {
+	mu    sync.Mutex
+	gone  bool
+	conns []net.Conn
+}
+
+func (s *lostServer) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := new(net.Dialer).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gone {
+		return nil, errors.Join(net.ErrClosed, conn.Close())
+	}
+	s.conns = append(s.conns, conn)
+	return conn, nil
+}
+
+func (s *lostServer) lose() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gone = true
+	for _, conn := range s.conns {
+		_ = conn.Close()
+	}
 }
 
 func TestARepeatThatHasWaitedLongLeavesThePlaceOfItsOvertakenAttempt(t *testing.T) {

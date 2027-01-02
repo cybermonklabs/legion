@@ -59,6 +59,11 @@ func newTracedTurnProcess(t *testing.T, database *Store, name string, limits Tur
 	if tracer != nil {
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
 	}
+	return openTurnProcess(t, config, name, limits)
+}
+
+func openTurnProcess(t *testing.T, config *pgxpool.Config, name string, limits TurnLimits) *turnProcess {
+	t.Helper()
 	config.MaxConns, config.MinConns, config.MinIdleConns = turnTestPool, 0, 0
 	config.ConnConfig.RuntimeParams["application_name"] = name
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
@@ -110,6 +115,18 @@ func (p *turnProcess) awaitCounts(what string, want turnCounts) {
 	testwait.Until(p.t, fmt.Sprintf("%s: %+v in %s", what, want, p.name), func() (turnCounts, bool) {
 		got := p.counts()
 		return got, got == want
+	})
+}
+
+func (p *turnProcess) awaitAtLock(what string, database *Store) {
+	p.t.Helper()
+	testwait.Eventually(p.t, what+" to wait for a lock in PostgreSQL", func() bool {
+		var stands bool
+		if err := database.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity
+			where datname = current_database() and application_name = $1 and wait_event_type = 'Lock')`, p.name).Scan(&stands); err != nil {
+			p.t.Fatalf("read where %s stands: %v", p.name, err)
+		}
+		return stands
 	})
 }
 
