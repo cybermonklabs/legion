@@ -27,7 +27,14 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  type RenderResult,
+  render,
+  renderHook,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import {
@@ -48,7 +55,7 @@ import { movedThreads } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrameWaits } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -11684,27 +11691,77 @@ const QUESTION_FOR_ANOTHER = {
   waiting_on_person: "bob",
 };
 
+const SECOND_QUESTION_FOR_ANOTHER = {
+  ...QUESTION_FOR_ANOTHER,
+  created_at: "2026-11-05T03:30:00Z",
+  id: "ask-for-carol",
+  waiting_on_person: "carol",
+};
+
+const LAST_QUESTION_WAITS = {
+  ...WAITING_QUESTION,
+  created_at: "2026-11-05T04:00:00Z",
+  last_reply: null,
+  options: [],
+};
+
 const CONTROL_THAT_STAYS = "A control over every view";
+
+const ANOTHER_CONTROL = "Another control over every view";
+
+const CONTROL_OF_THE_VIEW = "A control of Dashboard";
+
+const CHORD_VIEWS: ViewSlots = {
+  ...STAND_IN_VIEWS,
+  dashboard: () => <button type="button">{CONTROL_OF_THE_VIEW}</button>,
+};
 
 function ChordKeys(): ReactNode {
   useIssueKeymap(KEY);
-  return <button type="button">{CONTROL_THAT_STAYS}</button>;
+  return (
+    <>
+      <button type="button">{CONTROL_THAT_STAYS}</button>
+      <button type="button">{ANOTHER_CONTROL}</button>
+    </>
+  );
 }
 
-function renderChordStage(preset: Preset, unread: readonly QueryKey[] = []) {
-  const body = renderAddressedBody(
+function renderChordStage(
+  preset: Preset,
+  {
+    comments = TWO_THREADS,
+    open_asks = [QUESTION_FOR_ANOTHER],
+    unread = [],
+  }: {
+    readonly comments?: readonly Comment[];
+    readonly open_asks?: IssueDetails["open_asks"];
+    readonly unread?: readonly QueryKey[];
+  } = {}
+) {
+  return renderAddressedBody(
     presetPath(KEY, preset),
-    TWO_THREADS,
+    comments,
     (props) => (
       <>
         <ChordKeys />
-        <StageSlot {...props} views={STAND_IN_VIEWS} />
+        <StageSlot {...props} views={CHORD_VIEWS} />
       </>
     ),
-    { ...issueDetails(), artifacts: [], open_asks: [QUESTION_FOR_ANOTHER] },
+    chordIssue(open_asks),
     unread
   );
-  return { ...body, control: body.view.getByRole("button", { name: CONTROL_THAT_STAYS }) };
+}
+
+function chordIssue(open_asks: IssueDetails["open_asks"]): IssueDetails {
+  return { ...issueDetails(), artifacts: [], open_asks };
+}
+
+function controlNamed(view: RenderResult, name: string): HTMLElement {
+  return view.getByRole("button", { name });
+}
+
+function focusControl(view: RenderResult, name: string): void {
+  act(() => controlNamed(view, name).focus());
 }
 
 async function runEveryFrame(frames: HeldFrames): Promise<void> {
@@ -11714,66 +11771,258 @@ async function runEveryFrame(frames: HeldFrames): Promise<void> {
   }
 }
 
-async function pressConversationWithCommentsOut(user: UserEvent, frames: HeldFrames) {
-  const body = renderChordStage("dashboard", [["comments", KEY]]);
-  await act(async () => body.control.focus());
-  await user.keyboard("tc");
-  await runEveryFrame(frames);
-  expect(
-    drawnRowIds(body.view.container),
-    "the outline does not draw the question alone while the comments' read is out"
-  ).toEqual([QUESTION_FOR_ANOTHER.id]);
-  return body;
+function chordPageWithCommentsOut({
+  answer = async () => TWO_THREADS,
+  open_asks = [QUESTION_FOR_ANOTHER],
+  opensOn = "dashboard",
+}: {
+  readonly answer?: () => Promise<readonly Comment[]>;
+  readonly open_asks?: IssueDetails["open_asks"];
+  readonly opensOn?: Preset;
+} = {}) {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<void>();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const comments = spyOn(api, "listComments").mockReturnValue(out.promise.then(answer) as never);
+  const frames = framesByHand();
+  const body = renderChordStage(opensOn, { open_asks, unread: [["comments", KEY]] });
+  return {
+    ...body,
+    commentsAnswer: async () => {
+      await act(async () => out.resolve());
+      await waitFor(() =>
+        expect(
+          body.client.getQueryState(["comments", KEY])?.status,
+          "the comments' read is still out"
+        ).not.toBe("pending")
+      );
+      await runEveryFrame(frames);
+    },
+    press: async (keys: string) => {
+      await user.keyboard(keys);
+      await runEveryFrame(frames);
+    },
+    restore: () => {
+      frames.restore();
+      comments.mockRestore();
+      names.mockRestore();
+    },
+    user,
+  };
 }
 
-test.each([
+test.each<{
+  answer?: () => Promise<readonly Comment[]>;
+  ends: string;
+  place: string;
+  question?: "goes" | "waits";
+}>([
+  { ends: "on the first row once they answer", place: "head-a" },
   {
-    answer: async () => TWO_THREADS,
-    draws: '[data-node-row][data-node-id="head-a"]',
-    ends: "on the first row once they answer",
+    ends: "on the first row once they answer, though the row it was on has gone",
     place: "head-a",
+    question: "goes",
+  },
+  {
+    ends: "on the question that waits once they answer",
+    place: LAST_QUESTION_WAITS.id,
+    question: "waits",
   },
   {
     answer: () => Promise.reject(serverDown()),
-    draws: FAILED_READ_RETRY,
     ends: "on the Retry of the read that fails",
     place: onRetryOf(STATE_LINES.comments_unreadable),
   },
 ])(
-  "t c pressed before the outline's reads answer puts the focus $ends",
-  async ({ answer, draws, place }) => {
-    setViewport(1440);
-    const user = userEvent.setup();
-    const out = Promise.withResolvers<void>();
-    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-    const comments = spyOn(api, "listComments").mockReturnValue(out.promise.then(answer) as never);
-    const frames = framesByHand();
+  "t c pressed before the outline's reads answer puts the focus on the first row that is drawn, and $ends",
+  async ({ answer, place, question }) => {
+    const page = chordPageWithCommentsOut({
+      answer,
+      open_asks:
+        question === "waits" ? [QUESTION_FOR_ANOTHER, LAST_QUESTION_WAITS] : [QUESTION_FOR_ANOTHER],
+    });
     try {
-      const { container } = (await pressConversationWithCommentsOut(user, frames)).view;
-      await act(async () => out.resolve());
-      await waitFor(() =>
-        expect(container.querySelector(draws), "the comments' read drew nothing").not.toBeNull()
+      const { container } = page.view;
+      focusControl(page.view, CONTROL_THAT_STAYS);
+      await page.press("tc");
+      expect(drawnRowIds(container), "a comment is drawn while its read is out").not.toContain(
+        "head-a"
       );
-      await runEveryFrame(frames);
+      expect(focusPlace(container), "the focus is not on the first row that is drawn").toBe(
+        QUESTION_FOR_ANOTHER.id
+      );
+      if (question === "goes") await act(async () => page.redraw(chordIssue([])));
+      await page.commentsAnswer();
       expect(focusPlace(container), "t c left the focus elsewhere").toBe(place);
     } finally {
-      frames.restore();
-      comments.mockRestore();
-      names.mockRestore();
+      page.restore();
     }
   }
 );
 
-test.each(["the page's body", "a control that stays", "the outline that t w puts away"] as const)(
-  "t c pressed on %s puts the focus on the question that waits, not on the first row",
-  async (from) => {
+test.each(
+  [
+    { from: "a control that stays", on: CONTROL_THAT_STAYS },
+    { from: "a control that goes with its view", on: CONTROL_OF_THE_VIEW },
+    { from: "the page's body", on: undefined },
+  ].flatMap((pressed) => [
+    { ...pressed, key: "j", place: SECOND_QUESTION_FOR_ANOTHER.id, row: "second" },
+    { ...pressed, key: "k", place: QUESTION_FOR_ANOTHER.id, row: "first" },
+    { ...pressed, key: "{Shift}", place: QUESTION_FOR_ANOTHER.id, row: "first" },
+  ])
+)(
+  "$key after t c pressed on $from, before the outline's reads answer, leaves the focus on the $row row that was drawn",
+  async ({ key, on, place }) => {
+    const page = chordPageWithCommentsOut({
+      open_asks: [QUESTION_FOR_ANOTHER, SECOND_QUESTION_FOR_ANOTHER],
+    });
+    try {
+      const { container } = page.view;
+      if (on !== undefined) focusControl(page.view, on);
+      await page.press("tc");
+      expect(drawnRowIds(container), "the outline does not draw the two questions alone").toEqual([
+        QUESTION_FOR_ANOTHER.id,
+        SECOND_QUESTION_FOR_ANOTHER.id,
+      ]);
+      await page.press(key);
+      expect(focusPlace(container), "the key did not act from the first row").toBe(place);
+      await page.commentsAnswer();
+      expect(drawnRowIds(container)[0], "the first row is not a comment").toBe("head-a");
+      expect(focusPlace(container), "the answers took the focus from the reader's row").toBe(place);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each<{ keys: string; opensOn: Preset }>([
+  { keys: "ts", opensOn: "spec" },
+  { keys: "tk", opensOn: "verification" },
+  { keys: "tp", opensOn: "plan" },
+  { keys: "te", opensOn: "plan" },
+  { keys: "td", opensOn: "decisions" },
+])(
+  "$keys pressed on its own view puts the focus on the first row that is drawn, then on the question that waits",
+  async ({ keys, opensOn }) => {
+    const page = chordPageWithCommentsOut({
+      open_asks: [QUESTION_FOR_ANOTHER, LAST_QUESTION_WAITS],
+      opensOn,
+    });
+    try {
+      const { container } = page.view;
+      expect(standInViews(container), "the page does not open on the chord's view").toEqual([
+        opensOn,
+      ]);
+      await page.press(keys);
+      expect(focusPlace(container), "the focus is not on the first row that is drawn").toBe(
+        QUESTION_FOR_ANOTHER.id
+      );
+      await page.commentsAnswer();
+      expect(focusPlace(container), "the chord left the focus elsewhere than on the question").toBe(
+        LAST_QUESTION_WAITS.id
+      );
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("t c after t c and t w goes to the question that waits, not back to the row that was first before the reads answered", async () => {
+  const page = chordPageWithCommentsOut({
+    open_asks: [QUESTION_FOR_ANOTHER, LAST_QUESTION_WAITS],
+  });
+  try {
+    const { container } = page.view;
+    await page.press("tc");
+    expect(focusPlace(container), "the focus is not on the first row that is drawn").toBe(
+      QUESTION_FOR_ANOTHER.id
+    );
+    await page.press("tw");
+    await page.commentsAnswer();
+    await page.press("tc");
+    expect(drawnRowIds(container)[0], "the first row is not a comment").toBe("head-a");
+    expect(focusPlace(container), "t c went back to a row that the reader never acted on").toBe(
+      LAST_QUESTION_WAITS.id
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("t c pressed on a control that stays leaves the focus there until a row is drawn", async () => {
+  const page = chordPageWithCommentsOut({ open_asks: [] });
+  try {
+    const { container } = page.view;
+    focusControl(page.view, CONTROL_THAT_STAYS);
+    await page.press("tc");
+    expect(drawnRowIds(container), "a row is drawn while the comments' read is out").toEqual([]);
+    expect(document.activeElement, "the control lost the focus").toBe(
+      controlNamed(page.view, CONTROL_THAT_STAYS)
+    );
+    await page.commentsAnswer();
+    expect(focusPlace(container), "the first row did not take the focus").toBe("head-a");
+  } finally {
+    page.restore();
+  }
+});
+
+test.each<{
+  from: string;
+  opensOn: Preset;
+  press: (view: RenderResult, user: UserEvent) => Promise<void>;
+}>([
+  {
+    from: "the page's body",
+    opensOn: "dashboard",
+    press: (_, user) => user.keyboard("tc"),
+  },
+  {
+    from: "a control that stays",
+    opensOn: "dashboard",
+    press: async (view, user) => {
+      focusControl(view, CONTROL_THAT_STAYS);
+      await user.keyboard("tc");
+    },
+  },
+  {
+    from: "a control that stays, twice before the outline is drawn,",
+    opensOn: "dashboard",
+    press: async (view, user) => {
+      focusControl(view, CONTROL_THAT_STAYS);
+      await user.keyboard("tctc");
+    },
+  },
+  {
+    from: "a control that goes with its view",
+    opensOn: "dashboard",
+    press: async (view, user) => {
+      focusControl(view, CONTROL_OF_THE_VIEW);
+      await user.keyboard("tc");
+    },
+  },
+  {
+    from: "the outline that t w puts away",
+    opensOn: "conversation",
+    press: async ({ container }, user) => {
+      await user.keyboard("tw");
+      expect(
+        container.querySelector('[hidden] [role="tree"]'),
+        "t w left no outline put away in the page"
+      ).not.toBeNull();
+      await user.keyboard("tc");
+    },
+  },
+])(
+  "t c pressed on $from puts the focus on the question that waits, not on the first row",
+  async ({ opensOn, press }) => {
     setViewport(1440);
     const user = userEvent.setup();
     const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
     const frames = framesByHand();
+    const stopHolding = holdFrameWaits(() => 0);
     try {
-      const away = from === "the outline that t w puts away";
-      const { client, control, view } = renderChordStage(away ? "conversation" : "dashboard");
+      const { client, view } = renderChordStage(opensOn);
       await act(async () => {
         client.setQueryData(
           ["asks", KEY],
@@ -11781,62 +12030,113 @@ test.each(["the page's body", "a control that stays", "the outline that t w puts
         );
       });
       await runEveryFrame(frames);
-      if (from === "a control that stays") await act(async () => control.focus());
-      if (away) await user.keyboard("tw");
-      await user.keyboard("tc");
+      await press(view, user);
       await runEveryFrame(frames);
       expect(drawnRowIds(view.container)[0], "the first row is not a comment").toBe("head-a");
       expect(focusPlace(view.container), "t c left the focus elsewhere than on the question").toBe(
         WAITING_QUESTION.id
       );
     } finally {
+      stopHolding();
       frames.restore();
       names.mockRestore();
     }
   }
 );
 
-test.each(["moves the focus", "presses a key"] as const)(
-  "a reader who %s after t c, before the outline's reads answer, keeps the focus there",
-  async (does) => {
-    setViewport(1440);
-    const user = userEvent.setup();
-    const out = Promise.withResolvers<readonly Comment[]>();
-    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-    const comments = spyOn(api, "listComments").mockReturnValue(out.promise as never);
-    const frames = framesByHand();
+test.each([
+  { does: "presses another control", keeps: ANOTHER_CONTROL, presses: [ANOTHER_CONTROL] },
+  {
+    does: "presses another control, and then the first again",
+    keeps: CONTROL_THAT_STAYS,
+    presses: [ANOTHER_CONTROL, CONTROL_THAT_STAYS],
+  },
+])(
+  "a reader who $does after t c, before the outline's reads answer, keeps the focus there",
+  async ({ keeps, presses }) => {
+    const page = chordPageWithCommentsOut();
     try {
-      const { control, view } = await pressConversationWithCommentsOut(user, frames);
-      if (does === "moves the focus") await act(async () => control.focus());
-      else await user.keyboard("{Shift}");
-      const kept = document.activeElement;
-      await act(async () => out.resolve(TWO_THREADS));
-      await waitFor(() => expect(rowsFor(view.container, "head-a")).toHaveLength(1));
-      await runEveryFrame(frames);
-      expect(document.activeElement, "the answers took the focus from the reader").toBe(kept);
+      focusControl(page.view, CONTROL_THAT_STAYS);
+      await page.press("tc");
+      for (const name of presses) await page.user.click(controlNamed(page.view, name));
+      await page.commentsAnswer();
+      expect(drawnRowIds(page.view.container)[0], "the first row is not a comment").toBe("head-a");
+      expect(document.activeElement, "the reader's control lost the focus").toBe(
+        controlNamed(page.view, keeps)
+      );
     } finally {
-      frames.restore();
-      comments.mockRestore();
-      names.mockRestore();
+      page.restore();
     }
   }
 );
 
-test.each(["a control that stays", "what holds the outline"] as const)(
-  "t c pressed on %s goes back to the reader's row of an outline that stands",
-  async (from) => {
+test("t c pressed on a control that stays leaves the focus there while the outline has no rows", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  try {
+    const { view } = renderChordStage("dashboard", { comments: [], open_asks: [] });
+    focusControl(view, CONTROL_THAT_STAYS);
+    await user.keyboard("tc");
+    await runEveryFrame(frames);
+    expect(view.container.textContent, "the outline does not say that it is empty").toContain(
+      EMPTY_STATE_LINES.conversation
+    );
+    expect(document.activeElement, "the control lost the focus").toBe(
+      controlNamed(view, CONTROL_THAT_STAYS)
+    );
+  } finally {
+    frames.restore();
+    names.mockRestore();
+  }
+});
+
+test("Conversation opened without t c leaves the focus on a control that stays, though t c was pressed there before", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  try {
+    const { follow, view } = renderChordStage("dashboard");
+    focusControl(view, CONTROL_THAT_STAYS);
+    await user.keyboard("tc{Shift}");
+    await runEveryFrame(frames);
+    for (const preset of ["dashboard", "conversation"] as const) {
+      await follow(presetPath(KEY, preset));
+      await runEveryFrame(frames);
+    }
+    expect(drawnRowIds(view.container)[0], "the outline draws no rows").toBe("head-a");
+    expect(document.activeElement, "the outline took the focus from the control").toBe(
+      controlNamed(view, CONTROL_THAT_STAYS)
+    );
+  } finally {
+    frames.restore();
+    names.mockRestore();
+  }
+});
+
+test.each<{ from: string; takes: (view: RenderResult) => HTMLElement }>([
+  {
+    from: "a control that stays",
+    takes: (view) => controlNamed(view, CONTROL_THAT_STAYS),
+  },
+  { from: "what holds the outline", takes: (view) => view.container },
+])(
+  "t c pressed on $from goes back to the reader's row of an outline that stands",
+  async ({ takes }) => {
     setViewport(1440);
     const user = userEvent.setup();
     const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
     const frames = framesByHand();
     try {
-      const { control, view } = renderChordStage("conversation");
+      const { view } = renderChordStage("conversation");
       const { container } = view;
       container.tabIndex = -1;
       await runEveryFrame(frames);
       expect(focusedRow(container), "the outline did not open on its first row").toBe("head-a");
       await act(async () => rowsFor(container, "head-b")[0]?.focus());
-      await act(async () => (from === "a control that stays" ? control : container).focus());
+      await act(async () => takes(view).focus());
       await user.keyboard("tc");
       await runEveryFrame(frames);
       expect(focusedRow(container), "t c left the reader's row").toBe("head-b");
