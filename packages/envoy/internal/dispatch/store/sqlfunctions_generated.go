@@ -245,7 +245,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"priority_members_recompute":                           {},
 	"priority_tuples_priority_members_recompute":           {},
 	"project_access_question_revisions":                    {},
-	"projects_item_claims":                                 {},
 	"projects_question_revisions":                          {},
 	"projects_session_projects_swept":                      {},
 	"pull_request_event_window_checks_cause":               {},

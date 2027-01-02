@@ -22,7 +22,8 @@ func StoreWholeRead(t testing.TB, pool *store.Pool, repo string, numbers ...int)
 					'TitleKeys', d.attribution_title_keys, 'CitedIssues', d.attribution_cited_issues, 'BranchKeys', d.attribution_branch_keys,
 					'CommitKeys', d.attribution_commit_keys, 'BodyTrailerKeys', d.attribution_body_trailer_keys,
 					'CommitTrailerKeys', d.attribution_commit_trailer_keys, 'TitleOnlyKeys', d.attribution_title_only_keys,
-					'HeadRepo', d.attribution_head_repo))
+					'HeadRepo', d.attribution_head_repo)),
+				own_claims_unread = false, own_words_unread = false
 			from public.delivery_pull_requests d
 			left join public.pull_request_heads h on lower(h.repo) = lower(d.repo) and h.number = d.number
 			where i.repo = regexp_replace(lower($1), '\.git$', '') and i.number = $2 and lower(d.repo) = lower($1) and d.number = $2`,

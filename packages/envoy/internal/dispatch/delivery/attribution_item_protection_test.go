@@ -378,7 +378,7 @@ func TestEveryExistingIssueItsWordsNameIsClaimed(t *testing.T) {
 				t.Errorf("#%d is of the projects %q, want %q", tc.number, got, tc.targets)
 			}
 			var ownClaimed, wordsUnread bool
-			if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed, item_words_unread from delivery_pull_requests where repo = $1 and number = $2`,
+			if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed, item_words_unread from pull_request_items where repo = $1 and number = $2`,
 				gadgetsRepo, tc.number).Scan(&ownClaimed, &wordsUnread); err != nil {
 				t.Fatalf("read flags of #%d: %v", tc.number, err)
 			}
