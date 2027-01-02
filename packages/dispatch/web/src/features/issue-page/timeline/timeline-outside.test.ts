@@ -130,7 +130,7 @@ test("an outside agent counts at once beside Legion's agents under its own name,
   ]);
 });
 
-test("a single write counts at its own moment: two a half minute apart are one at once, one inside a run is two, and it stands in the slice it falls in", () => {
+test("a single write counts at its own moment: two a half minute apart are one at once, one inside a run is two, and it stands in the slice it falls in, the last one at the strip's end", () => {
   const at = (minutes: number) => TIMELINE_NOW + minutes * MINUTE;
   const single = (session: string, minutes: number) => ({
     session,
@@ -156,6 +156,12 @@ test("a single write counts at its own moment: two a half minute apart are one a
       .filter((slice) => slice.total > 0)
       .map((slice) => [(slice.from - TIMELINE_NOW) / MINUTE, [...slice.roles]])
   ).toEqual([[-120, [["outside", 1]]]]);
+  const atEnd = agentsAtOnce([], at(-240), at(0), at(0), [single("writer", 0)]);
+  expect(
+    atEnd.slices
+      .filter((slice) => slice.total > 0)
+      .map((slice) => (slice.from - TIMELINE_NOW) / MINUTE)
+  ).toEqual([-30]);
 });
 
 test("what the read left out or could not read of the outside writes is said once, and makes the count an at least one", () => {

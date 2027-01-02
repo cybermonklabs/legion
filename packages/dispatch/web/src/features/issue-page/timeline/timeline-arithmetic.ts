@@ -1002,16 +1002,18 @@ export function agentsAtOnce(
   let first = 0;
   for (let index = 0; index < count; index += 1) {
     const start = from + index * width;
-    const end = start + width;
+    const last = index === count - 1;
+    const end = last ? to : start + width;
     while (first < moments.length && endsBefore(moments[first], start)) first += 1;
     let highest: AgentMoment | undefined;
     for (let at = first; at < moments.length; at += 1) {
       const moment = moments[at];
-      if (moment === undefined || moment.from >= end) break;
-      const inside =
-        moment.to === moment.from
-          ? moment.from >= start
-          : Math.min(end, moment.to) > Math.max(start, moment.from);
+      if (moment === undefined || moment.from > end) break;
+      const point = moment.to === moment.from;
+      if (moment.from === end && !(last && point)) break;
+      const inside = point
+        ? moment.from >= start
+        : Math.min(end, moment.to) > Math.max(start, moment.from);
       if (inside && moment.total > (highest?.total ?? 0)) {
         highest = moment;
       }
