@@ -632,8 +632,9 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 				before := wrote()
 				apitest.LoseAnswer(t, r.Database, key)
 				again := r.SendTo(t, path, key, write.body)
-				if again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
-					t.Errorf("the repeat of the write that %s: %d %s, want its first answer: %s", write.does, again.Code, again.Body, first.Body)
+				recorded := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first)
+				if got := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the repeat of the write that "+write.does, again, http.StatusOK)); recorded.Issue == "" || got != recorded {
+					t.Errorf("the repeat of the write that %s: %+v, want the record of its first answer: %+v", write.does, got, recorded)
 				}
 				if after := wrote(); after != before || before[0] != 1 {
 					t.Errorf("after the repeat of the write that %s the project holds %v issues, comments and events, want %v with one issue", write.does, after, before)
