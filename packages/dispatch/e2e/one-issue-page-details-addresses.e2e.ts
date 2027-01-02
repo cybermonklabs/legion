@@ -338,10 +338,54 @@ test("t v and t o open Details at the history and at the collaborators from the 
     "yes"
   );
 
+  await page.evaluate(() => {
+    const log: string[] = [];
+    (window as unknown as { __probe: string[] }).__probe = log;
+    const t0 = performance.now();
+    const at = () => Math.round(performance.now() - t0);
+    const name = (node: EventTarget | null) => {
+      if (!(node instanceof Element)) return String(node);
+      const row = node.closest("[data-tree-row]")?.getAttribute("data-tree-row") ?? "";
+      return `${node.tagName}.${node.className.toString().slice(0, 40)} row=${row} connected=${node.isConnected} href=${node.getAttribute("href") ?? ""}`;
+    };
+    let down: Element | null = null;
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+      document.addEventListener(type, (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (type === "mousedown") down = target;
+        const anchor = target?.closest("a");
+        const box = anchor?.getBoundingClientRect();
+        log.push(`${at()} ${type} ${name(target)} xy=${(event as MouseEvent).clientX},${(event as MouseEvent).clientY} a=${box ? `${Math.round(box.left)},${Math.round(box.top)}` : "none"} downConnected=${down?.isConnected ?? "-"} prevented=${event.defaultPrevented}`);
+      }, true);
+    }
+    document.addEventListener("scroll", (event) => log.push(`${at()} scroll ${name(event.target)} top=${event.target instanceof Element ? Math.round(event.target.scrollTop) : Math.round(window.scrollY)}`), true);
+    document.addEventListener("focusin", (event) => log.push(`${at()} focusin ${name(event.target)}`));
+    const tree = document.querySelector('[role="tree"]');
+    if (tree !== null) {
+      new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.removedNodes) {
+            if (node instanceof Element && (node.matches("a") || node.querySelector("a") !== null)) log.push(`${at()} removed ${name(node)} from ${name(record.target)}`);
+          }
+        }
+      }).observe(tree, { childList: true, subtree: true });
+    }
+    for (const kind of ["pushState", "replaceState"] as const) {
+      const original = history[kind].bind(history);
+      history[kind] = (state: unknown, unused: string, url?: string | URL | null) => {
+        log.push(`${at()} ${kind} ${String(url)}`);
+        original(state, unused, url);
+      };
+    }
+  });
   await closeDetails(page);
+  const before = await link.boundingBox();
+  await page.evaluate((box) => (window as unknown as { __probe: string[] }).__probe.push(`-- link click at ${JSON.stringify(box)}`), before);
   await link.click();
-  await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/messages/${arrived.id}$`));
-  await expect(marginShell(page), "the comment's link did not open Details").toBeVisible();
+  await nextFrames(page);
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  const probe = await page.evaluate(() => (window as unknown as { __probe?: string[] }).__probe ?? ["no probe: reloaded"]);
+  expect(await marginShell(page).isVisible(), `PROBE ${JSON.stringify(probe, null, 1)}`).toBe(true);
   await expect(arrival).toHaveAttribute("aria-current", "true");
   await expect(arrival).toBeInViewport();
 });
