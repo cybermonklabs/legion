@@ -40,14 +40,10 @@ type sightInside struct {
 func (w *sightWalk) compareInside() {
 	w.t.Helper()
 	w.judge.inside = map[string]*sightGets{}
-	w.judge.inside[w.hiddenAgent.who] = w.getsInside(sightInside{reader: w.hiddenAgent, address: "session:" + apitest.SightHiddenSession, agents: []string{apitest.SightHiddenSession}})
+	w.judge.inside[w.hiddenAgent.who] = w.getsInside(sightInside{reader: w.hiddenAgent, agents: []string{w.hiddenAgent.agent.Token}})
 	var full *sightFull
 	for _, reader := range w.inside {
-		address := "session:" + sightInsideSession
-		if reader.login != "" {
-			address = "user:" + reader.login
-		}
-		gets := w.getsInside(sightInside{reader: reader, address: address, person: sightInsidePerson, agents: []string{sightInsideSession}, seen: w.openWords()})
+		gets := w.getsInside(sightInside{reader: reader, person: sightInsidePerson, agents: []string{sightInsideSession}, seen: w.openWords()})
 		if full != nil && slices.Equal(full.words, gets.full.words) {
 			gets.full = full
 		}
@@ -57,7 +53,10 @@ func (w *sightWalk) compareInside() {
 
 func (w *sightWalk) getsInside(inside sightInside) *sightGets {
 	w.t.Helper()
-	inside.shown = map[string]string{}
+	inside.shown, inside.address = map[string]string{}, "user:"+inside.reader.login
+	if inside.reader.agent != nil {
+		inside.address = "session:" + inside.reader.agent.Token
+	}
 	words := slices.Concat(w.hiddenNames(), inside.agents)
 	if inside.person != "" {
 		words = append(words, inside.person)
@@ -99,6 +98,10 @@ func (in *sightInside) ofAnother(row any) bool {
 	}
 	if recipient, _ := fields["recipient"].(string); recipient != "" && fields["owed_at"] != nil {
 		return recipient != in.address
+	}
+	if maker, _ := fields["caller_id"].(string); fields["searched_at"] != nil {
+		_, caller, _ := strings.Cut(in.address, ":")
+		return maker != caller && len(sightListed(fields["filters"], "projects")) == 0 && sightText(fields["filters"], "number_project") == ""
 	}
 	follower, _ := fields["session_id"].(string)
 	holder, _ := fields["session"].(string)
@@ -269,8 +272,8 @@ func (j *sightJudge) reportInside(t *testing.T, mine map[string]bool) {
 }
 
 // TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses judges made-up answers about HIDDEN. A reader who sees HIDDEN gets what the full
-// member gets of it, but for a row that belongs to somebody else, a row of an issue's map or its timeline that hangs on it only through
-// an issue they do not see, a part whose own route is closed to limited members, and the history of somebody else's agent. The same row
+// member gets of it, but for a row that belongs to somebody else, a search of somebody else that names no project, a
+// row of an issue's map or its timeline that hangs on it only through an issue they do not see, a part whose own route is closed to limited members, and the history of somebody else's agent. The same row
 // of their own has to come.
 func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 	t.Parallel()
@@ -310,6 +313,10 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		row.Resource = part
 		routes[part] = core.ApiRouteForTest{RouteRow: row}
 	}
+	routes["role-holders"] = core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v1/issues/HIDDEN-1/role-holders", Sight: routing.SightPath, FullMembersOnly: true}}
+	searched := func(maker, projects string) string {
+		return page(`{"id":"comment-1","searched_at":"now","caller_id":"` + maker + `","words":"planted","filters":{"projects":[` + projects + `]}}`)
+	}
 	const scope, missing, unanswered = `{"code":"SESSION_SCOPE"}`, `{"code":"NOT_FOUND"}`, `{"code":"AGENT_HISTORY_NO_ANSWER"}`
 	const unsupported, role, history = `{"frames":[],"supported":false}`, `{"role":"planner","role_token":"planted"}`, `{"frames":[{"text":"planted"}]}`
 	for _, row := range []struct {
@@ -328,6 +335,13 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"a notice to the reader", "/api/v2/issues/HIDDEN-1/workflow", page(notice("user:guest")), guest, 200, page(), []string{"comment-1", "guest"}},
 		{"a notice to another agent", "/api/v2/issues/HIDDEN-1/workflow", page(notice("session:" + own)), agent, 200, page(), nil},
 		{"a notice to the agent", "/api/v2/issues/HIDDEN-1/workflow", page(notice("session:" + others)), agent, 200, page(), []string{"comment-1", others}},
+		{"the reader's own search", "/api/v2/search-records", searched("guest", ``), guest, 200, page(), []string{"comment-1", "guest", "planted"}},
+		{"the agent's own search", "/api/v2/search-records", searched(others, ``), agent, 200, page(), []string{"comment-1", others, "planted"}},
+		{"somebody else's search that names no project", "/api/v2/search-records", searched("member", ``), agent, 200, page(), nil},
+		{"somebody else's search of HIDDEN", "/api/v2/search-records", searched("member", `"HIDDEN-1"`), agent, 200, page(), []string{"HIDDEN-1", "comment-1", "planted"}},
+		{"a thread of others at somebody else's agent", "/api/v2/agents/" + others + "/messages", page(`{"id":"others-message","body":"planted"}`), guest, 200, page(), nil},
+		{"a thread at somebody else's agent that is not theirs alone", "/api/v2/agents/" + others + "/messages", page(`{"id":"comment-1","body":"planted"}`), guest, 200, page(),
+			[]string{"comment-1", "planted"}},
 		{"somebody else's agent that follows an issue", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(others)), guest, 200, page(), nil},
 		{"the reader's agent that follows an issue", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(own)), guest, 200, page(), []string{"HIDDEN-1", own, "session_id " + own}},
 		{"the same less to an agent that is no limited member's", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(own)), agent, 200, page(), []string{"HIDDEN-1", own, "session_id " + own}},
@@ -371,6 +385,7 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 			[]string{"HIDDEN-1"}},
 		{"a part whose own route is closed to limited members", "/api/v2/issues/HIDDEN-1/runs", attested("attestations"), guest, 200, `{"runs":[]}`, nil},
 		{"a part whose own route is open to them", "/api/v2/issues/HIDDEN-1/runs", attested("constraints"), guest, 200, `{"runs":[]}`, []string{"comment-1"}},
+		{"a row of a bare list beside a closed route", "/api/v1/issues/HIDDEN-1/comments", `[{"id":"comment-1"}]`, guest, 200, `[]`, []string{"comment-1"}},
 		{"a closed part less to an agent that is no limited member's", "/api/v2/issues/HIDDEN-1/runs", attested("attestations"), agent, 200, `{"runs":[]}`, []string{"comment-1"}},
 		{"the check-ins of somebody else's agent", "/api/v2/agents/" + others + "/check-ins", page(`{"id":"comment-1"}`), guest, 403, scope, nil},
 		{"the check-ins of the reader's agent", "/api/v2/agents/" + own + "/check-ins", page(`{"id":"comment-1"}`), guest, 403, scope, []string{"comment-1"}},

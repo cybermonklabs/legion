@@ -387,6 +387,9 @@ func (g *sightGets) unanswered(reader sightCaller, target string, response *http
 }
 
 func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
+	if g.inside != nil {
+		return false
+	}
 	for _, one := range sightUnshown {
 		if one.route == route && strings.HasPrefix(field, one.field) && (reader.limited || !one.limitedOnly) {
 			g.needed[one] = true
@@ -398,7 +401,7 @@ func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
 
 func (g *sightGets) closedPart(route core.ApiRouteForTest, reader sightCaller, field string) bool {
 	part := field[:strings.IndexAny(field+"[", ".[{")]
-	return g.inside != nil && reader.limited && slices.ContainsFunc(slices.Collect(maps.Values(g.routes)), func(other core.ApiRouteForTest) bool {
+	return part != "" && g.inside != nil && reader.limited && slices.ContainsFunc(slices.Collect(maps.Values(g.routes)), func(other core.ApiRouteForTest) bool {
 		return other.Method == http.MethodGet && other.Resource == part && path.Dir(other.Pattern) == path.Dir(route.Pattern) &&
 			core.ApiRoutePolicyForTest(other).FullMembersOnly
 	})
