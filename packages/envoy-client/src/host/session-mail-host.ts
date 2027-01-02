@@ -270,7 +270,7 @@ export interface OpenSessionMail {
   change(
     wanted: readonly TopicWish[],
     handOn: (changes: readonly TopicChange[]) => void
-  ): Promise<{ readonly refused: readonly string[]; readonly isCut?: boolean }>;
+  ): Promise<{ readonly refused: readonly string[]; readonly isCut?: true }>;
   saveAsked(asked: readonly string[]): Promise<void>;
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
@@ -2301,7 +2301,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         handOn(changes);
         return asked.length;
       };
-      return { refused, isCut: (await saveAsks(wishes)) < wishes.length };
+      const isWhole = (await saveAsks(wishes)) === wishes.length;
+      return isWhole ? { refused } : { refused, isCut: true };
     });
   if (setup.removals !== undefined) {
     const { handOn, ...removalHost } = setup.removals;
