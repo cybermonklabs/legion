@@ -385,8 +385,8 @@ func (s *reachStand) comparesLists(t *testing.T) {
 	s.puts(t, topology.SessionRecordsBucket, "duty."+stores.DutyLists, duty)
 }
 
-// reachSession is a session whose program is the client library that the agents' programs use. It also has a plain
-// connection with the same token, and so with the same rights.
+// reachSession is a session whose program is the Go client library of the new path. It also has a plain connection with
+// the same token, and so with the same rights.
 type reachSession struct {
 	pathSession
 	authority native.TokenAnswer
