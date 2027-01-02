@@ -21,6 +21,7 @@ import { type TabDefinition, TabRow } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
@@ -49,7 +50,6 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { openIssueStatuses } from "./board-model";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { type IssuesView, issuesViewOf } from "./issues-table-view";
