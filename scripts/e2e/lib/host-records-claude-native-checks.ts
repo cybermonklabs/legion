@@ -111,6 +111,7 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
     stopInOrder: () => stopsInOrder(program, rig.claude, host.dir),
     secondProgram: async () => {
       const second = scenarios.host(join(host.dir, "second-program"), true, now.id, undefined, host.root);
+      second.isBeside = true;
       second.pluginData = host.pluginData;
       second.isInThePodOf(host);
       second.environment = host.environment;
