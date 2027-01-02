@@ -224,8 +224,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.EnvoyURL = v }),
 		},
 		{
-			Name: "envoy_token_file", Default: "none: the roles receive no Envoy bearer, and the daemon presents the listener no credential", RequiredBy: "no",
-			Description: "The file holding the Envoy listener's API token; the daemon presents it to the listener and hands each launch its own copy.",
+			Name: "envoy_token_file", Default: "none: the roles receive no Envoy bearer, and the daemon presents the listener its own broker token under `runtime: actors` and no credential elsewhere", RequiredBy: "no",
+			Description: "The file holding the Envoy listener's API token; the daemon presents it to the listener and hands each launch its own copy. Under `runtime: actors` it may be left out: each actor's sessions then trade their own broker tokens, and the daemon trades its own pod identity at the secrets broker (`AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE`, `AGENT_SECRETS_URL`) for a token of its session `legion-daemon:<project>`, which it presents as `Authorization: DPoP` beside a proof of each request's URL, so `envoy_url` must be the listener's own `ENVOY_PUBLIC_URL`.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.EnvoyTokenFile = v }),
 		},
 		{
@@ -684,6 +684,8 @@ var nestedKeys = []memberGroup{
 			Description: "The clean absolute path, in the daemon's own pod, of the file that holds the project's actor database login for its own session database, one line `postgres://` URL: the daemon reads it at each role start, so a rotation reaches the next start, and sends it with the start to the role's launcher, which writes it at `session_dsn_file`. A start whose file is missing, empty or more than one line is refused, and no log or error holds the URL."},
 		{Name: "env", Default: "an actor's roles are told only what the runtime tells them", RequiredBy: "no",
 			Description: "Plain variables every role of an actor is told: the model route's `PI_CONFIG_FILES` and endpoint settings among them. A credential-shaped name is refused: an actor's roles sign in with its actor token."},
+		{Name: "plugins", Default: "a relaunch installs the pair the release workflow linked into this binary", RequiredBy: "no",
+			Description: "The exact pi-legion and pi-envoy pair a stale-plugin relaunch installs into an actor's role, in place of the template image's own copies."},
 		{Name: "actor_token_issuers", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
 			Description: "The actor-token issuers the daemon trusts, one for each Agent Substrate stack, each with its `url` and an optional `ca_file`, each named once: the daemon reads each issuer's keys by OIDC discovery and refuses a token that another issuer signed."},
 		{Name: "token_routes", Default: "none: a block that names no routes is refused", RequiredBy: "yes",
@@ -762,6 +764,12 @@ var nestedKeys = []memberGroup{
 			Description: "The control-plane endpoints of the build clusters' Kubernetes APIs: inspected."},
 		{Name: "grade_endpoints", Default: "`[]`", RequiredBy: "no",
 			Description: "The control-plane endpoints of the grade clusters' Kubernetes APIs: inspected."},
+	}},
+	{Path: actorsPluginsKey, Members: []member{
+		{Name: "pi_legion", Default: "the pair the release workflow linked into this binary, which `legion version`'s second line names", RequiredBy: "when `pi_envoy` is set: a relaunch installs the pair together or not at all",
+			Description: "The exact `@sjawhar/pi-legion` a stale-plugin relaunch installs into an actor's role, as an exact version, an absolute tarball path or an http(s) URL the actor can read through its egress, never a dist-tag or a range."},
+		{Name: "pi_envoy", Default: "the pair the release workflow linked into this binary, which `legion version`'s second line names", RequiredBy: "when `pi_legion` is set: a relaunch installs the pair together or not at all",
+			Description: "The exact `@sjawhar/pi-envoy` that relaunch installs beside it, in the same three forms."},
 	}},
 	{Path: answersKey, Members: []member{
 		{Name: "routes_file", Default: "none: a block that names a provider and no routes file is refused", RequiredBy: "when `providers` names a provider",

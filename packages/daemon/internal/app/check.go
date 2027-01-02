@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
@@ -15,7 +16,46 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
+
+// applyLinkedPlugins gives an actors daemon whose file names no plugin pair the pair the release
+// workflow linked into this binary, which a stale-plugin relaunch installs.
+func applyLinkedPlugins(cfg *config.Config) {
+	if piLegionVersion == "" || piEnvoyVersion == "" {
+		return
+	}
+	if a := cfg.Runtime.Actors; a != nil && a.Plugins == nil {
+		a.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
+		a.PluginsFromBinary = true
+	}
+}
+
+func pluginsSourceWords(source string) string {
+	if source == daemon.PluginsFromBinary {
+		return "the binary"
+	}
+	return source
+}
+
+func pluginsLine(cfg config.Config) string {
+	line := "plugins: none — set runtime.actors.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
+	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
+		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
+			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
+	}
+	var claude []string
+	for _, role := range legionclaim.Roles {
+		if cfg.BackendFor(role) == runtime.BackendClaude {
+			claude = append(claude, string(role))
+		}
+	}
+	if len(claude) == 0 {
+		return line
+	}
+	return line + fmt.Sprintf(". Claude Code runs %s, whose plugin is the worker image's: a plugin-contract change for such a role is answered by a new image, not by an install.",
+		strings.Join(claude, ", "))
+}
 
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForConfigCheck(configPath, nil)
@@ -68,6 +108,9 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	}
 	if line, derived := intakelimit.IntakeHandlerLimitLine(cfg); derived {
 		_, _ = fmt.Fprintln(stdout, line)
+	}
+	if cfg.Runtime.Name == config.RuntimeActors {
+		_, _ = fmt.Fprintln(stdout, pluginsLine(cfg))
 	}
 	return 0
 }

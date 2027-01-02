@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -40,7 +42,11 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 	if err != nil {
 		return credentials{}, err
 	}
-	settled := credentials{dispatch: dispatchTransport, listener: listenerCredential{bearer: envoyToken}}
+	listener, err := listenerCredentialOf(ctx, cfg, envoyToken, brokerClient, log)
+	if err != nil {
+		return credentials{}, err
+	}
+	settled := credentials{dispatch: dispatchTransport, listener: listener}
 	if brokerClient != nil {
 		var renewal brokerRenewalHooks
 		if len(hooks) > 0 {
@@ -75,6 +81,9 @@ func brokerReason(cfg config.Config) string {
 	var reasons []string
 	if cfg.DispatchTokenBroker {
 		reasons = append(reasons, "dispatch_token_broker is set")
+	}
+	if cfg.ListenerPresentsBrokerToken() {
+		reasons = append(reasons, "envoy_token_file is unset under runtime actors")
 	}
 	return strings.Join(reasons, " and ")
 }
@@ -149,6 +158,51 @@ type listenerCredential struct {
 	bearer        string
 	transport     http.RoundTripper
 	sourceSession string
+}
+
+const listenerCredentialLine = "legion daemon's Envoy listener credential"
+
+func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
+	if !cfg.ListenerPresentsBrokerToken() {
+		return listenerCredential{bearer: envoyToken}, nil
+	}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		return listenerCredential{}, err
+	}
+	credential := listenerCredential{
+		transport:     cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport),
+		sourceSession: dispatch.DaemonSession(cfg.Project),
+	}
+	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
+	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+		_, err := lookup(ctx, string(claim.ControllerToken(project)))
+		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {
+			return nil
+		}
+		return err
+	}, bootTimeoutOf(ctx), listenerUnanswered))
+	if err != nil {
+		if !tradeTransient(err) {
+			return listenerCredential{}, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded again for the boot's role lookup at the Envoy listener at envoy_url %s: %w",
+				brokerReason(cfg), dispatch.DaemonSession(cfg.Project), cfg.EnvoyURL, err)
+		}
+		return listenerCredential{}, fmt.Errorf("envoy_token_file is unset, so the daemon presents its broker token to the Envoy listener at envoy_url %s, which does not answer it as the listener: %w; the listener must take broker tokens (ENVOY_AGENT_SECRETS_URL and the settings beside it), and envoy_url must be its ENVOY_PUBLIC_URL, the origin every proof names",
+			cfg.EnvoyURL, err)
+	}
+	log.Info(listenerCredentialLine, "credential", "broker", "session", credential.sourceSession)
+	return credential, nil
+}
+
+func listenerUnanswered(err error) bool {
+	var outage *notify.RoleLookupOutage
+	if errors.As(err, &outage) {
+		f := fault.EnvoyBootLookup(outage.Status)
+		return f != nil && f.Class == fault.Transient
+	}
+	var refused *notify.RoleLookupRefused
+	var unreadable *notify.UnreadableRoleLookup
+	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
 }
 
 func (p plan) roles(envoyURL string, pool *store.Pool, log *slog.Logger) notify.Roles {

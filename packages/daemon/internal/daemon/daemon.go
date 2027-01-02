@@ -128,6 +128,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer quota.close()
 	}
 	logLeakCheck(log, cfg.LeakCheck)
+	if cfg.Runtime.Name == config.RuntimeActors {
+		logPlugins(log, plan.plugins, plan.pluginsSource)
+	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "prompts")
 	}

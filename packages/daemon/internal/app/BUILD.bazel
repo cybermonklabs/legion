@@ -38,6 +38,7 @@ go_test(
     srcs = [
         "app_test.go",
         "main_test.go",
+        "plugins_linked_test.go",
         "prepush_repositories_retired_test.go",
         "private_names_retired_test.go",
         "start_test.go",

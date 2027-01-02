@@ -104,6 +104,15 @@ func listenerBrokerConfig(envoyURL string) config.Config {
 	}
 }
 
+// listenerActorsConfig is an actors daemon's configuration with no envoy_token_file: an actors
+// daemon runs in its own pod and trades that pod's identity at the secrets broker.
+func listenerActorsConfig(envoyURL string) config.Config {
+	return config.Config{
+		Project: "EXAMPLE", EnvoyURL: envoyURL,
+		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: &config.Actors{}},
+	}
+}
+
 func callListener(t *testing.T, cfg config.Config, credential listenerCredential) {
 	t.Helper()
 	ctx := context.Background()
@@ -166,36 +175,41 @@ func requireDPoP(t *testing.T, listenerURL string, request listenerRequest, toke
 
 func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 	t.Parallel()
-	t.Run("no envoy_token_file, under exchange_audience", func(t *testing.T) {
-		broker := newCredentialBroker(t, mintsTheDaemonsToken)
-		listener := newCredentialListener(t)
-		cfg := listenerBrokerConfig(listener.URL)
-		var logged testlog.Buffer
-		credentials, err := settleCredentials(t.Context(), cfg, "", "", contractDeclarationEvery, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
-		if err != nil {
-			t.Fatalf("settleCredentials: %v", err)
-		}
-		if line := `msg="legion daemon's Envoy listener credential" credential=broker session=legion-daemon:EXAMPLE`; !strings.Contains(logged.String(), line) || strings.Contains(logged.String(), daemonBrokerToken) {
-			t.Fatalf("the boot logged\n%s\nwant the line %s, and no token", logged.String(), line)
-		}
-		callListener(t, cfg, credentials.listener)
-		requests := listener.received()
-		var seen []string
-		wantSource := daemonWhoami(cfg.Project)["session"]
-		for _, request := range requests {
-			seen = append(seen, request.method+" "+request.path)
-			requireDPoP(t, listener.URL, request, daemonBrokerToken)
-			if request.path == "/v1/messages/publish" && request.publishFrom != wantSource {
-				t.Errorf("the publish named source session %q, want the proved daemon %q", request.publishFrom, wantSource)
+	for name, configOf := range map[string]func(string) config.Config{
+		"no envoy_token_file, under exchange_audience": listenerBrokerConfig,
+		"no envoy_token_file, under runtime actors":    listenerActorsConfig,
+	} {
+		t.Run(name, func(t *testing.T) {
+			broker := newCredentialBroker(t, mintsTheDaemonsToken)
+			listener := newCredentialListener(t)
+			cfg := configOf(listener.URL)
+			var logged testlog.Buffer
+			credentials, err := settleCredentials(t.Context(), cfg, "", "", contractDeclarationEvery, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
+			if err != nil {
+				t.Fatalf("settleCredentials: %v", err)
 			}
-		}
-		if !slices.Equal(seen, listenerCalls) {
-			t.Fatalf("the listener received %v, want %v", seen, listenerCalls)
-		}
-		if trades := broker.trades.Load(); trades != 1 {
-			t.Fatalf("the broker was asked %d trades, want the one boot made: every call presents the token in hand", trades)
-		}
-	})
+			if line := `msg="legion daemon's Envoy listener credential" credential=broker session=legion-daemon:EXAMPLE`; !strings.Contains(logged.String(), line) || strings.Contains(logged.String(), daemonBrokerToken) {
+				t.Fatalf("the boot logged\n%s\nwant the line %s, and no token", logged.String(), line)
+			}
+			callListener(t, cfg, credentials.listener)
+			requests := listener.received()
+			var seen []string
+			wantSource := daemonWhoami(cfg.Project)["session"]
+			for _, request := range requests {
+				seen = append(seen, request.method+" "+request.path)
+				requireDPoP(t, listener.URL, request, daemonBrokerToken)
+				if request.path == "/v1/messages/publish" && request.publishFrom != wantSource {
+					t.Errorf("the publish named source session %q, want the proved daemon %q", request.publishFrom, wantSource)
+				}
+			}
+			if !slices.Equal(seen, listenerCalls) {
+				t.Fatalf("the listener received %v, want %v", seen, listenerCalls)
+			}
+			if trades := broker.trades.Load(); trades != 1 {
+				t.Fatalf("the broker was asked %d trades, want the one boot made: every call presents the token in hand", trades)
+			}
+		})
+	}
 
 	t.Run("control: envoy_token_file's bearer", func(t *testing.T) {
 		broker := newCredentialBroker(t, mintsTheDaemonsToken)
