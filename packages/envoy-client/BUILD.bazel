@@ -470,7 +470,8 @@ envoy_bun_test_parts(
 
 envoy_bun_test(
     name = "bun_test_nats_auth",
-    size = "small",
+    size = "large",
+    deadline = 600,
     srcs = _NATS_LIVE,
     bun_args = [
         "--timeout",

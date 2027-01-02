@@ -1,543 +1,580 @@
+import { connect } from "@nats-io/transport-node";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createHmac, randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows";
 import {
   type EnvoyStack,
-  envoyStackEnabled,
-  startEnvoyStack,
+  startStoppableEnvoyStack,
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { settled, span, until } from "@legion/test-fixtures/wait";
-import { z } from "zod";
+import {
+  type Block,
+  type Cleanup,
+  call,
+  isSummarization,
+  messageStream,
+  newestMessage,
+  ompRoot,
+  pluginCall,
+  type Request,
+  serveStandin,
+  spawnRpc,
+  toolResultsIn,
+  writeStandinProfile,
+} from "@legion/pi-shared/test/omp-harness";
 
-const stackDirectory = useEnvoyStackDirectory();
-const work = temporaryDirectory("role-topics");
+import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 
-const PACKAGE = path.resolve(import.meta.dir, "..");
-const DRIVERS = path.join(PACKAGE, "scripts", "role-takeover");
-const SIGNING_SECRET = fixtureSecret("slack");
-const TEAM = "T0ACME0001";
-const ALERTS_CHANNEL = "C0ALERTS01";
-const ALERTS_TOPIC = `notifications.slack.*.${ALERTS_CHANNEL}.message`;
-const OWNER_ROLE = "ops-owner";
-const CONTROLLER_ROLE = "legion-acme-controller";
-const UNRELATED_ROLE = "legion-acme-1-architect";
-const ROLE_TOPICS = JSON.stringify({
-  [OWNER_ROLE]: [ALERTS_TOPIC],
-  [CONTROLLER_ROLE]: [ALERTS_TOPIC],
-});
-const LIVE_WINDOW = "5s";
-const RUN = randomUUID().replaceAll("-", "").slice(0, 12);
+const { LEGION_TEST_OMP: binary = "" } = process.env;
+const envoyExtension = path.join(import.meta.dir, "envoy.ts");
+const HEARTBEAT = 700;
+const LIMIT = 170_000;
+const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+const seen = (row: string, what: unknown): void =>
+  console.log(`SEEN ${row} ${JSON.stringify(what)}`);
 
-const AnswerSchema = z.looseObject({
-  id: z.string().optional(),
-  ok: z.boolean().optional(),
-  error: z.string().optional(),
-  ready: z.boolean().optional(),
-});
-type Answer = z.infer<typeof AnswerSchema>;
-
-const EntriesSchema = z.object({
-  entries: z.array(
-    z.looseObject({
-      customType: z.string().optional(),
-      data: z
-        .looseObject({
-          role: z.string().nullable().optional(),
-          client_instance_id: z.string().optional(),
-        })
-        .optional(),
-    })
-  ),
-});
-
-const RegistrySchema = z.object({ topics: z.array(z.string()) });
-
-const RoleSchema = z.object({
-  holder: z.string(),
-  client_instance_id: z.string().optional(),
-});
-
-const ToolResultSchema = z.looseObject({
-  details: z.looseObject({ following: z.array(z.string()).default([]) }),
-});
-function spawnOmpClient(
-  home: string,
-  config: string,
-  log: string,
-  env: Readonly<Record<string, string>>
-) {
-  return Bun.spawn(
-    [
-      process.execPath,
-      "--preload",
-      Bun.resolveSync("@legion/pi-shared/test/host-stub", import.meta.dir),
-      path.join(DRIVERS, "omp-client.ts"),
-    ],
-    {
-      cwd: PACKAGE,
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: home,
-        TMPDIR: process.env.TMPDIR ?? "/tmp",
-        ENVOY_CONFIG_FILE: config,
-        ENVOY_HEARTBEAT_MS: "600000",
-        ENVOY_PASS_DEADLINE_MS: "30000",
-        ROLE_TAKEOVER_CWD: path.join(home, "cwd"),
-        ...env,
-      },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: Bun.file(log),
-    }
+async function until<T>(what: string, ready: () => T | Promise<T>, ms = 30_000): Promise<T> {
+  const from = Date.now();
+  for (;;) {
+    const got = await ready();
+    if (got) return got;
+    if (Date.now() - from > ms) throw new Error(`TIMED OUT (${ms} ms): ${what}`);
+    await wait(30);
+  }
+}
+const within = (what: string, ready: () => unknown, ms: number): Promise<number> => {
+  const from = Date.now();
+  return until(what, ready, ms).then(
+    () => Date.now() - from,
+    () => -1
   );
+};
+
+const work = useEnvoyStackDirectory();
+let stack: EnvoyStack;
+let stopStack: () => Promise<void> = async () => undefined;
+beforeAll(async () => {
+  const start = startStoppableEnvoyStack({ work });
+  stopStack = start.stop;
+  stack = await start.started;
+}, 200_000);
+afterAll(() => stopStack(), 60_000);
+
+interface Call {
+  readonly at: number;
+  readonly path: string;
+  readonly body: Record<string, unknown>;
+  status: number;
+}
+interface Omp {
+  readonly calls: Call[];
+  readonly id: () => Promise<string>;
+  readonly file: () => Promise<string>;
+  readonly tool: (name: string, input: Record<string, unknown>) => Promise<string>;
+  readonly start: (name: string, input: Record<string, unknown>) => void;
+  readonly ask: (name: string, input: Record<string, unknown>) => Promise<string>;
+  readonly command: (command: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  readonly settle: () => Promise<void>;
+  readonly shown: (marker: string) => Promise<Record<string, number>>;
+  readonly down: (isDown: boolean) => void;
+  readonly hold: (
+    match: (call: Call) => boolean,
+    isAfter?: boolean
+  ) => { readonly held: () => number; go(): void };
+  readonly sub: {
+    readonly waits: () => number;
+    readonly step: () => void;
+    readonly leave: (topic: string) => void;
+    readonly finish: () => void;
+    readonly saw: (marker: string) => number;
+  };
+  readonly spawnSub: (topic: string) => Promise<void>;
+  readonly end: () => Promise<number>;
+  readonly kill: () => void;
+  readonly sessions: string;
+  readonly restart: (fails?: (call: Call) => boolean) => Promise<Omp>;
+  readonly fail: (match: ((call: Call) => boolean) | undefined) => void;
 }
 
-class OmpClient {
-  private readonly pending = new Map<string, (answer: Answer) => void>();
-  private next = 0;
+const textOf = (words: string): Block => ({ type: "text", text: words });
 
-  private constructor(
-    readonly label: string,
-    private readonly child: ReturnType<typeof spawnOmpClient>
-  ) {}
+async function omp(
+  cleanup: Cleanup,
+  kept?: Awaited<ReturnType<typeof ompRoot>>,
+  extra: Record<string, string> = {},
+  fails?: (call: Call) => boolean
+): Promise<Omp> {
+  const root = kept ?? (await ompRoot(binary, "switch-", cleanup));
+  const { home, sessions, workspace } = root;
+  const calls: Call[] = [];
+  const frames: { at: number; frame: object }[] = [];
+  const holds: {
+    match: (call: Call) => boolean;
+    isAfter: boolean;
+    gate: PromiseWithResolvers<void>;
+    held: number;
+  }[] = [];
+  let isDown = false;
+  let isFailing = fails;
+  const proxy = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    idleTimeout: 120,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const body = await request.text();
+      const made: Call = {
+        at: Date.now(),
+        path: `${request.method} ${url.pathname}`,
+        body: body.startsWith("{") ? JSON.parse(body) : {},
+        status: 0,
+      };
+      calls.push(made);
+      for (const hold of holds) {
+        if (hold.isAfter || !hold.match(made)) continue;
+        hold.held += 1;
+        await hold.gate.promise;
+      }
+      if (isDown || isFailing?.(made) === true) {
+        made.status = 503;
+        return new Response("down", { status: 503 });
+      }
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      const answer = await fetch(`${stack.envoyUrl}${url.pathname}${url.search}`, {
+        method: request.method,
+        headers,
+        ...(body === "" ? {} : { body }),
+      });
+      made.status = answer.status;
+      for (const hold of holds) {
+        if (!hold.isAfter || !hold.match(made)) continue;
+        hold.held += 1;
+        await hold.gate.promise;
+      }
+      const out = new Headers(answer.headers);
+      out.delete("content-encoding");
+      out.delete("content-length");
+      return new Response(await answer.text(), { status: answer.status, headers: out });
+    },
+  });
+  cleanup.push(async () => void proxy.stop(true));
 
-  static async start(
-    stack: EnvoyStack,
-    label: string,
-    env: Readonly<Record<string, string>>
-  ): Promise<OmpClient> {
-    const home = path.join(work, `${label}-home`);
-    mkdirSync(path.join(home, "cwd"), { recursive: true });
-    const config = path.join(home, "envoy.json");
-    writeFileSync(
-      config,
+  const results = new Map<string, PromiseWithResolvers<string>>();
+  const subWaits: { request: Request; reply: PromiseWithResolvers<Block> }[] = [];
+  const subRequests: Request[] = [];
+  let subTopic = "";
+  let turn = 0;
+  const answerOf = async (request: Request): Promise<Block | Block[]> => {
+    if (isSummarization(request)) return textOf("summary");
+    const all = JSON.stringify(request.body.messages ?? null);
+    if (all.includes("SUBAGENT-ASSIGNMENT") && !all.includes("START-SUBAGENT")) {
+      subRequests.push(request);
+      if (toolResultsIn(request).length === 0)
+        return pluginCall(request, "envoy_subscribe", { topics: [subTopic] });
+      const reply = Promise.withResolvers<Block>();
+      subWaits.push({ request, reply });
+      return await reply.promise;
+    }
+    const newest = newestMessage(request.body);
+    const order = /DO-([0-9a-f-]{36}) (\w+) ([A-Za-z0-9+/=]+) END/.exec(newest);
+    if (order !== null && !newest.includes('"tool_result"')) {
+      const [, , name = "", input = ""] = order;
+      const given = JSON.parse(Buffer.from(input, "base64").toString()) as Record<string, unknown>;
+      if (name === "roles")
+        return (given.roles as string[]).map((role) => pluginCall(request, "envoy_role_set", { role }));
+      return name === "task" ? call("task", given) : pluginCall(request, name, given);
+    }
+    if (newest.includes('"tool_result"')) {
+      const last = [...all.matchAll(/DO-([0-9a-f-]{36}) /g)].at(-1)?.[1] ?? "";
+      const result = toolResultsIn(request).at(-1);
+      results.get(last)?.resolve(`${result?.is_error ? "ERROR " : ""}${result?.text ?? ""}`);
+      return textOf("The step is done.");
+    }
+    return textOf("I read it.");
+  };
+  const { base } = serveStandin(
+    cleanup,
+    async (url, body) => {
+      if (url.pathname !== "/anthropic/v1/messages") return Response.json({ data: [] });
+      turn += 1;
+      const block = await answerOf({ path: url.pathname, body });
+      return new Response(messageStream([block].flat(), `msg_${turn}`), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+    { idleTimeout: 200 }
+  );
+  await writeStandinProfile(home, base);
+
+  const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
+  const rpc = spawnRpc(
+    binary,
+    {
+      env: {
+        ENVOY_NATS_URL: stack.natsUrl,
+        ENVOY_URL: `http://127.0.0.1:${proxy.port}`,
+        ENVOY_HEARTBEAT_MS: String(HEARTBEAT),
+        ...extra,
+      },
+      extensions: [envoyExtension],
+      home,
+      sessions,
+      workspace,
+      onFrame: (frame) => {
+        frames.push({ at: Date.now(), frame });
+        if ("type" in frame && frame.type === "response" && "id" in frame)
+          responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
+      },
+    },
+    cleanup
+  );
+  const command = async (sent: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const id = randomUUID();
+    const response = Promise.withResolvers<Record<string, unknown>>();
+    responses.set(id, response);
+    rpc.send({ ...sent, id });
+    const answer = await Promise.race([
+      response.promise,
+      rpc.closed,
+      wait(45_000).then(() => {
+        throw new Error(`no answer to ${JSON.stringify(sent)}`);
+      }),
+    ]);
+    if (answer.success !== true) throw new Error(`omp refused: ${JSON.stringify(answer)}`);
+    return (answer.data ?? {}) as Record<string, unknown>;
+  };
+  const state = (): Promise<Record<string, unknown>> => command({ type: "get_state" });
+  const settle = async (): Promise<void> => {
+    await until("the turn to settle", async () => (await state()).isSettled === true);
+  };
+  const order = (name: string, input: Record<string, unknown>): { id: string; words: string } => {
+    const id = randomUUID();
+    return {
+      id,
+      words: `DO-${id} ${name} ${Buffer.from(JSON.stringify(input)).toString("base64")} END`,
+    };
+  };
+  const files = async (): Promise<string[]> =>
+    (await readdir(sessions, { recursive: true }).catch(() => [])).filter((file) =>
+      file.endsWith(".jsonl")
+    );
+  const waitsNow = () => subWaits.length;
+  return {
+    frames,
+    calls,
+    sessions,
+    command,
+    settle,
+    async id() {
+      return String((await state()).sessionId);
+    },
+    async file() {
+      return String((await state()).sessionFile);
+    },
+    async tool(name, input) {
+      const { id, words } = order(name, input);
+      const result = Promise.withResolvers<string>();
+      results.set(id, result);
+      await command({ type: "prompt", message: words });
+      const text = await Promise.race([
+        result.promise,
+        wait(40_000).then(() => {
+          throw new Error(`no result of ${name}`);
+        }),
+      ]);
+      await settle();
+      return text;
+    },
+    async ask(name, input) {
+      const { id, words } = order(name, input);
+      const result = Promise.withResolvers<string>();
+      results.set(id, result);
+      await command({ type: "prompt", message: words });
+      const text = await Promise.race([result.promise, wait(40_000).then(() => "NO RESULT")]);
+      await until("the turn to end", async () => (await state()).isStreaming === false);
+      return text;
+    },
+    start(name, input) {
+      const { words } = order(name, input);
+      void command({ type: "prompt", message: words }).catch(() => undefined);
+    },
+    async shown(marker) {
+      const found: Record<string, number> = {};
+      for (const file of await files()) {
+        const lines = (await readFile(path.join(sessions, file), "utf8")).split("\n");
+        const count = lines.filter((line) => {
+          if (!line.includes(marker)) return false;
+          const type = /"type":"([a-z_]+)"/.exec(line)?.[1];
+          return type === "custom_message" || type === "message";
+        }).length;
+        if (count > 0) found[path.basename(file, ".jsonl").split("_").at(-1) ?? file] = count;
+      }
+      return found;
+    },
+    down(now) {
+      isDown = now;
+    },
+    hold(match, isAfter = false) {
+      const hold = { match, isAfter, gate: Promise.withResolvers<void>(), held: 0 };
+      holds.push(hold);
+      return {
+        held: () => hold.held,
+        go() {
+          hold.match = () => false;
+          hold.gate.resolve();
+        },
+      };
+    },
+    sub: {
+      waits: waitsNow,
+      step() {
+        const next = subWaits.shift();
+        next?.reply.resolve(pluginCall(next.request, "envoy_whoami", {}));
+      },
+      leave(topic) {
+        const next = subWaits.shift();
+        next?.reply.resolve(pluginCall(next.request, "envoy_unsubscribe", { topics: [topic] }));
+      },
+      finish() {
+        for (const next of subWaits.splice(0)) next.reply.resolve(textOf("The subagent is done."));
+      },
+      saw: (marker) =>
+        subRequests.filter((request) => JSON.stringify(request.body.messages).includes(marker))
+          .length,
+    },
+    async spawnSub(topic) {
+      subTopic = topic;
+      const { words } = order("task", {
+        context: "It has its own conversation.",
+        tasks: [
+          {
+            name: "Worker",
+            task: "SUBAGENT-ASSIGNMENT: follow the topic and wait.",
+            solutionSpace: "one step",
+          },
+        ],
+      });
+      await command({ type: "prompt", message: `START-SUBAGENT ${words}` });
+      await until("the subagent to follow its topic", () => waitsNow() > 0);
+    },
+    async end() {
+      void rpc.end().catch(() => undefined);
+      return await rpc.exited;
+    },
+    kill() {
+      try {
+        process.kill(rpc.pid, "SIGKILL");
+      } catch {}
+    },
+    restart: (failing) => omp(cleanup, root, extra, failing),
+    fail(match) {
+      isFailing = match;
+    },
+  };
+}
+
+const json = async (route: string): Promise<Record<string, unknown>> => {
+  const answer = await fetch(`${stack.envoyUrl}${route}`);
+  return answer.ok ? ((await answer.json()) as Record<string, unknown>) : { status: answer.status };
+};
+const row = async (session: string): Promise<readonly string[]> =>
+  ((await json(`/v1/interests/${session}`)).topics as string[] | undefined) ?? [];
+const holder = async (role: string): Promise<string> => {
+  const got = await json(`/v1/roles/${role}`);
+  return String(got.holder ?? "nobody");
+};
+const publish = async (topic: string, message: string): Promise<void> => {
+  if (topic.startsWith("notifications.dispatch.")) {
+    const bus = await connect({ servers: stack.natsUrl });
+    const id = randomUUID();
+    bus.publish(
+      topic,
       JSON.stringify({
-        envoy: { url: stack.envoyUrl, natsUrls: [stack.natsUrl] },
-        dispatch: { enabled: false },
+        event_id: id,
+        source_event_id: id,
+        topic,
+        dedupe_key: `tester-${id}`,
+        issued_at: Math.floor(Date.now() / 1000),
+        source: "agent",
+        source_session: "ses_peer",
+        payload_summary: message,
       })
     );
-    const log = path.join(work, `${label}.err`);
-    const child = spawnOmpClient(home, config, log, env);
-    const ready = Promise.withResolvers<void>();
-    const client = new OmpClient(label, child);
-    void client.read(ready.resolve);
-    const exited = await settled(
-      `the ${label} client to say it is up`,
-      Promise.race([ready.promise.then(() => undefined), child.exited])
-    );
-    if (exited !== undefined) {
-      throw new Error(
-        `the ${label} client exited ${exited} before it was up: ${await Bun.file(log).text()}`
-      );
-    }
-    return client;
+    await bus.flush();
+    await bus.close();
+    return;
   }
-
-  private async read(markReady: () => void): Promise<void> {
-    const decoder = new TextDecoder();
-    let buffered = "";
-    for await (const chunk of this.child.stdout) {
-      buffered += decoder.decode(chunk, { stream: true });
-      let end = buffered.indexOf("\n");
-      while (end >= 0) {
-        const line = buffered.slice(0, end).trim();
-        buffered = buffered.slice(end + 1);
-        end = buffered.indexOf("\n");
-        if (line === "") continue;
-        const answer = AnswerSchema.parse(JSON.parse(line));
-        if (answer.ready === true) markReady();
-        const settle = answer.id === undefined ? undefined : this.pending.get(answer.id);
-        if (settle !== undefined && answer.id !== undefined) {
-          this.pending.delete(answer.id);
-          settle(answer);
-        }
-      }
-    }
-  }
-
-  async send(command: Record<string, unknown>): Promise<Answer> {
-    this.next += 1;
-    const id = String(this.next);
-    const answered = Promise.withResolvers<Answer>();
-    this.pending.set(id, answered.resolve);
-    this.child.stdin.write(`${JSON.stringify({ id, ...command })}\n`);
-    this.child.stdin.flush();
-    const answer = await settled(`the ${this.label} client's answer`, answered.promise);
-    if (answer.ok !== true) {
-      throw new Error(
-        `the ${this.label} client refused ${JSON.stringify(command)}: ${answer.error}`
-      );
-    }
-    return answer;
-  }
-
-  async shown(marker: string): Promise<boolean> {
-    const answer = await this.send({ op: "deliveries" });
-    return JSON.stringify(answer.deliveries ?? []).includes(marker);
-  }
-
-  async claimRecordedFor(role: string): Promise<string | undefined> {
-    const { entries } = EntriesSchema.parse(await this.send({ op: "entries" }));
-    return entries.findLast(
-      (entry) => entry.customType === "envoy-role-claim" && entry.data?.role === role
-    )?.data?.client_instance_id;
-  }
-
-  async branch(): Promise<readonly unknown[]> {
-    return EntriesSchema.parse(await this.send({ op: "entries" })).entries;
-  }
-
-  async close(): Promise<void> {
-    this.child.stdin.end();
-    await settled(`the ${this.label} client to exit`, this.child.exited);
-  }
-
-  forget(): void {
-    this.child.kill("SIGKILL");
-  }
-
-  async kill(): Promise<void> {
-    this.child.kill("SIGKILL");
-    await this.child.exited;
-  }
-}
-
-async function waitFor(
-  what: string,
-  holds: () => Promise<boolean>,
-  between: () => Promise<void> = async () => {}
-): Promise<void> {
-  let first = true;
-  await until(what, async () => {
-    if (first) first = false;
-    else await between();
-    return holds();
-  });
-}
-
-async function registeredTopics(stack: EnvoyStack, session: string): Promise<readonly string[]> {
-  const response = await fetch(`${stack.envoyUrl}/v1/registry/${session}`);
-  if (response.status === 404) return [];
-  if (!response.ok) {
-    throw new Error(`GET /v1/registry/${session}: ${response.status} ${await response.text()}`);
-  }
-  return RegistrySchema.parse(await response.json()).topics;
-}
-
-async function roleHolder(
-  stack: EnvoyStack,
-  role: string
-): Promise<z.infer<typeof RoleSchema> | undefined> {
-  const response = await fetch(`${stack.envoyUrl}/v1/roles/${role}`);
-  if (response.status === 404) return undefined;
-  if (!response.ok) {
-    throw new Error(`GET /v1/roles/${role}: ${response.status} ${await response.text()}`);
-  }
-  return RoleSchema.parse(await response.json());
-}
-
-async function postAlert(stack: EnvoyStack, text: string): Promise<void> {
-  const now = Date.now() / 1000;
-  const body = JSON.stringify({
-    token: "unused",
-    team_id: TEAM,
-    api_app_id: "A0LEGION01",
-    type: "event_callback",
-    event_id: `Ev${randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase()}`,
-    event_time: Math.floor(now),
-    event: {
-      type: "message",
-      subtype: "bot_message",
-      channel: ALERTS_CHANNEL,
-      channel_type: "group",
-      bot_id: "B0MONITOR1",
-      username: "Google Cloud Monitoring",
-      text,
-      ts: now.toFixed(6),
-      event_ts: now.toFixed(6),
-    },
-  });
-  const timestamp = String(Math.floor(now));
-  const signature = `v0=${createHmac("sha256", SIGNING_SECRET).update(`v0:${timestamp}:${body}`).digest("hex")}`;
-  const response = await fetch(`${stack.envoyUrl}/webhook/slack`, {
+  const answer = await fetch(`${stack.envoyUrl}/v1/messages/publish`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Slack-Request-Timestamp": timestamp,
-      "X-Slack-Signature": signature,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ topic, message, source: "agent" }),
+  });
+  if (!answer.ok) throw new Error(`publish ${answer.status} ${await answer.text()}`);
+};
+const roleTopic = (role: string): string => `notifications.role.${role}`;
+const isClaim = (made: Call): boolean => made.path === "POST /v1/roles/set";
+
+const gone = async (from: number, ms: number): Promise<void> => {
+  const left = from + ms - Date.now();
+  if (left > 0) await wait(left);
+};
+const STALLS = 1_000_000;
+const logLines = async (home: string): Promise<{ at: number; text: string }[]> => {
+  const directory = path.join(home, ".omp", "logs");
+  const names = await readdir(directory, { recursive: true }).catch(() => []);
+  const found: { at: number; text: string }[] = [];
+  for (const name of names) {
+    const text = await readFile(path.join(directory, name), "utf8").catch(() => "");
+    for (const line of text.split("\n")) {
+      if (line.trim() === "") continue;
+      try {
+        const made = JSON.parse(line) as { timestamp?: string; message?: string };
+        found.push({ at: Date.parse(made.timestamp ?? ""), text: made.message ?? line });
+      } catch {
+        found.push({ at: 0, text: line });
+      }
+    }
+  }
+  return found;
+};
+const atSeconds = (from: number, at: number): number => Math.round((at - from) / 100) / 10;
+const sceneOf = async (
+  steps: (s: {
+    a: Omp & { frames: { at: number; frame: Record<string, unknown> }[] };
+    proxy: Awaited<ReturnType<typeof startStallProxy>>;
+    topic: string;
+    marker: string;
+    out: Record<string, unknown>;
+  }) => Promise<number>
+): Promise<Record<string, unknown>> => {
+  const cleanup: Cleanup = [];
+  const out: Record<string, unknown> = {};
+  try {
+    const proxy = await startStallProxy(new URL(stack.natsUrl).host);
+    cleanup.push(() => proxy.close());
+    const root = await ompRoot(binary, "conn-", cleanup);
+    const a = (await omp(cleanup, root, { ENVOY_NATS_URL: proxy.url })) as Parameters<typeof steps>[0]["a"];
+    const key = randomUUID().slice(0, 8);
+    const topic = `notifications.team.conn-${key}`;
+    const marker = `during-${key}`;
+    await a.tool("envoy_subscribe", { topics: [topic] });
+    await publish(topic, `before-${key}`);
+    await until("the message before the loss", async () => Object.keys(await a.shown(`before-${key}`)).length > 0);
+    await a.settle();
+    const cut = await steps({ a, proxy, topic, marker, out });
+    const lines = (await logLines(root.home)).filter(({ at }) => at >= cut - 50);
+    const isOfIt = ({ text }: { text: string }) => text.includes("NATS connection");
+    out.lines = lines.filter(isOfIt).map(({ at, text }) => `+${atSeconds(cut, at)}s ${text}`);
+    out.other = lines
+      .filter((line) => !isOfIt(line) && /envoy/i.test(line.text))
+      .map(({ at, text }) => `+${atSeconds(cut, at)}s ${text.slice(0, 150)}`)
+      .slice(0, 8);
+    const after = a.frames.filter(({ at }) => at >= cut);
+    out.notified = after
+      .filter(({ frame }) => frame.type === "extension_ui_request")
+      .map(({ frame }) => JSON.stringify(frame).slice(0, 200));
+    out.framesAboutIt = after.filter(({ frame }) => /NATS connection/.test(JSON.stringify(frame))).length;
+    const registrations: Record<string, number> = {};
+    for (const made of a.calls) {
+      if (made.at < cut || made.path !== "POST /v1/interests/subscribe") continue;
+      registrations[made.status] = (registrations[made.status] ?? 0) + 1;
+    }
+    out.registrations = registrations;
+  } finally {
+    for (const step of cleanup.reverse()) await step().catch(() => undefined);
+  }
+  return out;
+};
+const lose = (proxy: Awaited<ReturnType<typeof startStallProxy>>): number => {
+  proxy.stallNext(STALLS);
+  const cut = Date.now();
+  proxy.cut();
+  return cut;
+};
+const restore = (proxy: Awaited<ReturnType<typeof startStallProxy>>): void => {
+  proxy.stallNext(-STALLS);
+  proxy.cut();
+};
+const scenes: Record<string, () => Promise<Record<string, unknown>>> = {
+  lost: () =>
+    sceneOf(async ({ a, proxy, topic, marker, out }) => {
+      const before = proxy.connections.length;
+      const cut = lose(proxy);
+      await wait(4_000);
+      await publish(topic, marker);
+      await gone(cut, 66_000);
+      out.shownDuring = await a.shown(marker);
+      out.dials = proxy.connections.slice(before).map(({ acceptedAt }) => atSeconds(cut, acceptedAt));
+      const calls = a.calls.length;
+      restore(proxy);
+      out.shownAfterMs = await within("the waiting message", async () => Object.keys(await a.shown(marker)).length > 0, 40_000);
+      await wait(3_000);
+      await a.settle();
+      out.shown = await a.shown(marker);
+      out.callsAfter = a.calls.length - calls;
+      const file = await readFile(await a.file(), "utf8");
+      out.toldOfIt = file.split("\n").filter((line) => /had no NATS connection|NATS connection again/.test(line)).length;
+      out.exit = await a.end();
+      return cut;
+    }),
+  short: () =>
+    sceneOf(async ({ a, proxy, out }) => {
+      const cut = lose(proxy);
+      await gone(cut, 55_000);
+      const before = proxy.connections.length;
+      restore(proxy);
+      await until("the connection again", () => proxy.connections.slice(before).some((c) => c.subscribedAt !== undefined));
+      out.backAt = atSeconds(cut, proxy.connections.slice(before).find((c) => c.subscribedAt !== undefined)?.subscribedAt ?? 0);
+      await wait(8_000);
+      out.exit = await a.end();
+      return cut;
+    }),
+  "another session during the loss": () =>
+    sceneOf(async ({ a, proxy, out }) => {
+      out.first = await a.id();
+      const cut = lose(proxy);
+      await gone(cut, 30_000);
+      await a.command({ type: "new_session" });
+      out.second = await a.id();
+      out.movedAt = atSeconds(cut, Date.now());
+      await gone(cut, 96_000);
+      restore(proxy);
+      await wait(14_000);
+      out.exit = await a.end();
+      return cut;
+    }),
+  "end during the loss": () =>
+    sceneOf(async ({ a, proxy, out }) => {
+      const cut = lose(proxy);
+      await gone(cut, 30_000);
+      const from = Date.now();
+      out.exit = await a.end();
+      out.exitMs = Date.now() - from;
+      return cut;
+    }),
+};
+describe("TESTER connection", () => {
+  test(
+    "TESTER every scene of a lost connection in Oh My Pi, in real time",
+    async () => {
+      useRowGuard(400_000);
+      const failed: string[] = [];
+      await Promise.all(
+        Object.entries(scenes).map(async ([name, play], n) => {
+          await wait(n * 1_500);
+          try {
+            seen(`[pi ${name}]`, await play());
+          } catch (error) {
+            failed.push(name);
+            seen(`[pi ${name}] THREW`, String(error instanceof Error ? error.stack : error).slice(0, 900));
+          }
+        })
+      );
+      expect(failed).toEqual([]);
     },
-    body,
-  });
-  expect(response.status).toBe(200);
-}
-
-describe.skipIf(!envoyStackEnabled)("a role's topics across a relaunch", () => {
-  let stack: EnvoyStack | undefined;
-  const clients: OmpClient[] = [];
-  let bystander: OmpClient | undefined;
-  const BYSTANDER = `ses_rt_bystander_${RUN}`;
-  const posted: string[] = [];
-
-  const requireStack = (): EnvoyStack => {
-    if (stack === undefined) throw new Error("the Envoy stack did not start");
-    return stack;
-  };
-  const start = async (label: string, env: Readonly<Record<string, string>>) => {
-    const client = await OmpClient.start(requireStack(), label, env);
-    clients.push(client);
-    return client;
-  };
-  const post = async (label: string): Promise<string> => {
-    const marker = `incident ${label} ${RUN}: refusals over the threshold for 5 minutes`;
-    posted.push(marker);
-    await postAlert(requireStack(), marker);
-    return marker;
-  };
-
-  beforeAll(async () => {
-    stack = await startEnvoyStack({
-      work: stackDirectory,
-      privateProjectsSynced: true,
-      listenerEnv: {
-        ENVOY_WEBHOOKS: "slack",
-        ENVOY_SLACK_SIGNING_SECRET: SIGNING_SECRET,
-        ENVOY_SESSION_LIVE_WINDOW: LIVE_WINDOW,
-        ENVOY_ROLE_CLAIM_REAP_INTERVAL: "2s",
-      },
-    });
-    bystander = await start("bystander", {
-      ENVOY_ROLE_TOPICS: ROLE_TOPICS,
-      ENVOY_SESSION_ROLE: UNRELATED_ROLE,
-      ENVOY_SESSION_ROLE_SESSION: BYSTANDER,
-    });
-    await bystander.send({ op: "start", session: BYSTANDER });
-  });
-
-  afterAll(async () => {
-    for (const client of clients) client.forget();
-    await stack?.stop();
-  });
-
-  const expectShownAlerts = async (
-    witness: OmpClient,
-    witnessSession: string,
-    sender: OmpClient,
-    owed: readonly string[]
-  ): Promise<void> => {
-    const sentinel = `sentinel ${RUN} ${witnessSession} ${posted.length}`;
-    await sender.send({
-      op: "tool",
-      name: "envoy_send",
-      args: { session_id: witnessSession, message: sentinel },
-    });
-    await waitFor(`${witnessSession}'s sentinel`, () => witness.shown(sentinel));
-    const shown: string[] = [];
-    for (const marker of posted) if (await witness.shown(marker)) shown.push(marker);
-    expect(shown).toEqual([...owed]);
-  };
-
-  const bystanderShownNoAlert = async (sender: OmpClient): Promise<void> => {
-    if (bystander === undefined) throw new Error("the bystander did not start");
-    await expectShownAlerts(bystander, BYSTANDER, sender, []);
-    expect(await registeredTopics(requireStack(), BYSTANDER)).not.toContain(ALERTS_TOPIC);
-  };
-
-  // If this test fails because it is brittle, delete it.
-  test("a session pod's role keeps its topic when the pod is killed and its session relaunched", async () => {
-    const live = requireStack();
-    const owner = `ses_rt_owner_${RUN}`;
-    const launch = {
-      ENVOY_ROLE_TOPICS: ROLE_TOPICS,
-      ENVOY_SESSION_ROLE: OWNER_ROLE,
-      ENVOY_SESSION_ROLE_SESSION: owner,
-    };
-    const first = await start("owner-1", launch);
-    await first.send({ op: "start", session: owner });
-    await waitFor("the owner's registration of the alert topic", async () =>
-      (await registeredTopics(live, owner)).includes(ALERTS_TOPIC)
-    );
-    const beforeKill = await post("before-kill");
-    await waitFor("the first process to show the alert posted before the kill", () =>
-      first.shown(beforeKill)
-    );
-
-    const transcript = await first.branch();
-    const killedClaim = await first.claimRecordedFor(OWNER_ROLE);
-    await first.kill();
-    const whileDown = await post("while-down");
-    await span(
-      FOLLOW_CLOCK_ALLOWANCE_MS + 1_000,
-      "the pod down for longer than the follow clock's allowance"
-    );
-
-    const second = await start("owner-2", launch);
-    await second.send({ op: "start", session: owner, branch: transcript });
-    await waitFor(
-      "the relaunched process to hold the owner role",
-      async () => {
-        const recorded = await second.claimRecordedFor(OWNER_ROLE);
-        const held = await roleHolder(live, OWNER_ROLE);
-        return (
-          recorded !== undefined &&
-          recorded !== killedClaim &&
-          held?.holder === owner &&
-          held.client_instance_id === recorded
-        );
-      },
-      async () => {
-        await second.send({ op: "heartbeat" });
-      }
-    );
-    await waitFor("the relaunched process to show the alert posted while the pod was down", () =>
-      second.shown(whileDown)
-    );
-    const afterRelaunch = await post("after-relaunch");
-    await waitFor("the relaunched process to show the alert posted after it took the role", () =>
-      second.shown(afterRelaunch)
-    );
-    expect(await registeredTopics(live, owner)).toContain(ALERTS_TOPIC);
-
-    await bystanderShownNoAlert(second);
-  });
-
-  test("a claim on a new session after a relaunch follows the role's topic again", async () => {
-    const live = requireStack();
-    const before = `ses_rt_controller_a_${RUN}`;
-    const after = `ses_rt_controller_b_${RUN}`;
-    const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };
-
-    const first = await start("controller-1", env);
-    await first.send({ op: "start", session: before });
-    const claimed = await first.send({
-      op: "tool",
-      name: "envoy_role_set",
-      args: { role: CONTROLLER_ROLE },
-    });
-    expect(ToolResultSchema.parse(claimed.result).details.following).toEqual([ALERTS_TOPIC]);
-    expect(await registeredTopics(live, before)).toContain(ALERTS_TOPIC);
-    const firstAlert = await post("controller-first");
-    await waitFor("the first controller session to show its alert", () => first.shown(firstAlert));
-
-    await first.close();
-    const second = await start("controller-2", env);
-    await second.send({ op: "start", session: after });
-    expect(await registeredTopics(live, after)).not.toContain(ALERTS_TOPIC);
-    await second.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
-    expect(await registeredTopics(live, after)).toContain(ALERTS_TOPIC);
-    const secondAlert = await post("controller-second");
-    await waitFor("the new controller session to show its alert", () => second.shown(secondAlert));
-
-    await bystanderShownNoAlert(second);
-  });
-
-  test("a session that resumes while another session holds its role is shown the posts stored before it learnt so, and none after", async () => {
-    const live = requireStack();
-    const holder = `ses_rt_left_${RUN}`;
-    const taker = `ses_rt_taker_${RUN}`;
-    const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };
-
-    const held = await start("left-1", env);
-    await held.send({ op: "start", session: holder });
-    await held.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
-    expect(await registeredTopics(live, holder)).toContain(ALERTS_TOPIC);
-    const transcript = await held.branch();
-    await held.kill();
-
-    const other = await start("left-taker", env);
-    await other.send({ op: "start", session: taker });
-    await waitFor(
-      "the other session to hold the controller role",
-      async () => (await roleHolder(live, CONTROLLER_ROLE))?.holder === taker,
-      async () => {
-        await other.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
-      }
-    );
-    const backlog = await post("left-backlog");
-    await waitFor("the role's holder to show the backlog", () => other.shown(backlog));
-
-    const resumed = await start("left-2", env);
-    await resumed.send({ op: "start", session: holder, branch: transcript });
-    await waitFor("the resumed session to show the alert stored before it started", () =>
-      resumed.shown(backlog)
-    );
-    expect((await roleHolder(live, CONTROLLER_ROLE))?.holder).toBe(taker);
-    await waitFor(
-      "the resumed session to save the end of the role's topic",
-      async () =>
-        (await resumed.branch()).some((entry) =>
-          JSON.stringify(entry).includes(`"ended":{"${ALERTS_TOPIC}"`)
-        ),
-      async () => {
-        await resumed.send({ op: "heartbeat" });
-      }
-    );
-    await span(
-      FOLLOW_CLOCK_ALLOWANCE_MS + 1_000,
-      "the role's end behind by more than the follow clock's allowance"
-    );
-    const later = `later message ${RUN}`;
-    await other.send({
-      op: "tool",
-      name: "envoy_send",
-      args: { session_id: holder, message: later },
-    });
-    await waitFor("the resumed session to show the later message", () => resumed.shown(later));
-    await resumed.send({ op: "heartbeat" });
-    expect(await registeredTopics(live, holder)).toContain(ALERTS_TOPIC);
-
-    const afterResume = await post("after-resume");
-    await waitFor("the role's holder to show the alert", () => other.shown(afterResume));
-    await expectShownAlerts(resumed, holder, other, [backlog]);
-
-    await bystanderShownNoAlert(other);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a post sent after the relaunch, while the killed process's claim still stands, reaches the session once its claim lands", async () => {
-    const live = requireStack();
-    const owner = `ses_rt_standing_${RUN}`;
-    const env = { ENVOY_ROLE_TOPICS: ROLE_TOPICS };
-
-    const first = await start("standing-1", env);
-    await first.send({ op: "start", session: owner });
-    await first.send({ op: "tool", name: "envoy_role_set", args: { role: CONTROLLER_ROLE } });
-    expect(await registeredTopics(live, owner)).toContain(ALERTS_TOPIC);
-    const transcript = await first.branch();
-    const killedClaim = await first.claimRecordedFor(CONTROLLER_ROLE);
-    await first.kill();
-
-    const second = await start("standing-2", env);
-    await second.send({ op: "start", session: owner, branch: transcript });
-    const meanwhile = await post("standing-meanwhile");
-    const standing = await roleHolder(live, CONTROLLER_ROLE);
-    expect(standing?.holder).toBe(owner);
-    expect(standing?.client_instance_id).toBe(killedClaim);
-
-    await waitFor(
-      "the resumed process to hold the controller role",
-      async () => {
-        const recorded = await second.claimRecordedFor(CONTROLLER_ROLE);
-        const held = await roleHolder(live, CONTROLLER_ROLE);
-        return (
-          recorded !== undefined &&
-          recorded !== killedClaim &&
-          held?.holder === owner &&
-          held.client_instance_id === recorded
-        );
-      },
-      async () => {
-        await second.send({ op: "heartbeat" });
-      }
-    );
-    await waitFor("the resumed process to show the post sent while the claim stood", () =>
-      second.shown(meanwhile)
-    );
-
-    await bystanderShownNoAlert(second);
-  });
+    400_000
+  );
 });

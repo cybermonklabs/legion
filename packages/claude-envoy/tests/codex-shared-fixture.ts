@@ -192,6 +192,8 @@ async function startSharedAppServer(
     readonly dispatch?: (request: Request) => Promise<Response>
     readonly native?: NativeSettings
     readonly paths?: PathBroker
+    readonly natsUrl?: string
+    readonly envoyUrl?: string
   } = {},
 ) {
   const root = makeDirectory()
@@ -367,10 +369,10 @@ async function startSharedAppServer(
       }
     : {}
   const services: CodexServices = {
-    ENVOY_NATS_URL: hub.url,
+    ENVOY_NATS_URL: options.natsUrl ?? hub.url,
     ...(options.native === undefined ? {} : { ENVOY_NATIVE_NATS_URL: hub.url }),
     ...(paths === undefined ? {} : { ENVOY_NATIVE_NATS_URL: paths.nativeUrl }),
-    ENVOY_URL: listener.url.origin,
+    ENVOY_URL: options.envoyUrl ?? listener.url.origin,
     ...(options.dispatch === undefined
       ? {}
       : { DISPATCH_URL: listener.url.origin, DISPATCH_TOKEN: fixtureSecret("dispatch") }),
