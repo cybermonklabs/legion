@@ -16,7 +16,6 @@ import type {
   AskVerdict,
   AskWithTrees,
   CarryCheckResultInput,
-  CheckBlock,
   CheckResultDryRun,
   CheckResultRecorded,
   CheckResultRetracted,
@@ -747,12 +746,8 @@ interface RequestRead extends DocumentRead {
   readonly noRouteStands?: boolean;
 }
 
-export type IssueCheck = Omit<CheckBlock, "compared_nothing"> & {
-  readonly compared_nothing?: CheckBlock["compared_nothing"] | CheckV2["compared_nothing"];
-};
-
 export type IssueResults = Omit<IssueCheckResults, "checks"> & {
-  readonly checks: readonly IssueCheck[] | null;
+  readonly checks: readonly CheckV2[] | null;
 };
 
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };

@@ -1355,12 +1355,8 @@ async function lineOf(input: {
           check.ci_check === undefined || check.ci_check.trim() === ""
             ? null
             : check.ci_check.trim(),
-        passStands: (check.pass_stands.answer === "yes"
-          ? "yes"
-          : check.pass_stands.answer === "no"
-            ? "no"
-            : "unknown") as CheckRead["passStands"],
-        passReason: check.pass_stands.reason ?? "",
+        passStands: check.pass_stands?.answer ?? "unknown",
+        passReason: check.pass_stands?.reason ?? "",
       }));
     } catch (error) {
       process.stderr.write(`${row.issue}: the results did not answer: ${messageOf(error)}\n`);
