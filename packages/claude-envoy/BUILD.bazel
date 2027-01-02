@@ -1079,21 +1079,30 @@ tool_harness_test(
     tools = ["jq"],
 )
 
-bun_test(
-    name = "bun_test_full_log_sends",
-    size = "medium",
-    srcs = ["tests/full-log-sends.test.ts"],
-    data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 300,
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-        "LEGION_E2E_DISPATCH_STACK": "1",
-        "LEGION_E2E_ENVOY_STACK": "1",
-    },
-    script = "test:main",
-    tmpdir_left_empty = True,
-    tools = ["envoy_stack"],
-)
+[
+    bun_test(
+        name = "bun_test_full_log_sends_" + part,
+        size = "small",
+        srcs = ["tests/full-log-sends.test.ts"],
+        bun_args = [
+            "-t",
+            "'%s'" % rows,
+        ],
+        data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+            "LEGION_E2E_DISPATCH_STACK": "1",
+            "LEGION_E2E_ENVOY_STACK": "1",
+        },
+        script = "test:main",
+        tmpdir_left_empty = True,
+        tools = ["envoy_stack"],
+    )
+    for part, rows in {
+        "rest": "^(?!.*refuses for 20 seconds )",
+        "wait": "refuses for 20 seconds ",
+    }.items()
+]
 
 filegroup(
     name = "reads_scripts_e2e_lib",
