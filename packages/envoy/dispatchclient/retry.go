@@ -29,6 +29,7 @@ func Retry(ctx context.Context, doer Doer, clock Clock, req *http.Request) (*htt
 
 type retryOptions struct {
 	tokenNotChecked bool
+	deadlineMargin  time.Duration
 }
 
 func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, options retryOptions) (*http.Response, error, bool) {
@@ -42,6 +43,8 @@ func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, optio
 	if !ok {
 		deadline = clock.Now().Add(30 * time.Second)
 	}
+	lastAsk := deadline.Add(-options.deadlineMargin)
+	tooLate := func(at time.Time) bool { return at.After(lastAsk) || !at.Before(deadline) }
 	read := isRead(req.Method)
 	canReplay := (read || req.Header.Get(contracts.IdempotencyKeyHeader) != "") &&
 		(req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
@@ -78,7 +81,7 @@ func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, optio
 			delay = max(pauses[attempt], asked)
 			attempt++
 		}
-		if !now.Add(delay).Before(deadline) {
+		if tooLate(now.Add(delay)) {
 			return resp, err, priorUncertain
 		}
 		select {
@@ -86,7 +89,7 @@ func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, optio
 			return resp, err, priorUncertain
 		case <-clock.After(delay):
 		}
-		if contextError(ctx, clock) != nil || !clock.Now().Before(deadline) {
+		if contextError(ctx, clock) != nil || tooLate(clock.Now()) {
 			return resp, err, priorUncertain
 		}
 

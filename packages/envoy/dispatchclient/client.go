@@ -121,7 +121,7 @@ func (c *client) Send(ctx context.Context, input Request, answer any) (Answer, e
 		req.Header.Set(contracts.DispatchInvocationIDHeader, input.Invocation.ID)
 		req.Header.Set(contracts.DispatchInvocationDigestHeader, input.Invocation.Digest)
 	}
-	result, err := c.exchange(req, c.opts.Doer, &retryOptions{tokenNotChecked: input.RetryTokenNotChecked})
+	result, err := c.exchange(req, c.opts.Doer, &retryOptions{tokenNotChecked: input.RetryTokenNotChecked, deadlineMargin: input.RetryDeadlineMargin})
 	if err != nil {
 		return result, err
 	}
