@@ -45,6 +45,14 @@ func (statedTree) JSONSchemaBytes() ([]byte, error) {
 
 func (statedTree) InlineJSONSchema() {}
 
+type statedScope struct{ Named bool }
+
+func (statedScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type": ["string", "null"]}`), nil
+}
+
+func (statedScope) InlineJSONSchema() {}
+
 type statedChoice json.RawMessage
 
 func (statedChoice) JSONSchemaBytes() ([]byte, error) {
@@ -91,8 +99,72 @@ type nullForms struct {
 	Tree      statedTree             `json:"tree,omitempty"`
 	Trees     []statedTree           `json:"trees,omitempty"`
 	Grown     map[string]*statedTree `json:"grown,omitempty"`
+	Scope     statedScope            `json:"scope,omitzero"`
 	Told      *nullOwner             `json:"told" description:"who was told"`
 	*NullHead
+}
+
+type PointerBase struct {
+	Base string `json:"base"`
+}
+
+type NullTail struct {
+	Tail string `json:"tail" required:"true"`
+}
+
+type pointerMembers struct {
+	PointerBase
+	*NullHead
+	*NullTail
+	Own string `json:"own"`
+}
+
+type ValueBase struct {
+	Value string `json:"base"`
+}
+
+type coveredPointers struct {
+	*PointerBase `json:"held"`
+	*NullTail
+	ValueBase
+	Cover string `json:"tail"`
+}
+
+type TitledBase struct {
+	Title string `json:"title"`
+}
+
+type hiddenField struct {
+	title string
+	*TitledBase
+	Own string `json:"own"`
+}
+
+// TestNoMemberOfAnEmbeddedPointerIsRequired: encoding/json leaves it out where the pointer is nil. A request
+// body still requires the one that its tag names, and an answer the one that covers it: a field of the
+// object itself with the same name. An embedded pointer with a name is a member as any other, and holds
+// the members of its struct inside. A field that is not exported is no member and covers none.
+func TestNoMemberOfAnEmbeddedPointerIsRequired(t *testing.T) {
+	t.Parallel()
+	plain := reflect.TypeFor[pointerMembers]()
+	for name, c := range map[string]struct {
+		of   reflect.Type
+		sets SchemaSets
+		want []string
+	}{
+		"an answer":             {plain, SchemaSets{}, []string{"base", "own"}},
+		"a request body":        {plain, SchemaSets{Requests: []reflect.Type{plain}}, []string{"tail"}},
+		"an answer that covers": {reflect.TypeFor[coveredPointers](), SchemaSets{}, []string{"base", "held", "tail"}},
+		"an answer that hides":  {reflect.TypeOf(hiddenField{title: "own"}), SchemaSets{}, []string{"own"}},
+	} {
+		registry := NewRegistry(nil)
+		registry.Schema(c.of, true, "")
+		FinishSchemas(registry, 2, c.sets)
+		got := slices.Sorted(slices.Values(registry.Map()[SchemaName(c.of)].Required))
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s requires %v, want %v", name, got, c.want)
+		}
+	}
 }
 
 // TestThePassReadsTheGoField holds what FinishSchemas reads of a field to each form of it. A pointer,
@@ -100,7 +172,8 @@ type nullForms struct {
 // says that the server never does, and nullable:"true" that it does though the field is left out
 // when it is empty, as ornull:"true" says of a pointer to an object. A pointer to a number has no format but the one that its tag gives. An embedded
 // pointer has no member of its own, and neither has a field that is not exported. A type that states
-// its schema in place keeps it, also in a list and in a map, and the tag description gives a text as doc does.
+// its schema in place keeps it, also in a list and in a map, and is no component, and the tag description
+// gives a text as doc does.
 func TestThePassReadsTheGoField(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -144,9 +217,13 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"tree": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"},
 			"trees": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
 			"grown": {"type": "object", "additionalProperties": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
+			"scope": {"type": ["string", "null"]},
 			"told": {"description": "who was told", "anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
 		}`)
+		if registry.Map()["StatedScope"] != nil {
+			t.Errorf("/api/v%d: a struct that states its schema in place is a component too: %v", version, names(registry))
+		}
 	}
 }
 

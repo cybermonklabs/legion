@@ -20,11 +20,14 @@ import (
 //
 // Requests holds each type that a request body reaches, and no answer: its object stays open in
 // /api/v2, and it requires only the members tagged required:"true". LeftOutAtACut holds each member
-// that an answer at a past time leaves out, which its object does not require. WriteRecipients is the
-// type of the member of a write's answer that names who the write reaches.
+// that an answer at a past time leaves out, which its object does not require. Closed holds each type
+// that writes its own JSON and only members that its Go fields state, so its object is closed in
+// /api/v2 as any other. WriteRecipients is the type of the member of a write's answer that names who
+// the write reaches.
 type SchemaSets struct {
 	Requests        []reflect.Type
 	LeftOutAtACut   map[SchemaMember]bool
+	Closed          map[reflect.Type]bool
 	WriteRecipients reflect.Type
 }
 
@@ -135,8 +138,9 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 
 // FinishSchemas is the pass after the build. It gives each request body's object the members tagged
 // required:"true" as its required ones, closes each other object in /api/v2 and none in /api/v1, and
-// states each struct that has no name where another component holds it (InPlace). The rest is what
-// Huma does not read as the document states it:
+// states each struct that has no name where another component holds it (InPlace). An object that
+// writes its own JSON stays open, since its Go fields need not say what it writes, unless
+// SchemaSets.Closed holds it. The rest is what Huma does not read as the document states it:
 //
 //   - A pointer, a map and a list can be null where encoding/json writes them when they are nil.
 //     Huma lets a pointer to a scalar be null, and loses it for an object and for a type that is
@@ -153,7 +157,10 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
-//     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
+//     table's emitter reads) has that schema as a field, and as what a field lists or maps to, and
+//     is no component.
+//   - A member that an embedded pointer brings is not required, since encoding/json leaves it out where
+//     the pointer is nil.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
@@ -162,6 +169,10 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		schema := components[name]
 		finishValues(schema)
 		built := r.TypeFromRef(SchemaPrefix + name)
+		if built != nil && inlineSchemaType(built) {
+			delete(components, name)
+			continue
+		}
 		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
 			continue
 		}
@@ -171,11 +182,18 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		}
 		followFields(schema, built, version)
 		schema.AdditionalProperties = nil
-		switch {
-		case requests[of]:
+		if requests[of] {
 			schema.Required = taggedRequired(built)
-		case version == 2:
-			schema.AdditionalProperties = false
+		} else {
+			left := MembersOfPointers(built)
+			schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool {
+				optional := left[member]
+				left[member] = true
+				return optional
+			})
+			if version == 2 && (!MarshalsItself(of) || sets.Closed[of]) {
+				schema.AdditionalProperties = false
+			}
 		}
 		schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool {
 			return sets.LeftOutAtACut[SchemaMember{Owner: of, Name: member}]
@@ -187,6 +205,11 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			InPlace(r, schema)
 		}
 	}
+}
+
+func MarshalsItself(t reflect.Type) bool {
+	marshaler := reflect.TypeFor[json.Marshaler]()
+	return t.Implements(marshaler) || reflect.PointerTo(t).Implements(marshaler)
 }
 
 // IsUnnamed reports whether the component name is that of a struct with no name of its own, which is
@@ -422,6 +445,47 @@ func finishValues(schema *huma.Schema) {
 	for _, arm := range slices.Concat(schema.AnyOf, schema.OneOf, schema.AllOf) {
 		finishValues(arm)
 	}
+}
+
+// MembersOfPointers holds each member of the object of t, and whether encoding/json leaves it out where an
+// embedded pointer is nil. Of two fields with one name, encoding/json writes the one that is embedded less deep.
+func MembersOfPointers(t reflect.Type) map[string]bool {
+	type holder struct {
+		of      reflect.Type
+		pointer bool
+	}
+	members, seen := map[string]bool{}, map[reflect.Type]bool{}
+	for level := []holder{{of: t}}; len(level) > 0; {
+		var deeper []holder
+		found := map[string]bool{}
+		for _, held := range level {
+			if held.of == nil || held.of.Kind() != reflect.Struct || seen[held.of] {
+				continue
+			}
+			seen[held.of] = true
+			for index := range held.of.NumField() {
+				field := held.of.Field(index)
+				if !field.IsExported() && !field.Anonymous {
+					continue
+				}
+				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+				if field.Anonymous && name == "" {
+					embedded := holder{field.Type, held.pointer}
+					if field.Type.Kind() == reflect.Pointer {
+						embedded = holder{field.Type.Elem(), true}
+					}
+					deeper = append(deeper, embedded)
+					continue
+				}
+				name = cmp.Or(name, field.Name)
+				if _, covered := members[name]; !covered || found[name] {
+					members[name], found[name] = members[name] || held.pointer, true
+				}
+			}
+		}
+		level = deeper
+	}
+	return members
 }
 
 func taggedRequired(t reflect.Type) []string {

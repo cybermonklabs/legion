@@ -440,7 +440,7 @@ func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 		original, err := api.OpenAPIEmitterSchemaForTest(emitter, model.Project{})
 		if err != nil {
 			t.Fatal(err)
@@ -493,7 +493,7 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 	t.Parallel()
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
 		fresh := func() *api.OpenAPIEmitterForTest {
-			emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+			emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 			return emitter
 		}
 		declares := func(emitter *api.OpenAPIEmitterForTest, roots ...any) map[string]map[string]any {
@@ -1003,8 +1003,49 @@ func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []strin
 	return required
 }
 
+type (
+	openAPISharedPart struct {
+		Size int `json:"size"`
+	}
+	openAPITakesPart struct {
+		Part openAPISharedPart `json:"part"`
+	}
+	openAPIAnswersPart struct {
+		Part openAPISharedPart `json:"part"`
+	}
+)
+
+// TestAnObjectThatOnlyAnOperationAnswersIsAnAnswers holds the schema of an object in a row's body to the
+// form of an answer's where an operation answers it, since the operations' own part states it in that form.
+func TestAnObjectThatOnlyAnOperationAnswersIsAnAnswers(t *testing.T) {
+	t.Parallel()
+	row := core.ApiRoute{Version: core.ApiV2, Method: http.MethodPost, Pattern: "/api/v2/scratch-parts", Shape: core.RouteShape{Request: openAPITakesPart{}}}
+	operation := core.ApiRoute{Version: core.ApiV2, Method: http.MethodGet, Pattern: "/api/v2/scratch-parts", Shape: core.RouteShape{Response: openAPIAnswersPart{}}}
+	for name, test := range map[string]struct {
+		operations []core.ApiRoute
+		closed     any
+		required   []string
+	}{
+		"no operation answers it": {nil, nil, nil},
+		"an operation answers it": {[]core.ApiRoute{operation}, false, []string{"size"}},
+	} {
+		emitter, _ := api.NewOpenAPIEmitterForTest(core.ApiV2, []core.ApiRoute{row}, test.operations)
+		if _, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPITakesPart{}); err != nil {
+			t.Fatal(err)
+		}
+		part := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas["OpenAPISharedPart"]
+		if part == nil {
+			t.Fatalf("%s: the document holds no schema OpenAPISharedPart", name)
+		}
+		if required := openAPIRequiredOf(t, name, part); part["additionalProperties"] != test.closed || !slices.Equal(required, test.required) {
+			t.Errorf("%s: additionalProperties is %v and required is %v, want %v and %v", name, part["additionalProperties"], required, test.closed, test.required)
+		}
+	}
+}
+
 type openAPIPointerMembers struct {
 	Carried int `json:"carried"`
+	Tagged  int `json:"tagged" required:"true"`
 }
 
 type openAPIPointerHolder struct {
@@ -1022,7 +1063,7 @@ func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
 		t.Fatalf("a holder whose embedded pointer is nil marshals to %s, want its own member alone", written)
 	}
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil, nil)
 		root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIPointerHolder{})
 		if err != nil {
 			t.Fatal(err)
@@ -1030,8 +1071,8 @@ func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
 		name := strings.TrimPrefix(fmt.Sprint(root["$ref"]), api.SchemaPrefix)
 		holder := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas[name]
 		properties, _ := holder["properties"].(map[string]any)
-		if properties["own"] == nil || properties["carried"] == nil {
-			t.Fatalf("the schema %q of the holder is %v, want the members own and carried", name, holder)
+		if properties["own"] == nil || properties["carried"] == nil || properties["tagged"] == nil {
+			t.Fatalf("the schema %q of the holder is %v, want the members own, carried and tagged", name, holder)
 		}
 		if required := openAPIRequiredOf(t, name, holder); !slices.Equal(required, []string{"own"}) {
 			t.Errorf("%s requires %v, want own alone", name, required)

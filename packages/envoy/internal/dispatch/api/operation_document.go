@@ -35,6 +35,14 @@ func StampedOperations(file OpenAPIFile, composed []core.Route) []humaserve.Stam
 	return operations
 }
 
+func operationRoutes(document string, composed []core.Route) []core.ApiRoute {
+	var routes []core.ApiRoute
+	for _, operation := range StampedOperations(OpenAPIFile{Path: document}, composed) {
+		routes = append(routes, operation.Route())
+	}
+	return routes
+}
+
 func operationDocumentPath(operation core.ApiRoute, testHook bool) string {
 	switch {
 	case testHook:
@@ -102,7 +110,7 @@ func SchemaSets(file OpenAPIFile, composed []core.Route, operations []humaserve.
 		return strings.Compare(routing.GoTypeName(a), routing.GoTypeName(b))
 	})
 	return routing.SchemaSets{
-		Requests: requests, LeftOutAtACut: membersLeftOutAtACut(routes), WriteRecipients: reflect.TypeFor[model.WriteRecipients](),
+		Requests: requests, LeftOutAtACut: membersLeftOutAtACut(routes), Closed: closedObjects, WriteRecipients: reflect.TypeFor[model.WriteRecipients](),
 	}, nil
 }
 

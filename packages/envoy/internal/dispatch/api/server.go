@@ -746,11 +746,11 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(servedV2)
 	s.V2Routes = servedV2
 	s.openAPI = ServedOpenAPI{
-		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument, join: s.Deps.JoinOpenAPI,
+		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument(s.Deps.Routes), join: s.Deps.JoinOpenAPI,
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument(s.Deps.Routes), join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers

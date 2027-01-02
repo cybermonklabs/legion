@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,10 +17,15 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/docbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -61,14 +67,17 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	composition := app.BuildSets(append(app.Modules(), scratchModule()), append(humadoc.Sets(), scratchops.Operations), everyRouteDeps)
+	sets := append(humadoc.Sets(), scratchops.Operations)
+	composition := app.BuildSets(append(app.Modules(), scratchModule()), sets, everyRouteDeps)
 	joined, err := composition.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
 	composed := map[string]bool{api.RUMForward.Method + " " + api.RUMForward.Pattern: true}
+	routes := make([]core.Route, 0, len(composition.Routes))
 	for _, route := range composition.Routes {
 		composed[route.Key()] = true
+		routes = append(routes, route.Route)
 	}
 	stated := map[string]bool{}
 	for _, file := range joined {
@@ -168,8 +177,15 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 				}
 			}
 		}
+		noRows := rows[index]
+		noRows.Bytes = []byte(`{"paths": {}, "components": {"schemas": {}}}`)
+		part, err := docbuild.Join(noRows, routes, sets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		operations := readDocument(t, part)
 		for name, schema := range before.Components.Schemas {
-			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
+			_, shared := operations.Components.Schemas[name]
 			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
@@ -244,5 +260,89 @@ func TestTheDocumentIsWrittenWhereAModuleServesAComputation(t *testing.T) {
 	}
 	if !strings.Contains(stated.Description, "Render a text.") {
 		t.Errorf("the /api/v2 document states the computation as %.300q, want the module's operation", stated.Description)
+	}
+}
+
+// TestNoPartRequiresAMemberThatAnOperationLeavesOut adds a read that leaves out, at a past time, the id of
+// an actor. Rows of package api answer an actor with its id at every time in each document, and a
+// document states that schema once, as it is written and as a server answers it.
+func TestNoPartRequiresAMemberThatAnOperationLeavesOut(t *testing.T) {
+	t.Parallel()
+	type input struct {
+		routing.Chain
+		routing.PastTime
+	}
+	type act struct {
+		Actor model.Actor `json:"actor"`
+	}
+	type output struct{ Body act }
+	const servedV2, servedInternal = "/api/v2/openapi", "/api/internal/openapi"
+	requiresID := func(name string, document []byte) bool {
+		t.Helper()
+		var actor struct{ Required []string }
+		if err := json.Unmarshal(readDocument(t, document).Components.Schemas["Actor"], &actor); err != nil {
+			t.Fatalf("the schema Actor of %s: %v", name, err)
+		}
+		if !slices.Contains(actor.Required, "kind") {
+			t.Errorf("the schema Actor of %s requires %v, want its kind", name, actor.Required)
+		}
+		return slices.Contains(actor.Required, "id")
+	}
+	rows, err := api.RenderOpenAPI(apptest.Composed(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range rows {
+		if !requiresID(file.Path, file.Bytes) {
+			t.Fatalf("the rows of %s require no id of an actor, so this test proves nothing", file.Path)
+		}
+	}
+	for name, test := range map[string]struct {
+		versions routing.Versions
+		programs []routing.Program
+		leftOut  []string
+	}{
+		"both versions": {leftOut: []string{api.OpenAPIDocumentPath, api.OpenAPIV2DocumentPath, servedV2}},
+		"internal": {
+			versions: routing.OnlyInternal, programs: []routing.Program{routing.LegionDaemon},
+			leftOut: []string{api.OpenAPIInternalDocumentPath, servedInternal},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set := routing.NewSet("scratch", routing.Policy{})
+			read := routing.Declare(set, routing.Operation[input, output]{
+				Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch-act", Description: "Read who acted."},
+				Policy: routing.Policy{
+					Versions: test.versions, Programs: test.programs,
+					Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment,
+					Resource: "scratch-act", Kind: routing.KindSingleton,
+					Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut it answers no id."},
+					AbsentFields: []absent.Field{{Pointer: "/actor/id", Reason: asof.ReasonNoEvent}},
+				},
+			})
+			served := apptest.Serving("scratch", routing.Bind(read, func(context.Context, *input) (*output, error) { return nil, nil }, routing.Hooks{}))
+			files, err := app.BuildSets(append(app.Modules(), served), append(humadoc.Sets(), set), everyRouteDeps).RenderOpenAPI()
+			if err != nil {
+				t.Fatal(err)
+			}
+			documents := map[string][]byte{}
+			for _, file := range files {
+				documents[file.Path] = file.Bytes
+			}
+			server := apptest.New(t, apptest.WithModule(served), apptest.WithSet(set))
+			for _, path := range []string{servedV2, servedInternal} {
+				answer := httptest.NewRecorder()
+				server.Mux.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+				if answer.Code != http.StatusOK {
+					t.Fatalf("GET %s answered %d %s", path, answer.Code, answer.Body)
+				}
+				documents[path] = answer.Body.Bytes()
+			}
+			for path, document := range documents {
+				if got, want := requiresID(path, document), !slices.Contains(test.leftOut, path); got != want {
+					t.Errorf("the schema Actor of %s requires its id: %t, want %t", path, got, want)
+				}
+			}
+		})
 	}
 }

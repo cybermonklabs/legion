@@ -160,7 +160,14 @@ type closedHolder struct {
 	Request requestPart           `json:"request"`
 	Answer  answerPart            `json:"answer"`
 	ByName  map[string]answerPart `json:"by_name"`
+	Written selfWritten           `json:"written"`
 }
+
+type selfWritten struct {
+	Name string `json:"name"`
+}
+
+func (*selfWritten) MarshalJSON() ([]byte, error) { return []byte(`{}`), nil }
 
 type inlineSchema struct{}
 
@@ -320,7 +327,7 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 			registry := NewRegistry(nil)
 			registry.Schema(reflect.TypeFor[closedHolder](), true, "")
 			FinishSchemas(registry, version, SchemaSets{Requests: []reflect.Type{reflect.TypeFor[requestPart]()}})
-			want := map[string]any{"RequestPart": nil, "AnswerPart": nil, "ClosedHolder": nil}
+			want := map[string]any{"RequestPart": nil, "AnswerPart": nil, "ClosedHolder": nil, "SelfWritten": nil}
 			if version == 2 {
 				want["AnswerPart"], want["ClosedHolder"] = false, false
 			}
@@ -332,6 +339,12 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 			}
 			requireJSON(t, "a map's value", property(t, registry, "ClosedHolder", "by_name")["additionalProperties"],
 				`{"$ref": "#/components/schemas/AnswerPart"}`)
+		}
+		registry := NewRegistry(nil)
+		registry.Schema(reflect.TypeFor[closedHolder](), true, "")
+		FinishSchemas(registry, 2, SchemaSets{Closed: map[reflect.Type]bool{reflect.TypeFor[selfWritten](): true}})
+		if closed := component(t, registry, "SelfWritten")["additionalProperties"]; closed != false {
+			t.Errorf("SelfWritten, which the sets close, has additionalProperties %v, want false", closed)
 		}
 	})
 
