@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "locksteps",
+    testonly = True,  # keep
+    srcs = [
+        "ask_transition_lock_steps.go",
+        "doc.go",
+        "object_node_lock_steps.go",
+        "store_writer_lock_steps.go",
+        "v2_every_create_stores_its_node.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/going",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/api/conversations",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/conversationkit",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

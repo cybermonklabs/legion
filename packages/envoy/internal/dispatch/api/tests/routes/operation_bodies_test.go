@@ -36,6 +36,19 @@ func (body *namedPaint) ValidateJSONBody([]byte) error {
 	return nil
 }
 
+// newlyNamedPaint is namedPaint at an address that refuses each value of its input with one code.
+type newlyNamedPaint struct {
+	Colour string `json:"colour"`
+	Code   string `json:"code"`
+}
+
+func (body *newlyNamedPaint) ValidateJSONBody([]byte) error {
+	if body.Colour != "" && body.Code != "" {
+		return core.Errorf(apicode.InvalidInput, "give colour or code, not both")
+	}
+	return nil
+}
+
 type layeredPaint struct {
 	Layers json.RawMessage `json:"layers"`
 	Coats  int             `json:"coats"`
@@ -68,7 +81,7 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 	rig := testserver.NewOperationRig(t)
 	server := served(t, rig.Deps(),
 		writing[paintNote]("notes").AtServedAddress(), writing[namedPaint]("named").AtServedAddress(), writing[layeredPaint]("layered").AtServedAddress(),
-		writing[paintNote]("new-notes"), writing[namedPaint]("new-named"))
+		writing[paintNote]("new-notes"), writing[newlyNamedPaint]("new-named"))
 	for _, sent := range []struct {
 		why, noun, body string
 		status          int

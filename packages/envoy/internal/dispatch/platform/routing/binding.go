@@ -33,10 +33,10 @@ import (
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
 // does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
-// typed handler returned as its error, which Huma writes itself, so that the server keeps the same
-// record of it as of one that its own writers write. DropAnswer lets go of the request's
-// Idempotency-Key, with no answer kept under it, where Huma refused the request before its handler
-// began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
+// typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
+// server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
+// request's Idempotency-Key, with no answer kept under it, where the request was refused before its
+// handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
 // LeaveOut.
 type Request struct {
 	Query       any
@@ -62,7 +62,7 @@ type Request struct {
 	handling, refused bool
 }
 
-// MarkRefused notes that Huma refused the request. Huma asks the error constructor for the refusal of
+// MarkRefused notes that the request was refused before its handler. Huma asks the error constructor for the refusal of
 // a typed handler's error too, and that one is the handler's own answer: once the handler has begun,
 // MarkRefused does nothing.
 func (request *Request) MarkRefused() { request.refused = request.refused || !request.handling }
@@ -205,18 +205,17 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		if !ok {
 			return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
 		}
-		if err := fill(reflect.ValueOf(input).Elem(), request); err != nil {
-			return nil, err
+		var output *O
+		err := fill(reflect.ValueOf(input).Elem(), request)
+		if err != nil {
+			request.MarkRefused()
+		} else {
+			request.handling = true
+			output, err = h(ctx, input)
 		}
-		request.handling = true
-		output, err := h(ctx, input)
-		if refusal, refused := errors.AsType[*Problem](err); refused {
-			if refusal.code == "" {
-				return nil, fmt.Errorf("the handler answered an error that Huma made, %d %q, which has no code of the API", refusal.status, refusal.message)
-			}
-			if request.Refused != nil {
-				request.Refused(refusal)
-			}
+		err = coded(err)
+		if refusal, refused := errors.AsType[*Problem](err); refused && request.Refused != nil {
+			request.Refused(refusal)
 		}
 		if output != nil {
 			if status := reflect.ValueOf(output).Elem().FieldByName("Status"); status.IsValid() && status.Kind() == reflect.Int && status.IsZero() {

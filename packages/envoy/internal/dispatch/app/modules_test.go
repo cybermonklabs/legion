@@ -62,7 +62,7 @@ func TestTheCompositionRefusesARouteThatLeavesAPartOut(t *testing.T) {
 		route := routeOf(t, composed, key).Route
 		route.ModuleForAPI, route.Defaults = "scratch", routing.Policy{}
 		change(&route.Route.RouteRow)
-		return app.Build([]app.Module{scratch(route)}, everyRouteDeps).Faults
+		return app.BuildSets([]app.Module{scratch(route)}, nil, everyRouteDeps).Faults
 	}
 	const write, read = "POST /api/v2/issues/{key}/handoffs", "GET /api/v2/issues"
 	for _, key := range []string{write, read} {
