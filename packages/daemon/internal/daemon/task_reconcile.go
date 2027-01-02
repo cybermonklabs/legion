@@ -3215,9 +3215,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		settle := after
 		after = func(ctx context.Context, tx pgx.Tx) error {
 			// A folded Todo checks the child's new generation only when this transaction entered it.
-			if reopen.Deferred {
-				return nil
-			}
 			return settle(ctx, tx)
 		}
 	}
