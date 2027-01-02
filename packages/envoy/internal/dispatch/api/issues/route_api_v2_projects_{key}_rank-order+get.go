@@ -16,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = core.DeclareRow(projectRankOrderRow)
-
-func projectRankOrderRow(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, FullMembersOnly: true,
@@ -38,7 +36,7 @@ func projectRankOrderRow(s *core.Server) core.RouteRow {
 			Also: []routing.StatusBody{{Status: http.StatusOK, Body: projectRankOrderUnread{}}}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
-}
+})
 
 type projectRankOrderAnswer struct {
 	Project  string   `json:"project"`
