@@ -146,10 +146,10 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
+		r.person(http.MethodPost, "/api/v2/artifacts?issue="+key, map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
 	}
 	if issue.verification != "" {
-		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
+		r.person(http.MethodPost, "/api/v2/artifacts?issue="+key,
 			map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, nil)
 	}
 }
@@ -722,7 +722,7 @@ func (r *doneByChecksRig) documentListing(issue, slug string) (string, []int, er
 		ID   string `json:"id"`
 		Slug string `json:"slug"`
 	}]
-	if err := r.personRead("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug), &artifacts); err != nil {
+	if err := r.personRead("/api/v2/artifacts?issue="+issue+"&slug="+url.QueryEscape(slug), &artifacts); err != nil {
 		return "", nil, err
 	}
 	id := ""
@@ -857,10 +857,10 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 	var current wholeList[struct {
 		Token string `json:"token"`
 	}]
-	if err := r.personRead("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug)+"&include=text", &current); err != nil || len(current) != 1 || current[0].Token == "" {
+	if err := r.personRead("/api/v2/artifacts?issue="+issue+"&slug="+url.QueryEscape(slug)+"&include=text", &current); err != nil || len(current) != 1 || current[0].Token == "" {
 		t.Fatalf("read the token of %s of %s: %v", name, issue, err)
 	}
-	return r.agent(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	return r.agent(http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]any{
 		"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": c.session},
 		"precondition": map[string]string{"document": current[0].Token},
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -51,15 +52,16 @@ func fixtureAttribute(t *testing.T, body []byte, name string) map[string]string 
 
 func servingVersion(t *testing.T, status int, body []byte) *httptest.Server {
 	t.Helper()
+	if status == http.StatusOK {
+		body = dispatchtest.SelectedVersion(t, "ACME-1", body)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path + "?" + r.URL.RawQuery {
-		case "/api/v2/artifacts/plan-1/versions/1?include=blocks&task-identities=true":
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=1":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
 			_, _ = w.Write(body)
-		case "/api/v2/artifacts/plan-1?":
-			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "ACME-1", "slug": "plan-md"})
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
@@ -159,38 +161,38 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			"attributes": []map[string]string{{"name": "steps", "value": "implementer reviewer", "kind": "string"}}},
 		{"id": "b", "type": "plan_task", "from": second, "to": secondEnd, "token": "sha256:b", "references": map[string]int{"comments": 0, "asks": 0}},
 	}
+	selected := func(number int, members map[string]any) map[string]any {
+		maps.Copy(members, map[string]any{"issue_key": "LEGION-12", "slug": "plan-md", "selected_version": map[string]any{"number": number, "named": false}})
+		return members
+	}
+	approval := func(carries any) map[string]any {
+		return map[string]any{"state": "approved", "latest_version": 3, "version": 3, "by": map[string]string{"kind": "session", "id": "ses_planner"},
+			"kind": "plan_review", "carries_version": carries}
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		if r.Method != http.MethodGet {
 			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
 		}
 		switch r.URL.Path + "?" + r.URL.RawQuery {
-		case "/api/v2/artifacts/plan-1/versions/3?include=blocks&task-identities=true", "/api/v2/artifacts/plan-2/versions/3?include=blocks&task-identities=true", "/api/v2/artifacts/plan-3/versions/3?include=blocks&task-identities=true":
-			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 3, "named": false, "blocks": blocks})
-		case "/api/v2/artifacts/plan-1/versions/4?include=blocks&task-identities=true":
-			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 4, "named": false})
-		case "/api/v2/artifacts/plan-1/versions/5?include=blocks&task-identities=true":
-			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 5, "blocks": []map[string]any{
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=3":
+			writeJSON(t, w, selected(3, map[string]any{"markdown": markdown, "blocks": blocks}))
+		case "/api/v2/artifacts/plan-2?include=text,blocks,task_identities&version=3":
+			writeJSON(t, w, selected(3, map[string]any{"markdown": markdown, "blocks": blocks, "role": "plan", "approval": approval(2)}))
+		case "/api/v2/artifacts/plan-3?include=text,blocks,task_identities&version=3":
+			writeJSON(t, w, selected(3, map[string]any{"markdown": markdown, "blocks": blocks, "role": "plan", "approval": approval("x")}))
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=4":
+			writeJSON(t, w, selected(4, map[string]any{"markdown": markdown}))
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=5":
+			writeJSON(t, w, selected(5, map[string]any{"markdown": markdown, "blocks": []map[string]any{
 				{"id": "a", "type": "plan_task", "from": first, "to": len(markdown) + 1, "token": "sha256:a"},
-			}})
-		case "/api/v2/artifacts/plan-1/versions/6?include=blocks&task-identities=true":
-			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 7, "blocks": blocks})
-		case "/api/v2/artifacts/plan-1?":
-			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
-		case "/api/v2/artifacts/plan-2?":
-			writeJSON(t, w, map[string]any{"id": "plan-2", "issue_key": "LEGION-12", "slug": "plan-md", "role": "plan", "approval": map[string]any{
-				"state": "approved", "latest_version": 3, "version": 3, "by": map[string]string{"kind": "session", "id": "ses_planner"},
-				"kind": "plan_review", "carries_version": 2}})
-		case "/api/v2/artifacts/plan-3?":
-			writeJSON(t, w, map[string]any{"id": "plan-3", "issue_key": "LEGION-12", "slug": "plan-md", "role": "plan", "approval": map[string]any{
-				"state": "approved", "latest_version": 3, "version": 3, "by": map[string]string{"kind": "session", "id": "ses_planner"},
-				"kind": "plan_review", "carries_version": "x"}})
-		case "/api/v2/artifacts/plan-1/versions/9?include=blocks&task-identities=true":
+			}}))
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=6":
+			writeJSON(t, w, selected(7, map[string]any{"markdown": markdown, "blocks": blocks}))
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=9":
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]any{"code": "VERSION_NOT_FOUND", "error": "no version 9"})
-		case "/api/v2/artifacts/plan-1/versions/10?include=blocks&task-identities=true":
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Disposition", `attachment; filename="plan-v10.md"; filename*=UTF-8''plan-v10.md`)
-			_, _ = w.Write([]byte(`{"markdown":"","number":10,"version":{"number":10},"blocks":[]}`))
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=10":
+			writeJSON(t, w, selected(10, map[string]any{}))
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
@@ -222,14 +224,14 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 5); err == nil || errors.Is(err, ErrNoBlocks) || !strings.Contains(err.Error(), "block a") {
 		t.Fatalf("a block outside its markdown = %v, want an error naming block a", err)
 	}
-	if _, err := client.PlanDocument(context.Background(), "plan-1", 6); err == nil || !strings.Contains(err.Error(), "version 7") {
+	if _, err := client.PlanDocument(context.Background(), "plan-1", 6); err == nil || !strings.Contains(err.Error(), "at version 6: Dispatch answered version 7") {
 		t.Fatalf("an answer of version 7 for version 6 = %v, want an error naming both", err)
 	}
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 9); !Missing(err) {
 		t.Fatalf("a version Dispatch does not have = %v, want its 404", err)
 	}
 	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) {
-		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile, never a plan", document, err)
+		t.Fatalf("a version that stores a file = %+v, %v; want ErrStoredFile, never a plan", document, err)
 	}
 	t.Run("version zero is rejected before contacting Dispatch", func(t *testing.T) {
 		var requests int
@@ -250,7 +252,7 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			t.Fatal("PlanDocument accepted version 0")
 		}
 		detail := ReadFailureDetail(err)
-		if !strings.Contains(detail, "/api/v2/artifacts/plan-1/versions/0") ||
+		if !strings.Contains(detail, "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=0") ||
 			!regexp.MustCompile(`(?i)\b(positive|at least 1|1 or more|minimum( of)? 1|greater than 0)\b`).MatchString(detail) {
 			t.Errorf("version validation detail = %q, want version 0 and a positive version requirement", detail)
 		}
@@ -291,12 +293,10 @@ func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path + "?" + r.URL.RawQuery {
-		case "/api/v2/artifacts/plan-1/versions/1?include=blocks&task-identities=true":
-			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 1, "blocks": []map[string]any{block(90)}})
-		case "/api/v2/artifacts/plan-1/versions/2?include=blocks&task-identities=true":
-			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 2, "blocks": []map[string]any{block(true)}})
-		case "/api/v2/artifacts/plan-1?":
-			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=1":
+			writeJSON(t, w, map[string]any{"issue_key": "LEGION-12", "selected_version": map[string]int{"number": 1}, "markdown": markdown, "blocks": []map[string]any{block(90)}})
+		case "/api/v2/artifacts/plan-1?include=text,blocks,task_identities&version=2":
+			writeJSON(t, w, map[string]any{"issue_key": "LEGION-12", "selected_version": map[string]int{"number": 2}, "markdown": markdown, "blocks": []map[string]any{block(true)}})
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
@@ -326,17 +326,16 @@ func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
 func versionQueries(t *testing.T) (*HTTPClient, *[]string) {
 	t.Helper()
 	const markdown = ":::plan_task{#a steps=\"implementer\"}\nDo the change.\n:::\n"
+	blocks := []map[string]any{{"id": "a", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "token": "sha256:a"}}
 	var queries []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
+		queries = append(queries, r.URL.RawQuery)
 		switch r.URL.Path {
 		case "/api/v2/artifacts/plan-1/versions/1":
-			queries = append(queries, r.URL.RawQuery)
-			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 1, "blocks": []map[string]any{
-				{"id": "a", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "token": "sha256:a"},
-			}})
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 1, "blocks": blocks})
 		case "/api/v2/artifacts/plan-1":
-			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
+			writeJSON(t, w, map[string]any{"issue_key": "LEGION-12", "selected_version": map[string]int{"number": 1}, "markdown": markdown, "blocks": blocks})
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
@@ -360,7 +359,7 @@ func TestThePlanReadAsksForTaskIdentities(t *testing.T) {
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 1); err != nil {
 		t.Fatalf("the plan read of version 1: %v", err)
 	}
-	if want := []string{"include=blocks&task-identities=true"}; !reflect.DeepEqual(*queries, want) {
+	if want := []string{"include=text,blocks,task_identities&version=1"}; !reflect.DeepEqual(*queries, want) {
 		t.Fatalf("the plan read asked %q, want %q", *queries, want)
 	}
 }

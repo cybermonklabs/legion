@@ -252,6 +252,7 @@ go_test(
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",

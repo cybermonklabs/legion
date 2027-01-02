@@ -382,7 +382,7 @@ func (r *parentWaitRig) verification(issue, check string) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(r.t, r.board.base, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	dispatchCallAs(r.t, r.board.base, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]any{
 		"name": "verification.md", "content": ":::check{#" + check + " when=\"default_branch\"}\nThe parent's own work is on the default branch.\n:::\n",
 	}, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,6 +81,46 @@ func TestAWholeListThatMovesBetweenItsPagesMissesNoRow(t *testing.T) {
 				}
 			case err != nil || !slices.Equal(read, held):
 				t.Errorf("the list is %d rows, %v; want the %d rows Dispatch holds", len(read), err, len(held))
+			}
+		})
+	}
+}
+
+func TestAListIsFollowedToItsLastPage(t *testing.T) {
+	t.Parallel()
+	rows := make([]string, 450)
+	for i := range rows {
+		rows[i] = "row-" + strconv.Itoa(i)
+	}
+	for _, tc := range []struct {
+		name     string
+		next     func(from *string) *string
+		requests int
+		fails    bool
+	}{
+		{name: "pages that each name the next", next: func(from *string) *string { return from }, requests: 3},
+		{name: "a next page of another list", next: func(*string) *string { return new("/api/v2/other?page_token=1") }, requests: 1, fails: true},
+		{name: "a next page at another server", next: func(*string) *string { return new("@other.example/api/v2/rows?page_token=1") }, requests: 1, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if kept := r.URL.Query().Get("issue"); kept != "LEGION-5" {
+					t.Errorf("request %d asks for the rows of %q, want LEGION-5's", requests, kept)
+				}
+				page := dispatchtest.List(r.URL, rows)
+				page.Next = tc.next(page.Next)
+				writeJSON(t, w, page)
+			}))
+			defer server.Close()
+			read, err := followList[string](t.Context(), New(server.URL, dispatchtest.Contract, nil), "/api/v2/rows", url.Values{"issue": {"LEGION-5"}, "limit": {"200"}})
+			if requests != tc.requests {
+				t.Errorf("the client sent %d requests, want %d", requests, tc.requests)
+			}
+			if tc.fails != (err != nil) || !tc.fails && !slices.Equal(read, rows) {
+				t.Errorf("the list is %d rows, %v; want each of the %d rows: %t", len(read), err, len(rows), !tc.fails)
 			}
 		})
 	}

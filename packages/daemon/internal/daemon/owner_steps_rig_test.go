@@ -176,7 +176,7 @@ func (r *ownerStepsRig) documentOf(issue, name, markdown string) string {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": name, "content": markdown}, http.StatusCreated, &created)
+	r.person(http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]string{"name": name, "content": markdown}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.t.Fatalf("Dispatch answered the upload of %s on %s with no artifact id", name, issue)
 	}

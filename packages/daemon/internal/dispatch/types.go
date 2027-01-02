@@ -32,6 +32,7 @@ type Client interface {
 	PostNoticeComment(ctx context.Context, key, rawBody, idempotencyKey string, refusal *dispatchbody.ArtifactRefusal) error
 	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
+	ArtifactAt(ctx context.Context, key, slug string, text bool) (*Artifact, error)
 	UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
@@ -469,12 +470,14 @@ func (r Review) ByPerson() bool {
 }
 
 type Artifact struct {
-	ID            string `json:"id"`
-	Slug          string `json:"slug"`
-	Kind          string `json:"kind"`
-	Primary       bool   `json:"primary"`
-	Role          string `json:"role"`
-	LatestVersion int    `json:"latest_version"`
+	ID            string  `json:"id"`
+	Slug          string  `json:"slug"`
+	Kind          string  `json:"kind"`
+	Primary       bool    `json:"primary"`
+	Role          string  `json:"role"`
+	LatestVersion int     `json:"latest_version"`
+	Retired       bool    `json:"retired"`
+	Markdown      *string `json:"markdown"`
 }
 
 func (a Artifact) Document() bool { return a.Kind == "doc" }
@@ -513,7 +516,7 @@ func WithoutBlocks(err error) (string, bool) {
 	switch {
 	case errors.Is(err, ErrNoBlocks):
 		return err.Error(), true
-	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
+	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == DocumentSchema || refusal.Code == DocumentNewerContent):
 		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true
 	}
 	return "", false
@@ -543,6 +546,11 @@ var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
 
 const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
+
+const (
+	DocumentSchema       = "DOC_SCHEMA"
+	DocumentNewerContent = "DOC_NEWER_CONTENT"
+)
 
 func artifactNotFound(refusal *Error) bool {
 	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
@@ -630,6 +638,10 @@ const (
 )
 
 const ProjectNotFound = "PROJECT_NOT_FOUND"
+
+// PreconditionRequired is the code of an upload to a name that a document holds already, where the upload
+// does not name the version that it replaces.
+const PreconditionRequired = "PRECONDITION_REQUIRED"
 
 func NoRoute(err error) bool {
 	var refusal *Error

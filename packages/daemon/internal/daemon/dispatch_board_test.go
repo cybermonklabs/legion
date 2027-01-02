@@ -70,9 +70,6 @@ type liveDispatch struct {
 	keptLogs          map[string]bool
 	numberedHistory   bool
 	reviewLists       map[string]string
-	blocks            []dispatch.DocumentBlock
-	documentBlocks    map[string][]dispatch.DocumentBlock
-	documents         string
 	refusing, refused map[string]bool
 	retained          map[string][]liveDispatchEvent
 	retainedWrites    map[string]bool
@@ -527,16 +524,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.takeStatusWrite(key, req, w)
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") && strings.Contains(path, "/versions/") && b.blocks != nil:
-		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
-		document := documentOfArtifactPath(path)
-		blocks, named := b.documentBlocks[document]
-		if !named {
-			blocks = b.blocks
-		}
-		b.showBlocks(document, number, blocks, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/artifacts" && b.documents != "":
-		_, _ = io.WriteString(w, b.documents)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews") &&
 		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")) != "":
 		_, _ = io.WriteString(w, b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")))
@@ -828,31 +815,6 @@ func (b *liveDispatch) showIssue(key string, req *http.Request, w http.ResponseW
 	}
 	if err := json.NewEncoder(w).Encode(b.issueBody(key)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue %s: %v", key, err)
-	}
-}
-
-func documentOfArtifactPath(path string) string {
-	document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/")
-	return document
-}
-
-func (b *liveDispatch) showBlocks(document string, number int, blocks []dispatch.DocumentBlock, req *http.Request, w http.ResponseWriter) {
-	var markdown strings.Builder
-	answered := []map[string]any{}
-	for _, block := range blocks {
-		from := markdown.Len()
-		attributes := []map[string]string{}
-		fmt.Fprintf(&markdown, ":::%s{#%s", block.Type, block.ID)
-		for _, name := range slices.Sorted(maps.Keys(block.Attributes)) {
-			fmt.Fprintf(&markdown, " %s=%q", name, block.Attributes[name])
-			attributes = append(attributes, map[string]string{"name": name, "value": block.Attributes[name]})
-		}
-		fmt.Fprintf(&markdown, "}\n%s\n:::", block.Text)
-		answered = append(answered, map[string]any{"id": block.ID, "type": block.Type, "from": from, "to": markdown.Len(), "attributes": attributes})
-		markdown.WriteString("\n\n")
-	}
-	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": answered}); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the version %d of %s: %v", number, document, err)
 	}
 }
 

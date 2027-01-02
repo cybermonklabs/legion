@@ -617,7 +617,7 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 	if token := r.documentToken(key, name); token != "" {
 		upload["precondition"] = map[string]string{"document": token}
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, &uploaded, asSession)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts?issue="+key, upload, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
@@ -639,7 +639,7 @@ func (r *personHandoverRig) writeDocument(key, name, content string) string {
 	}
 	var last []byte
 	testwait.Eventually(t, "Dispatch to take "+name+" on "+key, func() bool {
-		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, asPerson)
+		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v2/artifacts?issue="+key, upload, asPerson)
 		last = answer
 		switch {
 		case status == http.StatusOK || status == http.StatusCreated:
@@ -661,7 +661,7 @@ func (r *personHandoverRig) writeDocument(key, name, content string) string {
 
 func (r *personHandoverRig) documentToken(key, name string) string {
 	r.t.Helper()
-	path := "/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(name) + "&include=text"
+	path := "/api/v2/artifacts?issue=" + key + "&slug=" + url.QueryEscape(name) + "&include=text"
 	var documents wholeList[struct {
 		Token string `json:"token"`
 	}]
@@ -752,7 +752,7 @@ func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string)
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts?issue="+key,
 		map[string]any{"name": "spec.md", "content": markdown, "precondition": map[string]string{"document": text.Token}}, &uploaded, asPerson)
 	if uploaded.Version.Number == 0 {
 		r.t.Fatalf("the upload of %s's document with its reading wrote no version", key)

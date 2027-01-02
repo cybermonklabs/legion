@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon lists the documents of an issue, and puts a document on one, at `/api/v2/artifacts`. It reads the text, the blocks and the task identities of a plan from one answer.
+  It needs a Dispatch that has #LIST and #UPLOAD.
+  At an older Dispatch it keeps the document of a comment and sends it again until Dispatch serves the call.
+time: 2027-01-02T16:00:00Z
+custom:
+  Issue: INFRA-10463

@@ -257,7 +257,7 @@ func (f *issueCreateLive) scopeSelect(t *testing.T, control bool) {
 	const title = "Measure the request duration."
 	var made struct{ Artifact struct{ ID string } }
 	base := f.r.scratch.base
-	dispatchCall(t, base, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts", map[string]string{
+	dispatchCall(t, base, http.MethodPost, "/api/v2/artifacts?issue="+f.issue, map[string]string{
 		"name": "plan.md", "content": ":::plan_task{#" + task + " owner=\"architect\"}\n" + title + "\n:::\n",
 	}, &made)
 	if made.Artifact.ID == "" {

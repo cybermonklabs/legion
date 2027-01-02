@@ -474,7 +474,7 @@ func suggestNoText(t *testing.T, baseURL, token, issue string) {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
 	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "", "anchor": map[string]string{"artifact": uploaded.Artifact.Slug, "quote": "Words to strike."},
 		"suggestion": map[string]string{"replace_with": ""},
@@ -756,8 +756,11 @@ func (p *unlistedUploadTransport) RoundTrip(req *http.Request) (*http.Response, 
 	if !strings.HasSuffix(req.URL.Path, "/artifacts") {
 		return p.base.RoundTrip(req)
 	}
-	if req.Method == http.MethodGet {
+	if req.Method == http.MethodGet && !req.URL.Query().Has("include") {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(dispatchtest.RawPage([]byte("[]")))), Request: req}, nil
+	}
+	if req.Method == http.MethodGet {
+		return p.base.RoundTrip(req)
 	}
 	p.keys = append(p.keys, req.Header.Get(dispatch.IdempotencyKeyHeader))
 	response, err := p.base.RoundTrip(req)
@@ -781,16 +784,17 @@ func TestAnUploadTheListDoesNotShowNeverReplacesADocument(t *testing.T) {
 		document  string
 		row       int64
 		loseReply bool
-		others    bool
+		held      string
 		uploads   int
 		refusal   string
 	}{
 		{name: "its own document, whose reply was lost", document: "own-list", row: 42, loseReply: true, uploads: 2},
-		{name: "another writer's document", document: "others-list", row: 43, others: true, uploads: 1, refusal: "with status 428 and code PRECONDITION_REQUIRED"},
+		{name: "its own document, which an upload to another address made", document: "moved-list", row: 44, held: "A full list.", uploads: 1},
+		{name: "another writer's document", document: "others-list", row: 43, held: "Another writer's list.", uploads: 1, refusal: "with status 428 and code PRECONDITION_REQUIRED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.others {
-				dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": tc.document, "content": "Another writer's list."}, nil)
+			if tc.held != "" {
+				dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": tc.document, "content": tc.held}, nil)
 			}
 			now := time.Now().UTC()
 			row := record.OutboxRow{ID: tc.row, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
