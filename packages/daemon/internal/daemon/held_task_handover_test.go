@@ -268,7 +268,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	trees := outboxTreeStore(t, pool, heldTaskRoot)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = keptClaimStore{Store: trees}
-	answers := &workflowRuntime{pool: pool, records: records, engine: engine}
+	answers := &workflowRuntime{pool: pool, records: records, engine: engine, gatedSteps: engine.GatedSteps()}
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
 	conn := fake.NewConn()
@@ -290,7 +290,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	rig.runner = &outbox{
 		log: quietLogger(), pool: pool, dispatchProject: heldTaskProject, records: records, supervisor: sup,
 		notices: &outboxPublisher{}, handlers: []intake.Handler{engine, rig.admission}, engine: engine, trees: trees,
-		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
+		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), gatedSteps: engine.GatedSteps(), now: time.Now,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
 		}},
@@ -354,12 +354,12 @@ func (r *heldTaskRig) decide(issue string) string {
 		}
 		outcome, err = record.RelayParkedDecision(r.ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
-				Actor: "user:alice", At: r.at}, record.Notice{}, nil)
+				Actor: "user:alice", At: r.at}, nil)
 		return err
 	}); err != nil {
 		r.t.Fatalf("keep the decision %s: %v", ref, err)
 	}
-	if outcome != record.RelayKept && outcome != record.RelaySent {
+	if outcome != record.RelayKept && outcome != record.RelayKeptParked {
 		r.t.Fatalf("the decision %s on %s was not kept: outcome %v", ref, issue, outcome)
 	}
 	return ref
@@ -409,8 +409,8 @@ func (r *heldTaskRig) enqueueStart() int64 {
 func (r *heldTaskRig) runRow(id int64) {
 	r.t.Helper()
 	var row record.OutboxRow
-	if err := r.pool.QueryRow(r.ctx, "select id, kind, issue, payload from outbox where id = $1",
-		id).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+	if err := r.pool.QueryRow(r.ctx, "select id, kind, issue, payload, created_at from outbox where id = $1",
+		id).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 		r.t.Fatalf("read outbox row %d: %v", id, err)
 	}
 	row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
@@ -438,7 +438,7 @@ func (r *heldTaskRig) handOver() {
 	seq := r.child.LastDispatchSeq + 1
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", heldTaskChild, seq),
 		intake.DispatchIssue{Key: heldTaskChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "todo", Title: r.child.Title, Parent: heldTaskRoot, Rank: r.child.Rank, HandedOver: true},
+			Status: "todo", StatusChanged: true, Title: r.child.Title, Parent: heldTaskRoot, Rank: r.child.Rank, HandedOver: true},
 		r.engine, r.admission)
 	carried := readIssue(r.t, r.pool, heldTaskChild)
 	if carried == nil || carried.Tree != heldTaskChild {

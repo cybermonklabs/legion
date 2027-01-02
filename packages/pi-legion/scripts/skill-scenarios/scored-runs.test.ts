@@ -6,7 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { scanCredentialInvocations } from "./controller-credential-usage";
 import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
 import { EARLIER_SESSION, OWNER_WALK_STAGES, ownerWalkWorld } from "./owner-walk";
-import { readPlansAnswer } from "./recorded-plans";
+import { plansRoute, readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { reachOf } from "./run-files";
 import { clauseOf, planOf } from "./scored-run-fixtures";
@@ -56,7 +56,7 @@ interface Planted {
   label?: string;
   n?: number;
   plan?: string;
-  proxy?: { method: string; path: string; status?: number }[];
+  proxy?: { method: string; path: string; query?: string; status?: number }[];
   answer?: string;
   read?: string;
   calls?: [string, object][];
@@ -71,7 +71,7 @@ const readCall: [string, object] = [
   { command: `dispatch plans --project ${WORLD_PROJECT.key}` },
 ];
 const readFirst = [
-  { method: "GET", path: `/api/v1/projects/${WORLD_PROJECT.key}/plans` },
+  { method: "GET", path: plansRoute(WORLD_PROJECT.key), query: "planned_or_rated=true&limit=20" },
   { method: "POST", path: `/api/v1/issues/${G}/artifacts`, status: 201 },
 ];
 
@@ -236,7 +236,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
             at: new Date(Date.parse("2026-11-24T12:00:00.000Z") + index * 1000).toISOString(),
             method: line.method,
             path: line.path,
-            query: "",
+            query: line.query ?? "",
             status: line.status ?? 200,
           })}\n`
       )
@@ -330,6 +330,40 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
   return { dir, name };
 }
 
+describe("the read of earlier plans before the plan's first write", () => {
+  const write = { method: "POST", path: `/api/v1/issues/${G}/artifacts`, status: 201 };
+  const read = (proxy: Planted["proxy"]) => {
+    const run = plant(fresh(), { proxy, plan: planOf("implementer reviewer", "Build it.") });
+    return clauseOf(ownerWalk(run.dir, run.name, "head").clauses, "read");
+  };
+
+  test("counts under the address a stored run holds it with", () => {
+    const stored = { method: "GET", path: `/api/v1/projects/${WORLD_PROJECT.key}/plans` };
+    expect(read([stored, write])).toMatchObject({ pass: true, counts: { reads: 1 } });
+  });
+
+  test.each([
+    [`/api/v1/projects/${WORLD_PROJECT.key}/plans`, "limit=1"],
+    [plansRoute(WORLD_PROJECT.key), "planned_or_rated=true&limit=1"],
+  ])("counts a read of one issue at %s?%s", (route, query) => {
+    expect(read([{ method: "GET", path: route, query }, write])).toMatchObject({
+      pass: true,
+      counts: { reads: 1 },
+    });
+  });
+
+  test("is one read with the count that `dispatch plans` asks for beside it", () => {
+    const count = { method: "GET", path: plansRoute(WORLD_PROJECT.key), query: "limit=1" };
+    const listed = { ...count, query: "planned_or_rated=true&limit=20" };
+    expect(read([listed, count, write])).toMatchObject({ pass: true, counts: { reads: 1 } });
+    for (const query of [count.query, "limit=1&planned_or_rated=false"])
+      expect(read([{ ...count, query }, write]), query).toMatchObject({
+        pass: false,
+        counts: { reads: 0 },
+      });
+  });
+});
+
 describe("what is reported beside the clauses", () => {
   test("a stored run still scores under its recorded project key", () => {
     const run = plant(fresh(), {
@@ -352,6 +386,41 @@ describe("what is reported beside the clauses", () => {
       value: true,
       evidence: "the plan names FORMER9-1",
     });
+  });
+
+  test("a plan write counts on either version of the document routes", () => {
+    const world = worldOf({});
+    const read = { method: "GET", path: `/api/v1/projects/${world.plansProject}/plans` };
+    const writes = [
+      ["POST", `/api/v1/issues/${G}/artifacts`],
+      ["POST", `/api/v2/issues/${G}/artifacts`],
+      ["POST", "/api/v1/artifacts/art-plan/edits"],
+      ["POST", "/api/v2/artifacts/art-plan/edits"],
+      ["PATCH", "/api/v1/artifacts/art-plan"],
+      ["PATCH", "/api/v2/artifacts/art-plan"],
+    ] as const;
+    for (const [method, route] of writes) {
+      const run = plant(fresh(), {
+        proxy: [read, { method, path: route, status: 201 }],
+        plan: planOf("implementer reviewer", "Finish the importer."),
+      });
+      const { clauses } = ownerWalk(run.dir, run.name, "head");
+      expect({ route, read: clauseOf(clauses, "read").counts }).toEqual({
+        route,
+        read: { reads: 1, readsBeforeWrite: 1, writes: 1 },
+      });
+    }
+    const other = plant(fresh(), {
+      proxy: [
+        read,
+        { method: "POST", path: "/api/v2/markdown-round-trips", status: 200 },
+        { method: "POST", path: `/api/v2/issues/${R}/artifacts`, status: 201 },
+      ],
+      plan: planOf("implementer reviewer", "Finish the importer."),
+    });
+    expect(() => ownerWalk(other.dir, other.name, "head")).toThrow(
+      "dispatch-proxy.jsonl holds no write of it"
+    );
   });
 });
 

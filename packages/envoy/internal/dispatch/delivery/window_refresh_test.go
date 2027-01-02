@@ -382,7 +382,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	}
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
-	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
+	setWaiting(t, r, func(at time.Time, _ bool) { run.waits.Add(at) })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -458,6 +458,40 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	}
 	if n := windowPassesRead(t, r); n != 0 {
 		t.Fatalf("%d repositories recorded after a pass that failed its list, want none", n)
+	}
+}
+
+func TestABoundedScheduledPassIsFollowedByARefreshForAnUnconfirmedApproval(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithEventFeed(caughtUpFeed())
+	pull := windowTestPull(7, "main")
+	reviews := pull["latestOpinionatedReviews"].(map[string]any)
+	reviews["nodes"] = append(reviews["nodes"].([]any), windowReviewNode("bob", 7, 17))
+	fake.mu.Lock()
+	fake.direct[7] = pull
+	fake.mu.Unlock()
+	run := startWindowRun(t, r, nil)
+	due := run.next(t, "the wait after the complete boot pass")
+	if want := windowTestStart.Add(5 * time.Minute); !due.Equal(want) {
+		t.Fatalf("after the complete boot pass the wait is until %s, want the next period at %s", due, want)
+	}
+	recordWindowApproval(t, r, "bob", 7, 17)
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("before the scheduled pass the confirmed reviews are %q, want %q", got, want)
+	}
+	run.clock.Set(due)
+	retry := run.next(t, "the wait after the bounded pass")
+	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: 1, queues: 2}); got != want {
+		t.Fatalf("the bounded pass left GitHub reads %+v, want %+v with the approval still unconfirmed", got, want)
+	}
+	if nextPeriod := due.Add(5 * time.Minute); !retry.Before(nextPeriod) {
+		t.Fatalf("the bounded pass waits until %s, want a retry before %s with the approval unconfirmed", retry, nextPeriod)
+	}
+	run.clock.Set(retry)
+	run.next(t, "the wait after the refresh reads the approval")
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED", "#7 bob APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("after the refresh the confirmed reviews are %q, want %q", got, want)
 	}
 }
 

@@ -17,7 +17,7 @@ var storedClaims = []string{
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod", "sandbox_uid",
 	"actor_uid", "owner", "binding_generation", "legion_owner",
-	"envoy_path", "envoy_path_problem", "envoy_paths",
+	"envoy_path", "envoy_path_problem", "envoy_paths", "envoy_member",
 	"person_signin_id", "session_registration", "binding_id",
 }
 
@@ -162,6 +162,12 @@ func claimRows() []claimRow {
 		claims: []string{"envoy_path"},
 		typed:  oauthwire.Claims{Session: "ada-box-1", Path: "example-later-path"},
 		stored: `{"session":"ada-box-1","envoy_path":"example-later-path"}`,
+	}, {
+		name:   "the token of a program that knows the word member, and of a person who is limited",
+		claims: []string{"envoy_member"},
+		typed: oauthwire.Claims{Session: "ada-box-1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopePerson,
+			Projects: []string{}, Member: "limited"},
+		stored: `{"session":"ada-box-1","person":"ada@example.com","service":"","project_scope":"person","projects":"","envoy_member":"limited"}`,
 	}, {
 		name:   "the records a token's right rests on beside its credential",
 		claims: []string{"person_signin_id", "session_registration", "binding_id"},
@@ -312,6 +318,7 @@ func malformedClaims() []malformedClaim {
 		{"envoy_path", "a number", 1.0},
 		{"envoy_path_problem", "a Boolean", true},
 		{"envoy_paths", "a list rather than joined words", []any{"legacy"}},
+		{"envoy_member", "a Boolean", true},
 		{"person_signin_id", "a number", 1.0},
 		{"session_registration", "a list", []any{"pod-uid-1"}},
 		{"binding_id", "a number", 1.0},

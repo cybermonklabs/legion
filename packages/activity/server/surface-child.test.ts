@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { buildServer } from "./build";
@@ -12,7 +13,10 @@ import { storeAnswer } from "./sources/store.fixture";
 import { residentBytes } from "./surface-child";
 import type { MainRouteDependencies, SurfaceChild, SurfaceModule } from "./surface-modules";
 
-const temp = temporaryDirectories("activity-surface-child");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const temp = temporaryDirectories("activity-surface-child", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 const entries = temporaryDirectories("activity-surface-entry", { root: bunModuleRoot() });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 

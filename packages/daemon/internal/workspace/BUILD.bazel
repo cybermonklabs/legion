@@ -88,6 +88,7 @@ go_test(
         "enclosingrepository_test.go",
         "errwaitdelay_test.go",
         "fetch_test.go",
+        "gitcache_front_test.go",
         "gitlocknote_test.go",
         "gitlockpaths_test.go",
         "gitworktree_test.go",
@@ -128,6 +129,7 @@ go_test(
         "task_suffix_test.go",
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
+        "update_stale_test.go",
         "verified_history_test.go",
         "virtual_gitcache_test.go",
         "virtual_gitworktree_test.go",
@@ -152,6 +154,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "codegraph",
         "git",
         "jj",
     ],  # keep

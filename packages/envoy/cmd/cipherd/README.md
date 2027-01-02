@@ -52,6 +52,12 @@ Without an entry, the auth service admits no broker wake user.
 At either account-layout step, the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `JETSTREAM`.
 Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
 
+The `session-move/-/*=<account>` kind admits the tool that moves a session from one message path to the other, which may also call `/v1/nats/sessions`.
+It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves and reads what a move is decided on, with replies under `_INBOX_envoy._session_move`.
+What runs under this account can write the record of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
+The auth service sees only the account, so the deployment keeps that rule.
+A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.
@@ -82,7 +88,7 @@ memory store over a file the script writes, and the clients), run
 
 ```sh
 cd packages/envoy
-go test -tags testhooks ./internal/cipher/... ./cmd/cipherd/...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks ./internal/cipher/... ./cmd/cipherd/...
 ```
 
 Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.

@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# gazelle:build_tags odatrace
+load("//bazel/go:export_data.bzl", "go_export_data")
 
 CHECK_STATES_TESTS = [
     "TestTheIntakeDecodesACheckStateChangedEvent",
@@ -9,6 +8,10 @@ CHECK_STATES_TESTS = [
 _SOURCE_WALK = [
     "TestIntakeSpellsNoConsumerNameItself",
     "TestTheVocabularyNamesEveryFactType",
+]
+
+_PARENT_CHANGE_HINT = [
+    "TestTaskIssueHintNamesAParentChange",
 ]
 
 go_library(
@@ -22,11 +25,9 @@ go_library(
         "decode_stop_reached.go",
         "defects.go",
         "doc.go",
-        "durable_names.go",
         "event_log.go",
         "fact_issue.go",
         "facts.go",
-        "fixed_names.go",
         "giveup.go",
         "goal_check.go",
         "handoff.go",
@@ -37,6 +38,7 @@ go_library(
         "position.go",
         "rank.go",
         "reads.go",
+        "recovery_barrier.go",
         "replay.go",
         "scoped_read.go",
         "settle.go",
@@ -65,7 +67,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/listenerwire",
@@ -87,6 +88,7 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_hash_gate_all",
     "//packages/contracts:fixtures/approval-readers/events.json",
     "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",
+    "//packages/contracts:fixtures/dispatch-events/task-dependency-wake.json",
     "//packages/daemon/internal/dispatch:files_testdata_resolved_any",
     "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
@@ -109,11 +111,11 @@ go_test(
         "consumer_lag_held_test.go",
         "consumer_lag_reads_test.go",
         "consumer_lag_test.go",
-        "converted_store_test.go",
         "cut_test.go",
         "cutcontext_test.go",
         "daemon_handlers_test.go",
         "decode_check_state_test.go",
+        "decode_node_changed_test.go",
         "decode_result_test.go",
         "decode_stop_reached_test.go",
         "dispatch_readback_failure_test.go",
@@ -123,20 +125,15 @@ go_test(
         "dispatch_target_test.go",
         "drain_test.go",
         "duplicate_log_test.go",
-        "durable_names_forced_order_test.go",
-        "durable_names_mode_test.go",
-        "durable_names_naming_test.go",
-        "durable_names_race_test.go",
-        "durable_names_reader_close_test.go",
-        "durable_names_rig_test.go",
-        "durable_names_store_test.go",
-        "durable_names_test.go",
+        "earlier_stream_failure_test.go",
         "envelope_role_field_test.go",
         "event_lines_test.go",
         "event_log_test.go",
         "fact_issue_test.go",
         "facts_test.go",
         "first_message_wake_test.go",
+        "fixed_names_rig_test.go",
+        "fixed_names_test.go",
         "giveup_consume_test.go",
         "giveup_inventory_test.go",
         "giveup_records_test.go",
@@ -148,6 +145,7 @@ go_test(
         "handoff_test.go",
         "hash_gate_test.go",
         "intake_test.go",
+        "issue_return_backoff_test.go",
         "kept_notices_test.go",
         "kept_test.go",
         "label_setter_test.go",
@@ -156,10 +154,13 @@ go_test(
         "main_test.go",
         "no_transaction_test.go",
         "nul_consume_test.go",
+        "one_open_pull_test.go",
         "open_tries_test.go",
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
         "own_deliveries_test.go",
+        "own_wakes_external_test.go",
+        "own_wakes_test.go",
         "own_write_asker_test.go",
         "owners_test.go",
         "per_session_copies_test.go",
@@ -172,6 +173,7 @@ go_test(
         "rank_readback_test.go",
         "rank_test.go",
         "reads_test.go",
+        "recovery_barrier_test.go",
         "redelivered_test.go",
         "refused_check_report_test.go",
         "replay_external_test.go",
@@ -182,7 +184,9 @@ go_test(
         "scoped_read_test.go",
         "status_change_test.go",
         "status_changed_test.go",
+        "stream_info_refused_test.go",
         "task_closed_period_test.go",
+        "task_dependency_wake_test.go",
         "task_parked_reopen_test.go",
         "task_reopen_anchor_test.go",
         "task_reopen_latest_admission_test.go",
@@ -199,7 +203,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + _SOURCE_WALK),
+        anchored(CHECK_STATES_TESTS + _SOURCE_WALK + _PARENT_CHANGE_HINT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_test.tsv",
     data = _INTAKE_TEST_DATA,  # keep
@@ -218,7 +222,6 @@ go_test(
     shard_count = 2,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/blockers",
@@ -249,7 +252,6 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
-        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/listenerwire",
@@ -257,6 +259,7 @@ go_test(
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatscallout",
@@ -286,6 +289,12 @@ go_test_part(
     shared = True,
 )
 
+go_export_data(
+    name = "intake_source_exports",
+    testonly = True,
+    dep = ":intake",
+)
+
 # keep
 go_test_part(
     name = "intake_source_walk_test",
@@ -297,17 +306,30 @@ go_test_part(
         anchored(_SOURCE_WALK),
     ],
     data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
+        ":go_files",
+        ":intake_source_exports",
     ],
+    deadline = 60,
+    env = {"INTAKE_SOURCE_EXPORTS": "$(rlocationpath :intake_source_exports)"},
+    services = [],
+    tags = [],
+)
+
+# keep
+go_test_part(
+    name = "intake_parent_change_hint_test",
+    size = "small",
+    timeout = "short",
+    of = "intake_test",
+    args = [
+        "-test.run",
+        anchored(_PARENT_CHANGE_HINT),
+    ],
+    data = [],
     deadline = 60,
     env = {},
     services = [],
     tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
 )
 
 # keep
@@ -340,6 +362,13 @@ exports_files(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "workflow_event_fixtures",
+    srcs = glob(["testdata/dispatch/*.json"]),
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )
 
 # keep

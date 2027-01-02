@@ -25,7 +25,7 @@ import { TimelineRead } from "./surfaces/timeline/read";
 // Each row makes its folders in one folder of the file, which is removed once after the last
 // row: a removal starts a process, and one after each row took much of this file's time.
 const tempRoot = temporaryDirectory("activity-selection", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const selection: Selection = {
@@ -466,6 +466,7 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
       ('pull_requests', NULL, NULL, 'unknown', NULL, NULL),
       ('experiment membership', 'modern', NULL, 'unknown', NULL, NULL),
       ('legacy trial membership', NULL, NULL, 'unknown', NULL, NULL),
+      ('experiment membership from spans', 'modern', NULL, 'partial', 'no completeness source', NULL),
       ('shared source', NULL, NULL, 'unknown', NULL, NULL)`);
     const coverage = ({ receipt }: SelectionRead) =>
       receipt.coverage.map(({ source, host }) => [source, host]);
@@ -481,6 +482,7 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
     ]);
     expect(withSelection(reader, { ...selection, scope: experimentScope }, coverage)).toEqual([
       ["experiment membership", "modern"],
+      ["experiment membership from spans", "modern"],
       ["legacy trial membership", null],
       ["shared source", null],
       ["read model", null],

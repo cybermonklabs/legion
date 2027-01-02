@@ -427,6 +427,7 @@ type limitedAnswer struct {
 	Burst             int    `json:"burst"`
 	EventID           string `json:"event_id"`
 	Holder            string `json:"holder"`
+	Recipient         string `json:"recipient"`
 	Kept              bool   `json:"kept"`
 	Duplicate         bool   `json:"duplicate"`
 }
@@ -501,6 +502,14 @@ func (a limitedAnswer) requireUnnamed(t *testing.T, what string) {
 	t.Helper()
 	if got, named := a.line["sender"]; named {
 		t.Fatalf("%s: the line names sender %v, want no sender field: the message cost nothing; line %v", what, got, a.line)
+	}
+}
+
+func (a limitedAnswer) requireCode(t *testing.T, what, code string) {
+	t.Helper()
+	var answer listenerwire.APIError
+	if err := json.Unmarshal([]byte(a.raw), &answer); err != nil || answer.Code != code {
+		t.Fatalf("%s: answer %s (%v), want code %q", what, a.raw, err, code)
 	}
 }
 
@@ -1050,6 +1059,7 @@ func TestSenderLimitCost(t *testing.T) {
 		refused := full.sendFrom(t, sender, target, nil)
 		refused.requireStatus(t, "the send to a full stream", http.StatusServiceUnavailable)
 		refused.requireOutcome(t, "the send to a full stream", outcomeStreamFull)
+		refused.requireCode(t, "the send to a full stream", listenerwire.CodeStreamFull)
 		refused.requireNamed(t, "the send to a full stream", sender)
 		awaitWake(t, full.wakes, wakeKindAgent, target)
 		full.requireCount(t, sender, false)

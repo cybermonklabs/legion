@@ -134,6 +134,7 @@ function openBar(
   const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_change: false,
     model_configured: false,
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -483,7 +484,7 @@ test("a send the person stopped says it may have been sent, not that it could no
   }
 });
 
-const hitOption = optionId(oneHit().results?.[0] as SearchResult);
+const hitOption = optionId(oneHit().items?.[0] as SearchResult);
 
 async function pressTheLastRow(answerCard: "off" | "on") {
   const user = userEvent.setup();

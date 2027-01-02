@@ -669,15 +669,15 @@ func (r *doneByChecksRig) awaitIssue(issue, what string, hold func(api.Issue) er
 	t.Helper()
 	var got api.Issue
 	var why error
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		shown, ok := r.d.state().Issues[issue]
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
+		shown, ok := s.Issues[issue]
 		if !ok {
 			why = fmt.Errorf("the state shows no %s", issue)
 			return false
 		}
 		got, why = shown, hold(shown)
 		return why == nil
-	}) {
+	})) {
 		t.Fatalf("%s at %s does not hold within %s: %v; the state shows %s", issue, what, stepRecordsWait, why, stateOf(got))
 	}
 	t.Logf("the state route at %s: %s", what, stateOf(got))

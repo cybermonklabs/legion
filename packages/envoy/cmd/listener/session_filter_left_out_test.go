@@ -259,7 +259,13 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 		t.Errorf("the interest row of %s holds %v, without %s", sesNewer, row.Topics, kept)
 	}
 	assertCounts(t, rig.publish(t, kept, "newer-kept"), 1, 1)
-	assertCounts(t, rig.publish(t, subject, "newer-pair"), 0, 0)
+	total, connected := recipientCounts(t.Context(), rig.deps, subject, recipientSender, true)
+	if total == nil || connected == nil {
+		t.Fatalf("a message on %s carries no counts, so they cannot be read", subject)
+	}
+	if *total != 0 || *connected != 0 {
+		t.Errorf("a message on %s counts %d recipients, %d of them connected, want none: only the left-out %v match it", subject, *total, *connected, pair)
+	}
 }
 
 func TestOlderClientShortTopicIsRefusedRatherThanSilentlyRegistered(t *testing.T) {

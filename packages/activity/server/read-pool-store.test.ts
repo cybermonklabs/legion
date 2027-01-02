@@ -1,6 +1,7 @@
 import { expect, spyOn } from "bun:test";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { createHandler } from "./http";
@@ -9,7 +10,9 @@ import { recordedPool } from "./read-pool.fixture";
 
 // The read pool's store lane: routes that wait on the transcript store. The rest of the pool's
 // rows are in read-pool.test.ts; the two files run as separate Bazel lanes.
-const temp = temporaryDirectories("activity-read-pool-store");
+const temp = temporaryDirectories("activity-read-pool-store", {
+  root: memoryRoot({ need: 2 * 1024 * 1024 }),
+});
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
 // The most periods of `prefix` files in `directory` that overlap at one moment. Each file holds

@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { processRow } from "./process-row";
@@ -11,7 +12,10 @@ import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
-const temp = temporaryDirectories("activity-experiment-restart");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const temp = temporaryDirectories("activity-experiment-restart", {
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
+});
 
 const {
   TRANSCRIPT_STORE_URL: _deploymentStore,

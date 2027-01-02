@@ -1211,6 +1211,25 @@ describe("the experiment ID the merge read takes", () => {
     ).toBeNull();
   });
 
+  test("the launcher's experiment tag is a launcher label, alone or beside its path", () => {
+    const tagged = '["experiment_tag"]';
+    expect([
+      idOf([["cedar-two", tagged]]),
+      idOf([
+        ["cedar-two", launched],
+        ["cedar-two", tagged],
+      ]),
+      idOf([
+        ["cedar-two", tagged],
+        ["cedar-two", '["experiment_repository"]'],
+      ]).experimentId,
+    ]).toEqual([
+      { experimentId: "cedar-two", reason: null },
+      { experimentId: "cedar-two", reason: null },
+      null,
+    ]);
+  });
+
   test("an ID outside the launcher's rule has none, with a reason naming the rule", () => {
     const long = `a${"b".repeat(30)}`;
     expect([idOf([["a", launched]]), idOf([[long, launched]])]).toEqual([

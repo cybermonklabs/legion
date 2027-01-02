@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -32,7 +32,7 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
-	handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, TestModels: testModels, Store: database})
+	handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, TestHooks: core.TestHooks{Models: testModels}, Store: database})
 	ask := openAsk(t, handler, database)
 	for _, c := range []struct {
 		header, protocol, model string
@@ -43,20 +43,20 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		{"", modeltest.Anthropic, "stand-in-rewrite_define", nil},
 	} {
 		before := len(stand.Requests())
-		request := personRequest(t, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "alice")
+		request := personRequest(t, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "alice")
 		if c.header != "" {
-			request.Header.Set(api.TestModelHeader, c.header)
+			request.Header.Set(core.TestModelHeader, c.header)
 		}
 		response := serve(handler, request)
 		if response.Code != http.StatusCreated {
-			t.Fatalf("%s %q: POST /api/v1/definitions answered %d %s, want 201", api.TestModelHeader, c.header, response.Code, response.Body.String())
+			t.Fatalf("%s %q: POST /api/v2/definitions answered %d %s, want 201", core.TestModelHeader, c.header, response.Code, response.Body.String())
 		}
 		calls := testwait.Until(t, "the stand-in receives the Define", func() ([]modeltest.Request, bool) {
 			calls := stand.Requests()[before:]
 			return calls, len(calls) != 0
 		})
 		if len(calls) != 1 {
-			t.Fatalf("%s %q: the stand-in got %d requests, want the definition's one", api.TestModelHeader, c.header, len(calls))
+			t.Fatalf("%s %q: the stand-in got %d requests, want the definition's one", core.TestModelHeader, c.header, len(calls))
 		}
 		var body map[string]any
 		if err := json.Unmarshal(calls[0].Body, &body); err != nil {
@@ -64,7 +64,7 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		}
 		if calls[0].Protocol != c.protocol || calls[0].Model != c.model || body["reasoning_effort"] != c.effort {
 			t.Errorf("%s %q: the definition called %s %q with reasoning_effort %v, want %s %q with %v",
-				api.TestModelHeader, c.header, calls[0].Protocol, calls[0].Model, body["reasoning_effort"], c.protocol, c.model, c.effort)
+				core.TestModelHeader, c.header, calls[0].Protocol, calls[0].Model, body["reasoning_effort"], c.protocol, c.model, c.effort)
 		}
 	}
 }

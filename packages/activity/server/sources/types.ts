@@ -1,4 +1,5 @@
 import type { ExperimentMembership } from "./experiments";
+import type { SpanCoverage } from "./spans";
 
 export interface ReadCut {
   from: number;
@@ -11,6 +12,11 @@ export interface ReadCut {
   sessions?: readonly SessionKey[];
   issueKeys?: readonly string[];
   includePullMarks?: false;
+  /**
+   * Set on a read of what changed whose span read must read the whole window: the previous
+   * generation's span read did not succeed, so the previous observation is no span frontier.
+   */
+  wholeSpanRead?: true;
 }
 
 /**
@@ -322,10 +328,16 @@ export interface Sources {
     signal: AbortSignal,
     onRejected?: (link: RejectedLink) => void
   ): AsyncIterable<MembershipRecord>;
+  /**
+   * The experiment members of the window, or with `cut.sessions` of the named sessions only: those
+   * the transcript rules name, then the pod members that only the span view names.
+   * `onSpanCoverage` receives the span read's coverage, which is always partial.
+   */
   experiments?(
     cut: ReadCut,
     signal: AbortSignal,
-    onSessionRow?: (row: SessionRowNote) => void
+    onSessionRow?: (row: SessionRowNote) => void,
+    onSpanCoverage?: (coverage: SpanCoverage) => void
   ): AsyncIterable<ExperimentMembership>;
   experimentHosts?: { modern: string; legacy: string | null };
   /**

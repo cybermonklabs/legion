@@ -114,7 +114,7 @@ func New(c Config) (*Provider, error) {
 		if strings.TrimSpace(entry.Ref) == "" {
 			return nil, fmt.Errorf("exchange: %s: the ref is required, since an entry with no ref matches no run", where)
 		}
-		if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, false); err != nil {
+		if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, exchange.FixedSessions(entry.Session), false); err != nil {
 			return nil, err
 		}
 		key := workflowKey{entry.Repository, entry.Workflow, entry.Ref}
@@ -129,7 +129,7 @@ func New(c Config) (*Provider, error) {
 		p.workflows[key] = entry
 		p.listings = append(p.listings, exchange.Listing{
 			Where: where, Principal: principal, Person: entry.Person, Project: entry.Project,
-			Session: entry.Session, Job: entry.Job,
+			Session: exchange.FixedSessions(entry.Session), Job: entry.Job,
 		})
 		if pair := (resultKey{entry.Repository, entry.Workflow}); exactly[pair] == "" {
 			exactly[pair] = where
@@ -174,7 +174,7 @@ func New(c Config) (*Provider, error) {
 			}
 			p.listings = append(p.listings, exchange.Listing{
 				Where: where, Principal: key.principal(), Person: entry.Person,
-				Project: entry.Project, Session: session,
+				Project: entry.Project, Session: exchange.FixedSessions(session),
 			})
 			p.resultRefs[key], takenBy[key] = entry.WorkflowRef, where
 		}
@@ -265,7 +265,7 @@ func (p *Provider) addDeploys(entries []DeployEntry, spelledBy map[string]string
 		spelledBy[principal] = where
 		p.deploys[resultKey{entry.Repository, entry.Workflow}] = entry
 		p.deploys[resultKey{entry.Repository, entry.Recorder}] = DeployEntry{}
-		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: principal, Session: entry.Session})
+		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: principal, Session: exchange.FixedSessions(entry.Session)})
 	}
 	return nil
 }

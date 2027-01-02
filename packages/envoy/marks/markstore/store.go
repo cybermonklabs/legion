@@ -32,10 +32,17 @@ type Store struct {
 // writer names the caller in unreadable, the counter of the reads of a key that the store lists and does
 // not return, or whose value cannot be decoded. It may be nil.
 func New(conn *nats.Conn, writer string, unreadable *metrics.Counter) (*Store, error) {
+	return NewWithAPI(conn, writer, bus.JetStreamAPI{Requests: conn, Unreadable: unreadable})
+}
+
+// NewWithAPI permits a caller to account for every leader request without duplicating mark policy.
+func NewWithAPI(conn *nats.Conn, writer string, api bus.JetStreamAPI) (*Store, error) {
 	if err := sendsOnce(conn); err != nil {
 		return nil, err
 	}
-	api := bus.JetStreamAPI{Requests: conn, Unreadable: unreadable}
+	if api.Requests == nil {
+		return nil, errors.New("markstore: no request API was supplied")
+	}
 	api.RegisterUnreadableSeries(stream, writer)
 	return &Store{conn: conn, api: api, writer: writer, endTTL: native.MarkEndedTTL}, nil
 }
@@ -84,6 +91,18 @@ func (r Reading) IsComplete() bool { return marks.IsCompleteIn(r.Store, r.Comple
 // Read reads complete.<owner> and then the mark of session, or complete.<owner> alone where session is
 // empty. A key counts as missing only where the leader's index does not list it.
 func (s *Store) Read(ctx context.Context, owner, session string) (Reading, error) {
+	return s.read(ctx, owner, session, nil)
+}
+
+// ReadAt uses a caller's pre-read snapshot; the caller must validate a fresh snapshot after ReadAt.
+func (s *Store) ReadAt(ctx context.Context, owner, session string, before bus.StreamInfo) (Reading, error) {
+	if before.ID == "" {
+		return Reading{}, errors.New("markstore: the supplied snapshot has no store identity")
+	}
+	return s.read(ctx, owner, session, &before)
+}
+
+func (s *Store) read(ctx context.Context, owner, session string, before *bus.StreamInfo) (Reading, error) {
 	op := "read the mark of " + session + " under " + owner
 	if session == "" {
 		op = "read the complete key of " + owner
@@ -93,11 +112,15 @@ func (s *Store) Read(ctx context.Context, owner, session string) (Reading, error
 		return Reading{}, &Refused{Op: op, Err: err}
 	}
 	reading := Reading{Owner: owner, Session: session, connection: connectionOf(s.conn)}
-	summary, err := bus.ReadStreamSummary(ctx, s.api, stream)
-	if err != nil {
-		return Reading{}, &Outage{Op: op, Err: err}
+	if before == nil {
+		summary, err := bus.ReadStreamSummary(ctx, s.api, stream)
+		if err != nil {
+			return Reading{}, &Outage{Op: op, Err: err}
+		}
+		reading.Store = summary.ID
+	} else {
+		reading.Store = before.ID
 	}
-	reading.Store = summary.ID
 	if reading.Complete, err = s.value(ctx, completeKey); err != nil {
 		return Reading{}, &Outage{Op: op, Err: err}
 	}

@@ -348,7 +348,7 @@ func TestTheOutboxFenceRejectsAStaleStatusWriteAgainstScratchDispatch(t *testing
 	if len(markers) != 1 || markers[0].Actor.Kind != "session" || markers[0].Actor.ID != dispatch.DaemonSession(issue) {
 		t.Fatalf("the outbox fence events = %+v, want one comment by the daemon", markers)
 	}
-	comment := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
+	comment := http.MethodPost + " /api/v2/issues/" + issue + "/comments"
 	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{comment}) {
 		t.Fatalf("the outbox fence posted %q, want only the ordinary comment", posts)
 	}

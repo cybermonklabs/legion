@@ -44,3 +44,25 @@ Test prompt, skill and task-agent behavior, not their wording.
   - If the component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **Base merge across a structural move:** Use `legion-carry` if the base adds a move map under `tools/moves/`.
+
+- **Do two open pull requests conflict with each other?**
+  This repository squash-merges, so land the first on `main` as one commit whose only parent is `main`, then merge the second head onto that commit.
+  `<first>` and `<second>` are the full head commits of the pull request that lands first and of the other:
+
+  ```bash
+  git fetch origin
+  tree=$(git merge-tree --write-tree origin/main <first>) &&
+    landed=$(git commit-tree "$tree" -p origin/main -m first) &&
+    git merge-tree --write-tree "$landed" <second>
+  ```
+
+  They conflict in that order when this exits 1 and names the files.
+  When it exits 1 and prints nothing, `<first>` conflicts with `main` itself, and `echo "$tree"` names the files: solve that before you compare.
+  When it prints an error, such as an unknown commit, it says nothing about a conflict.
+  Run both orders, and answer from these results alone.
+  A merge of one head into the other, or onto a commit that also has the first head as a parent, uses another merge base: it can name conflicts that never come, and miss conflicts that do.
+
+- **An approved pull request changes your lines and lands before yours:** Do not wait for it to land.
+  Now, on a scratch branch, merge `main`, its head and yours, solve the conflicts, and give the reviewer that commit to read.
+  After it has landed, make the real merge and compare it with the scratch commit.
+  Only the difference is then new to read.

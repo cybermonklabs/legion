@@ -73,7 +73,6 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
 		"DISPATCH_NATS_DISABLED":            "1",
 		"DISPATCH_SIGNING_KEY":              previousBuildSigningKey,
-		"DISPATCH_TEST_HOOKS":               "1",
 		"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1",
 		"DISPATCH_TEST_SETTLE_DELAY":        oneAnswerSettleDelay.String(),
 	})))
@@ -108,7 +107,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	t.Cleanup(stop)
 	step := docs.NewDecisionStep(database, headBuildStamp, nil)
 	if err := releasePasses[decisionsReleasePass].run(ctx, releasePassEnv{
-		Database: database, Build: headBuildStamp, DecisionStep: step, HoldDecisionsStep: boot.HoldDecisionsStep,
+		Database: database, Build: headBuildStamp, DecisionStep: step, DecisionsStepHold: boot.DecisionsStepHold,
 	}); err != nil {
 		t.Fatalf("run the held candidate's decisions release pass: %v", err)
 	}
@@ -297,7 +296,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	t.Cleanup(migrated.Pool.Close)
 	migrateToBaseline(t, ctx, migrated, baseReleaseSchema)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
 	for _, project := range []string{"GONE", "GSA", "GSB"} {
@@ -396,7 +395,6 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
 		Env: map[string]string{
-			"DISPATCH_TEST_HOOKS":                   "1",
 			"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms",
 			"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
 		}})

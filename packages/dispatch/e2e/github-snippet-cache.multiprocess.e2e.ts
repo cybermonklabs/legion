@@ -460,7 +460,10 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
   const query = { blob: blobOf("main", source.paths[0]), from: 10, to: 12 };
   const claimed = await holdFakeGithub({ kind: "repository", limit: 1, repo: source.repo });
   try {
-    const held = readSnippet(page.context(), source.repo, query, { process: "a" });
+    const held = readSnippet(page.context(), source.repo, query, {
+      process: "a",
+      version: 1,
+    });
     await expect.poll(() => claimed.arrived(), "Dispatch A's claimed read at GitHub").toBe(1);
     await ageGithubState({ kind: "read_claim", repository: source.repo });
     const moved = { ".dispatch/architecture/moved.md": "main moved on" };
@@ -835,12 +838,12 @@ test("browser gets only remaining lifetime", async ({ page }) => {
 
 function answerThrough(route: Route, version: 1 | 2) {
   const url = new URL(route.request().url());
-  if (version === 2) url.pathname = url.pathname.replace(/^\/api\/v1\//, "/api/v2/");
+  if (version === 1) url.pathname = url.pathname.replace(/^\/api\/v2\//, "/api/v1/");
   return route.fetch({ url: url.href });
 }
 
 async function readThrough(page: Page, repo: string, version: 1 | 2): Promise<void> {
-  if (version === 2) {
+  if (version === 1) {
     await page.route(
       (url) => url.pathname.endsWith(`/repositories/${repo}/snippet`),
       async (route) => route.fulfill({ response: await answerThrough(route, version) })
@@ -1229,7 +1232,7 @@ async function disconnectListener(
     locked = true;
     await sql(
       `create function ${gate}() returns event_trigger language plpgsql as $$ begin ` +
-        "if current_setting('application_name') not like 'dispatch-%' then " +
+        "if current_setting('application_name') !~ '^dispatch-|-github-graphql-' then " +
         "perform set_config('lock_timeout', '30s', true); " +
         `perform pg_advisory_lock_shared(${key}); perform pg_advisory_unlock_shared(${key}); ` +
         "end if; end $$",
@@ -1313,7 +1316,7 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       const bobCounter = await previewCounter(bobSource.repo);
       const appCounter = await previewCounter(publicSource.repo);
       const before = await fakeGithubOAuth();
-      const lines = await bothLines(page.context(), aliceSource, 1);
+      const lines = await bothLines(page.context(), aliceSource, 2);
       const aliceArrivals = (await counter.reads()).filter((read) => read.user_id === alice.id);
       expect(aliceArrivals.length, "requests made for Alice's proof").toBeGreaterThan(0);
       const answered = aliceArrivals.some((read) => read.outcome === "answered");
@@ -2003,7 +2006,7 @@ test("missed notification and reconnect use durable invalidation", async ({ page
       .toBe(true);
     const [connected, target] = listeners;
     if (connected === undefined || target === undefined) throw new Error("two listeners");
-    await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 1)));
+    await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 2)));
     const generation = await githubAuthority({ kind: "generation", repository: source.repo });
     const outage = await disconnectListener(target, connected);
     try {

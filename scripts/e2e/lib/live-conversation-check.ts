@@ -5,8 +5,8 @@ import {
   isAgentStreamPiCardId,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
-import { dispatchLogLineRefusal } from "./dispatch-log-line";
-import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
+import { dispatchLogLineRefusal, wholeNumber } from "./dispatch-log-line";
+import { wholeRequestLine } from "./dispatch-request-line";
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
@@ -984,9 +984,9 @@ export class MainReference {
 
 export function dispatchLogRefusals(log: string): string[] {
   return log.split("\n").filter((line) => {
-    const request = dispatchRequestLine(line);
+    const request = wholeRequestLine(line);
     if (request !== undefined) {
-      const status = requestNumber(request.status);
+      const status = wholeNumber(request.status);
       return status !== undefined && status >= 400 && status < 600;
     }
     return dispatchLogLineRefusal(line);

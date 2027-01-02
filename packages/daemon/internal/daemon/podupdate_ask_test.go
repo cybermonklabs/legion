@@ -383,7 +383,7 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
 	row := askRow(t, runner, claim.RoleImplementer)
 	for _, cause := range []error{
-		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
+		notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, Holder: "ses_i"},
 		notify.ErrRefusedByHolder{Holder: "ses_i"},
 		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
 	} {

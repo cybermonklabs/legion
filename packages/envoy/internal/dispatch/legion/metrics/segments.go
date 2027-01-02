@@ -77,14 +77,6 @@ func (s Segments) total() float64 {
 	return s.WaitingOnPerson + s.InATurn + s.CIWait + s.WaitingOnChildren + s.Idle
 }
 
-func (s *Segments) addSegments(other Segments) {
-	s.WaitingOnPerson += other.WaitingOnPerson
-	s.InATurn += other.InATurn
-	s.CIWait += other.CIWait
-	s.WaitingOnChildren += other.WaitingOnChildren
-	s.Idle += other.Idle
-}
-
 type issueView struct {
 	population  *Population
 	issue       *Issue
@@ -190,17 +182,11 @@ func waitingOnChildrenSpans(view *issueView) []Span {
 func answeredAts(root *Issue) []time.Time {
 	var answered []time.Time
 	for _, mark := range root.Observed[legion.FieldWaitingOn] {
-		var wait struct {
-			AnsweredAt string `json:"answeredAt"`
-		}
-		if err := json.Unmarshal([]byte(mark.Value), &wait); err != nil || wait.AnsweredAt == "" {
+		var wait legion.WaitAnswer
+		if err := json.Unmarshal([]byte(mark.Value), &wait); err != nil || wait.AnsweredAt == nil {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339, wait.AnsweredAt)
-		if err != nil {
-			continue
-		}
-		answered = append(answered, at)
+		answered = append(answered, *wait.AnsweredAt)
 	}
 	slices.SortFunc(answered, func(a, b time.Time) int { return a.Compare(b) })
 	return answered

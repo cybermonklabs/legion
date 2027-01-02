@@ -18,7 +18,7 @@ type sendLimitIdentity struct {
 	before func()
 }
 
-func (i sendLimitIdentity) token(context.Context, time.Time) (string, error) {
+func (i sendLimitIdentity) read(context.Context) (string, error) {
 	if i.before != nil {
 		i.before()
 	}
@@ -85,7 +85,7 @@ func TestAListenerSendLimitIsCheckedAfterIdentity(t *testing.T) {
 				_, _ = answer.WriteString(`{"event_id":"too-late","recipient":"s1"}`)
 				return answer.Result(), nil
 			})
-			client := New("http://listener.invalid", WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
+			client := New("http://listener.invalid", WithClock(fake), withHTTPClient(&http.Client{Transport: transport}))
 			client.identity = sendLimitIdentity{before: func() {
 				tokens++
 				fake.Set(limit)
@@ -118,7 +118,7 @@ func TestAListenerSendLimitIsCheckedAfterAnIdentityRefusal(t *testing.T) {
 				}
 				return answer.Result(), nil
 			})
-			client := New("http://listener.invalid", WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
+			client := New("http://listener.invalid", WithClock(fake), withHTTPClient(&http.Client{Transport: transport}))
 			client.identity = sendLimitIdentity{before: func() {
 				tokens++
 				if tokens == 2 {
@@ -128,6 +128,33 @@ func TestAListenerSendLimitIsCheckedAfterAnIdentityRefusal(t *testing.T) {
 			_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
 			if tokens != 2 || calls != 1 {
 				t.Errorf("identity reads = %d, HTTP requests = %d; want two identity reads and only the refused request", tokens, calls)
+			}
+			requireUnsentLimitError(t, err)
+		})
+	}
+}
+
+func TestAListenerSendLimitIsCheckedBeforeTheSmallCopy(t *testing.T) {
+	t.Parallel()
+	for _, call := range limitedClientCalls() {
+		t.Run(call.name, func(t *testing.T) {
+			start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+			fake := clocktest.New(start)
+			limit := start.Add(time.Second)
+			calls := 0
+			transport := sendLimitTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				fake.Set(limit)
+				answer := httptest.NewRecorder()
+				answer.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = answer.WriteString(`{"error":"the message is too large"}`)
+				return answer.Result(), nil
+			})
+			client := New("http://listener.invalid", WithClock(fake), withHTTPClient(&http.Client{Transport: transport}))
+			client.identity = sendLimitIdentity{}
+			_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
+			if calls != 1 {
+				t.Errorf("HTTP requests = %d, want only the whole copy, which the listener refused", calls)
 			}
 			requireUnsentLimitError(t, err)
 		})
@@ -154,7 +181,7 @@ func TestAListenerSendLimitIsCheckedAfterRetryAfter(t *testing.T) {
 				}
 				return answer.Result(), nil
 			})
-			client := New("http://listener.invalid", sendIdentity(t), WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
+			client := New("http://listener.invalid", sendIdentity(t), WithClock(fake), withHTTPClient(&http.Client{Transport: transport}))
 			answered := make(chan error, 1)
 			go func() {
 				_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
@@ -195,7 +222,7 @@ func TestAListenerSendLimitKeepsAnAlreadyStartedAnswer(t *testing.T) {
 				_, _ = answer.WriteString(`{"event_id":"retained-answer","recipient":"s1"}`)
 				return answer.Result(), nil
 			})
-			client := New("http://listener.invalid", sendIdentity(t), WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
+			client := New("http://listener.invalid", sendIdentity(t), WithClock(fake), withHTTPClient(&http.Client{Transport: transport}))
 			type result struct {
 				envelope string
 				err      error
@@ -232,7 +259,7 @@ func TestAListenerSendWithoutALimitStillSendsAfterIdentity(t *testing.T) {
 				_, _ = answer.WriteString(`{"event_id":"unlimited-answer","recipient":"s1"}`)
 				return answer.Result(), nil
 			})
-			client := New("http://listener.invalid", WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
+			client := New("http://listener.invalid", WithClock(fake), withHTTPClient(&http.Client{Transport: transport}))
 			client.identity = sendLimitIdentity{before: func() { fake.Advance(time.Hour) }}
 			envelope, err := call.call(t.Context(), client, nil)
 			if err != nil || envelope != "unlimited-answer" || calls != 1 {

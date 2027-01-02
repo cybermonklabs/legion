@@ -16,8 +16,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -150,8 +151,8 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	}
 }
 
-//nolint:paralleltest // its first delivery has to come before the stream's 3 s MaxAge deletes the message, a margin the load of tests beside it can eat.
 func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		stop bool
@@ -161,10 +162,11 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			js := testnats.JetStream(t)
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
+			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
-			spec.NakDelay, spec.RetentionMargin = 2*time.Second, time.Second
+			clock := newSweepClock()
+			clock.ahead.Store(int64(subjectforms.NotificationRetention - defaultRetentionMargin))
+			spec.Clock, spec.NakDelay = clock, 2*time.Second
 			var calls atomic.Int32
 			entered := make(chan struct{}, 1)
 			handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
@@ -281,7 +283,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	behind := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	testwait.Eventually(t, "the Dispatch floor past the given-up event and the one behind it", func() bool {
-		position, err := consumers.DispatchPosition(context.Background(), 0)
+		position, err := consumers.DispatchPosition(context.Background(), NoBarrier())
 		return err == nil && position.AckFloorStream >= int64(behind.Sequence)
 	})
 	if given := waitGivenUp(t, pool, dispatchConsumerName(spec.Project), failing.Sequence); given.GiveUpReason != record.GiveUpBound {
@@ -447,16 +449,19 @@ func TestAnotherProjectsUndecodableIssueEventMakesNoRecord(t *testing.T) {
 func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		remade bool
+		name      string
+		remade    bool
+		restarted bool
 	}{
 		{name: "a fact that applies at its third delivery"},
 		{name: "a fact a consumer made again delivers once more", remade: true},
+		{name: "a fact a consumer made again delivers to the daemon's next process", remade: true, restarted: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
+			spec.AckWait = testwait.Remaining(t)
 			dispatch := dispatchConsumerName(spec.Project)
 			var failing atomic.Bool
 			failing.Store(true)
@@ -504,6 +509,11 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 				failing.Store(false)
 				if consumers, err = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers at the stored position: %v", err)
+				}
+				if row.restarted {
+					if consumers, err = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
+						t.Fatalf("OpenConsumers of the next process: %v", err)
+					}
 				}
 				stop = runConsumers(t, consumers, handler)
 			} else {

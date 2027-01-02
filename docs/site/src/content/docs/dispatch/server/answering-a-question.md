@@ -21,6 +21,11 @@ To stop your answer, send `PUT /api/v2/going-requests/{id}/cancellation`, omitti
 Use `reason: superseded` when another question replaces it.
 Send the cancellation even when another server runs the answer.
 
+An answer goes to the credential that asked for it.
+Every personal token of a person counts as that credential while every project is public.
+Once a project is private, only the token that asked gets the answer, and nobody does who does not see the project of the question.
+A question that a release before stored does not say which token asked it, so no personal token gets its answer then.
+
 An answer's prose can name an item the model was given before citing it, or without citing it at all.
 Withdrawing an answer after its reader loses access, from its stream and from the reference graph, therefore covers every item given to the model, not only its citations, and withholds both prose and links ([source-access check](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/refs/short_card_sources.go)).
 Of an answer that a build from before migration `20261224032541` ran, only its citations and posts are checked.

@@ -191,7 +191,7 @@ test("a refresh during a search timeout does not repeat the meaning statement", 
   const cases = [
     ["SEARCH_TIMEOUT", refused("SEARCH_TIMEOUT")],
     ["DATABASE_BUSY", refused("DATABASE_BUSY")],
-    ["meaning_timeout", () => ({ degraded: "meaning_timeout", results: [{ id: "ACME-1" }] })],
+    ["meaning_timeout", () => ({ degraded: "meaning_timeout", items: [{ id: "ACME-1" }] })],
   ] as const;
   for (const [name, respond] of cases) {
     const queryClient = newClient();
@@ -225,11 +225,11 @@ test.each([
   const queryClient = newClient();
   const key = ["search", "astrolabe"];
   const search = servedQuery(queryClient, key, 400, (fetch) => {
-    if (fetch === 1) return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }] };
+    if (fetch === 1) return { degraded: "meaning_timeout", items: [{ id: "ACME-1" }] };
     if (fetch === 2 && busy) {
       return Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }));
     }
-    return { results: [{ id: "ACME-1" }] };
+    return { items: [{ id: "ACME-1" }] };
   });
   try {
     await advance(2_000);
@@ -238,7 +238,7 @@ test.each([
     if (correct) {
       replaceQueryData(queryClient, key, {
         degraded: "meaning_timeout",
-        results: [{ id: "ACME-1", edited: true }],
+        items: [{ id: "ACME-1", edited: true }],
       });
     }
     refreshQueries(queryClient, [{ queryKey: key }]);
@@ -500,7 +500,8 @@ const QUESTION_READS: Record<ReferenceSourceKind, "document map" | "source bindi
 const SOURCE_KINDS = Object.keys(QUESTION_READS) as ReferenceSourceKind[];
 
 function textOf(kind: ReferenceSourceKind, id = `${kind}-1`): TextSource {
-  return { document: undefined, id, issue: "CORE-1", kind };
+  const identity = { document: undefined, id, issue: "CORE-1" };
+  return kind === "message" ? { ...identity, kind, authorKind: undefined } : { ...identity, kind };
 }
 
 const ACCESS_CHANGED = {

@@ -77,6 +77,7 @@ func stores() []store {
 		{bus.Stream, JetStreamAccount, todaysCalls},
 		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
 		{native.MailboxStream, MailboxesAccount, flowReplies},
+		{native.RoleMailboxStream, MailboxesAccount, noCalls},
 	}
 	bucket := func(name, account string, clients clientCalls) {
 		rows = append(rows, store{kvStream + name, account, clients})
@@ -92,6 +93,8 @@ func stores() []store {
 	bucket(bus.PrivateProjectsBucket, CIStateAccount, todaysCalls)
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, flowReplies)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, flowReplies)
+	bucket(bus.RoleGroupsBucket, StoreAccount, noCalls)
+	bucket(bus.RoleOutcomesBucket, StoreAccount, noCalls)
 	bucket(native.PresenceBucket, PresenceAccount, flowReplies)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
@@ -100,9 +103,9 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
+	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
-	bucket(native.PositionsBucket, StoreAccount, flowReplies)
 	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
 	deliveries, bodies, _ := intakeStores()
 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
@@ -162,14 +165,16 @@ var whys = map[string]string{
 		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
+	MoveToolAccount: "The tool that moves a session between message paths alone, the only account the records of moves cross from: " +
+		"a record says which path serves its session, so no other identity writes one.",
 	BrokerWakeAccount:     "The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.",
-	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
+	MailboxesAccount:      "The session and role mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
-	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
+	PresenceAccount:       "The sessions' presence alone, which the listeners write, which fan-out reads through its provisioned readers, and which no other store's consumer creator reaches.",
 	RedeliveryAccount:     "The webhook redelivery records alone, which Dispatch writes, apart from the listeners' stores.",
 	StoreAccount:          "Every other store, where no ordinary principal creates a consumer.",
 }
@@ -232,7 +237,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 		b.add(Account{Name: account, Why: why(step, account), JetStream: &JetStream{Streams: streams}})
 	}
-	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, BrokerWakeAccount} {
+	for _, account := range []string{ClientsAccount, ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, BrokerWakeAccount, MoveToolAccount} {
 		b.add(Account{Name: account, Why: why(step, account)})
 	}
 	if step == StepContainment {
@@ -242,7 +247,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 
 	info := jsAPI + "INFO"
-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
+	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount, MoveToolAccount} {
 		b.service(JetStreamAccount, account, info, readResponse)
 	}
 
@@ -272,6 +277,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+		}
+		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
+			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
+		}
+		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
+		for _, read := range natsgrant.TransferReads() {
+			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
 	}
 	for _, family := range clientsFamilies() {
@@ -357,6 +369,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 		}
 	}
 
+	for _, call := range natsgrant.SessionMove().Publish {
+		stream, _ := jsNames(call)
+		if keys, ok := strings.CutPrefix(call, kvKeys); ok {
+			stream = kvStream + strings.TrimSuffix(keys, ".>")
+		}
+		b.service(holder(stream), MoveToolAccount, call, Response{})
+	}
+
 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
 		consumer := durable.stream + "." + durable.name
 		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
@@ -380,12 +400,19 @@ func declare(step Step, in Inputs) (Layout, error) {
 	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
 
-	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
-	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+	for _, entry := range natsgrant.RoleStorage().Publish {
+		if stream := calledStream(entry); stream != "" {
+			b.service(holder(stream), RoleAccount, entry, Response{})
+		}
+	}
+	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), natsgrant.PrivateRoleWakes} {
+		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+	}
+	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
 
 	targets := catchupTargets()
 	for _, c := range in.CatchupStorageCalls {
-		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 	}
 
 	var disjoint []DisjointPair
@@ -466,7 +493,23 @@ func clientsStreamCalls(st store) []call {
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
+	if stream == kvStream+bus.WaitingItemsBucket {
+		calls = append(calls, call{jsAPI + "STREAM.MSG.DELETE." + stream, Response{}})
+	}
 	return calls
+}
+
+func calledStream(entry string) string {
+	if flow, ok := strings.CutPrefix(entry, jsFlow); ok {
+		stream, _, _ := strings.Cut(flow, ".")
+		return stream
+	}
+	if key, ok := strings.CutPrefix(entry, kvKeys); ok {
+		bucket, _, _ := strings.Cut(key, ".")
+		return kvStream + bucket
+	}
+	stream, _ := jsNames(entry)
+	return stream
 }
 
 func clientsFamilies() []string {
@@ -474,7 +517,7 @@ func clientsFamilies() []string {
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
 		case bus.KeptTopicPrefix + ">":
-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
 			families = append(families,
 				bus.LegionWakeTopic,
@@ -489,7 +532,7 @@ func clientsFamilies() []string {
 			families = append(families, subject)
 		}
 	}
-	return families
+	return append(families, native.NoticePrefix+">")
 }
 
 type writerFamily struct{ account, stream, subject string }
@@ -502,16 +545,14 @@ func writerFamilies() []writerFamily {
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
-		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},
+		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
 		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.RoleDeadLetterSubjects},
 	}
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, bus.WaitingItemsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 func flowControlPair(services []ContextService) []DisjointPair {
@@ -552,11 +593,13 @@ func placements(step Step, storeAccounts []string) []Placement {
 	}
 	p = append(p,
 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
-		place(natsgrant.KindCatchupStore, natscred.ServiceUser, CatchupStoreAccount),
+		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
-		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
+		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
+		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
+		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
 		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, readers),
@@ -565,6 +608,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
+		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
@@ -575,6 +619,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
 	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
+		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
 		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
 }
 
@@ -688,7 +733,7 @@ func checkInputs(in Inputs) error {
 	streams := fanoutReaderStreams()
 	for _, reader := range in.FanoutReaders {
 		if !slices.Contains(streams, reader.Stream) {
-			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", reader.Durable, reader.Stream)
+			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is not the presence bucket's stream", reader.Durable, reader.Stream)
 		}
 		if err := checkReader(reader); err != nil {
 			return err
@@ -732,7 +777,7 @@ func checkContextStream(s ContextStream) error {
 }
 
 func fanoutReaderStreams() []string {
-	return []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+	return []string{kvStream + native.PresenceBucket}
 }
 
 func checkReader(r Reader) error {

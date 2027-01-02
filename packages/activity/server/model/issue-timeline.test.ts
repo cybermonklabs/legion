@@ -741,7 +741,7 @@ test.each(["project hold", "legacy singleton hold"] as const)(
 // Each row makes its folders in one folder of the file, which is removed once after the last
 // row: a removal starts a process, and one after each row took much of this file's time.
 const visibilityFilesRoot = temporaryDirectory("activity-visibility", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
 });
 const visibilityFiles = (suffix?: string) =>
   mkdtempSync(join(visibilityFilesRoot, `${suffix ?? "row"}-`));

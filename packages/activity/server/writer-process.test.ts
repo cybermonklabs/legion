@@ -10,7 +10,9 @@ import { superviseWriter } from "./writer-process";
 // The writer migrates and publishes a SQLite file, so a busy shared disk would set the row's time.
 // Each row makes its folders in one folder of the file, which is removed once after the last
 // row: a removal starts a process, and one after each row took much of this file's time.
-const tempRoot = temporaryDirectory("activity-writer", { root: memoryRoot({ need: 1024 * 1024 }) });
+const tempRoot = temporaryDirectory("activity-writer", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const empty: Sources = {
   async *issues() {},

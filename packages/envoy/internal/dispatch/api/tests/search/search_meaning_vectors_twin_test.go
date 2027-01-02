@@ -1,0 +1,201 @@
+//go:build testhooks
+
+package search_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, project string, rewrite func(string) string) apitest.StatementAnswer {
+	t.Helper()
+	ctx := context.Background()
+	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimit, Viewer: reader}
+	statement := core.SearchMeaningFormsMeaningScopedForTest(core.SearchStatementsBoundForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))))
+	if project == "" {
+		statement = core.SearchMeaningFormsMeaningEveryForTest(core.SearchStatementsBoundForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))))
+	}
+	markMeaningVectorGraphsResident(t, database)
+	w.served.MeaningItemRewrite = rewrite
+	defer func() { w.served.MeaningItemRewrite = nil }()
+	arguments := testserver.PresentQueueArguments(t, ctx, w.served, database, parameters, statement, apitest.QueryVector(), w.embedder.Identity())
+	return apitest.ReadStatementAnswer(t, ctx, database, statement, arguments, core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI))
+}
+
+func twinCopies(t *testing.T, database *store.Store, projects []string) string {
+	t.Helper()
+	var copies string
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(string_agg(kind || ':' || id || ':' || md5(embedding::text), ',' order by kind, id), '')
+		from meaning_vectors where project_key = any($1)`, projects).Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	return copies
+}
+
+func twinDifference(subject, twin apitest.StatementAnswer, subjectCopies, twinCopies string) string {
+	var differences []string
+	if !slices.Equal(subject.Items, twin.Items) {
+		differences = append(differences, fmt.Sprintf("items %v against the twin's %v", subject.Items, twin.Items))
+	}
+	if subject.Total != twin.Total {
+		differences = append(differences, fmt.Sprintf("total %d against the twin's %d", subject.Total, twin.Total))
+	}
+	if subjectCopies != twinCopies {
+		differences = append(differences, fmt.Sprintf("walked copies %q against the twin's %q", subjectCopies, twinCopies))
+	}
+	return strings.Join(differences, "; ")
+}
+
+func (w *vectorArmWorld) hiddenComment(t *testing.T, windows int) string {
+	t.Helper()
+	id := w.searchAtCutWorld.Comment(t, "A remark about the halyards.")
+	w.embedPost(t, "comment", id, apitest.AngledVector(0.99, 5))
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	if windows > 1 {
+		apitest.SeedExec(t, w.database, "give the hidden comment its windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
+			select e.kind, e.id || '~' || g, e.text_snapshot, e.content_hash, e.embedded_hash, e.embedding, e.model, now(), e.covers, e.project_key
+			  from embeddings e cross join generate_series(2, $2::int) g
+			 where e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || $1`, id, windows)
+	}
+	var copies int
+	if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`,
+		w.project, id).Scan(&copies); err != nil || copies != windows {
+		t.Fatalf("the hidden comment has %d copies in %s (%v), want %d", copies, w.project, err, windows)
+	}
+	return id
+}
+
+// TestAHiddenRowChangesNoReadersMeaningResults holds R5 for the document and comment arms with
+// the twin above, on a server whose vector arms are on over a finished meaning_vectors fill: in each
+// case the hidden rows are nearest the query, and the reader, who may read the world's project
+// alone, reads the same items in the same order and the same total from the subject and from its
+// twin, whose walked partitions hold the same live copies.
+//   - "a comment deleted" and "a comment of 300 windows deleted": the subject soft-deletes the
+//     comment through the route, the twin deletes its row; 300 dead copies near the query trap the
+//     walk on both sides alike.
+//   - "a comment added in a project the reader may not read": the subject writes it, embedded and
+//     copied into that project's partition and graph; the twin never holds it.
+//
+// Each has its control. The deletes' control puts one hidden copy back into the subject's
+// partition, as a hide that missed it would leave it, and the comparison must name the walked
+// copies.
+func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		windows       int
+	}{{"a comment deleted", "VTWA", 1}, {"a comment of 300 windows deleted", "VTWB", 300}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newVectorArmWorld(t, row.project)
+			graphs(t, w.database)
+			w.prewarm(t, row.project)
+			hidden := w.hiddenComment(t, row.windows)
+			reader := model.Viewer{Sees: []string{row.project}}
+			walked := []string{row.project}
+			var kept struct{ project, kind, id, owner, author, model, embedding string }
+			if err := w.database.Pool.QueryRow(context.Background(), `select project_key, kind, id, owner_id, author_kind, model, embedding::text
+				from meaning_vectors where owner_id = $1 order by id limit 1`, hidden).Scan(&kept.project, &kept.kind, &kept.id, &kept.owner, &kept.author, &kept.model, &kept.embedding); err != nil {
+				t.Fatal(err)
+			}
+			testserver.AwaitBackgroundWrites(t, w.served)
+			twin := storetest.Twin(t, w.database)
+			apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+hidden, nil, "alice")
+			apitest.SeedExec(t, twin, "delete the comment's row in the twin", `delete from comments where id = $1::uuid`, hidden)
+			subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, row.project, nil), twinRead(t, twin, w, reader, row.project, nil)
+			if row.windows == 1 && !slices.Contains(subjectAnswer.Items, "comment/"+w.comment) {
+				t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.Items, w.comment)
+			}
+			if difference := twinDifference(subjectAnswer, twinAnswer, twinCopies(t, w.database, walked), twinCopies(t, twin, walked)); difference != "" {
+				t.Errorf("after the hide the reader's reading differs from the twin's: %s", difference)
+			}
+			apitest.SeedExec(t, w.database, "control: leave one hidden copy in the subject's graph", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+				values ($1, $2, $3, $4, $5, $6, $7::halfvec(1536))`, kept.project, kept.kind, kept.id, kept.owner, kept.author, kept.model, kept.embedding)
+			difference := twinDifference(twinRead(t, w.database, w, reader, row.project, nil), twinAnswer,
+				twinCopies(t, w.database, walked), twinCopies(t, twin, walked))
+			if !strings.Contains(difference, "walked copies") || !strings.Contains(difference, kept.id) {
+				t.Errorf("control: with one hidden copy left in the graph the comparison answered %q, want it to name the copy %s", difference, kept.id)
+			}
+		})
+	}
+	t.Run("a comment added in a project the reader may not read", func(t *testing.T) {
+		t.Parallel()
+		w := newVectorArmWorld(t, "VTWC")
+		graphs(t, w.database)
+		w.prewarm(t, "VTWC")
+		reader := model.Viewer{Sees: []string{"VTWC"}}
+		walked := []string{"VTWC"}
+		testserver.AwaitBackgroundWrites(t, w.served)
+		twin := storetest.Twin(t, w.database)
+		other := apitest.CreateInteractionIssue(t, w.handler, "VTWD", "Another subject", "Its text.")
+		added := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+other.Key+"/comments",
+			map[string]any{"body": "A remark about the halyards."}, "alice")).ID
+		apitest.EmbedWindowsAs(t, w.database, w.embedder, "comment_block", "comment/"+added, apitest.AngledVector(0.99, 5))
+		apitest.ProcessAllPending(t, w.database, w.embedder)
+		graphs(t, w.database)
+		var copies int
+		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors where project_key = 'VTWD' and owner_id = $1`, added).Scan(&copies); err != nil || copies == 0 {
+			t.Fatalf("the added comment has %d copies in VTWD (%v), so this reads nothing", copies, err)
+		}
+		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", nil), twinRead(t, twin, w, reader, "", nil)
+		if !slices.Contains(subjectAnswer.Items, "comment/"+w.comment) {
+			t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.Items, w.comment)
+		}
+		if difference := twinDifference(subjectAnswer, twinAnswer, twinCopies(t, w.database, walked), twinCopies(t, twin, walked)); difference != "" {
+			t.Errorf("with the comment added in VTWD the reader's reading differs from the twin's: %s", difference)
+		}
+		both := model.Viewer{Sees: []string{"VTWC", "VTWD"}}
+		if difference := twinDifference(twinRead(t, w.database, w, both, "", nil),
+			twinRead(t, twin, w, both, "", nil), "", ""); !strings.Contains(difference, "comment/"+added) {
+			t.Errorf("control: a reader of both projects reads %q of difference, want the added comment %s named", difference, added)
+		}
+	})
+}
+
+// TestStopMeaningVectorSyncHoldsTheCopiesFixed holds the seam a meaning arm's test stops the sync
+// and the owner repair queue with (storetest.StopMeaningVectorSync): with it, a delete of the
+// comment's window leaves its copy in the partition and queues no repair; the control, the same
+// delete with the sync running, takes the copy out.
+func TestStopMeaningVectorSyncHoldsTheCopiesFixed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		stop          bool
+	}{{"stopped", "VSTP", true}, {"control: running", "VRUN", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newVectorArmWorld(t, row.project)
+			graphs(t, w.database)
+			ctx := context.Background()
+			copies := func() int {
+				t.Helper()
+				var n int
+				if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`, row.project, w.comment).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			if n := copies(); n == 0 {
+				t.Fatal("the comment has no copy, so this reads nothing")
+			}
+			if row.stop {
+				storetest.StopMeaningVectorSync(t, w.database)
+			}
+			apitest.SeedExec(t, w.database, "delete the comment's windows", `delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, w.comment)
+			if n := copies(); row.stop != (n > 0) {
+				t.Errorf("with the sync stopped %t the comment keeps %d copies", row.stop, n)
+			}
+		})
+	}
+}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A review or test task that attests or needs a task of the next change now belongs to the next change. Before this, it counted as an unfinished task of the current change, so the fix it checks never became ready to start.
+time: 2026-12-31T07:28:01Z
+custom:
+  Issue: INFRA-3570

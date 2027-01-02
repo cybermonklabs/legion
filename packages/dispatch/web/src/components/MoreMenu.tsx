@@ -1,99 +1,27 @@
-import { ToolbarGlyph } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-import { roveFocus } from "../features/shell/roving";
-import { surfaceMutedHoverBg } from "../theme/classes";
-import {
-  focusVisibleRing,
-  secondaryButtonDisabledText,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { type BarActionProps, PanelAction } from "./BarAction";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
-import { armHandOff } from "./focus-place";
+import { armHandOff, armHeldControl } from "./focus-place";
 import { heldPress } from "./held-press";
-import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import type { MenuEntry } from "./MoreMenuBody";
+import { usePanelParts } from "./panel-parts-store";
+import { WaitingPanel } from "./WaitingPanel";
 
-const ITEM = `flex min-h-11 w-full items-center gap-2 rounded px-2 text-left text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} refused:cursor-not-allowed ${secondaryButtonDisabledText}`;
+const LABEL = "More";
 
-const ITEM_APPEARANCE: PanelTriggerAppearance = { className: ITEM, kind: "class" };
-
-const ITEMS = '[role="menuitem"], [role="menuitemcheckbox"]';
-
-function walk(event: KeyboardEvent<HTMLElement>): void {
-  const { currentTarget: menu, key, target } = event;
-  if (key !== "ArrowDown" && key !== "ArrowUp") return;
-  if (!(target instanceof HTMLElement) || !menu.contains(target)) return;
-  event.preventDefault();
-  roveFocus([...menu.querySelectorAll<HTMLElement>(ITEMS)], target, key === "ArrowDown" ? 1 : -1);
-}
-
-function words({ label, refusal }: BarActionProps): ReactNode {
+function words({ icon, label, refusal }: BarActionProps): ReactNode {
   return (
-    <span className="flex flex-col">
-      {label}
-      {refusal === undefined ? null : <span className="text-xs font-normal">{refusal.words}</span>}
-    </span>
-  );
-}
-
-function Item({ action, close }: { action: BarActionProps; close: () => void }): ReactNode {
-  const { checked, icon, label, onPress, panel, refusal } = action;
-  if (panel !== undefined) {
-    return (
-      <PanelAction
-        action={action}
-        appearance={ITEM_APPEARANCE}
-        panel={panel}
-        role="menuitem"
-        shown={
-          <>
-            <ToolbarGlyph glyph={icon} />
-            {words(action)}
-          </>
-        }
-      />
-    );
-  }
-  const described = {
-    "aria-describedby": refusal?.id,
-    "aria-label": refusal === undefined ? undefined : label,
-  };
-  if (checked !== undefined) {
-    return (
-      <button
-        aria-checked={checked}
-        className={ITEM}
-        role="menuitemcheckbox"
-        type="button"
-        {...described}
-        {...heldPress(refusal !== undefined, onPress)}
-      >
-        <span aria-hidden="true" className={checked ? undefined : "invisible"}>
-          ✓
-        </span>
-        <ToolbarGlyph glyph={icon} />
-        {words(action)}
-      </button>
-    );
-  }
-  return (
-    <button
-      className={ITEM}
-      role="menuitem"
-      type="button"
-      {...described}
-      {...heldPress(refusal !== undefined, () => {
-        close();
-        const more = document.activeElement;
-        if (more?.getAttribute("data-control") === CONTROL.moreMenu) armHandOff(more);
-        onPress();
-      })}
-    >
+    <>
       <ToolbarGlyph glyph={icon} />
-      {words(action)}
-    </button>
+      <span className="flex flex-col">
+        {label}
+        {refusal === undefined ? null : <span className="max-w-56 text-xs">{refusal.words}</span>}
+      </span>
+    </>
   );
 }
 
@@ -104,27 +32,82 @@ export interface MoreMenuProps {
 }
 
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
-  const [open, setOpen] = useState(false);
+  const [entry, setEntry] = useState<MenuEntry | null>(null);
+  const shut = () => {
+    setEntry(null);
+    if (display?.open === true) display.onOpenChange(false);
+  };
+  const displayOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (display === undefined && displayOpen.current) setEntry(null);
+    displayOpen.current = display?.open === true;
+  });
+  const trigger = useRef<HTMLButtonElement>(null);
+  const parts = usePanelParts();
+  const close = () => {
+    shut();
+    trigger.current?.focus();
+  };
+  const place = { anchorRef: trigger, label: LABEL };
+  let menu: ReactNode = null;
+  if (entry !== null && parts === undefined)
+    menu = <WaitingPanel {...place} align="right" onOpenChange={shut} />;
+  if (entry !== null && parts !== undefined) {
+    const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
+    const appearance = { Item: MorePanelItem, kind: "item" } as const;
+    menu = (
+      <MoreMenuBody {...place} entry={entry} onClose={shut}>
+        {display === undefined ? null : (
+          <DisplayMenu {...display} appearance={appearance} size={size} />
+        )}
+        {actions.map((action) => {
+          const { checked, label, onPress, panel } = action;
+          if (panel !== undefined) {
+            return (
+              <PanelAction action={action} appearance={appearance} key={label} panel={panel}>
+                {words(action)}
+              </PanelAction>
+            );
+          }
+          const pressed = () => {
+            close();
+            if (trigger.current !== null) armHandOff(trigger.current);
+            onPress();
+          };
+          return (
+            <MoreMenuItem
+              {...action}
+              key={label}
+              onPress={checked === undefined ? pressed : onPress}
+            >
+              {words(action)}
+            </MoreMenuItem>
+          );
+        })}
+      </MoreMenuBody>
+    );
+  }
+  const openOnArrow = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || inputMethodKey(event)) return;
+    event.preventDefault();
+    armHeldControl(event.currentTarget);
+    setEntry({ row: event.key === "ArrowDown" ? 0 : -1 });
+  };
   return (
-    <PanelTrigger
-      align="right"
-      appearance={{ kind: "bar", look: { icon: "dots" } }}
-      control={CONTROL.moreMenu}
-      label="More"
-      onOpenChange={setOpen}
-      open={open}
-      size={size}
-    >
-      {(close) => (
-        <div aria-label="More" className="flex w-full flex-col" onKeyDown={walk} role="menu">
-          {display === undefined ? null : (
-            <DisplayMenu {...display} appearance={ITEM_APPEARANCE} role="menuitem" size={size} />
-          )}
-          {actions.map((action) => (
-            <Item action={action} close={close} key={action.label} />
-          ))}
-        </div>
-      )}
-    </PanelTrigger>
+    <>
+      <ToolbarButton
+        aria-expanded={entry !== null}
+        aria-haspopup="menu"
+        data-control={CONTROL.moreMenu}
+        glyph="dots"
+        glyphOnly
+        label={LABEL}
+        onClick={entry === null ? heldPress(false, () => setEntry({ row: 0 })).onClick : close}
+        onKeyDown={openOnArrow}
+        ref={trigger}
+        size={size}
+      />
+      <PaletteScope name={null}>{menu}</PaletteScope>
+    </>
   );
 }

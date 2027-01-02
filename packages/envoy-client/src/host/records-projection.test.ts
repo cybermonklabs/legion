@@ -8,8 +8,12 @@ import {
 } from "./identity";
 import {
   createRecordProjection,
+  type Debt,
   decodeHostRecord,
   encodeRecords,
+  type HostRecord,
+  hostRecord,
+  InvalidRecordError,
   type PersonRowAttribution,
   projectRecords,
   receiptCoversRow,
@@ -28,6 +32,68 @@ import {
   T0,
 } from "./records-test-fixtures";
 import { savedFollows } from "./saved-follows";
+
+describe("a new record", () => {
+  const outcome = { kind: "passed-over", shown: false, reason: "late" } as const;
+  const passedOver = { identity: PERSON, confirmation: "confirmed", outcome } as const;
+
+  test("names its session and its journal, and has an id of its own where none is given", () => {
+    const made = (id?: string) => hostRecord(BINDING, "completion", passedOver, T0, id);
+    expect(made("done")).toEqual(completion(PERSON, outcome, "done"));
+    expect(made().id).not.toBe(made().id);
+  });
+
+  test("is not made where its schema refuses it", () => {
+    const follows = (topic: string) => () =>
+      hostRecord(BINDING, "follow-change", { operation: "replace", topics: [topic] }, T0);
+    expect(follows("notifications.team.alpha")).not.toThrow();
+    expect(follows("")).toThrow(InvalidRecordError);
+  });
+
+  test("lets a build that does not know its kind pass over it only where nothing is lost by that", () => {
+    const debt: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
+    const process = { pid: 1 };
+    const queued = { identity: PERSON, thread: "thread-a", digest: "digest-a", process };
+    const word = { noticeId: "word", effect: EFFECT };
+    const replay = { messageId: "message-a", givenAt: T0, effect: EFFECT };
+    expect(hostRecord(BINDING, "completion", passedOver, T0).required).toBe(true);
+    expect(hostRecord(BINDING, "owed", { identity: PERSON, debt }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "queued-input", queued, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "hand-over", { identity: PERSON }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "session-thread", { thread: "a" }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "native-session", {}, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "notice-shown", word, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "operator-replay", replay, T0).required).toBe(false);
+  });
+});
+
+describe("the process that started a command", () => {
+  const process = { pid: 7, started: "then" };
+  const command = { identity: PERSON, command: "!once" };
+
+  test("leaves the command when a Stop takes back its start", () => {
+    const started = { ...command, state: "started", process } as const;
+    const start = hostRecord(BINDING, "command-state", started, T0);
+    const commandsOf = (...records: readonly HostRecord[]) => [
+      ...found(projectRecords(BINDING, records)).commands.values(),
+    ];
+    expect(commandsOf(start)).toEqual([started]);
+    const withdrawn = { kind: "withdrawn", shown: false, reason: "a Stop" } as const;
+    const takenBack = commandsOf(start, completion(PERSON, withdrawn));
+    expect(takenBack).toEqual([{ ...command, state: "queued" }]);
+  });
+
+  test.each(["queued", "result-not-known"] as const)(
+    "is passed over where an older record names it on a command that is %s",
+    (state) => {
+      const record = hostRecord(BINDING, "command-state", { ...command, state }, T0);
+      const older = JSON.stringify({ ...record, payload: { ...record.payload, process } });
+      expect(found(decodeHostRecord(older)).record?.payload).toMatchObject({ ...command, state });
+      const read = found(createRecordProjection(BINDING).append([older]));
+      expect([...read.commands.values()]).toMatchObject([{ ...command, state }]);
+    }
+  );
+});
 
 describe("append only record projection", () => {
   test("retains 20001 completions and identities older than 72 hours without count eviction", () => {
@@ -56,6 +122,108 @@ describe("append only record projection", () => {
     }
   });
 
+  describe("what a host owes", () => {
+    const card = (eventId: string): HandledIdentity => ({
+      sessionId: BINDING.sessionId,
+      source: "github",
+      eventId,
+    });
+    const owes = (identity: HandledIdentity, debt: Debt, id: string): HostRecord => ({
+      format: 1,
+      required: false,
+      ...BINDING,
+      id,
+      recordedAt: T0,
+      kind: "owed",
+      payload: { identity, debt },
+    });
+    const text = (raw: string): Debt => ({ kind: "card", subject: "notifications.team.a", raw });
+    const passedOver = { kind: "passed-over", shown: false, reason: "late" } as const;
+    const owedOf = (...records: readonly HostRecord[]) =>
+      found(projectRecords(BINDING, records)).owed.map(({ identity, debt }) => [
+        identity.eventId,
+        debt,
+      ]);
+
+    test("stands in the order of its first save, each message once with what was saved last", () => {
+      expect(
+        owedOf(
+          owes(card("one"), text("first"), "1"),
+          owes(card("two"), text("second"), "2"),
+          owes(card("one"), text("first, saved again"), "3")
+        )
+      ).toEqual([
+        ["one", text("first, saved again")],
+        ["two", text("second")],
+      ]);
+    });
+
+    test("ends with a completion of the message, also where the save lands after it", () => {
+      const done = completion(card("one"), passedOver, "done");
+      expect(owedOf(owes(card("one"), text("first"), "1"), done)).toEqual([]);
+      expect(owedOf(done, owes(card("one"), text("first"), "1"))).toEqual([]);
+      expect(owedOf(owes(card("two"), text("second"), "2"), done)).toHaveLength(1);
+    });
+
+    test("ends with a completion of its attempt in another mode, but not where that copy was only passed over", () => {
+      const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
+      const answer: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
+      const shown = completion(
+        sent,
+        { kind: "conversation", shown: true, effect: EFFECT },
+        "shown"
+      );
+      expect(owedOf(owes(PERSON, answer, "1"), shown)).toEqual([]);
+      expect(owedOf(shown, owes(PERSON, answer, "1"))).toEqual([]);
+      expect(owedOf(owes(PERSON, answer, "1"), completion(sent, passedOver, "late"))).toHaveLength(
+        1
+      );
+      expect(owedOf(owes(sent, answer, "1"), owes(PERSON, answer, "2"))).toHaveLength(1);
+    });
+
+    test("stays owed when only a copy that shows to nobody was handled", () => {
+      const quiet = completion({ ...card("one"), silent: true }, passedOver, "quiet");
+      expect(owedOf(owes(card("one"), text("first"), "1"), quiet)).toHaveLength(1);
+      expect(owedOf(quiet, owes(card("one"), text("first"), "1"))).toHaveLength(1);
+    });
+
+    test("ends without a completion where another session took it over", () => {
+      const view = found(
+        projectRecords(BINDING, [
+          owes(card("one"), text("first"), "1"),
+          owes(card("one"), { kind: "none", movedTo: "session-after-clear" }, "2"),
+        ])
+      );
+      expect(view.owed).toEqual([]);
+      expect(decideDelivery(view, card("one"), undefined, T0).kind).toBe("unseen");
+    });
+
+    test("does not make its message a handled one", () => {
+      const view = found(projectRecords(BINDING, [owes(card("one"), text("first"), "1")]));
+      expect(decideDelivery(view, card("one"), undefined, T0).kind).toBe("unseen");
+    });
+
+    test("keeps an answer exactly as it was sent, with its key", () => {
+      const answer: Debt = {
+        kind: "answer",
+        key: "key-1",
+        reply: { body: "Done.", command_outcome: "ran", followUp: true },
+        mayBeStored: true,
+      };
+      const written = JSON.stringify(owes(PERSON, answer, "1"));
+      expect(found(projectRecords(BINDING, [written])).owed).toEqual([
+        { identity: PERSON, debt: answer },
+      ]);
+    });
+
+    test("of another recipient is refused", () => {
+      const stranger = { ...card("one"), sessionId: "recipient-b" };
+      expect(projectRecords(BINDING, [owes(stranger, text("first"), "1")]).kind).toBe(
+        "unavailable"
+      );
+    });
+  });
+
   test("preserves optional unknown raw records and optional fields byte for byte", () => {
     const unknown =
       ' { "format":9,"required":false,"sessionId":"recipient-a","journalId":"journal-a","id":"future-a","recordedAt":1,"kind":"future-kind","payload":{"future":true} }\n';
@@ -82,6 +250,18 @@ describe("append only record projection", () => {
       { identity: { ...PERSON, person: { ...PERSON.person, mode: "future" } } },
     ],
     ["a follow operation", "follow-change", { operation: "future" }],
+    [
+      "an outcome of a queue run",
+      "person-row",
+      {
+        attribution: {
+          ...PERSON.person,
+          recipient: BINDING.sessionId,
+          uuid: "input",
+          queueOutcome: "future",
+        },
+      },
+    ],
   ] as const)(
     "a later build that adds %s gives that record the next format, since this one stops at it in its own",
     (_, kind, added) => {
@@ -294,6 +474,27 @@ describe("append only record projection", () => {
     expect(view.gaps.size).toBe(1);
   });
 
+  test("a Stop saved on an attempt is read with it, and a field of a later build stays in the attempt", () => {
+    const attempt = (id: string, added: object) => ({
+      format: 1,
+      required: true,
+      ...BINDING,
+      id,
+      recordedAt: T0,
+      kind: "acceptance-attempt",
+      payload: { identity: PERSON, acceptedAt: T0, ...added },
+    });
+    const saved = [
+      attempt("asked", {}),
+      attempt("stopped", { stoppedAt: T0 + 1 }),
+      attempt("asked-again", { future: "kept" }),
+    ].map((record) => `${JSON.stringify(record)}\n`);
+    const view = found(projectRecords(BINDING, saved));
+    const payload = view.attempts.get(attemptKey(PERSON) ?? "")?.payload;
+    expect(payload).toEqual({ identity: PERSON, acceptedAt: T0, stoppedAt: T0 + 1 });
+    expect(encodeRecords(view)).toBe(saved.join(""));
+  });
+
   test("tells what became of a text by the copy that showed after one that was passed over", () => {
     const late = { kind: "passed-over", shown: false, reason: "a late side question" } as const;
     const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
@@ -448,11 +649,8 @@ test("a damaged list of owed frames refuses the append instead of forgetting wha
     { owed: [{ ...owed, seq: "5" }] },
     { owed: [{ ...owed, subject: "" }] },
     { owed: [{ seq: 5, subject: owed.subject }] },
-    { passed: -1, owed: [owed] },
-    { passed: T0 },
+    {},
   ])
     expect(createRecordProjection(BINDING).prepare([position(damaged)]).kind).toBe("unavailable");
-  expect(
-    createRecordProjection(BINDING).prepare([position({ passed: T0, owed: [owed] })]).kind
-  ).toBe("found");
+  expect(createRecordProjection(BINDING).prepare([position({ owed: [owed] })]).kind).toBe("found");
 });

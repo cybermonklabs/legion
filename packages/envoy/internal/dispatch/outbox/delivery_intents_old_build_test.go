@@ -116,7 +116,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	// A later event of the issue wakes the holder for another scan and another intent pass.
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word on the issue."},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word on the issue."}},
 	})
 	waitFor(t, "the later event published", func() bool { return publishedAt(t, rig.database, later.ID) != nil })
 	atRest("the holder resting after the pass the later event woke")
@@ -408,12 +408,12 @@ func TestSteadyWakesDoNotPutOffTheAdoption(t *testing.T) {
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
 	ended := make(chan struct{}, 1)
-	outbox.afterIntentPassArmed = func(time.Duration) {
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) {
 		select {
 		case ended <- struct{}{}:
 		default:
 		}
-	}
+	})
 	awaitPass := func(what string) {
 		t.Helper()
 		waitFor(t, what, func() bool {
@@ -492,7 +492,7 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	outbox.clock = timers
 	failed := make(chan struct{})
 	var once sync.Once
-	outbox.afterIntentPassArmed = func(time.Duration) { once.Do(func() { close(failed) }) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { once.Do(func() { close(failed) }) })
 	atRest := restReading(t, outbox)
 	t.Cleanup(runOn(t, outbox))
 	waitFor(t, "the first pass, whose adoption fails, to end", func() bool {

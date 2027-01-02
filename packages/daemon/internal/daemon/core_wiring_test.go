@@ -87,8 +87,8 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 				failed := fake.SpawnResult{Err: errors.New("pane launch failed")}
 				rig.rt.ScriptSpawn(failed, failed)
 				_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token})
-				if got := machine.Claim(); got.State != supervise.StateFailed || got.Pending == nil || got.Pending.ID != "outbox:40" {
-					t.Fatalf("the claim before the start = %+v, want it failed holding the earlier task: the case's own premise", got)
+				if got := machine.Claim(); got.State != supervise.StateExhausted || got.Pending == nil || got.Pending.ID != "outbox:40" {
+					t.Fatalf("the claim before the start = %+v, want it exhausted holding the earlier task: the case's own premise", got)
 				}
 			}},
 	} {

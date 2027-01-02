@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
-import { type AgentPart, AgentParts, askResolutionParts } from "../refs/AgentName";
+import { AgentName, type AgentPart, askResolutionParts } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -68,13 +68,13 @@ function isProse(part: SentencePart): part is ProsePart {
 }
 
 export function SentenceParts({
+  children,
   oneLine = false,
   parts,
-  text,
 }: {
+  children?: (part: string, index: number) => ReactNode;
   oneLine?: boolean;
   parts: readonly SentencePart[];
-  text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   const clamped = oneLine && parts.some(isProse);
   const drawn = parts.map((part, index) => {
@@ -107,12 +107,14 @@ export function SentenceParts({
         </Fragment>
       );
     }
-    const words = (
-      <AgentParts
-        parts={[part]}
-        text={text === undefined ? undefined : (written) => text(written, index)}
-      />
-    );
+    const words =
+      typeof part !== "string" ? (
+        <AgentName {...part} inline />
+      ) : children === undefined ? (
+        part
+      ) : (
+        children(part, index)
+      );
     return (
       // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
       <Fragment key={index}>

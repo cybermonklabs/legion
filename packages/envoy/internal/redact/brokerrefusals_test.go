@@ -2,7 +2,9 @@ package redact
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -18,6 +20,19 @@ func TestDescriptionPrintsTheBrokersOwnRefusals(t *testing.T) {
 			}
 		}
 	}
+	raw, err := os.ReadFile("../cipher/oauth/testdata/refusal-descriptions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corpus []string
+	if err := json.Unmarshal(raw, &corpus); err != nil || len(corpus) == 0 {
+		t.Fatalf("the broker's refusal corpus holds %d descriptions: %v", len(corpus), err)
+	}
+	for _, description := range corpus {
+		if got := Description(description); got != description {
+			t.Errorf("Description(%q) = %q, want it as the broker sends it", description, got)
+		}
+	}
 }
 
 func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
@@ -27,12 +42,12 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 		"https://demouser7q:demopass9z@id.example.test", "https://id.example.test/?access_token=demo", "?access_token=demo", "https://id.example.test/" + jwt,
 		jwt, "ops/" + jwt, ".github/workflows/" + jwt, "refs/heads/" + jwt, "system:serviceaccount:legion:" + strings.ToLower(jwt), strings.Repeat("a1", 20), strings.Repeat("a", 33),
 		"alice:hunter2", "xoxb-" + strings.Repeat("1", 12) + "-" + strings.Repeat("2", 12) + "-abcdefghijklmnopqrstuvwx",
-		split, "refs/heads/" + split, "ops/" + split, "https://id.example/reset/" + split,
+		"access_token=" + strings.Repeat("a1", 20), split, "refs/heads/" + split, "ops/" + split, "https://id.example/reset/" + split,
 	}
 	samples := map[string]string{
-		"account": "system:serviceaccount:legion:daemon", "days": "30", "machine": "node-12", "machines": "node-[0-9]*", "mailbox": "ada@example.test",
+		"account": "system:serviceaccount:legion:daemon", "audience": "example-broker", "bytes": "230", "days": "30", "keys": "FLEET OPS", "list": "public,FLEET,OPS", "machine": "node-12", "machines": "node-[0-9]*", "mailbox": "ada@example.test",
 		"project": "fleet-prod-1", "ref": "refs/heads/main", "refs": "refs/heads/release-*, refs/tags/v*", "repository": "ops/fleet",
-		"session": "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "url": "https://broker.example.test/v1", "workflow": ".github/workflows/deploy.yaml",
+		"session": "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "sessions": "example-probe or example=probe,1", "url": "https://broker.example.test/v1", "workflow": ".github/workflows/deploy.yaml",
 	}
 	slot := regexp.MustCompile(`\{[a-z]+\}`)
 	printed := func(description string) string {
@@ -71,25 +86,42 @@ func TestARefusalsLimitsOnEachSide(t *testing.T) {
 		unregistered = "No registration says this pod may write under the session name '"
 		registered   = "'. A pod writes under a session name its deployment registered for it."
 		audience     = "The subject token was refused: the subject token was not minted for https://broker.example.test, which is the audience this broker accepts from "
+		fixed        = "The subject token was refused: exchange: the request names a session the entry does not fix: system:serviceaccount:legion:daemon's tokens name the session "
+		notChosen    = "The subject token was refused: exchange: the request names no session and the entry fixes several: system:serviceaccount:legion:daemon's tokens name the session "
+		allName      = "The subject token was refused: exchange: the entry fixes the session name its tokens carry: system:serviceaccount:legion:daemon's tokens all name the session "
+		anyPod       = ", which every pod of it may use, so its pods are registered for no name."
+		uuid         = "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000"
 		read         = "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter."
 	)
 	long := "https://broker.example.test/" + strings.Repeat("ab/", 24)
 	for refusal, prints := range map[string]bool{
-		unregistered + "word-1234-5678" + registered:                              true,
-		unregistered + "word-1234-56789" + registered:                             false,
-		unregistered + "word-0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000" + registered:   true,
-		unregistered + "word-0190aaaa-bbbb-7ccc-8ddd-eeeeffff000g-1" + registered: false,
-		unregistered + "legion-daemon:OPS" + registered:                           true,
-		unregistered + "legion-daemon:ops/fleet" + registered:                     true,
-		unregistered + "legion-daemon:hunter2" + registered:                       false,
-		unregistered + "123456789012-123456789012" + registered:                   false,
-		audience + "https://127.0.0.1:8080.":                                      true,
-		audience + "https://127.0.0.1:8080/123456789.":                            false,
-		audience + "https://id.example//123.123.123.123.":                         false,
-		audience + long + ".":                                                     true,
-		audience + long + "a.":                                                    false,
-		strings.Repeat("a", 32) + ": " + read:                                     true,
-		strings.Repeat("a", 33) + ": " + read:                                     false,
+		unregistered + "word-1234-5678" + registered:                                 true,
+		unregistered + "word-1234-56789" + registered:                                false,
+		unregistered + "word-0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000" + registered:      true,
+		unregistered + "word-0190aaaa-bbbb-7ccc-8ddd-eeeeffff000g-1" + registered:    false,
+		unregistered + "legion-daemon:OPS" + registered:                              true,
+		unregistered + "legion-daemon:ops/fleet" + registered:                        true,
+		unregistered + "legion-daemon:hunter2" + registered:                          false,
+		unregistered + "123456789012-123456789012" + registered:                      false,
+		fixed + "example=probe,1.":                                                   true,
+		fixed + "example=probe-123456789.":                                           false,
+		fixed + "ci-results:ops/fleet/.github/workflows/ci.yaml.":                    true,
+		fixed + "ci-results:hunter2.":                                                false,
+		fixed + "example-probe or example=probe.":                                    true,
+		fixed + uuid + " or " + uuid + ".":                                           true,
+		notChosen + "example-probe or example=probe.":                                true,
+		allName + "example-probe or example=probe" + anyPod:                          true,
+		notChosen + strings.Repeat("example=probe-sender or ", 5) + "example-probe.": true,
+		notChosen + "probe-2026 or probe=2027 or probe-2028.":                        true,
+		notChosen + "1234567890 or example-probe.":                                   true,
+		notChosen + "example-probe or example=" + strings.Repeat("a1", 20) + ".":     false,
+		audience + "https://127.0.0.1:8080.":                                         true,
+		audience + "https://127.0.0.1:8080/123456789.":                               false,
+		audience + "https://id.example//123.123.123.123.":                            false,
+		audience + long + ".":                                                        true,
+		audience + long + "a.":                                                       false,
+		strings.Repeat("a", 32) + ": " + read:                                        true,
+		strings.Repeat("a", 33) + ": " + read:                                        false,
 	} {
 		if got := Description(refusal) == refusal; got != prints {
 			t.Errorf("Description prints %q: %t, want %t", refusal, got, prints)
@@ -117,6 +149,8 @@ var brokerRefusals = []string{
 	"The subject token was refused: its entry names the project OPS, which its person ada@example.test cannot see.",
 	"The subject token was refused: its entry names no project, and its person ada@example.test is a restricted member, who sees only the projects that name them.",
 	"Dispatch could not be asked whether the token's person sees the projects it names; try again.",
+	"Dispatch could not be asked whether the token's person sees every public project; try again.",
+	"Send envoy_member=true exactly once to ask for the word member of the token's rights.",
 	"Claim 'iss' from token names no issuer this broker's exchange takes.",
 	"Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.",
 	"The subject token was refused: the pod acts for ada@example.test, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.",

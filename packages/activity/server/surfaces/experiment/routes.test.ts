@@ -1502,6 +1502,7 @@ describe("the experiment list", () => {
         ],
         total: 2,
         total_unknown: null,
+        sessions_partial: null,
         limit: 1,
         offset: 0,
         window: whole,

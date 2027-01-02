@@ -32,6 +32,8 @@ import {
   type FakeClient,
   FakeNats,
   noInterest,
+  optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
   sessionOptions,
   settled,
@@ -150,13 +152,18 @@ test("drops local topics named by a human Dispatch subscription removal", async 
     await session.follow([topic])
     relayRemoval(nats, "remove-1", [topic])
     await waitFor(
-      async () => !session.topics().includes(topic),
-      "the removed topic to leave the session",
+      async () => calls.some((call) => call.startsWith("unsubscribe")),
+      "the unsubscribe at the listener",
     )
 
     expect(session.topics()).toEqual([directSubject])
     expect(calls.filter((call) => call.startsWith("unsubscribe"))).toEqual([
-      "unsubscribe ses_claude notifications.dispatch.issue.DSP-3.>",
+      `unsubscribe ses_claude ${[
+        "notifications.dispatch.issue.DSP-3",
+        "notifications.dispatch.issue.DSP-3.>",
+        "notifications.dispatch.issue.DSP.DSP-3",
+        "notifications.dispatch.issue.DSP.DSP-3.>",
+      ].join(",")}`,
     ])
   } finally {
     await session.shutdown()
@@ -635,6 +642,17 @@ test("a registration that reached no listener, and the end of that outage, are t
     { notice: "Envoy inbound unavailable", status: true },
     { notice: "Envoy inbound restored", status: true },
   ])
+})
+
+test("both status lines of an outage of the listener name the session and the same outage", async () => {
+  const { told } = await registrationsThroughOutage(0)
+  const [began, ended] = told.map(({ line }) => line)
+  const about = { of: "listener", session: "ses_claude", outage: expect.any(Number) } as const
+  expect({ began, ended }).toEqual({
+    began: { ...about, isOver: false },
+    ended: { ...about, isOver: true },
+  })
+  expect(ended?.outage).toBe(began?.outage)
 })
 
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
@@ -1422,7 +1440,7 @@ test("a topic unfollowed before the first good read of the interests is not adop
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const scheduled: Array<() => void> = []
   const session = await startChannelSession(
-    sessionOptions(identity, stateDirectory, {
+    optionsWithoutRecords(identity, stateDirectory, {
       client,
       heartbeatMs: 10_000,
       handoffPid: 991,
@@ -1464,6 +1482,82 @@ test("a topic unfollowed before the first good read of the interests is not adop
 
     expect(session.topics()).not.toContain(topic)
     expect(registered.slice(registrationsBefore).flat()).not.toContain(topic)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("with records, a topic unfollowed before the first good read of the interests is not adopted back by that read", async () => {
+  const stateDirectory = scratchState()
+  const topic = "notifications.dispatch.issue.DSP-9"
+  const entry = new Set<string>([directSubject, topic])
+  let listenerUp = false
+  let releasing = true
+  let reads = 0
+  const registered: Array<readonly string[]> = []
+  const client = recordingClient([], {
+    getInterest: async (sessionID) => {
+      reads++
+      if (!listenerUp) throw new Error("listener degraded")
+      return { ...noInterest(sessionID), topics: [...entry] }
+    },
+    subscribe: async (input) => {
+      registered.push([...input.topics])
+      for (const subscribed of input.topics) entry.add(subscribed)
+      return noInterest(input.sessionID)
+    },
+    unsubscribe: async (input) => {
+      if (!releasing) throw new Error("the listener is down")
+      for (const released of input.topics) entry.delete(released)
+    },
+  })
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const scheduled: Array<() => void> = []
+  const session = await startChannelSession(
+    optionsWithRecords(identity, stateDirectory, {
+      client,
+      heartbeatMs: 10_000,
+      handoffPid: 991,
+      scheduleRetry: (run) => {
+        scheduled.push(run)
+        return () => undefined
+      },
+    }),
+  )
+
+  try {
+    await waitFor(
+      async () => reads >= 2 && scheduled.length === 1,
+      "two failed reads of the interests",
+    )
+    expect(await session.follow([topic])).toMatchObject({
+      added: [topic],
+      registrationError: "listener degraded",
+    })
+    expect(entry.has(topic)).toBe(true)
+    releasing = false
+    const answer = await executeEnvoyTool(
+      toolRuntime(identity, client, session),
+      "envoy_unsubscribe",
+      {
+        topics: [topic],
+      },
+    )
+    expect(answer).toEqual({
+      removed: [topic],
+      kept: [],
+      registrationError: "the listener is down",
+    })
+    expect(session.topics()).not.toContain(topic)
+    expect(entry.has(topic)).toBe(true)
+    expect(registered).toEqual([])
+
+    listenerUp = true
+    scheduled[0]?.()
+    await waitFor(async () => registered.length > 0, "the registration after the first good read")
+
+    expect(session.topics()).not.toContain(topic)
+    expect(registered.flat()).not.toContain(topic)
   } finally {
     await session.shutdown()
   }

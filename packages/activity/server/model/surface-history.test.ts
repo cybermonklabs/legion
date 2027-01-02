@@ -33,7 +33,7 @@ import { surfaceGenerationRead, surfaceStepBudgetMs } from "./surface-steps";
 // Each row makes its folders in one folder of the file, which is removed once after the last
 // row: a removal starts a process, and one after each row took much of this file's time.
 const directoriesRoot = temporaryDirectory("activity-history", {
-  root: memoryRoot({ need: 1024 * 1024 }),
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
 const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
 const hour = 3_600_000;

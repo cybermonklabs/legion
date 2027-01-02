@@ -90,27 +90,50 @@ function issueLinks(fields: readonly string[], filter: string) {
   )`;
 }
 
-function subagentPage(evidence: string, displaced: string, transcript = "NULL", loading = "0") {
+/**
+ * Build a child page and its status row from one read of `child_evidence`.
+ * ClickHouse expands a `WITH` subquery again at each reference, so the page, its total and every
+ * status flag come from one aggregate over the evidence, not from one subquery each.
+ */
+function subagentPage(
+  evidence: string,
+  displaced: string,
+  status: { facts?: string; transcript?: string; loading?: string } = {}
+) {
+  const { facts = "", transcript = "NULL", loading = "0" } = status;
   return `WITH ${evidence},
-  visible_children AS (
-    SELECT session_id, nullIf(role, '') AS role
-    FROM child_evidence
-    WHERE verified AND NOT is_deleted AND ${childrenOfParent} AND (${childSelection})
+  ranked_children AS (
+    SELECT *, if(visible, row_number() OVER (PARTITION BY visible ORDER BY session_id), 0) AS position
+    FROM (
+      SELECT *,
+        ifNull(verified AND NOT is_deleted AND ${childrenOfParent} AND (${childSelection}), 0) AS visible
+      FROM child_evidence
+    )
   ),
-  child_page AS (
-    SELECT session_id AS sessionId, role FROM visible_children
-    ORDER BY sessionId LIMIT {limit:UInt32} OFFSET {offset:UInt32}
+  child_summary AS (
+    SELECT arrayFilter(
+        child -> child.1 > {offset:UInt32} AND child.1 <= {offset:UInt32} + {limit:UInt32},
+        groupArray(tuple(position, session_id, nullIf(role, '')))
+      ) AS page,
+      countIf(visible) AS visible_total,
+      countIf(replaced AND (${displaced})) > 0 AS any_replaced,
+      countIf(session_id = {child:String} AND verified
+        AND (is_deleted OR NOT ifNull(${childrenOfParent}, 0))) > 0 AS contradicted${facts}
+    FROM ranked_children
   )
-SELECT sessionId, role, CAST(NULL AS Nullable(UInt64)) AS total,
-  CAST(NULL AS Nullable(String)) AS transcript, toUInt8(0) AS loading,
-  toUInt8(0) AS replaced, toUInt8(0) AS contradicts
-FROM child_page
-UNION ALL
-SELECT '', NULL, count(), ${transcript}, toUInt8(${loading}),
-  toUInt8((SELECT count() FROM child_evidence WHERE replaced AND (${displaced})) > 0),
-  toUInt8((SELECT count() FROM child_evidence WHERE session_id = {child:String}
-    AND verified AND (is_deleted OR NOT ifNull(${childrenOfParent}, 0))) > 0)
-FROM visible_children`;
+SELECT entry.2 AS sessionId, entry.3 AS role, entry.4 AS total, entry.5 AS transcript,
+  entry.6 AS loading, entry.7 AS replaced, entry.8 AS contradicts
+FROM (
+  SELECT arrayJoin(arrayPushBack(
+      arrayMap(child -> tuple(child.1, child.2, child.3, CAST(NULL AS Nullable(UInt64)),
+        CAST(NULL AS Nullable(String)), toUInt8(0), toUInt8(0), toUInt8(0)), page),
+      tuple(toUInt64(0), '', CAST(NULL AS Nullable(String)), CAST(visible_total AS Nullable(UInt64)),
+        CAST(${transcript} AS Nullable(String)), toUInt8(${loading}), toUInt8(any_replaced),
+        toUInt8(contradicted))
+    )) AS entry
+  FROM child_summary
+)
+ORDER BY entry.1`;
 }
 
 const childFields = ["role", "parent_session", "started_at", "is_deleted"];
@@ -140,17 +163,23 @@ export const transcriptSubagentsQuery = subagentPage(
     )})
   )`,
   "session_id != {session:String}",
-  `multiIf((SELECT count() FROM (${transcriptChanges})) > 0, 'changed',
-    (SELECT count() FROM child_evidence WHERE session_id = {session:String} AND verified) > 0,
-      'present',
-    (SELECT count() FROM child_evidence WHERE session_id = {session:String} AND newer > 0) > 0,
-      'loading', 'absent')`,
-  `(SELECT count() FROM transcripts.sessions
-    WHERE ${onHost} AND ${childrenOfParent} AND (${childSelection})
-      AND NOT (${committedHostBatch})
-      AND session_id NOT IN (
-        SELECT session_id FROM child_evidence WHERE kept IS NOT NULL OR named IS NOT NULL
-      )) > 0`
+  {
+    facts: `,
+      countIf(session_id = {session:String} AND verified) > 0 AS session_verified,
+      countIf(session_id = {session:String} AND newer > 0) > 0 AS session_pending,
+      groupArray(if(kept IS NOT NULL OR named IS NOT NULL, session_id, NULL)) AS evidenced`,
+    transcript: `multiIf((SELECT count() FROM (${transcriptChanges})) > 0, 'changed',
+      session_verified, 'present', session_pending, 'loading', 'absent')`,
+    // A child row in an open batch whose session has no committed row or name is still loading.
+    // arrayExcept builds one hash set of `evidenced`. A lambda that calls has(evidenced, id) copies
+    // the array for each open row, so its memory grows with the product of the two counts; hasAll
+    // compares every pair, so its time does.
+    loading: `NOT empty(arrayExcept((
+      SELECT groupArray(session_id) FROM transcripts.sessions
+      WHERE ${onHost} AND ${childrenOfParent} AND (${childSelection})
+        AND NOT (${committedHostBatch})
+    ), evidenced))`,
+  }
 );
 
 const issueSkillParentQuery = `

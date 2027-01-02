@@ -104,10 +104,10 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	}
 	implementer.endTurn()
 	var stands string
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave implementing", func() bool {
-		stands = string(r.d.state().Issues[r.key].Phase)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave implementing", r.d.stateMeets(func(s api.State) bool {
+		stands = string(s.Issues[r.key].Phase)
 		return stands != string(phase.Implementing)
-	})
+	}))
 	if stands != string(phase.Reviewing) {
 		return fmt.Errorf("after the implementer's completion %s stands in %s, want reviewing, the step after the implementer in its owner's plan", r.key, stands)
 	}

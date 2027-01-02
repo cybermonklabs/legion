@@ -1,0 +1,10 @@
+# nats-stores-from-follower: a follower's answer is accepted as a leader reading.
+# package: ./internal/catchup/stores/
+# must fail: TestPrivateProjectsNeverUseAnAnswerFromAFollower
+--- a/packages/envoy/internal/bus/stream_values.go
++++ b/packages/envoy/internal/bus/stream_values.go
+@@ -217,3 +217,3 @@
+-	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
++	if page.Cluster == nil || page.Cluster.Leader == "" {
+ 		return leaderAnswer{}, errNotLeader
+ 	}

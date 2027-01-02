@@ -147,8 +147,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 				if messages := rig.messages(); len(messages) != 0 {
 					t.Errorf("the issue was written %q of a pod that is kept", messages)
 				}
-				if notices := rig.notices(); len(notices) != 0 {
-					t.Errorf("the controller was told %+v, want nothing", notices)
+				if notices := rig.stallNotices(); len(notices) != 0 {
+					t.Errorf("the issue's architect was told %+v, want nothing", notices)
 				}
 				return
 			}
@@ -164,8 +164,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Errorf("ReplacePod called %+v, want no replacement through a process: none runs in the pod", calls)
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round its replacement by issue ended", notices)
+			if notices := rig.stallNotices(); len(notices) != 0 {
+				t.Errorf("the issue's architect was told %+v of a round its replacement by issue ended", notices)
 			}
 
 			rig.tick()
@@ -510,8 +510,8 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 					t.Errorf("the %s records pod %q after the round's end, want the pod %s it was launched into", role, podOf(c.Locator), pods[i])
 				}
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round the replacement ended", notices)
+			if notices := rig.stallNotices(); len(notices) != 0 {
+				t.Errorf("the issue's architect was told %+v of a round the replacement ended", notices)
 			}
 		})
 	}

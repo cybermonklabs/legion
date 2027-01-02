@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -848,5 +849,52 @@ func TestTheChunkCopysFenceStaysBoundedAcrossRewrites(t *testing.T) {
 	t.Logf("after %d rewrites the bucket holds %d chunks and the chunk copy's fence %d keys", 2*rewrites, live, fenced)
 	if fenced > live {
 		t.Fatalf("after %d rewrites the chunk copy's fence holds %d keys, want at most the %d chunks the bucket holds", 2*rewrites, fenced, live)
+	}
+}
+
+func TestAReaperCycleThatAFailedLookupEndsSaysSoAndTheNextCycleDoesItsWork(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, session, topic string }{
+		{"a stop", "ses_lookup_stop", stoppedTestTopic},
+		{"a delete", "ses_lookup_delete", "notifications.agent.ses_lookup_delete"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lookups := testnats.StartFailedLookups(t, testnats.URL(t), "$KV."+bus.InterestBucket+"."+row.session)
+			conn := bustest.Fixture(bustest.HeldClient(t, lookups.URL()).Connection())
+			fake := clocktest.New(registryClockStart)
+			logs, logger := ownLogs()
+			reg := openRegistry(t, conn, WithClock(fake.Now), WithTimerClock(fake), WithLogger(logger))
+			upsertOrFail(t, reg, row.session, row.topic)
+			fake.Advance(InterestReapAllowance(InterestReapGrace) + time.Millisecond)
+			ctx, stop := context.WithCancel(t.Context())
+			const interval = time.Minute
+			first := fake.Now().Add(interval)
+			done := reg.StartReaper(ctx, func(string) (bool, error) { return false, nil }, interestLastWrite(reg), interval, InterestReapGrace)
+			t.Cleanup(func() {
+				stop()
+				testwait.Receive(t, "the reaper loop's end after its context ended", done)
+			})
+			fake.AwaitArmedAt(t, "the reaper loop's first tick", first)
+
+			lookups.Fail()
+			fake.Advance(interval)
+			fake.AwaitArmedAt(t, "the tick after the cycle whose lookup failed", first.Add(interval))
+			lookups.Mend(t)
+
+			if line := logLine(t, logs, "reaper cycle failed"); !strings.Contains(line, "level=ERROR") || !strings.Contains(line, testnats.LookupFailed) {
+				t.Fatalf("the cycle whose lookup failed logged %s; want an ERROR naming %q", line, testnats.LookupFailed)
+			}
+			if kept, _, err := reg.RefreshAt(t.Context(), row.session); err != nil || kept.Stopped {
+				t.Fatalf("after the cycle whose lookup failed the bucket holds %+v (%v), want the row as it was", kept, err)
+			}
+
+			fake.Advance(interval)
+			fake.AwaitArmedAt(t, "the tick after the next cycle", first.Add(2*interval))
+			left, _, err := reg.RefreshAt(t.Context(), row.session)
+			if row.topic == stoppedTestTopic && (err != nil || !left.Stopped) || row.topic != stoppedTestTopic && !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("after the next cycle the bucket holds %+v (%v), want %s done:\n%s", left, err, row.name, logs.String())
+			}
+		})
 	}
 }

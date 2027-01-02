@@ -9,6 +9,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import {
+  isKeyOfAnotherRequest,
   keySpent,
   leftOpenBy,
   SendAnewError,
@@ -162,7 +163,8 @@ export function refusalFrom(
   unseen?: Unseen
 ): Error {
   const refusal = rebuiltRefusal(kept, key, carried, now, unseen);
-  return unseen === undefined ? refusal : leftOpenBy(refusal, unseen);
+  const open = isKeyOfAnotherRequest(refusal) ? "elsewhere" : unseen;
+  return open === undefined ? refusal : leftOpenBy(refusal, open);
 }
 
 function rebuiltRefusal(
@@ -248,6 +250,19 @@ export class WriteStorage {
     if (this.#retired) return;
     removeEntry(this.#storage, `${ENTRY_PREFIX}${key}`);
     this.#confirm(key, true);
+  }
+
+  holds(key: string): boolean {
+    return this.#storage !== undefined && readEntry(this.#storage, `${ENTRY_PREFIX}${key}`) != null;
+  }
+
+  forgetWritesOf(gone: (login: string) => boolean): void {
+    const storage = this.#storage;
+    if (storage === undefined) return;
+    for (const name of entryNames(storage, ENTRY_PREFIX)) {
+      const entry = readEntry(storage, name);
+      if (keptEntryShape(entry) && gone(entry.login)) this.forget(entry.key);
+    }
   }
 
   holdsUnconfirmed(): boolean {

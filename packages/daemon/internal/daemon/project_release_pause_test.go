@@ -75,8 +75,9 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	issues := []idleRigIssue{rig.issue("alpha"), rig.issue("beta"), rig.issue("gamma")}
 	idleRigEventually(t, "each role up with no task it has not taken", func() bool {
 		claims := rig.claimsByToken()
+		took := rig.tookItsDelivery()
 		for _, issue := range issues {
-			if c := claims[rig.token(issue)]; !idleRigWorking(c) || c.Pending != nil {
+			if c := claims[rig.token(issue)]; !idleRigWorking(c) || !took(c) {
 				return false
 			}
 		}
@@ -260,7 +261,7 @@ func TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused(t *testing.T) {
 	alpha := rig.issue("alpha")
 	idleRigEventually(t, "the role up with no task it has not taken", func() bool {
 		c := rig.claimsByToken()[rig.token(alpha)]
-		return idleRigWorking(c) && c.Pending == nil
+		return idleRigWorking(c) && rig.tookItsDelivery()(c)
 	})
 
 	released, release := rig.projectRelease(legion, "--bound", "20s")

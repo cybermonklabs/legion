@@ -15,6 +15,7 @@ import {
 import { INBOUND_CARD_MAX_BYTES, renderInbound } from "../delivery";
 import { createDeliveryLedger, type DeliveryLedger, type LedgerSnapshot } from "../delivery-ledger";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
+import { InvalidRecordError } from "../host/records";
 import { decodeRelayFrame, RelayHeader, type RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
@@ -289,6 +290,60 @@ test("a queued frame keeps one proof when its acknowledgement is replaced", asyn
   expect(repliesTo(replies, mismatchedReply)).toEqual(["received", "done"]);
 });
 
+test("a Send held across a listener restart is claimed at the new listener's offer", async () => {
+  const { delivery, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const nextToken = "CDEFGHIJKLMNOPQRSTUVWXYZAB";
+  const nextClaim = `${CLAIM_PREFIX}.first.${nextToken}`;
+  const oldReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const nextReply = `${CLAIM_PREFIX}.${nextToken}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const firstHandlingEpoch = delivery.epoch().id;
+  let token: string | undefined;
+  state.deliver = async (frame) => {
+    await promise;
+    token = frame.claimFirstHandling?.()?.token;
+    frame.done();
+  };
+  const offer = { firstHandlingEpoch, seq: 1 };
+  delivery.receive(relay({ ...offer, reply: oldReply, firstHandlingReply: CLAIM_SUBJECT }));
+  const restarted = { ...offer, reply: nextReply, firstHandlingReply: nextClaim, delivered: 2 };
+  delivery.receive(relay(restarted));
+  expect(replies).toEqual([]);
+  resolve();
+  await settled();
+  expect(token).toBe(nextToken);
+  expect(repliesTo(replies, nextClaim)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(repliesTo(replies, nextReply)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, oldReply)).toEqual(["done"]);
+});
+
+test("the new listener's repeated offer takes a held Send back from the stopped listener's late frame", async () => {
+  const { delivery, replies, state, settled } = setup();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const nextToken = "CDEFGHIJKLMNOPQRSTUVWXYZAB";
+  const nextClaim = `${CLAIM_PREFIX}.first.${nextToken}`;
+  const firstHandlingEpoch = delivery.epoch().id;
+  state.deliver = async (frame) => {
+    await promise;
+    frame.claimFirstHandling?.();
+    frame.done();
+  };
+  const offer = { firstHandlingEpoch, seq: 1 };
+  const reply = `${CLAIM_PREFIX}.${nextToken}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const live = { ...offer, reply, firstHandlingReply: nextClaim };
+  const late = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  delivery.receive(relay(live));
+  delivery.receive(relay({ ...offer, reply: late, firstHandlingReply: CLAIM_SUBJECT }));
+  delivery.receive(relay(live));
+  resolve();
+  await settled();
+  expect(repliesTo(replies, nextClaim)).toEqual([expect.stringMatching(/^first:v1:/)]);
+  expect(repliesTo(replies, CLAIM_SUBJECT)).toEqual([]);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+  expect(repliesTo(replies, late)).toEqual(["done"]);
+});
+
 test("a live host can claim its unhandled Send after reconnecting", () => {
   const { delivery, replies, state } = setup();
   const firstHandlingEpoch = delivery.epoch().id;
@@ -525,6 +580,20 @@ describe("replies", () => {
       "consumer delivery: frame 1 failed; it comes again",
       "consumer delivery: frame 1 failed and does not come again; its session gets the notice",
     ]);
+  });
+
+  test("a frame that fits no record ends at once with one line, and the next one is delivered", async () => {
+    const { delivery, handed, logs, replies, failed, state, settled } = setup();
+    state.deliver = () => Promise.reject(new InvalidRecordError("Invalid owed host record"));
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.a" }));
+    await settled();
+    state.deliver = () => undefined;
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.b" }));
+
+    expect(repliesTo(replies, "_INBOX.a")).toEqual(["received", "done"]);
+    expect(failed).toEqual([]);
+    expect(logs).toEqual(["consumer delivery: frame 1 fits no record, so it ends here"]);
+    expect(handed.at(-1)?.streamSeq).toBe(2);
   });
 
   test("counts this host's own failures, not the deliveries the server has made", async () => {

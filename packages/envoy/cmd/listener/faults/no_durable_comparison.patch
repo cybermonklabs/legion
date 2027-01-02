@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/delivery.go
++++ b/packages/envoy/cmd/listener/delivery.go
+@@ -336,7 +336,7 @@
+ 		if sourceDeliveryRefused(cfg, message, msg) {
+ 			return
+ 		}
+-		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
++		checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
+ 		if refusal != "" {
+ 			if refuseDelivery(cfg, durableDelivery, msg, refusal) {
+ 				message.finalize(false)

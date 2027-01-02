@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -19,6 +20,12 @@ import (
 )
 
 var checkedPageSettleEnv = map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1h"}
+
+func (b *twoBuilds) previousPageRoom(t *testing.T, p *dispatchProcess, id string) *docstest.Peer {
+	t.Helper()
+	page := b.previousPage(t)
+	return checkedPageRoomAt(t, "ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/doc/"+id+"?"+page.query.Encode(), page.token, id)
+}
 
 func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable, web string) (*dispatchProcess, *dispatchProcess) {
 	t.Helper()
@@ -109,7 +116,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	if named != folded[0].version {
 		t.Fatalf("U's marker names row %d, want the folded row %d", named, folded[0].version)
 	}
-	earlierPage := checkedPageRoom(t, earlier, id)
+	earlierPage := b.previousPageRoom(t, earlier, id)
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, earlierPage), withValid, "the earlier build's room")
 	if got := earlier.documentText(t, id); got != text {
 		t.Fatalf("the earlier build reads the document as %q, want %q", got, text)
@@ -210,7 +217,7 @@ func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
 	checkedPageLogBuild(t, b.previousName(), earlier)
-	earlierPage := checkedPageRoom(t, earlier, id)
+	earlierPage := b.previousPageRoom(t, earlier, id)
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, earlierPage), want, "the earlier build's room on the rewritten history")
 	requireCheckedPageOpenPeer(t, earlierPage, "the earlier build's page")
 	if got := earlier.documentText(t, id); got != headText {
@@ -232,13 +239,15 @@ type checkedPageDeletions struct {
 	apiA, apiB           string
 }
 
+type checkedPageOpener func(t *testing.T, p *dispatchProcess, id string) *docstest.Peer
+
 func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
 	t.Parallel()
 	b := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	t.Logf("the earlier build is commit %s", b.build.commit)
-	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "")
-	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"))
+	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "", checkedPageRoom)
+	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"), b.previousPageRoom)
 	for _, twoProcesses := range []bool{false, true} {
 		got, headRan := head[twoProcesses]
 		want, earlierRan := earlier[twoProcesses]
@@ -248,7 +257,7 @@ func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
 	}
 }
 
-func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name string, executable twoBuildExecutable, web string) map[bool]checkedPageDeletions {
+func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name string, executable twoBuildExecutable, web string, open checkedPageOpener) map[bool]checkedPageDeletions {
 	t.Helper()
 	gave := map[bool]checkedPageDeletions{}
 	t.Run(label, func(t *testing.T) {
@@ -256,7 +265,7 @@ func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name stri
 		checkedPageLogBuild(t, name, a)
 		for _, twoProcesses := range []bool{false, true} {
 			t.Run(fmt.Sprintf("two-processes=%t", twoProcesses), func(t *testing.T) {
-				gave[twoProcesses] = runTwoBuildRowDeletions(t, b.database, a, other, twoProcesses)
+				gave[twoProcesses] = runTwoBuildRowDeletions(t, b.database, a, other, twoProcesses, open)
 			})
 		}
 		stop(t, a, other)
@@ -264,18 +273,18 @@ func runTwoBuildRowDeletionVariants(t *testing.T, b *twoBuilds, label, name stri
 	return gave
 }
 
-func runTwoBuildRowDeletions(t *testing.T, db *store.Store, a, b *dispatchProcess, twoProcesses bool) checkedPageDeletions {
+func runTwoBuildRowDeletions(t *testing.T, db *store.Store, a, b *dispatchProcess, twoProcesses bool, open checkedPageOpener) checkedPageDeletions {
 	t.Helper()
 	project := uniqueProjectKey(t, "ROWD")
 	a.createProject(t, project, "Concurrent row deletions")
 	_, id := a.createIssueIn(t, project, "Two concurrent body-row deletions", checkedPageTableSeed)
-	first := checkedPageRoom(t, a, id)
+	first := open(t, a, id)
 	target := a
 	if twoProcesses {
 		target = b
 	}
-	second := checkedPageRoom(t, target, id)
-	rooms := []*docstest.Peer{checkedPageRoom(t, a, id), checkedPageRoom(t, b, id)}
+	second := open(t, target, id)
+	rooms := []*docstest.Peer{open(t, a, id), open(t, b, id)}
 	state := crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, first), nil)
 	updates, want := checkedPageBuildRowDeletions(t, state)
 	rows := logCheckedPageRows(t, db, id, "before the deletions")

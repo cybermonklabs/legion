@@ -105,7 +105,7 @@ func newSeedDispatch(t *testing.T) *seedDispatch {
 	d := &seedDispatch{answers: map[string]seedAnswer{}, issues: map[string]dispatch.Issue{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
-		answer, ok := d.answers[strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")]
+		answer, ok := d.answers[strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/")]
 		d.mu.Unlock()
 		if r.Method != http.MethodGet || !ok {
 			t.Errorf("request = %s %s, want the GET of a document the case serves", r.Method, r.URL.Path)

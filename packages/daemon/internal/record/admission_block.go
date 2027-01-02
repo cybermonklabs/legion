@@ -81,8 +81,27 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 // names no blocker of it. An issue with no entry is shown by the daemon's own copy of its links,
 // which can be older, so an empty entry must be kept.
 type VisibleBlockers struct {
-	Revision int64    `json:"revision"`
-	Keys     []string `json:"keys"`
+	Revision      int64    `json:"revision"`
+	Keys          []string `json:"keys"`
+	ReadyTaskWork bool     `json:"readyTaskWork,omitempty"`
+	BoundParent   string   `json:"boundParent,omitempty"`
+}
+
+// MatchesTaskReturn checks whether a native task's bound issue still owns the returning work.
+func MatchesTaskReturn(issue Issue, boundParent string) bool {
+	if issue.Status == "todo" {
+		return false
+	}
+	if issue.Key == issue.Tree {
+		return boundParent == "" && issue.HandedOver
+	}
+	return boundParent != "" && issue.Parent != nil && *issue.Parent == boundParent
+}
+
+// ShowsReadyTaskWork uses the admission pass's observed readiness for display at a current issue revision.
+func (b VisibleBlockers) ShowsReadyTaskWork(issue Issue) bool {
+	return b.ReadyTaskWork && b.Revision >= issue.LastDispatchSeq && issue.StoppedBy == "" &&
+		InWorkflow(issue) && MatchesTaskReturn(issue, b.BoundParent)
 }
 
 // VisibleBlockersOf answers what Dispatch showed of issue, and whether that answer is new enough to

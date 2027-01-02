@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,11 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -140,7 +140,7 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 	t.Helper()
 	var batches []OneSourceSeedBatch
 	for range 1000 {
-		batch, err := SeedOneSourceBatch(context.Background(), tx, limit, testOrigins, clk)
+		batch, err := SeedOneSourceBatch(context.Background(), tx.Begin, limit, testOrigins, clk)
 		if err != nil {
 			t.Fatalf("seed a batch of %d: %v", limit, err)
 		}
@@ -212,7 +212,7 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 			if !slices.Equal(kinds, []string{"ask", "comment", "message", "artifact"}) {
 				t.Fatalf("the batches read the kinds %v, want ask, comment, message and artifact in that order", kinds)
 			}
-			after, err := SeedOneSourceBatch(ctx, tx, limit, testOrigins, steppingClock(time.Millisecond))
+			after, err := SeedOneSourceBatch(ctx, tx.Begin, limit, testOrigins, steppingClock(time.Millisecond))
 			if err != nil || !after.Done || after.Kind != "" || after.Read != 0 {
 				t.Fatalf("a batch after the seed finished is %+v (%v), want one that read nothing and says done", after, err)
 			}
@@ -303,9 +303,8 @@ func TestTheSampledCountReadsTheSeedsOwnPredicates(t *testing.T) {
 		t.Fatalf("run the sample file whole: %v", err)
 	}
 	_, err := database.Pool.Exec(ctx, `begin transaction read only; insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()); rollback;`)
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != "25006" {
-		t.Fatalf("a write in a read-only transaction answered %v, want it refused (25006)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+		t.Fatalf("a write in a read-only transaction answered %v, want it refused (%s)", err, pgerrcode.ReadOnlySQLTransaction)
 	}
 
 	tx := formsOwedFixture(t)

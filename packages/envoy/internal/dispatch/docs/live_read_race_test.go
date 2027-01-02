@@ -172,9 +172,9 @@ func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 
 var typists sync.Map
 
-func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration) crdt.ClientID {
+func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string) crdt.ClientID {
 	t.Helper()
-	return runPeerRounds(t, service, serverURL, artifactID, gap, "update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
+	return runPeerRounds(t, service, serverURL, artifactID, "update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
 		var paragraph *crdt.YXmlElement
 		var run *crdt.YXmlText
 		return []func(*crdt.Transaction){
@@ -197,7 +197,7 @@ func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID stri
 	})
 }
 
-func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, label string, round func(*crdt.YXmlFragment) []func(*crdt.Transaction)) crdt.ClientID {
+func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string, label string, round func(*crdt.YXmlFragment) []func(*crdt.Transaction)) crdt.ClientID {
 	t.Helper()
 	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
@@ -227,7 +227,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 				}
 				wrote.Do(func() { close(first) })
 				keepUp(service, artifactID, peer.Doc, stopped)
-				time.Sleep(rand.N(gap))
+				testwait.Span(t, rand.N(2*time.Millisecond), "the span is the race's load, the peer's pause between two edits")
 			}
 		}
 	})

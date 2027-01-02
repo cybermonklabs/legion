@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus_test
 
 import (
@@ -336,7 +338,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	bound := make(chan error, 1)
 	proxy.arm("$JS.API.CONSUMER.INFO.")
 	go func() {
-		_, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
+		_, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) { _ = msg.Ack() })
 		bound <- err
 	}()
 	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {

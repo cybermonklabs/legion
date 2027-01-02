@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../../shared/contract";
 import { type RefreshStep, surfacePreparation } from "../../model/surface-steps";
@@ -16,7 +17,10 @@ import { migrations } from "./index";
 import { recordRefresh, recordSurface } from "./record";
 import { fakeReader } from "./record.fixture";
 
-const directories = temporaryDirectories("activity-record-replica");
+// A busy shared disk must not set the time of a row that writes SQLite files.
+const directories = temporaryDirectories("activity-record-replica", {
+  root: memoryRoot({ need: 4 * 1024 * 1024 }),
+});
 const hour = 3_600_000;
 /** The cut of the `n`th refresh, counted from 0: each is read 1 ms after the one before. */
 const cut = (n: number) => ({ from: 0, to: 3 * hour, observedAt: 4 * hour + n });
