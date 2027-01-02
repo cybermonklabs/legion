@@ -25,10 +25,10 @@ type stopJoinedAfter struct {
 // move, or a later change of its parent, or of a parent above it, that brought it in from outside
 // issue's subtree. Dispatch's stop reached the tree as it stood when the move committed, so none of
 // them is a recipient. Those whose run is later than that move: their log shows them closed at it, or
-// closed after it and then set to todo by a person, and Dispatch shows them open. A stop reaches no
-// closed issue and writes it no notice, and a close ends the run that the stop found. And those the
-// records still place beneath issue that Dispatch no longer shows there: one that left before the move
-// is no recipient, and one that left after it takes the stop from its own notice.
+// closed after it and then set to todo, and Dispatch shows them open. A stop reaches no closed issue
+// and writes it no notice, and a close ends the run that the stop found. And those the records still
+// place beneath issue that Dispatch no longer shows there: one that left before the move is no
+// recipient, and one that left after it takes the stop from its own notice.
 func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) context.Context {
 	joined := make(map[string]bool, len(keys))
 	for _, key := range keys {
@@ -141,7 +141,7 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("read the event log of %s for its place beneath %s at the stop's event %d: %w", key, p.source, p.move, err)
 	}
-	place, err := stopPlaceOf(ctx, key, p.source, log, p.move)
+	place, err := stopPlaceOf(key, log, p.move)
 	if err != nil {
 		return false, err
 	}
@@ -173,7 +173,7 @@ type stopPlace struct {
 	parent                                                 string
 }
 
-func stopPlaceOf(ctx context.Context, key, source string, log []json.RawMessage, move int64) (stopPlace, error) {
+func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, error) {
 	var place stopPlace
 	for i, raw := range log {
 		var event dispatch.Event
@@ -198,12 +198,8 @@ func stopPlaceOf(ctx context.Context, key, source string, log []json.RawMessage,
 				place.laterRun = done
 			case done:
 				place.closedSince = true
-			case issue.Status == "todo" && place.closedSince && !place.laterRun:
-				lifted, err := personsTodoLiftsStop(ctx, source, event, raw)
-				if err != nil {
-					return stopPlace{}, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
-				}
-				place.laterRun = lifted
+			case issue.Status == "todo" && place.closedSince:
+				place.laterRun = true
 			}
 		}
 		switch {
@@ -222,14 +218,4 @@ func stopPlaceOf(ctx context.Context, key, source string, log []json.RawMessage,
 		}
 	}
 	return place, nil
-}
-
-func personsTodoLiftsStop(ctx context.Context, source string, event dispatch.Event, raw json.RawMessage) (bool, error) {
-	stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
-	_, fact, err := intake.ReadTaskIssueChange(ctx, stored,
-		intake.IssueHint{Issue: event.IssueKey, Kind: event.Type, Event: event.ID, Revision: event.Seq})
-	if err != nil {
-		return false, err
-	}
-	return StoppedTodoEvent(record.Issue{Key: event.IssueKey, Tree: event.IssueKey, StoppedBy: source}, fact), nil
 }
