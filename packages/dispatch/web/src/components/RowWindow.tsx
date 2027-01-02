@@ -44,8 +44,7 @@ import {
   pagingStep,
   type QueryContinuation,
 } from "./row-paging";
-
-export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
+import { WINDOW_ROW_ATTRIBUTE } from "./window-row";
 
 export type Continuation = QueryContinuation;
 
