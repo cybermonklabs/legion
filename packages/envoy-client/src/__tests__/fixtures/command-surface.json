@@ -3097,7 +3097,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

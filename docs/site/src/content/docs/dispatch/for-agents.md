@@ -973,8 +973,10 @@ It sends no other write. A tool reads much and writes little. Where a `dispatch`
 write, the write goes through that command, and the proxy's refusal of the write names that
 command. Where no other `dispatch` command sends a write under `/api/v1`, and for each write under
 `/api/v2` that the proxy ties to no command, the refusal names `dispatch api --method`, which sends
-it with no `Idempotency-Key`. No `dispatch` command sends a session move other than the
-reservation, `POST /api/v2/session-moves`, and its refusal says so. The
+it with no `Idempotency-Key`. `dispatch api` also sends the reservation of a session's move,
+`PUT /api/internal/session-moves/<session id>` or `POST /api/v2/session-moves`, and the refusal names
+that call. No `dispatch` command sends another session move or another write under
+`/api/internal`, and the refusal says so. The
 comment is the one write that a tool needs, such as a report that it posts at the end of a run.
 The `Idempotency-Key` lets the tool send the comment again after a lost answer, and Dispatch posts
 it once. The proxy sends a request once, and once more only after `401 BROKER_TOKEN_NOT_ACTIVE`.
@@ -1036,7 +1038,7 @@ answers 403 or 404 itself, so each 403 and 404 is Dispatch's answer.
 | Answer | When |
 | --- | --- |
 | `400 PROXY_TARGET_REFUSED` | The request target names a host: `http://…` or `//…`. |
-| `405 PROXY_METHOD_REFUSED` | Each other method or path, and a comment POST with no `Idempotency-Key`. The error names the `dispatch` command to use, where one exists. For a write under `/api/v1` that no other `dispatch` command sends, and for a write under `/api/v2` that the proxy ties to no command, it names `dispatch api --method`, except that for a session move other than the reservation it says that no `dispatch` command sends the write. The proxy also refuses a target that holds a `#` or a control character, and a path with a `.` or `..` segment (plain or percent-encoded), a backslash, or `%2F` or `%5C` in either case: each can reach another route than the one the target names. |
+| `405 PROXY_METHOD_REFUSED` | Each other method or path, and a comment POST with no `Idempotency-Key`. The error names the `dispatch` command to use, where one exists. For a write under `/api/v1` that no other `dispatch` command sends, and for a write under `/api/v2` that the proxy ties to no command, it names `dispatch api --method`, except that for a session move other than the reservation, as for each other write under `/api/internal`, it says that no `dispatch` command sends the write. The proxy also refuses a target that holds a `#` or a control character, and a path with a `.` or `..` segment (plain or percent-encoded), a backslash, or `%2F` or `%5C` in either case: each can reach another route than the one the target names. |
 | `502 PROXY_TRADE_REFUSED` | The token has ended and the broker refused a new one. The error is in the broker's words, and the proxy sends nothing to Dispatch. |
 | `502 PROXY_DISPATCH_UNREACHABLE` | Dispatch did not answer. |
 
