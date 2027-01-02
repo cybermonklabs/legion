@@ -16,7 +16,10 @@ Every copy of an event the bus carries holds one payload, so those columns hold 
 
 The reader is Redpanda Connect 4.123.0 on `reader/redpanda-connect.yaml` (`telemetry.ReaderConfig`), which the envoy image ships at `/usr/local/share/legion/telemetry/redpanda-connect.yaml`.
 It binds the JetStream durables `clickhouse-notifications` (stream `ENVOY_NOTIFICATIONS`) and `clickhouse-ci` (stream `ENVOY_CI_EVENTS`) as they are; it makes and changes no stream and no durable.
-It inserts one batch at a time, of at most 100 messages or 100 ms of them, and acknowledges a message only once the insert, with every view under it, has returned, so the bus delivers again what a failed or unanswered insert did not store.
+It inserts one batch at a time, of at most 500 messages, 8 MiB or 5 s of them, and acknowledges a message only once the insert, with every view under it, has returned, so the bus delivers again what a failed or unanswered insert did not store.
+The 5 s are longer than an insert usually takes, because they also pass while a full batch waits for the insert before it.
+Once they have passed, the batcher takes by chance either a waiting message, which closes a batch by itself, or the end of the period, which starts the period again (benthos v4.86.0, `loop` in `internal/component/output/batcher/batcher.go` and `Add` in `internal/batch/policy/policy.go`): with a period shorter than an insert, about half of the inserts of a backlog hold one message.
+A batch closes with the message that brings it to `byte_size`, 7 MiB, and NATS takes a message of at most 1 MiB (nats-server's default `max_payload`), so a batch holds less than 8 MiB of payloads; that bounds the reader's memory, since it holds two batches.
 An insert unanswered for 60 s fails (the DSN's `read_timeout`, which bounds clickhouse-go's wait for the server's answer).
 A durable that does not exist yet fails its input's connect, which Redpanda Connect tries again at a pause that doubles from 100 ms to at most 1 s, logging `Failed to connect to ...` at each try; the other input reads on, and the stream is read with no restart once the durable appears.
 
@@ -178,19 +181,19 @@ The table has no version column. Until a merge folds them, it can hold two rows 
 
 ### events.dispatch_records
 
-The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
+The workflow records of an issue (`step.recorded`, `plan.recorded`, `milestone.recorded`), one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_records_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `event_id` | `UInt64` | Dispatch's event id. |
-| `type` | `LowCardinality(String)` | `step.recorded` or `plan.recorded`. |
+| `type` | `LowCardinality(String)` | `step.recorded`, `plan.recorded` or `milestone.recorded`. |
 | `project` | `LowCardinality(String)` | The project key. |
-| `issue_key` | `String` | The issue the run is of. |
+| `issue_key` | `String` | The issue the record describes. |
 | `actor_kind` | `LowCardinality(String)` | Who wrote it. |
 | `actor_id` | `String` | The session id or the person's login. |
 | `issued_at` | `DateTime64(3, 'UTC')` | The event's time in Dispatch's log. |
-| `payload` | `String` | The step or the plan, JSON. |
+| `payload` | `String` | The step, plan or milestone change in JSON. |
 | `subject` | `String` | The subject it arrived on. |
 | `project_key` | `String` | The record's project, which the private rule reads. |
 | `owner` | `String` | As `events.dispatch_events`' `owner`. |
@@ -4235,7 +4238,7 @@ A `LowCardinality(String)` column reads as `LowCardinality(String)`: a view that
 
 Measured on 3,000,000 generated deliveries (5% pull requests, 2.5% reviews, payloads of 745 bytes on average) in one part of 3.01 million rows, 3.6 GiB with its projection, on ClickHouse 26.8 on a shared 8-core host:
 
-- Insert: one minute of the copier's traffic, 3,000 deliveries into `events.bus_in` in 600 inserts of 5 (the reader's 100 ms batches at that rate), took 93.8 and 95.0 s of the server's CPU without the columns and 95.7 and 98.0 s with them, each insert 252 to 261 ms (median); in 30 inserts of 100, 5.1 and 5.1 s without and 5.2 and 6.6 s with (`system.query_log`, the asynchronous inserts' flushes). The eleven parses alone take 27 ms of one thread over the same 3,000 payloads; the rest is the views under `events.bus_in`, the same with the columns as without.
+- Insert: one minute of the copier's traffic, 3,000 deliveries into `events.bus_in` in 600 inserts of 5 (batches of 100 ms at that rate), took 93.8 and 95.0 s of the server's CPU without the columns and 95.7 and 98.0 s with them, each insert 252 to 261 ms (median); in 30 inserts of 100, 5.1 and 5.1 s without and 5.2 and 6.6 s with (`system.query_log`, the asynchronous inserts' flushes). The eleven parses alone take 27 ms of one thread over the same 3,000 payloads; the rest is the views under `events.bus_in`, the same with the columns as without.
 - The one-time step below: `MATERIALIZE COLUMN` of the eleven took 25.0 s for the part, at a peak of 60 MiB (`system.part_log`). It read 2.1 GiB (`payload` and `kind`) and wrote 43 MiB of columns, about 15 bytes a row, and it hard-linked every file of the part's projection, as it did the part's other columns: the projection holds none of the eleven, so the mutation rewrites none of its parts. `MATERIALIZE PROJECTION by_kind_time` over the part, which had its projection already, took 4.4 s, at a peak of 11 MiB, and built nothing.
 - A read of one repository's pull request and review items with their parsed fields, as the git-facts job's view reads them (`kind IN ('pr', 'review') AND number > 0 AND repository IN (...)`, 4 threads, median of 5): before the migration the live parse read the projection, 69,344 rows and 58.5 MB in 385 ms for the largest repository (25,116 items), and 28,384 rows and 18.4 MB in 84 ms for a small one (4,907 items). After the one-time step the columns read the table by `repository`, 372,448 rows and 52.0 MB in 75 ms, and 85,728 rows and 12.0 MB in 48 ms, and answer as the live parse over the same rows (their count and a hash of every row).
 

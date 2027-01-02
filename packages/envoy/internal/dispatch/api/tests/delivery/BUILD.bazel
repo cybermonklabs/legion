@@ -77,6 +77,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/itemblocks",

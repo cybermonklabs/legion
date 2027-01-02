@@ -149,8 +149,21 @@ func writingSession(actor string) string {
 // Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
 // addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
 // conversation with a hidden one is neither for its answers, and does not read them.
+//
+// A viewer who is not open also has to see the project that the message stands in (DirectProjectClause).
 func DirectMessageClause(idExpr, viewerParam string) string {
-	return partiesClause(MessagePartiesSQL(idExpr), viewerParam)
+	return `(` + partiesClause(MessagePartiesSQL(idExpr), viewerParam) + ` and ` + DirectProjectClause("messages", idExpr, viewerParam) + `)`
+}
+
+// DirectProjectClause passes the direct post idExpr, a row of table ("messages" or "comments"), unless the viewer is not open and
+// the post stands in a project that they do not see. A post stands in the project of its writer, or of the agent that it is
+// addressed to. An open viewer is judged by the agents of the conversation alone, which a private project hides.
+func DirectProjectClause(table, idExpr, viewerParam string) string {
+	return clause("DirectProjectClause", `(`+ViewerFlag(viewerParam, "open")+` or not exists (
+		select from (select `+store.CastableUUID(idExpr)+` as id offset 0) judged
+		join `+table+` placed on placed.id = judged.id
+		where placed.project_key is not null and not `+ProjectClause("placed.project_key", viewerParam)+`
+		offset 0))`)
 }
 
 func partiesClause(parties, viewerParam string) string {
@@ -178,6 +191,7 @@ func AttemptPartiesSQL(idExpr string) string {
 // event's type and postExpr the id of its post.
 func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
 	return clause("DirectEventClause", `(`+partiesClause(DirectPostPartiesSQL(postExpr), viewerParam)+`
+		and `+DirectProjectClause("messages", postExpr, viewerParam)+` and `+DirectProjectClause("comments", postExpr, viewerParam)+`
 		and case when `+typeExpr+` like 'message.%' and `+typeExpr+` not in ('`+strings.Join([]string{
 		model.MessageCreated.Type(), model.MessageAnswered.Type(), model.MessageEdited.Type(), model.MessageDeleted.Type(),
 	}, `', '`)+`')

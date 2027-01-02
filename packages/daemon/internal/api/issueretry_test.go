@@ -18,16 +18,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func stoppedPodsHarness(t *testing.T) (*harness, *[]string) {
+func stoppedPodsHarness(t *testing.T, edit ...func(*Options)) (*harness, *[]string) {
 	t.Helper()
 	h := newHarness(t)
 	woken := &[]string{}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(),
 		Releaser: h.runtime, Trees: h.store, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		WakeTaskIssue: func(_ context.Context, issue string) error { *woken = append(*woken, issue); return nil },
-	}).Handler
+	}
+	for _, change := range edit {
+		change(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	for key, project := range map[string]string{"LEGION-209": testDispatchProject, "LEGION-210": testDispatchProject, "OTHER-7": "OTHER"} {
 		if _, err := h.store.Pool().Exec(h.ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 			values ($1, $1, $2, 'a stopped pod', 'implementing', 1, 'in_progress', $1, 0)`, key, project); err != nil {

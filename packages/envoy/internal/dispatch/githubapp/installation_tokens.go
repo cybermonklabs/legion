@@ -415,6 +415,16 @@ func (c *Client) RegisterInstallationToken(token string, installation int64, exp
 	c.rememberTokenLocked(token, installation, expires)
 }
 
+// ScopeTokenAs has the calls made with token scoped and counted as those made with newer, a later token of
+// the same installation, also once token itself has expired.
+func (c *Client) ScopeTokenAs(token, newer string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if minted, ok := c.installationOf[newer]; ok && token != newer {
+		c.rememberTokenLocked(token, minted.installation, minted.expires)
+	}
+}
+
 // SeeInstallation tells the client's counter (WithRateCounter) of app's installation on account,
 // whose token the caller registers (RegisterInstallationToken) though no client of it minted it,
 // such as a placeholder a credential broker released: an installation no list of the process

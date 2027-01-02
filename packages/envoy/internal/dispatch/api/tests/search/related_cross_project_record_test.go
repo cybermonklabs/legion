@@ -211,7 +211,7 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		c.clock.Advance(failedAfter)
 		gate.answer <- errors.New("the other projects' read failed")
 		suggestions := testwait.Receive(t, "the check's answer once its leg failed", answered)
-		if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || len(suggestions.OtherProjects) != 0 {
+		if suggestions.Search != searchkit.RelatedMeaningAndKeywords || len(suggestions.OtherProjects) != 0 {
 			t.Fatalf("suggestions = %+v, want a search by meaning and keywords with nothing of the other project", suggestions)
 		}
 		c.requireLeg(t, crossProjectLegRecord{ms: new(int(failedAfter.Milliseconds())), dropped: new(true), reason: new("read_failed")})
@@ -226,7 +226,7 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		c.clock.AwaitArmedAt(t, "the check's grace for its leg", graceEnd)
 		c.clock.Set(graceEnd)
 		suggestions := testwait.Receive(t, "the check's answer once its clock reached the grace", answered)
-		if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || len(suggestions.OtherProjects) != 0 {
+		if suggestions.Search != searchkit.RelatedMeaningAndKeywords || len(suggestions.OtherProjects) != 0 {
 			t.Fatalf("suggestions = %+v, want a search by meaning and keywords with nothing of the other project", suggestions)
 		}
 		c.requireLeg(t, crossProjectLegRecord{ms: new(int(searchkit.CrossProjectGraceForTest.Milliseconds())), dropped: new(true), reason: new("grace_ended")})
@@ -266,7 +266,7 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		c.clock.Set(slotGrace)
 		suggestions := testwait.Receive(t, "the check's answer once its clock reached the grace", answered)
 		places.Release(3)
-		if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || len(suggestions.OtherProjects) != 0 {
+		if suggestions.Search != searchkit.RelatedMeaningAndKeywords || len(suggestions.OtherProjects) != 0 {
 			t.Fatalf("suggestions = %+v, want a search by meaning and keywords with nothing of the other project", suggestions)
 		}
 		c.requireLeg(t, crossProjectLegRecord{ms: new(int(searchkit.CrossProjectGraceForTest.Milliseconds())), dropped: new(true), reason: new("slot_wait")})
@@ -277,7 +277,7 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		c := newCrossProjectLegCase(t, "LEGBACK", "LEGBACKO")
 		api.ServerDepsForTest(c.srv).Embedder = shortQueryEmbedder{Embedder: api.ServerDepsForTest(c.srv).Embedder}
 		suggestions := testwait.Receive(t, "the check's answer", c.check(true))
-		if suggestions.Search != searchkit.RelatedKeywordsOnlyForTest || len(suggestions.OtherProjects) != 0 {
+		if suggestions.Search != searchkit.RelatedKeywordsOnly || len(suggestions.OtherProjects) != 0 {
 			t.Fatalf("suggestions = %+v, want a search by keywords alone with nothing of the other project", suggestions)
 		}
 		if rows := readRelatedCheckRows(t, c.database, "source_issue_key = $1", c.source); len(rows) != 1 ||
@@ -291,7 +291,7 @@ func TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime(t *testing.T) {
 		t.Parallel()
 		c := newCrossProjectLegCase(t, "LEGNONE", "LEGNONEO")
 		suggestions := testwait.Receive(t, "the check's answer", c.check(false))
-		if suggestions.Search != searchkit.RelatedMeaningAndKeywordsForTest || len(suggestions.OtherProjects) != 0 {
+		if suggestions.Search != searchkit.RelatedMeaningAndKeywords || len(suggestions.OtherProjects) != 0 {
 			t.Fatalf("suggestions = %+v, want a search by meaning and keywords with nothing of the other project", suggestions)
 		}
 		c.requireLeg(t, crossProjectLegRecord{})
