@@ -1516,3 +1516,7 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		return nil
 	})
 }
+
+func (s *Store) EndConfirmedUnstartedTaskLaunch(ctx context.Context, saved SavedTaskLaunch) error {
+	return s.EndUnstartedTaskLaunch(ctx, saved)
+}

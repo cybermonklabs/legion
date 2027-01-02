@@ -2659,4 +2659,5 @@ func (w *workflowRuntime) retireSessionOnlyTaskLaunch(ctx context.Context, launc
 		return fmt.Errorf("retire %s task %s launch %d, which has a session and ran no process: %w", launch.Issue, launch.Task, launch.Launch, err)
 	}
 	return nil
+	return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 }
