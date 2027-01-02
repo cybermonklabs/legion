@@ -615,7 +615,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			head := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			encoded := func() int {
 				t.Helper()
-				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, t.Context(), model.Actor{}, since, head, access.MaxLiveReplayForTest)
+				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, t.Context(), model.Actor{Viewer: model.ServerViewer}, since, head, access.MaxLiveReplayForTest)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}

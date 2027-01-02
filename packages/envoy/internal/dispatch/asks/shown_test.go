@@ -17,6 +17,7 @@ func TestAListOfTheAsksThatWaitOnAnEmptyLoginIsEmpty(t *testing.T) {
 	reads := NewReads(database.Pool, Settings{})
 	reader := alice
 	reader.Credential = &model.Credential{}
+	reader.Viewer = model.ServerViewer
 	credential, err := access.CredentialArgument(reader)
 	if err != nil {
 		t.Fatal(err)

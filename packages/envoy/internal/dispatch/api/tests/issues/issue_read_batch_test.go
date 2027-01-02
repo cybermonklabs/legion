@@ -443,7 +443,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	served := testserver.DirectServer(deps)
 	ctx := context.Background()
 
-	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, issues.EveryIssueReadPartForTest); err != nil {
+	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{Viewer: model.ServerViewer}, fixture.Key, false, issues.EveryIssueReadPartForTest); err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}
 	prepared := preparedStatementNames(t, deps.Store)
@@ -451,7 +451,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 		t.Fatal("the read prepared no statement, so a deallocation would not show here")
 	}
 
-	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, "NOPE-1", false, issues.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{Viewer: model.ServerViewer}, "NOPE-1", false, issues.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read a missing issue: %v, want pgx.ErrNoRows", err)
 	}
 	after := preparedStatementNames(t, deps.Store)
@@ -460,7 +460,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 			t.Fatalf("the missing key's read left %s deallocated: %v are prepared, %v were", name, after, prepared)
 		}
 	}
-	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, issues.EveryIssueReadPartForTest); err != nil {
+	if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{Viewer: model.ServerViewer}, fixture.Key, false, issues.EveryIssueReadPartForTest); err != nil {
 		t.Fatalf("read the issue after the missing key: %v", err)
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {
@@ -473,7 +473,7 @@ func TestTheSettingOfTheIssueReadsWaitsEndsWithThem(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	fixture := testserver.BuildFullIssueRead(t, handler)
 	deps.Store = storetest.SingleConnection(t, database)
-	read, err := api.ServerReadIssueForTest(testserver.DirectServer(deps), t.Context(), model.Actor{}, fixture.Key, false, issues.EveryIssueReadPartForTest)
+	read, err := api.ServerReadIssueForTest(testserver.DirectServer(deps), t.Context(), model.Actor{Viewer: model.ServerViewer}, fixture.Key, false, issues.EveryIssueReadPartForTest)
 	if err != nil {
 		t.Fatalf("read the issue: %v", err)
 	}

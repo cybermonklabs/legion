@@ -425,7 +425,8 @@ func keptRetryable(err error) bool {
 }
 
 // The stored count of an ask stands 100 too high, which tells who it answers: a reader of every project, before a project is
-// private and after, and nobody else. A limited member and a full member outside the private project get the live count.
+// private and after, and nobody else. A limited member and a full member outside the private project get the live count. The
+// stored count is the server's, so it also holds a source that no project places.
 func TestAKeptCountAnswersAReaderOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -450,7 +451,9 @@ func TestAKeptCountAnswersAReaderOfEveryProjectAlone(t *testing.T) {
 			kept, live := w.kept(w.pools[0], who, ids, keptChecks{})[w.ids.ask], w.live(w.pools[0], who, ids)[w.ids.ask]
 			want := live
 			if stored {
-				want += 100
+				everybody := keptAlice
+				everybody.Viewer = model.ServerViewer
+				want = w.live(w.pools[0], everybody, ids)[w.ids.ask] + 100
 			}
 			if live == 0 || kept != want {
 				t.Errorf("%s reads %d for the ask among %d, where the live count is %d; want %d", reader, kept, len(ids), live, want)

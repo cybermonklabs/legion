@@ -130,7 +130,9 @@ func TestNoFrameOfANodeChangedShowsItsWritingSessionToAnotherSession(t *testing.
 			}
 			ids := writer.controls(write, requirement)
 
-			stored, err := access.Of(rig.Served.Server).ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
+			everyRow := model.BrowserActor(apitest.BrokerTestPerson)
+			everyRow.Viewer = model.ServerViewer
+			stored, err := access.Of(rig.Served.Server).ReadEventRows(t.Context(), everyRow,
 				core.EventSelect+` where e.issue_key = $1 and (e.type = 'node.changed' or e.payload->>'id' = any($2)) order by e.id`,
 				other.Issue, ids)
 			if err != nil {

@@ -44,7 +44,7 @@ type accessSource struct {
 // of PRIV, which the ask's row names as its owner as the code writes one, follows PRIV. A kind
 // nodeRegistry resolves with no arm of sourceReadable fails by name, and so does a kind that cites
 // an issue that the case writes no source of. What ACME-1 counts for each reader is what the list
-// holds for them, also after some sources of PRIV lost their node or have a gone one.
+// holds for them, also after a source lost its node and others are gone.
 func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -167,17 +167,21 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		}
 	}
 	requireCountOfTheList("with every source's node")
-	var hidden []string
-	for _, source := range sources {
-		if source.owner == ownedByPRIV {
-			hidden = append(hidden, source.id)
-		}
-	}
-	for _, change := range []struct{ state, kind, statement string }{
-		{"after the comments of PRIV lost their nodes", "comment", `delete from graph_nodes where kind = $1 and id = any($2)`},
-		{"after the asks of PRIV are gone", "ask", `update graph_nodes set state = 'gone' where kind = $1 and id = any($2)`},
+	for _, change := range []struct {
+		state, kind string
+		owner       accessOwner
+		statement   string
+	}{
+		{"after the constraint of ACME lost its node", graphstore.KindConstraint, ownedByACME, `delete from graph_nodes where kind = $1 and id = any($2)`},
+		{"after the asks of PRIV are gone", string(ItemAsk), ownedByPRIV, `update graph_nodes set state = 'gone' where kind = $1 and id = any($2)`},
 	} {
-		if tag, err := database.Pool.Exec(ctx, change.statement, change.kind, hidden); err != nil || tag.RowsAffected() == 0 {
+		var changed []string
+		for _, source := range sources {
+			if source.kind == change.kind && source.owner == change.owner {
+				changed = append(changed, source.id)
+			}
+		}
+		if tag, err := database.Pool.Exec(ctx, change.statement, change.kind, changed); err != nil || tag.RowsAffected() == 0 {
 			t.Fatalf("%s: %d nodes, %v", change.state, tag.RowsAffected(), err)
 		}
 		requireCountOfTheList(change.state)

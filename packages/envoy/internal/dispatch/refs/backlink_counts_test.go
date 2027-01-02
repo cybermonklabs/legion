@@ -575,6 +575,8 @@ var planSettings = []string{
 	"set local enable_mergejoin = off",
 }
 
+// The count for one reader also reads the rule of each source: it scans the one row that says whether sessions have their projects
+// (session_projects_filled) and sorts the few rows of one session.
 func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -618,13 +620,16 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 						"generic": explaintest.GenericPlan(t, ctx, connection, name, statement,
 							types, literals, planSettings...),
 					} {
-						if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+						unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool { return held && scan == "Seq Scan on session_projects_filled" })
+						if len(unkeyed) > 0 {
 							t.Errorf("the %s backlink count over %s excluding %v reads %s under its %s plan, which no index serves:\n%s",
 								toKind, shape.name, exclusions, strings.Join(unkeyed, ", "), mode, plan)
 						}
 						subject := fmt.Sprintf("the %s backlink count over %s excluding %v under its %s plan", toKind, shape.name, exclusions, mode)
 						firstKeys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondOptional)
-						requireNoSortForEachRow(t, plan, subject)
+						if !held {
+							requireNoSortForEachRow(t, plan, subject)
+						}
 						if atMain, ok := refstest.Main16d6d3e2BacklinkCountSQL(toKind, exclusions, shape.one); ok && !held {
 							var control json.RawMessage
 							if mode == "generic" {

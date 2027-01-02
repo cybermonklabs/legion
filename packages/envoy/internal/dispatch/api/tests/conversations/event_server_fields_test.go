@@ -134,7 +134,7 @@ func TestEventAnswersCutServerFieldsAfterTheStoredEventIsRead(t *testing.T) {
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, written.ID).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
-		internal, err := access.Of(rig.Served.Server).ReadEventRows(t.Context(), model.Actor{Kind: "user", ID: "alice"}, core.EventSelect+` where e.id = $1`, written.ID)
+		internal, err := access.Of(rig.Served.Server).ReadEventRows(t.Context(), model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, core.EventSelect+` where e.id = $1`, written.ID)
 		if err != nil || len(internal) != 1 {
 			t.Fatalf("raw auth/projection input: %v, %v", internal, err)
 		}

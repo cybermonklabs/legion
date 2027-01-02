@@ -109,7 +109,7 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 		first bool
 	}{{"at a cut", atCut, true}, {"of the present", ctx, false}} {
 		since := counter.Mark()
-		if _, err := api.ServerReadIssuePartsForTest(read, at.ctx, model.Actor{}, "BOUND-1", issues.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := api.ServerReadIssuePartsForTest(read, at.ctx, model.Actor{Viewer: model.ServerViewer}, "BOUND-1", issues.EveryIssueReadPartForTest); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read an issue no row holds %s: %v, want pgx.ErrNoRows", at.name, err)
 		}
 		counter.Mu.Lock()

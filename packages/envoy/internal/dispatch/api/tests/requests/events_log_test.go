@@ -852,7 +852,7 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 	`)
 	testserver.SettleServed(t, served)
 	head := apitest.EventHead(t, database)
-	page, relayed, log, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, head, core.MaxEventReplay)
+	page, relayed, log, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{Viewer: model.ServerViewer}, 0, head, core.MaxEventReplay)
 	if err != nil {
 		t.Fatalf("read the relay's page: %v", err)
 	}
