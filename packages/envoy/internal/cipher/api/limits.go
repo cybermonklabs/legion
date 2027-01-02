@@ -41,8 +41,8 @@ var DefaultLauncherLimits = LauncherLimits{
 
 var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60}
 
-// DefaultAccountLimit bounds non-introspection account routes, the service, operator and
-// edge-listener classes, the approval page's routes and public GET /signin/status.
+// DefaultAccountLimit bounds non-introspection account routes, the service and operator
+// classes, the approval page's routes and public GET /signin/status.
 // They share one bucket per source address and process: burst 200, refilled at fifty a second.
 // The spend precedes token verification or a page's first read, so refused requests cause
 // neither verification nor issuer-key fetches.

@@ -32,8 +32,6 @@ type Seen struct {
 	groups roles.GroupMemory
 
 	groupsWritten atomic.Bool
-	found         atomic.Bool
-	unjudged      atomic.Int64
 
 	mu       sync.Mutex
 	round    uint64

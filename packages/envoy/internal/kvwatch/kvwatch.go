@@ -36,20 +36,18 @@ type Read struct {
 }
 
 type Watcher struct {
-	name              string
-	bucket            string
-	cache             Cache
-	log               *slog.Logger
-	keys              string
-	requestWait       time.Duration
-	now               func() time.Time
-	staleBound        time.Duration
-	probeInterval     time.Duration
-	scheduledInterval time.Duration
-	scanIdle          time.Duration
-	rereadWait        time.Duration
-	rereadBackoff     Backoff
-	rereads           int
+	name          string
+	bucket        string
+	cache         Cache
+	log           *slog.Logger
+	keys          string
+	requestWait   time.Duration
+	now           func() time.Time
+	staleBound    time.Duration
+	probeInterval time.Duration
+	scanIdle      time.Duration
+	rereadBackoff Backoff
+	rereads       int
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -72,7 +70,6 @@ type Watcher struct {
 	completeChanged chan struct{}
 	repairTimer     Timer
 	rereadTimer     Timer
-	scheduledTimer  Timer
 	probeTimer      Timer
 	idleTimer       Timer
 	stream          time.Time
@@ -121,7 +118,6 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		staleBound:      defaultStaleBound,
 		probeInterval:   streamProbeInterval,
 		scanIdle:        ScanIdleTimeout,
-		rereadWait:      RereadDelay,
 		ready:           make(chan struct{}),
 		completeChanged: make(chan struct{}),
 		first:           kv,
@@ -339,7 +335,6 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	w.readDisconnects = disconnects
 	w.clearRepairArm()
 	w.clearRereadArm()
-	w.clearScheduledArm()
 	w.armProbe(generation)
 	idle := make(chan struct{}, 1)
 	idleSince := w.now()
@@ -479,7 +474,6 @@ func (w *Watcher) recordEnd(generation uint64, err error) {
 	w.watcher = nil
 	w.clearIdleArm()
 	w.waitSince = time.Time{}
-	w.clearScheduledArm()
 	w.err = err
 	w.stopFollowing()
 	w.wakeComplete()

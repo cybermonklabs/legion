@@ -4,10 +4,10 @@
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
 . "$root/scripts/e2e/lib/process-tree.sh"
+# shellcheck source-path=SCRIPTDIR source=pinned-listener.sh
+. "$root/scripts/e2e/lib/pinned-listener.sh"
 
 rig_machine=legion-rig
-
-live_rig_repository=https://github.com/cybermonklabs/legion.git
 
 live_rig_render_grants=yes
 
@@ -42,27 +42,6 @@ live_rig_model() {
   echo "$model"
 }
 
-live_rig_fetch_source() {
-  if git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
-    echo checkout
-  else
-    echo "$live_rig_repository"
-  fi
-}
-
-live_rig_fetch() {
-  local repo=$1 root=$2 sha=$3 dir=$4 source from
-  source=$(live_rig_fetch_source "$root" "$sha")
-  from=$source
-  if [ "$source" = checkout ]; then
-    from=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || return 1
-  fi
-  GIT_TERMINAL_PROMPT=0 git -C "$repo" -c credential.helper= -c protocol.version=2 -c gc.auto=0 \
-    -c maintenance.auto=false fetch --quiet --depth 1 --no-tags "$from" "+$sha:refs/live-rig/$sha" >&2 || return 1
-  git -C "$repo" worktree add --quiet --detach "$dir" "$sha" >&2 || return 1
-  printf '%s\n' "$source"
-}
-
 live_rig_leftovers() {
   local pairs pid start
   local -a pids=()
@@ -72,10 +51,6 @@ live_rig_leftovers() {
     pids+=("$pid")
   done <<<"$pairs"
   [ "${#pids[@]}" -eq 0 ] || proc_describe "${pids[@]}"
-}
-
-live_rig_pin() {
-  awk -F'"' -v name="$1" '$0 ~ "^\t" name " +=" {print $2; exit}' "$root/packages/daemon/internal/testenvoy/pinned.go"
 }
 
 # Remove a directory within a bound. coreutils `timeout` does this in one word, but only the
@@ -193,7 +168,7 @@ live_rig_subtest_pattern() {
 
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
-  local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
+  local base model_id key_from name repo listener_from grants_from missing leftovers removed
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
@@ -266,7 +241,7 @@ live_rig_proof() {
   if ! removed=$(rm -f -- "$evidence/grants.json" 2>&1); then
     fail "the grants.json an earlier run left in $evidence is still there, and the driver would read it: $removed"
   fi
-  ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
+  ldflags=$(live_rig_pinned_ldflags "$revision")
   if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
     for name in envoy-listener grants.json driver; do
       [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
@@ -277,24 +252,11 @@ live_rig_proof() {
     listener_from="prebuilt in $LIVE_RIG_PREBUILT" grants_from="prebuilt in $LIVE_RIG_PREBUILT"
   else
     repo=$work/pinned
-    git init -q "$repo" >>"$evidence/listener-build.log" 2>&1 || fail "could not make the run's own git repository $repo"
-    listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") ||
-      fail "could not fetch $revision from $(live_rig_fetch_source "$root" "$revision"); see $evidence/listener-build.log"
+    listener_from=$(live_rig_pinned_listener "$work" "$evidence/listener-build.log") ||
+      fail "the listener at $revision did not build; see $evidence/listener-build.log"
     grants_from=$(live_rig_fetch "$repo" "$root" "$grants_revision" "$work/grants-src" 2>>"$evidence/listener-build.log") ||
       fail "could not fetch $grants_revision from $(live_rig_fetch_source "$root" "$grants_revision"); see $evidence/listener-build.log"
     note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
-    (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
-      >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
-    (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
-      fail "regenerating the Go contracts at $revision failed; see $evidence/listener-build.log"
-    changed=$(git -C "$work/listener-src" status --porcelain --untracked-files=no) ||
-      fail "could not read the status of the tree of $revision"
-    [ -z "$changed" ] ||
-      fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
-    (cd "$work/listener-src/packages/envoy" &&
-      env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
-      >>"$evidence/listener-build.log" 2>&1 ||
-      fail "the listener at $revision did not build; see $evidence/listener-build.log"
   fi
   build_info=$(go version -m "$work/envoy-listener" |
     awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}') ||

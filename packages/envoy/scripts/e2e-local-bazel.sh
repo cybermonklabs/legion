@@ -9,7 +9,7 @@ bash packages/envoy/scripts/e2e-local.sh --binaries "$binaries" || status=$?
 if [ -d packages/envoy/out/e2e ]; then
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/e2e"
   find packages/envoy/out/e2e -maxdepth 1 -type f \
-    ! -name listener ! -name natsd ! -name fixturebuckets ! -name run.lock \
+    ! -name listener ! -name natsd ! -name fixturebuckets ! -name fixturesessions ! -name run.lock \
     -exec cp -t "$TEST_UNDECLARED_OUTPUTS_DIR/e2e" -- {} +
 fi
 exit "$status"

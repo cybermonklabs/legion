@@ -10,7 +10,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -19,9 +18,8 @@ import (
 func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
-		named   = "bus: NATS is reconnecting"
-		session = "ses_reconnecting_sends"
-		bucket  = "reconnecting-sends"
+		named  = "bus: NATS is reconnecting"
+		bucket = "reconnecting-sends"
 	)
 	srv, uri := testnats.Start(t)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -29,23 +27,8 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
 	ctx := context.Background()
-	agent := contracts.LegacyAgentSubject(session)
-	ensured := testwait.Context(t)
-	if err := madeAgainOnceBack(ensured, func() error {
-		_, err := consumers.Ensure(ensured, session, []string{agent}, 0)
-		return err
-	}); err != nil {
-		t.Fatalf("ensure the session's consumer: %v", err)
-	}
-	publishStored(t, owner, agent, "held")
-	pull := pullSession(t, consumers, session)
-	msg := next(t, pull)
+	opened := testwait.Context(t)
 	handed, err := owner.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open a JetStream context of the test's own: %v", err)
@@ -54,7 +37,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
-	kv, err := OpenKeyValue(ensured, owner.Conn, owner.JS(), bucket)
+	kv, err := OpenKeyValue(opened, owner.Conn, owner.JS(), bucket)
 	if err != nil {
 		t.Fatalf("open the bucket through the client: %v", err)
 	}
@@ -72,9 +55,9 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 
 	srv.Stop(t)
-	testwait.Until(t, "both connections to start reconnecting (the last read is the owner's status, then the session consumers')", func() ([2]nats.Status, bool) {
-		read := [2]nats.Status{owner.Conn.Status(), consumers.client.Connection().Status()}
-		return read, read[0] == nats.RECONNECTING && read[1] == nats.RECONNECTING
+	testwait.Until(t, "the connection to start reconnecting (the last read is its status)", func() (nats.Status, bool) {
+		status := owner.Conn.Status()
+		return status, status == nats.RECONNECTING
 	})
 
 	for _, row := range []struct {
@@ -83,14 +66,6 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 		want    string
 		refused bool
 	}{
-		{what: "an ack of a pulled message", send: msg.Ack, want: named, refused: true},
-		{what: "a progress of a pulled message", send: msg.InProgress, want: named, refused: true},
-		{what: "a nak of a pulled message", send: func() error { return msg.NakWithDelay(0) }, want: named, refused: true},
-		{what: "a pull request", send: func() error {
-			pull.remaining = 0
-			_, err := pull.Next(ctx)
-			return err
-		}, want: named, refused: true},
 		{what: "a stream read through the client's context", send: func() error {
 			_, err := owner.JS().StreamInfo(Stream)
 			return err

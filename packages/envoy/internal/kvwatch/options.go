@@ -64,20 +64,8 @@ func WithNow(now func() time.Time) Option {
 	return func(w *Watcher) { w.now = now }
 }
 
-func WithScanIdleTimeout(idle time.Duration) Option {
-	return func(w *Watcher) { w.scanIdle = idle }
-}
-
-func WithRereadDelay(delay time.Duration) Option {
-	return func(w *Watcher) { w.rereadWait = delay }
-}
-
 func WithStreamProbeEvery(interval time.Duration) Option {
 	return func(w *Watcher) { w.probeInterval = interval }
-}
-
-func WithScheduledRead(interval time.Duration) Option {
-	return func(w *Watcher) { w.scheduledInterval = interval }
 }
 
 func WithStaleBound(bound time.Duration) Option {

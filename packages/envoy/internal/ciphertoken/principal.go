@@ -11,7 +11,6 @@ const (
 	principalPerson    = "person:"
 	principalConsented = "consented:"
 	principalService   = "service:"
-	principalIdentity  = "oidc:"
 )
 
 // Principal is who the caller's session is recorded and compared as. It counts the projects that the
@@ -39,19 +38,6 @@ func (c Caller) RefusedProjects() []string {
 		}
 	}
 	return refused
-}
-
-func IdentityPrincipal(subject string) string {
-	if subject == "" {
-		return ""
-	}
-	return principalIdentity + subject
-}
-
-// TokenlessPrincipal reports whether principal is one that a request without a broker token gives:
-// none, or the identity that it was verified as.
-func TokenlessPrincipal(principal string) bool {
-	return principal == "" || strings.HasPrefix(principal, principalIdentity)
 }
 
 func (c Caller) ActsForPersonOf(principal string) bool {

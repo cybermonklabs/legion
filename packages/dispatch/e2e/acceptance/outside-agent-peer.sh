@@ -4,25 +4,17 @@
 peer_prompt="You are the peer session of an automated check. Follow these instructions exactly and take no other action. Wait for Envoy messages. When a message 'outside-e2e ping <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e pong <N>', and then call envoy_send again to send it exactly 'outside-e2e hello <N>'. When a message 'outside-e2e reply <N> at <T>' arrives from a session, call envoy_send to send that session exactly 'outside-e2e done <N>'. Then wait again."
 
 peer_setup() {
-  peer_kind=${OUTSIDE_PEER:-omp}
   peer_seen="$work/peer-seen.txt"
   : >"$peer_seen"
   peer_tmux="$work/peer-tmux.sock"
   peer_sessions="$work/peer-sessions"
-  peer_problem=$(lacking OUTSIDE_LISTENER_URL)
-  [ -n "$peer_problem" ] || peer_problem=$(tool_problem bun)
-  case $peer_kind in
-    omp)
-      peer_plugin=${OUTSIDE_PEER_PLUGIN_DIR:-$here/../../../pi-envoy}
-      [ -n "$peer_problem" ] || peer_problem=$(tool_problem omp tmux)
-      [ -n "$peer_problem" ] || [ -f "$peer_plugin/dist/envoy.js" ] ||
-        peer_problem="OUTSIDE_PEER_PLUGIN_DIR names $peer_plugin, which holds no built envoy extension (dist/envoy.js)"
-      [ -n "$peer_problem" ] || peer_home_make
-      [ -n "$peer_problem" ] || peer_env_make
-      ;;
-    probe) ;;
-    *) peer_problem="OUTSIDE_PEER must be omp or probe, not $peer_kind" ;;
-  esac
+  peer_problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_NATS_SERVERS)
+  [ -n "$peer_problem" ] || peer_problem=$(tool_problem bun omp tmux)
+  peer_plugin=${OUTSIDE_PEER_PLUGIN_DIR:-$here/../../../pi-envoy}
+  [ -n "$peer_problem" ] || [ -f "$peer_plugin/dist/envoy.js" ] ||
+    peer_problem="OUTSIDE_PEER_PLUGIN_DIR names $peer_plugin, which holds no built envoy extension (dist/envoy.js)"
+  [ -n "$peer_problem" ] || peer_home_make
+  [ -n "$peer_problem" ] || peer_env_make
 }
 
 peer_home_make() {
@@ -64,7 +56,8 @@ peer_env_make() {
     "OMP_SKIP_SETUP=1"
     "PI_AUTO_QA=0"
     "ENVOY_URL=${OUTSIDE_LISTENER_URL:-}"
-    "ENVOY_INBOUND=listener"
+    "NATS_AUTH=broker"
+    "ENVOY_NATIVE_NATS_URL=${OUTSIDE_NATS_SERVERS:-}"
     "AGENT_SECRETS_SIGNIN_DIR=${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}"
     "AGENT_SECRETS_PROJECTS=$project"
   )
@@ -81,13 +74,7 @@ EOF
   done
 }
 
-peer_text() {
-  if [ "$peer_kind" = omp ]; then
-    cat "$peer_sessions"/*.jsonl "$peer_sessions"/*/*.jsonl 2>/dev/null
-  else
-    cat "$work/peer.log" 2>/dev/null
-  fi
-}
+peer_text() { cat "$peer_sessions"/*.jsonl "$peer_sessions"/*/*.jsonl 2>/dev/null; }
 
 # shellcheck disable=SC2329 # started in the background by peer_start
 peer_watch() {
@@ -117,58 +104,41 @@ peer_watch() {
 peer_start() {
   local ready deadline _
   [ -z "$peer_problem" ] || return 0
-  if [ "$peer_kind" = omp ]; then
-    peer_dir="$work/outside-e2e-peer-$nonce"
-    mkdir -p "$peer_dir" "$peer_sessions"
-    peer_dir=$(cd "$peer_dir" && pwd -P)
-    say "starting the peer, omp in tmux (tmux -S $peer_tmux attach -t outside-e2e-peer)"
-    env -i "${peer_vars[@]}" tmux -S "$peer_tmux" new-session -d -s outside-e2e-peer -x 220 -y 50 \
-      -c "$peer_dir" omp --no-extensions -e "$peer_plugin/dist/envoy.js" --no-skills --no-rules \
-      --no-context-files --tools= --session-dir "$peer_sessions" </dev/null
-    ready=''
-    deadline=$(($(now) + 60))
-    while [ -z "$ready" ] && [ "$(now)" -lt "$deadline" ]; do
-      case $(tmux -S "$peer_tmux" capture-pane -p -J -S -5000 -t outside-e2e-peer 2>/dev/null) in
-        *"outside-e2e-peer-$nonce"*) ready=yes ;;
-        *) pause ;;
-      esac
-    done
-    omp_clear_screens "$peer_tmux" outside-e2e-peer
-    peer=''
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      [ -n "$ready" ] || break
-      peer=$(json_field at_dir "$(env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" \
-        OUTSIDE_PROBE_SESSION="outside-e2e-peer-finder-$nonce" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
-        OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" bun "$here/outside-agent-probe.ts" sessions "$peer_dir" \
-        2>>"$work/probe.log" </dev/null)")
-      [ -z "$peer" ] || [ "$peer" = null ] || break
-      peer=''
-      sleep 3
-    done
-    if [ -z "$ready" ]; then
-      peer_problem="the peer's Oh My Pi TUI did not name its directory within 60 s"
-    elif [ -z "$peer" ]; then
-      peer_problem="the peer's Oh My Pi session is not on $OUTSIDE_LISTENER_URL's session list"
-    else
-      tmux -S "$peer_tmux" send-keys -t outside-e2e-peer -l "$peer_prompt"
-      sleep 1
-      tmux -S "$peer_tmux" send-keys -t outside-e2e-peer Enter
-    fi
-  else
-    say "starting the scripted peer $peer at $OUTSIDE_LISTENER_URL"
-    env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" OUTSIDE_PROBE_SESSION="$peer" \
-      OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
-      bun "$here/outside-agent-probe.ts" peer >"$work/peer.log" 2>&1 </dev/null &
-    background="$background $!"
-    deadline=$(($(now) + 60))
-    while [ "$(now)" -lt "$deadline" ]; do
-      case $(cat "$work/peer.log") in *'"ready":true'* | *'"unknown"'*) break ;; esac
-      pause
-    done
-    case $(cat "$work/peer.log") in
-      *'"ready":true'*) ;;
-      *) peer_problem="the peer $peer did not start: $(text_of "$work/peer.log")" ;;
+  peer_dir="$work/outside-e2e-peer-$nonce"
+  mkdir -p "$peer_dir" "$peer_sessions"
+  peer_dir=$(cd "$peer_dir" && pwd -P)
+  say "starting the peer, omp in tmux (tmux -S $peer_tmux attach -t outside-e2e-peer)"
+  env -i "${peer_vars[@]}" tmux -S "$peer_tmux" new-session -d -s outside-e2e-peer -x 220 -y 50 \
+    -c "$peer_dir" omp --no-extensions -e "$peer_plugin/dist/envoy.js" --no-skills --no-rules \
+    --no-context-files --tools= --session-dir "$peer_sessions" </dev/null
+  ready=''
+  deadline=$(($(now) + 60))
+  while [ -z "$ready" ] && [ "$(now)" -lt "$deadline" ]; do
+    case $(tmux -S "$peer_tmux" capture-pane -p -J -S -5000 -t outside-e2e-peer 2>/dev/null) in
+      *"outside-e2e-peer-$nonce"*) ready=yes ;;
+      *) pause ;;
     esac
+  done
+  omp_clear_screens "$peer_tmux" outside-e2e-peer
+  peer=''
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -n "$ready" ] || break
+    peer=$(json_field at_dir "$(env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" \
+      OUTSIDE_PROBE_SESSION="outside-e2e-peer-finder-$nonce" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
+      OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" bun "$here/outside-agent-probe.ts" sessions "$peer_dir" \
+      2>>"$work/probe.log" </dev/null)")
+    [ -z "$peer" ] || [ "$peer" = null ] || break
+    peer=''
+    sleep 3
+  done
+  if [ -z "$ready" ]; then
+    peer_problem="the peer's Oh My Pi TUI did not name its directory within 60 s"
+  elif [ -z "$peer" ]; then
+    peer_problem="the peer's Oh My Pi session is not on $OUTSIDE_LISTENER_URL's session list"
+  else
+    tmux -S "$peer_tmux" send-keys -t outside-e2e-peer -l "$peer_prompt"
+    sleep 1
+    tmux -S "$peer_tmux" send-keys -t outside-e2e-peer Enter
   fi
   if [ -z "$peer_problem" ]; then
     peer_watch &
@@ -184,30 +154,29 @@ peer_stop() {
 foreign_start() {
   local deadline
   foreign_in_project=''
-  foreign_problem=$(lacking OUTSIDE_INTERNAL_LISTENER_URL OUTSIDE_FOREIGN_PROJECT OUTSIDE_LISTENER_URL)
+  foreign_problem=$(lacking OUTSIDE_FOREIGN_PROJECT OUTSIDE_LISTENER_URL OUTSIDE_NATS_SERVERS OUTSIDE_TAILNET_DISPATCH_URL)
   [ -n "$foreign_problem" ] || [ "${OUTSIDE_FOREIGN_PROJECT:-}" != "$project" ] ||
-    foreign_problem="OUTSIDE_FOREIGN_PROJECT names $project, the edge's own project"
+    foreign_problem="OUTSIDE_FOREIGN_PROJECT names $project, the project that the gate checks; it must name another one, and a private one, since the sessions of any other are on everyone's list"
   [ -n "$foreign_problem" ] || foreign_problem=$(tool_problem bun)
   [ -n "$foreign_problem" ] || [ -n "$peer" ] || foreign_problem="no peer session id, which it is named after"
   [ -z "$foreign_problem" ] || return 0
   : >"$work/foreign.log"
-  env -i "${probe_env[@]}" OUTSIDE_PROBE_SESSION="$peer" \
-    OUTSIDE_LISTENER_URL="http://127.0.0.1:1" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
-    OUTSIDE_FOREIGN_LISTENER_URL="$OUTSIDE_INTERNAL_LISTENER_URL" \
-    OUTSIDE_FOREIGN_EDGE_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_FOREIGN_PROJECT="$OUTSIDE_FOREIGN_PROJECT" \
+  env -i "${probe_env[@]}" OUTSIDE_PROBE_SESSION="$peer" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
+    OUTSIDE_DISPATCH_URL="$OUTSIDE_TAILNET_DISPATCH_URL" OUTSIDE_NATS_SERVERS="$OUTSIDE_NATS_SERVERS" \
+    OUTSIDE_FOREIGN_PROJECT="$OUTSIDE_FOREIGN_PROJECT" \
     bun "$here/outside-agent-probe.ts" foreign >"$work/foreign.log" 2>&1 </dev/null &
   background="$background $!"
-  deadline=$(($(now) + 60))
+  deadline=$(($(now) + 90))
   while [ "$(now)" -lt "$deadline" ]; do
     case $(cat "$work/foreign.log") in *'"foreign":"'* | *'"unknown"'*) break ;; esac
     pause
   done
   case $(cat "$work/foreign.log") in
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":false'*) ;;
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":true'*)
-      foreign_in_project="the edge admits the token of $peer-foreign ($(text_of "$work/foreign.log")), so that session is in $project, and its absence from the list cannot be asked: its token names ${OUTSIDE_FOREIGN_PROJECT:-} only where this box trades as its person, not as a machine whose entry decides its projects"
+    *'"foreign":"'*"\"project\":\"$project\""*)
+      foreign_in_project="the token of $peer-foreign names $project ($(text_of "$work/foreign.log")), so its absence from the list cannot be asked: its token names $OUTSIDE_FOREIGN_PROJECT only where this box trades as its person, not as a machine whose entry decides its projects"
       foreign_problem=$foreign_in_project
       ;;
-    *) foreign_problem="the session $peer-foreign was not registered and listed at $OUTSIDE_INTERNAL_LISTENER_URL, with the edge's answer to its token read: $(text_of "$work/foreign.log")" ;;
+    *'"foreign":"'*'"listed":true'*"\"project\":\"$OUTSIDE_FOREIGN_PROJECT\""*) ;;
+    *) foreign_problem="the session $peer-foreign, with a token for $OUTSIDE_FOREIGN_PROJECT, is not on its own session list at $OUTSIDE_LISTENER_URL: $(text_of "$work/foreign.log")" ;;
   esac
 }

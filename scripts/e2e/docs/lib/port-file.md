@@ -1,6 +1,6 @@
 # lib/port-file.sh
 
-The wait for the port file [`lib/held-port.py`](./held-port.md#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, `envoy-session-delivery.sh`, and `packages/envoy/scripts/search-smoke.sh` share.
+The wait for the port file [`lib/held-port.py`](./held-port.md#libheld-portpy) writes, which `lib/rig.sh`'s `start_held` and `keep_port`, and `packages/envoy/scripts/search-smoke.sh` share.
 Sourced, never run; it needs nothing of its caller's.
 
 ```sh

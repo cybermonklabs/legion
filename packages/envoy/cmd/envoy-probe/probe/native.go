@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -60,7 +61,6 @@ type nativeSession struct {
 	dials        []nativeclient.Dial
 	server       int
 	receives     func(frame)
-	listens      func(ctx context.Context)
 	topic        string
 	turn         chan struct{}
 	ended        chan struct{}
@@ -78,10 +78,10 @@ type nativeSession struct {
 }
 
 func (p *Probe) newNativeSession(client *cipherclient.Client, presence native.Presence) *nativeSession {
-	id := p.settings.NativeSessionID
+	session := p.settings.NativeSessionID
 	n := &nativeSession{
-		id: id, instance: p.instance, presence: presence, clock: p.clock, log: p.log, out: p.out, client: client,
-		receives: p.handleFrame, listens: p.receiveFromListener, topic: topicPrefix + id, turn: make(chan struct{}, 1), ended: make(chan struct{}),
+		id: session, instance: id.New(), presence: presence, clock: p.clock, log: p.log, out: p.out, client: client,
+		receives: p.handleFrame, topic: topicPrefix + session, turn: make(chan struct{}, 1), ended: make(chan struct{}),
 	}
 	n.option, n.keeper = natscred.Session(client)
 	n.series = newNativeSeries(p.registry, n.missingSince)
@@ -99,13 +99,14 @@ func nativePresence(getenv func(string) string) native.Presence {
 }
 
 func (p *Probe) nativeServers() ([]string, error) {
-	if len(p.settings.NativeNATSURLs) == 0 {
-		return p.settings.NATSURLs, nil
+	setting, servers := NATSURLsSetting, p.settings.NATSURLs
+	if len(p.settings.NativeNATSURLs) > 0 {
+		setting, servers = NativeNATSURLsSetting, p.settings.NativeNATSURLs
 	}
-	if _, err := bus.PrepareDial(pluginName, p.settings.NativeNATSURLs, p.lookup, bus.WithCredential(p.native.option, p.native.keeper)); err != nil {
-		return nil, fmt.Errorf("the servers %s names: %w", NativeNATSURLsSetting, err)
+	if _, err := bus.PrepareDial(pluginName, servers, p.lookup, bus.WithCredential(p.native.option, p.native.keeper)); err != nil {
+		return nil, fmt.Errorf("the servers %s names: %w", setting, err)
 	}
-	return p.settings.NativeNATSURLs, nil
+	return servers, nil
 }
 
 func nativeDials(urls []string, session string, lookup func(string) (string, bool)) []nativeclient.Dial {
@@ -148,7 +149,7 @@ func (n *nativeSession) run(ctx context.Context, dials []nativeclient.Dial) {
 	n.mu.Lock()
 	n.missing = n.clock.Now()
 	n.mu.Unlock()
-	go n.handlesPaths(ctx)
+	go n.followsOffer(ctx)
 	for ctx.Err() == nil {
 		err := n.signIn(ctx)
 		if ctx.Err() != nil {

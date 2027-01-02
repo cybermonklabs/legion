@@ -57,17 +57,18 @@ When a command gets another name, change it there.
 |`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The gateway has an answer 529 to the same agent for each try, each try names that status as its reason, the number of tries is the same in the three runs, the architect is told once each time with the error (a second message that names neither the error nor the agent is not seen), and both refusals have their reason in the daemon's record: 429 from the provider, and the failed authentication from the adapter|
 |`model-and-cost`|It has the implementer end a few turns|The daemon has each completed turn of the implementer's conversation, with the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
 |`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
-|`role-mail`|`moved`: it gives the implementer a new conversation, while another session claims its role each second without force. The other runs are those of the test `TestRoleMail`|The implementer's newest session has the role at the end. The other session never got it, and at least one of its claims came after the old `envoy-agent` ended and before the new session had the role. Each test ran to its end and passed|
+|`role-mail`|It does the runs of the test `TestRoleMail`|Each run ran to its end and passed|
 |`fourth-program`|It asks the daemon about the program with its one new file and without it, and a person watches the agent, writes to it and stops a turn|The daemon takes the program with the file and refuses it without, its configuration names a file with the same content, no file of ours names the program, the report counts, and the live view shows, writes and stops|
 
 A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
 The judge reads the code and the words of the error to see that it was so.
 
-The runs of `role-mail` other than `moved` have the real `envoy-agent`, listener and NATS server, and a stand-in for the launcher (`packages/envoy/internal/beside/rolemail_test.go`).
+The runs of `role-mail` have the real `envoy-agent`, listener and NATS server, and a stand-in for the launcher (`packages/envoy/internal/beside/rolemail_test.go`).
 They need no staging, no program and no settings, only Go:
 
 |Run|What happens|What must hold|
 |---|---|---|
+|`moved`|Session B replaces A, while another session claims the role each second without force|B has the role at the end, and the other session never got it|
 |`replaced`|Session B replaces A, and its claim of the role is held back until session C has replaced B and has the role. Another session claims the role each second|The late claim is refused, and C has the role at the end|
 |`deferred`|Three messages of the role are open, and the launcher refuses the first for now|The agent sees the first before the third|
 |`refused`|The launcher refuses a message for good, and `envoy-agent` is killed before Envoy has the refusal|After the restart, the sender hears of the refusal|

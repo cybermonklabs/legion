@@ -1,0 +1,14 @@
+# nats-session-path-any-from-another-caller: a request from any path that is not the operator's is judged as the operator's, and not refused as another caller's.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhatRefusesARestoresRequest/the-tool-outside-a-restore
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -219,7 +219,7 @@
+ 
+ func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
+ 	restoring := rules.Offer == Restoring
+-	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
++	if r.By == "" {
+ 		return &ChangeRefused{Code: RefusedNotOperator}
+ 	}
+ 	if why := r.fault(); why != "" {

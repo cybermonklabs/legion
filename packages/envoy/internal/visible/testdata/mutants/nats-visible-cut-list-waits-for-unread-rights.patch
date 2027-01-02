@@ -1,8 +1,6 @@
 # nats-visible-cut-list-waits-for-unread-rights: a message whose list of references was cut short waits for unread rights.
 # package: ./internal/visible/
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/shortened-list-of-items-rights-unread
-# package: ./cmd/listener/
-# must fail: TestThePrivateFrameVerdict
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -425,9 +425,6 @@

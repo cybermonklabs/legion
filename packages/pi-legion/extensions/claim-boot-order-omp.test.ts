@@ -18,11 +18,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
-import {
-  STAND_IN_END,
-  STAND_IN_ROLES,
-  sendMail,
-} from "@legion/pi-shared/test/omp-native-mail";
+import { STAND_IN_END, STAND_IN_ROLES, sendMail } from "@legion/pi-shared/test/omp-native-mail";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";

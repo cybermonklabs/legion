@@ -100,17 +100,4 @@ func TestTheOriginHeaderIsTheForwardersOwnAndTrustedOnlyOnTheListenersSubjects(t
 			}
 		}
 	})
-
-	t.Run("a forward names its own origin, every other field as the keep had it", func(t *testing.T) {
-		brought := keep
-		brought.Origin = forged
-		want := keep
-		if got := ForwardKeep(origin, brought); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the forward's keep is %+v, want %+v", got, want)
-		}
-		copied := KeepOf("notifications.agent.ses_origin_holder", stored(origin, forged))
-		if got := ForwardKeep(copied.Origin, copied).header()["Envoy-Origin-Subject"]; !reflect.DeepEqual(got, []string{origin}) {
-			t.Fatalf("the forward of a copy that brought Envoy-Origin-Subject %q writes %q, want [%s] alone", []string{origin, forged}, got, origin)
-		}
-	})
 }

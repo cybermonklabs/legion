@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// RereadDelay is a watcher's re-read wait unless WithRereadDelay set another; rereadDelay says which
-// re-reads wait it and which wait longer. It is exported for the tests of other packages that count
+// RereadDelay is the re-read wait of a watcher with no re-read backoff; rereadDelay says which re-reads
+// wait it and which wait longer. It is exported for the tests of other packages that count
 // the re-reads a watcher arms through WithAfterFunc, so they follow a change of it.
 const RereadDelay = 5 * time.Second
 
@@ -25,7 +25,6 @@ const (
 	newestUnreadCause = "a read that could not read the newest record of its keys"
 	heldUnreadCause   = "a read that could not list the keys its bucket holds"
 	lostFencesCause   = "a read of a recreated bucket that missed a record"
-	scheduledCause    = "a scheduled read"
 	missedCause       = "a copy that did not get a later record of its bucket"
 )
 
@@ -41,9 +40,9 @@ func (w *Watcher) readAgainLater(generation uint64, delay time.Duration, cause s
 
 func (w *Watcher) rereadDelay(counted bool) time.Duration {
 	if !counted {
-		return w.rereadWait
+		return RereadDelay
 	}
-	return Backoff{First: w.rereadWait, Max: incompleteRetryMax}.Wait(w.incompleteRuns - 1)
+	return Backoff{First: RereadDelay, Max: incompleteRetryMax}.Wait(w.incompleteRuns - 1)
 }
 
 const incompleteRetryMax = time.Minute
@@ -74,9 +73,7 @@ func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string
 	if w.rereadBackoff.Max > 0 {
 		delay = w.rereadBackoff.Wait(w.rereads)
 		w.rereads++
-		if !w.following {
-			w.retire()
-		}
+		w.retire()
 	}
 	w.rereadTimer = w.after(delay, func() { w.reread(generation, cause) })
 }
@@ -158,22 +155,6 @@ func (w *Watcher) clearRereadArm() {
 	}
 	w.rereadTimer.Stop()
 	w.rereadTimer = nil
-}
-
-func (w *Watcher) armScheduledRead(generation uint64) {
-	w.clearScheduledArm()
-	if w.scheduledInterval <= 0 {
-		return
-	}
-	w.scheduledTimer = w.after(w.scheduledInterval, func() { w.reread(generation, scheduledCause) })
-}
-
-func (w *Watcher) clearScheduledArm() {
-	if w.scheduledTimer == nil {
-		return
-	}
-	w.scheduledTimer.Stop()
-	w.scheduledTimer = nil
 }
 
 func (w *Watcher) reportUnrepaired(generation uint64) {

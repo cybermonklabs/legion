@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,12 +51,12 @@ func TestANotificationPullSaysSoWhenItSentNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasSuffix(msg.Subject, "."+config.Name) {
+		if slices.Contains(strings.Split(msg.Subject, "."), config.Name) {
 			sent = append(sent, msg.Subject)
 		}
 	}
-	if len(sent) != 1 || !strings.HasPrefix(sent[0], "$JS.API.CONSUMER.CREATE.") {
-		t.Fatalf("the calls sent the requests %q for the consumer, want only the create under a standing context", sent)
+	if want := "$JS.API.CONSUMER.CREATE." + Stream + "." + config.Name + "." + ciPullTestSubject; !slices.Equal(sent, []string{want}) {
+		t.Fatalf("the calls sent the requests %q for the consumer, want only the create under a standing context, %q", sent, want)
 	}
 	if err := client.DeleteNotificationConsumer(rowWait(t), config.Name); err != nil {
 		t.Fatalf("delete the notification consumer: %v", err)

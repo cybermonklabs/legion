@@ -2,13 +2,13 @@
 # package: ./infra/core/
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch/unswitched/delivery-events
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch/unswitched/legion-state-events
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/unswitched-notifications
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-notifications
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -285,7 +285,7 @@
- 		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
- 	}
- 	for _, root := range roots {
+@@ -270,7 +270,7 @@
+ 	b.stream(holder(native.MailboxStream), ClientsAccount, native.SessionLivePrefix+">")
+ 
+ 	for _, root := range []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot} {
 -		if step == StepFirstHold {
 +		if step == StepFirstHold || root == strings.TrimSuffix(nats.InboxPrefix, ".") {
  			b.stream(JetStreamAccount, ClientsAccount, root+".>")

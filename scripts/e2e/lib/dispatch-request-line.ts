@@ -8,7 +8,7 @@ export function dispatchRequestLine(line: string): Record<string, unknown> | und
   return left.message === REQUEST_MESSAGE ? left : textRequest(line);
 }
 
-export function wholeRequestLine(line: string): Readonly<Record<string, unknown>> | undefined {
+function wholeRequestLine(line: string): Readonly<Record<string, unknown>> | undefined {
   if (!line.startsWith("{")) return textRequest(line);
   const json = jsonObject(line);
   return json?.message === REQUEST_MESSAGE ? json : undefined;

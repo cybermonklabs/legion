@@ -31,21 +31,16 @@ type Proxy struct {
 	rate              int
 	smallClientWindow bool
 
-	mu             sync.Mutex
-	delay          time.Duration
-	conns          map[net.Conn]struct{}
-	links          map[*proxyConn]struct{}
-	cut            bool
-	gate           chan struct{}
-	serverGate     chan struct{}
-	atGate         map[string]bool
-	withholds      []*Withheld
-	replies        []*Withheld
-	keepServerEnds bool
-	pullRequests   []PullRequest
-	keptDeliveries []KeptDelivery
-	apiRequests    []APIRequest
-	changed        chan struct{}
+	mu          sync.Mutex
+	delay       time.Duration
+	conns       map[net.Conn]struct{}
+	cut         bool
+	gate        chan struct{}
+	serverGate  chan struct{}
+	atGate      map[string]bool
+	withholds   []*Withheld
+	replies     []*Withheld
+	apiRequests []APIRequest
 }
 
 type ProxyOption func(*Proxy)
@@ -87,9 +82,7 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 		ctx:      ctx,
 		stop:     stop,
 		conns:    map[net.Conn]struct{}{},
-		links:    map[*proxyConn]struct{}{},
 		atGate:   map[string]bool{},
-		changed:  make(chan struct{}),
 	}
 	for _, option := range options {
 		option(p)
@@ -159,27 +152,6 @@ func (p *Proxy) Restore() {
 	if p.serverGate != nil {
 		close(p.serverGate)
 		p.serverGate = nil
-	}
-}
-
-func (p *Proxy) KeepServerEnds() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.keepServerEnds = true
-}
-
-// ForgetClients ends every connection on the client's side alone, as a gateway does that lost its
-// table. The server's ends stay open, and what a client sent and the proxy still holds is lost.
-func (p *Proxy) ForgetClients() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for c := range p.links {
-		if c.kept {
-			continue
-		}
-		c.kept, c.forgotten = true, true
-		_ = c.client.Close()
-		delete(p.conns, c.client)
 	}
 }
 
@@ -322,23 +294,7 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 }
 
 type Traffic struct {
-	PullRequests   []PullRequest
-	KeptDeliveries []KeptDelivery
-	APIRequests    []APIRequest
-	Changed        <-chan struct{}
-}
-
-type PullRequest struct {
-	Conn    int
-	Subject string
-	Inbox   string
-	At      time.Time
-}
-
-type KeptDelivery struct {
-	Conn  int
-	Inbox string
-	Reply string
+	APIRequests []APIRequest
 }
 
 // APIRequest is a JetStream API request a client sent through the proxy.
@@ -359,25 +315,14 @@ type StoredMessageGet struct {
 }
 
 const (
-	pullRequestSubjects      = "$JS.API.CONSUMER.MSG.NEXT."
 	apiSubjects              = "$JS.API."
 	storedMessageGetSubjects = "$JS.API.STREAM.MSG.GET."
-	ackSubjects              = "$JS.ACK."
 )
 
 func (p *Proxy) Traffic() Traffic {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries),
-		APIRequests: slices.Clone(p.apiRequests), Changed: p.changed}
-}
-
-func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
-	pull.Conn, pull.At = c.number, p.clock.Now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.pullRequests = append(p.pullRequests, pull)
-	p.recorded()
+	return Traffic{APIRequests: slices.Clone(p.apiRequests)}
 }
 
 func (p *Proxy) recordAPIRequest(request APIRequest) {
@@ -385,7 +330,6 @@ func (p *Proxy) recordAPIRequest(request APIRequest) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.apiRequests = append(p.apiRequests, request)
-	p.recorded()
 }
 
 func storedMessageGet(message []byte, hpub bool) *StoredMessageGet {
@@ -402,33 +346,8 @@ func storedMessageGet(message []byte, hpub bool) *StoredMessageGet {
 	return &get
 }
 
-func (p *Proxy) recordKept(c *proxyConn, line []byte) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !c.kept {
-		return
-	}
-	sid, reply, ok := streamDelivery(line)
-	if !ok {
-		return
-	}
-	p.keptDeliveries = append(p.keptDeliveries, KeptDelivery{Conn: c.number, Inbox: c.subscriptions[string(sid)], Reply: string(reply)})
-	p.recorded()
-}
-
-func (p *Proxy) recordSubscription(c *proxyConn, sid, subject []byte) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	c.subscriptions[string(sid)] = string(subject)
-}
-
-func (p *Proxy) recorded() {
-	close(p.changed)
-	p.changed = make(chan struct{})
-}
-
 func (p *Proxy) serve() {
-	for number := 1; ; number++ {
+	for {
 		client, err := p.listener.Accept()
 		if err != nil {
 			return
@@ -439,11 +358,11 @@ func (p *Proxy) serve() {
 				continue
 			}
 		}
-		go p.join(client, number)
+		go p.join(client)
 	}
 }
 
-func (p *Proxy) join(client net.Conn, number int) {
+func (p *Proxy) join(client net.Conn) {
 	if !p.track(client) {
 		return
 	}
@@ -455,17 +374,8 @@ func (p *Proxy) join(client net.Conn, number int) {
 		p.untrack(client)
 		return
 	}
-	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
-	p.mu.Lock()
-	p.links[c] = struct{}{}
-	p.mu.Unlock()
-	defer func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		delete(p.links, c)
-	}()
-	go p.relay(c, false)
-	p.relay(c, true)
+	go p.relay(server, client, false)
+	p.relay(client, server, true)
 }
 
 func (p *Proxy) track(conn net.Conn) bool {
@@ -523,58 +433,12 @@ func (q *relayQueue) close() {
 	close(q.chunks)
 }
 
-type proxyConn struct {
-	number         int
-	client, server net.Conn
-	kept           bool
-	forgotten      bool
-	subscriptions  map[string]string
-}
-
-func (p *Proxy) keepServerEnd(c *proxyConn) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if c.kept {
-		return true
-	}
-	if _, open := p.conns[c.server]; !open || !p.keepServerEnds {
-		return false
-	}
-	c.kept = true
-	_ = c.client.Close()
-	delete(p.conns, c.client)
-	return true
-}
-
-func (p *Proxy) serverEndKept(c *proxyConn) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return c.kept
-}
-
-func (p *Proxy) clientForgotten(c *proxyConn) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return c.forgotten
-}
-
-func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
-	dst, src := c.server, c.client
-	if serverToClient {
-		dst, src = c.client, c.server
-	}
+func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	var reader string
 	operations := &clientOperations{server: serverToClient}
-	var served *protocolStream
-	var keptLine func(line []byte)
-	if serverToClient {
-		served = &protocolStream{fromServer: true}
-		keptLine = func(line []byte) { p.recordKept(c, line) }
-	} else {
+	if !serverToClient {
 		reader = src.RemoteAddr().String()
-		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
-		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
 		operations.requested = p.recordAPIRequest
 	}
 	go func() {
@@ -589,9 +453,6 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
-				if served != nil {
-					served.lines(buffer[:read], keptLine)
-				}
 				data := operations.split(buffer[:read], withholds, queue, due)
 				if len(data) > 0 {
 					queue.chunks <- proxyChunk{data: data, due: due}
@@ -603,38 +464,20 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 				}
 			}
 			if err != nil {
-				if !serverToClient {
-					p.keepServerEnd(c)
-				}
 				return
 			}
 		}
 	}()
-	whole := true
 	for chunk := range queue.chunks {
-		if serverToClient && p.serverEndKept(c) {
-			continue
-		}
 		if !chunk.due.IsZero() {
 			if err := p.clock.Sleep(p.ctx, chunk.due.Sub(p.clock.Now())); err != nil {
-				whole = false
 				break
 			}
 		}
 		p.pass(serverToClient, "")
-		if !serverToClient && p.clientForgotten(c) {
-			continue
-		}
 		if _, err := dst.Write(chunk.data); err != nil {
-			if serverToClient && p.keepServerEnd(c) {
-				continue
-			}
-			whole = false
 			break
 		}
-	}
-	if whole && !serverToClient && p.serverEndKept(c) {
-		return
 	}
 	_ = src.Close()
 	for range queue.chunks {
@@ -643,24 +486,19 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 }
 
 type clientOperations struct {
-	server     bool
-	line       []byte
-	skip       bool
-	passed     bool
-	payload    int
-	message    []byte
-	subject    [2]int
-	body       int
-	broken     bool
-	pulled     func(PullRequest)
-	pull       *PullRequest
-	requested  func(APIRequest)
-	request    *APIRequest
-	get        []byte
-	hpub       bool
-	sub        []byte
-	notSub     bool
-	subscribed func(sid, subject []byte)
+	server    bool
+	line      []byte
+	skip      bool
+	passed    bool
+	payload   int
+	message   []byte
+	subject   [2]int
+	body      int
+	broken    bool
+	requested func(APIRequest)
+	request   *APIRequest
+	get       []byte
+	hpub      bool
 }
 
 func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *relayQueue, due time.Time) []byte {
@@ -690,10 +528,6 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		}
 		s.payload -= taken
 		data = data[taken:]
-		if s.payload == 0 && s.pull != nil {
-			s.pulled(*s.pull)
-			s.pull = nil
-		}
 		if s.payload == 0 && s.request != nil {
 			if s.get != nil {
 				s.request.Get, s.get = storedMessageGet(s.get, s.hpub), nil
@@ -731,13 +565,6 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			s.skip = true
 		}
 	}
-	if !s.server && !s.notSub {
-		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= maxControlLine {
-			s.sub = append(s.sub, piece...)
-		} else {
-			s.sub, s.notSub = s.sub[:0], true
-		}
-	}
 	kept := !s.passed && !s.skip && !s.broken && len(withholds) > 0
 	switch {
 	case kept:
@@ -750,12 +577,6 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	if s.broken || piece[len(piece)-1] != '\n' {
 		return out
 	}
-	if !s.server && !s.notSub {
-		if sid, subject, ok := subscription(s.sub); ok {
-			s.subscribed(sid, subject)
-		}
-	}
-	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
 		var subject, reply [2]int
 		var size int
@@ -773,9 +594,6 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			return out
 		}
 		s.payload = size + len("\r\n")
-		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
-			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
-		}
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(apiSubjects)) {
 			s.request = &APIRequest{Subject: string(name), Reply: string(s.line[reply[0]:reply[1]])}
 			if bytes.HasPrefix(name, []byte(storedMessageGetSubjects)) {
@@ -914,23 +732,6 @@ func messageSize(field []byte) (int, bool) {
 }
 
 func blank(b byte) bool { return b == ' ' || b == '\t' }
-
-func subscription(line []byte) (sid, subject []byte, ok bool) {
-	fields := bytes.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' })
-	if (len(fields) != 3 && len(fields) != 4) || !isOperation(fields[0], "SUB") {
-		return nil, nil, false
-	}
-	return fields[len(fields)-1], fields[1], true
-}
-
-func streamDelivery(line []byte) (sid, reply []byte, ok bool) {
-	fields := bytes.Fields(line)
-	replied := (len(fields) == 5 && isOperation(fields[0], "MSG")) || (len(fields) == 6 && isOperation(fields[0], "HMSG"))
-	if !replied || !bytes.HasPrefix(fields[3], []byte(ackSubjects)) {
-		return nil, nil, false
-	}
-	return fields[2], fields[3], true
-}
 
 func (p *Proxy) pass(serverToClient bool, reader string) {
 	p.mu.Lock()

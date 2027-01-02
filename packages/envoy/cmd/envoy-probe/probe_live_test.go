@@ -7,183 +7,145 @@ import (
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 )
 
-// l-v-probe (D12's P11): the built probe, its observation build, on a listener process and a hub
-// of its own, its clock moved through its control and every reading taken from the probe's own
-// /metrics and standard output. The clock moves to a moment only once the probe reports the timer
-// due there as armed, and the next move waits for the send, receipt or hold line, and the series,
-// the last move made; a held receipt's release is a timer of its own, armed once the probe holds
-// the message's frame.
+// The observation build's probe runs on a listener process and a hub of its own, and every reading comes
+// from its own /metrics and standard output. Its clock moves to a moment only once the probe reports the
+// timer due there as armed, and the next move waits for the lines and the heartbeat of the last one.
 //
-//   - Two minutes of sends, one of each path every 15 s: each path's last send moves to each send,
-//     and each message is received, with no overdue count.
-//   - A direct receipt held to 58 s and a role receipt held to 62 s, each read before the clock
-//     moves on: the first counts in no overdue count; the second is counted once, 60 s after its
-//     send, and its late receipt lowers the overdue gauge but not the count.
-//   - The role claim released (the role path stops): the role messages are accepted and never
-//     received, so the role path's oldest unreceived send stays at its first, its overdue count
-//     grows from 60 s after that send, and the direct path's stays 0.
-//   - Both paths held: the direct path's oldest unreceived send stays at its first, and both
-//     overdue counts grow.
-//   - The sends paused while the probe runs: two intervals pass with no send and each path's last
-//     send stays at its last.
+//   - Two minutes of sends: the last send moves to each send, and each message is received.
+//   - A receipt held to 58 s, and one held to 62 s: the first counts in no overdue count. The second is
+//     counted once, 60 s after its send, and its late receipt lowers the overdue gauge but not the count.
+//   - The path held: the oldest unreceived send stays at its first, and the overdue count grows from 60 s
+//     after that send until the release.
+//   - The sends paused: two intervals pass with no send, and the last send stays where it was.
 //
-// At the end, each path's send-to-receipt histogram counts each receipt line of that path.
+// At the end, the send-to-receipt histogram counts each receipt line.
 func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 	t.Parallel()
-	s := startStack(t, "probe-live")
-	options := s.probeOn(t, probeBinary(t, true), "ses_probe_live", true)
-	p := startProbe(t, options)
-	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
+	s := startStack(t, "live")
+	p := startProbe(t, s.probeOn(t, probeBinary(t, true)))
+	p.awaitSession(t)
 	start := p.clock(t).Now
 	at := func(n int) time.Time { return start.Add(time.Duration(n) * probe.DefaultInterval) }
-	paths := []string{probe.PathDirect, probe.PathRole}
-
-	body := p.scrape(t)
-	for _, path := range paths {
-		require(t, body, series(probe.OverdueTotalMetric, path), 0)
-		require(t, body, series(probe.OverdueMetric, path), 0)
-		require(t, body, series(probe.OldestUnreceivedMetric, path), 0)
-		require(t, body, series(probe.LastSendMetric, path), 0)
+	paths := map[string][]string{"paths": {probe.PathNativeSession}}
+	holdNext := func(age string) {
+		t.Helper()
+		p.controlDo(t, "/test/holds/next", map[string]string{"path": probe.PathNativeSession, "age": age})
 	}
 
-	tick := func(n int, receive ...string) string {
+	body := p.scrape(t)
+	require(t, body, series(probe.OverdueTotalMetric), 0)
+	require(t, body, series(probe.OverdueMetric), 0)
+	require(t, body, series(probe.OldestUnreceivedMetric), 0)
+	require(t, body, series(probe.LastSendMetric), unix(start))
+
+	interval := func(n int) string {
 		t.Helper()
 		p.step(t, at(n))
-		for _, path := range paths {
-			if line := p.await(t, "its send "+path, sent(path, n)); line.Result != probe.ResultAccepted || line.SentAt == nil || !line.SentAt.Equal(at(n)) {
-				t.Fatalf("send %d of %s is %+v, want accepted at %s", n, path, line, at(n))
-			}
+		if n%6 == 0 {
+			p.awaitHeartbeats(t, 1+n/6)
 		}
-		for _, path := range receive {
-			if line := p.await(t, "the receipt of "+path, received(path, n)); line.Seconds == nil || *line.Seconds != 0 || line.Overdue {
-				t.Fatalf("the receipt of %s %d is %+v, want it at its send", path, n, line)
-			}
+		return p.scrape(t)
+	}
+	tick := func(n int) string {
+		t.Helper()
+		body := interval(n)
+		if line := p.await(t, "its send", sent(n)); line.Result != probe.ResultAccepted || line.SentAt == nil || !line.SentAt.Equal(at(n)) {
+			t.Fatalf("send %d is %+v, want accepted at %s", n, line, at(n))
 		}
-		body := p.scrape(t)
-		for _, path := range paths {
-			require(t, body, series(probe.LastSendMetric, path), unix(at(n)))
-		}
+		require(t, body, series(probe.LastSendMetric), unix(at(n)))
 		return body
+	}
+	arrives := func(n int) string {
+		t.Helper()
+		tick(n)
+		if line := p.await(t, "its receipt", received(n)); line.Seconds == nil || *line.Seconds != 0 || line.Overdue {
+			t.Fatalf("the receipt of message %d is %+v, want it at its send", n, line)
+		}
+		return p.scrape(t)
 	}
 
 	for n := 1; n <= 8; n++ {
-		body := tick(n, paths...)
-		for _, path := range paths {
-			require(t, body, series(probe.OverdueTotalMetric, path), 0)
-			require(t, body, series(probe.SendToReceiptMetric+"_count", path), float64(n))
-			require(t, body, series(probe.OldestUnreceivedMetric, path), 0)
-		}
+		body := arrives(n)
+		require(t, body, series(probe.OverdueTotalMetric), 0)
+		require(t, body, series(probe.SendToReceiptMetric+"_count"), float64(n))
+		require(t, body, series(probe.OldestUnreceivedMetric), 0)
 	}
 
-	p.controlDo(t, "/test/holds/next", map[string]string{"path": probe.PathDirect, "age": "58s"})
-	tick(9, probe.PathRole)
-	p.await(t, "the hold of direct 9", held(probe.PathDirect, 9))
+	holdNext("58s")
+	tick(9)
+	p.await(t, "the hold of message 9", held(9))
 	for n := 10; n <= 12; n++ {
-		body := tick(n, paths...)
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathDirect), unix(at(9)))
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
+		body := arrives(n)
+		require(t, body, series(probe.OldestUnreceivedMetric), unix(at(9)))
+		require(t, body, series(probe.OverdueTotalMetric), 0)
 	}
 	p.step(t, at(9).Add(58*time.Second))
-	if line := p.await(t, "the receipt of direct 9", received(probe.PathDirect, 9)); line.Seconds == nil || *line.Seconds != 58 || line.Overdue {
+	if line := p.await(t, "the receipt of message 9", received(9)); line.Seconds == nil || *line.Seconds != 58 || line.Overdue {
 		t.Fatalf("the receipt held to 58 s is %+v, want it at 58 s and not overdue", line)
 	}
 	body = p.scrape(t)
-	require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
-	require(t, body, series(probe.OverdueMetric, probe.PathDirect), 0)
-	require(t, body, series(probe.OldestUnreceivedMetric, probe.PathDirect), 0)
-	require(t, body, series(probe.SendToReceiptMetric+"_max", probe.PathDirect), 58)
+	require(t, body, series(probe.OverdueTotalMetric), 0)
+	require(t, body, series(probe.OverdueMetric), 0)
+	require(t, body, series(probe.OldestUnreceivedMetric), 0)
+	require(t, body, series(probe.SendToReceiptMetric+"_max"), 58)
 
-	p.controlDo(t, "/test/holds/next", map[string]string{"path": probe.PathRole, "age": "62s"})
-	tick(13, probe.PathDirect)
-	p.await(t, "the hold of role 13", held(probe.PathRole, 13))
+	holdNext("62s")
+	tick(13)
+	p.await(t, "the hold of message 13", held(13))
 	for n := 14; n <= 16; n++ {
-		body := tick(n, paths...)
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathRole), 0)
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathRole), unix(at(13)))
+		body := arrives(n)
+		require(t, body, series(probe.OverdueTotalMetric), 0)
+		require(t, body, series(probe.OldestUnreceivedMetric), unix(at(13)))
 	}
-	body = tick(17, paths...)
-	require(t, body, series(probe.OverdueTotalMetric, probe.PathRole), 1)
-	require(t, body, series(probe.OverdueMetric, probe.PathRole), 1)
-	require(t, body, series(probe.OldestUnreceivedMetric, probe.PathRole), unix(at(13)))
-	require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
+	body = arrives(17)
+	require(t, body, series(probe.OverdueTotalMetric), 1)
+	require(t, body, series(probe.OverdueMetric), 1)
+	require(t, body, series(probe.OldestUnreceivedMetric), unix(at(13)))
 	p.step(t, at(13).Add(62*time.Second))
-	if line := p.await(t, "the receipt of role 13", received(probe.PathRole, 13)); line.Seconds == nil || *line.Seconds != 62 || !line.Overdue {
+	if line := p.await(t, "the receipt of message 13", received(13)); line.Seconds == nil || *line.Seconds != 62 || !line.Overdue {
 		t.Fatalf("the receipt held to 62 s is %+v, want it at 62 s and overdue", line)
 	}
 	body = p.scrape(t)
-	require(t, body, series(probe.OverdueTotalMetric, probe.PathRole), 1)
-	require(t, body, series(probe.OverdueMetric, probe.PathRole), 0)
-	require(t, body, series(probe.OldestUnreceivedMetric, probe.PathRole), 0)
-	require(t, body, series(probe.SendToReceiptMetric+"_max", probe.PathRole), 62)
-	require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
+	require(t, body, series(probe.OverdueTotalMetric), 1)
+	require(t, body, series(probe.OverdueMetric), 0)
+	require(t, body, series(probe.OldestUnreceivedMetric), 0)
+	require(t, body, series(probe.SendToReceiptMetric+"_max"), 62)
 
-	p.controlDo(t, "/test/role", map[string]bool{"claim": false})
-	for n := 18; n <= 21; n++ {
-		body := tick(n, probe.PathDirect)
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathRole), 1)
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathRole), unix(at(18)))
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
-	}
-	for _, step := range []struct {
-		n       int
-		overdue float64
-	}{{22, 1}, {23, 2}} {
-		body := tick(step.n, probe.PathDirect)
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathRole), 1+step.overdue)
-		require(t, body, series(probe.OverdueMetric, probe.PathRole), step.overdue)
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathRole), unix(at(18)))
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
-		require(t, body, series(probe.OverdueMetric, probe.PathDirect), 0)
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathDirect), 0)
-	}
-	roleOverdue := func(body string) float64 { return sample(t, body, series(probe.OverdueTotalMetric, probe.PathRole)) }
-	lastRole := roleOverdue(p.scrape(t))
-
-	p.controlDo(t, "/test/holds", map[string][]string{"paths": paths})
-	for n := 24; n <= 27; n++ {
+	p.controlDo(t, "/test/holds", paths)
+	for n := 18; n <= 23; n++ {
 		body := tick(n)
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathDirect), unix(at(24)))
+		p.await(t, "its hold", held(n))
+		overdue := float64(max(0, n-21))
+		require(t, body, series(probe.OverdueTotalMetric), 1+overdue)
+		require(t, body, series(probe.OverdueMetric), overdue)
+		require(t, body, series(probe.OldestUnreceivedMetric), unix(at(18)))
 	}
-	for _, step := range []struct {
-		n       int
-		overdue float64
-	}{{28, 1}, {29, 2}} {
-		body := tick(step.n)
-		require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), step.overdue)
-		require(t, body, series(probe.OverdueMetric, probe.PathDirect), step.overdue)
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathDirect), unix(at(24)))
-		require(t, body, series(probe.OldestUnreceivedMetric, probe.PathRole), unix(at(18)))
-		if role := roleOverdue(body); role <= lastRole {
-			t.Fatalf("at send %d the role path's overdue count is %v, %v at the step before: it does not grow", step.n, role, lastRole)
-		} else {
-			lastRole = role
+	p.controlDo(t, "/test/holds/release", paths)
+	for n := 18; n <= 23; n++ {
+		took := at(23).Sub(at(n))
+		if line := p.await(t, "the receipt of a released message", received(n)); line.Seconds == nil || *line.Seconds != took.Seconds() || line.Overdue != (took >= probe.DefaultReceiptBound) {
+			t.Fatalf("the receipt of message %d is %+v, want it at %s", n, line, took)
 		}
 	}
+	body = p.scrape(t)
+	require(t, body, series(probe.OverdueTotalMetric), 3)
+	require(t, body, series(probe.OverdueMetric), 0)
+	require(t, body, series(probe.OldestUnreceivedMetric), 0)
 
 	p.controlDo(t, "/test/sends", map[string]bool{"paused": true})
-	for n := 30; n <= 31; n++ {
-		p.step(t, at(n))
-		body := p.scrape(t)
-		for _, path := range paths {
-			require(t, body, series(probe.LastSendMetric, path), unix(at(29)))
-		}
+	for n := 24; n <= 25; n++ {
+		require(t, interval(n), series(probe.LastSendMetric), unix(at(23)))
 		p.requireRunning(t)
 	}
 	p.controlDo(t, "/test/sends", map[string]bool{"paused": false})
-	p.step(t, at(32))
-	for _, path := range paths {
-		if line := p.await(t, "its first send "+path+" after the resume", sent(path, 30)); line.SentAt == nil || !line.SentAt.Equal(at(32)) {
-			t.Fatalf("the first send of %s after the resume is %+v, want send 30 at %s", path, line, at(32))
-		}
+	p.step(t, at(26))
+	if line := p.await(t, "its first send after the resume", sent(24)); line.SentAt == nil || !line.SentAt.Equal(at(26)) {
+		t.Fatalf("the first send after the resume is %+v, want send 24 at %s", line, at(26))
 	}
-	if sends := p.matching(func(l probeLine) bool { return l.Event == "send" }); len(sends) != 2*30 {
-		t.Fatalf("the probe made %d sends by its first interval after the resume, want %d", len(sends), 2*30)
+	p.await(t, "its receipt", received(24))
+	if sends := p.matching(func(l probeLine) bool { return l.Event == "send" }); len(sends) != 24 {
+		t.Fatalf("the probe made %d sends by its first interval after the resume, want 24", len(sends))
 	}
-
-	body = p.scrape(t)
-	for _, path := range paths {
-		receipts := len(p.matching(func(l probeLine) bool { return l.Event == "receipt" && l.Path == path }))
-		require(t, body, series(probe.SendToReceiptMetric+"_count", path), float64(receipts))
-	}
+	receipts := len(p.matching(func(l probeLine) bool { return l.Event == "receipt" }))
+	require(t, p.scrape(t), series(probe.SendToReceiptMetric+"_count"), float64(receipts))
 }

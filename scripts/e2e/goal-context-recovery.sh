@@ -20,6 +20,9 @@ esac
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pinned-listener.sh
+. "$root/scripts/e2e/lib/pinned-listener.sh"
+driver_pinned_listener=1
 require_dispatch_cli
 evidence=${GOAL_CONTEXT_RECOVERY_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-goal-context-recovery-evidence.XXXXXXXX")}
 if [[ -e "$evidence/proof.log" ]]; then

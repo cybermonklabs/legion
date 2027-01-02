@@ -3,9 +3,9 @@
 # must fail: TestADaemonIsHeldToItsProjectsAtTheHub
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -592,6 +592,9 @@
+@@ -799,6 +799,9 @@
+ 		return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})
  	}
- 	decision := serviceDecision(*entry, req.User, grant, layout)
  	decision.Expires, decision.Labels = caller.Expiry, labels
 +	if entry.Kind == config.NATSDaemon {
 +		decision.Labels = nil

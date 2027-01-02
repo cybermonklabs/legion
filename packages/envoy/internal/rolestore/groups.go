@@ -36,7 +36,6 @@ type groupStore struct {
 	unfit  func(bucket string, config jetstream.StreamConfig) error
 	open   func(ctx context.Context) (*Bucket, error)
 	bucket atomic.Pointer[Bucket]
-	gone   atomic.Bool
 }
 
 type storedGroup struct {
@@ -67,9 +66,6 @@ func looksAt(conn *nats.Conn, seen *Seen, unfit func(bucket string, config jetst
 	g := groups{seen: seen, signals: signals, logger: logger}
 	for i, name := range groupBuckets {
 		g.stores[i] = &groupStore{name: name, seen: seen, unfit: unfit, open: func(ctx context.Context) (*Bucket, error) {
-			if conn == nil {
-				return nil, nats.ErrInvalidConnection
-			}
 			return openBucket(ctx, conn, name, signals, logger)
 		}}
 	}
@@ -202,43 +198,15 @@ func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets
 
 func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 	read := groupsRead{records: map[string]storedGroup{}}
-	found := false
-	finds := func() {
-		if !found {
-			found = true
-			s.seen.unjudged.Add(1)
-		}
-	}
-	defer func() {
-		if found {
-			s.seen.unjudged.Add(-1)
-		}
-	}()
 	bucket, err := s.opened(ctx)
-	heard := false
 	for _, key := range keys {
 		if err != nil {
 			break
 		}
-		read.records[key], err = s.record(ctx, bucket, key, finds)
-		if err == nil {
-			heard = true
-			s.gone.Store(false)
-		}
-		if read.records[key].found() {
-			finds()
-		}
+		read.records[key], err = s.record(ctx, bucket, key)
 	}
 	if err == nil {
 		read.at, err = s.clock(ctx, bucket)
-	}
-	switch {
-	case err == nil || bucket == nil:
-	case bus.BucketMissing(err):
-		s.gone.Store(true)
-	case heard || !s.gone.Load() || !Silent(err):
-		s.gone.Store(false)
-		err = afterAnAnswer(err)
 	}
 	if errors.Is(err, ErrGroupsUnwritten) {
 		clear(read.records)
@@ -246,9 +214,6 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 	for _, key := range keys {
 		stored := read.records[key]
 		stored.silent = stored.silent || err != nil
-		if stored.found() {
-			s.seen.found.Store(true)
-		}
 		if stored.given() {
 			s.seen.groupsWritten.Store(true)
 		}
@@ -271,15 +236,13 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 	return info.TimeStamp, nil
 }
 
-// record calls finds at the first value of key that a client wrote, before the store has said whether its records count.
-func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, finds func()) (storedGroup, error) {
+func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (storedGroup, error) {
 	var newest, readAt, refusedAt uint64
 	var read roles.Group
 	var refused error
 	var newer bool
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
 		last, newest, err = bucket.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool {
-			finds()
 			group, err := roles.DecodeGroup(key, e.Value)
 			later := errors.Is(err, roles.ErrNewerGroup)
 			switch {
@@ -327,10 +290,6 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, fin
 		bucket.signals.UnreadableRecord()
 	}
 	return stored, nil
-}
-
-func (s storedGroup) found() bool {
-	return s.given() || s.Said == roles.GroupSpoiled
 }
 
 func (s storedGroup) given() bool {

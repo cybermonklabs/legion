@@ -18,9 +18,8 @@
 // lastSeqLocked unchanged.
 
 // The forced-order state writer of nats-server v2.15.4, which server.patch calls in place of the
-// server's own, the hooks of its duplicate-id window, which read fields of its own (stream.ddwin,
-// v2.10.29 has none and keeps the window in the stream's config), and the last-sequence reads and
-// block helpers of internal/lastseqfault, which only that package's rows call.
+// server's own, the hooks of its duplicate-id window, which read fields of its own (stream.ddwin),
+// and the last-sequence reads and block helpers of internal/lastseqfault, which only that package's rows call.
 // packages/envoy/scripts/forced-order.sh adds it to the server package beside the shared
 // ../zz_measure.go.
 package server

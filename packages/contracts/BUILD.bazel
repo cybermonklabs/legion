@@ -573,7 +573,6 @@ exports_files(
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
-        "//packages/envoy/internal/store:__pkg__",
     ],
 )
 
@@ -728,15 +727,9 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
-        "fixtures/envoy-session-no-interests.json",
-        "fixtures/relay-too-large-notice.json",
-        "fixtures/relayed-per-session-form-frames.json",
-        "fixtures/takeover-host-frames.json",
     ],
     visibility = [
-        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )

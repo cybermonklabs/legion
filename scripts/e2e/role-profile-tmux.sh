@@ -68,6 +68,8 @@ fi
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
 . "$root/scripts/e2e/lib/host-tools.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pinned-listener.sh
+. "$root/scripts/e2e/lib/pinned-listener.sh"
 
 evidence=${ROLE_PROFILE_TMUX_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-role-profile-tmux-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
@@ -105,7 +107,7 @@ if control_mutation "$control"; then
   prebuilt_driver=driver-$control
 fi
 if [ -n "$prebuilt" ]; then
-  for name in envoy-listener fixturebuckets legion "$prebuilt_driver"; do
+  for name in envoy-listener legion "$prebuilt_driver"; do
     [ -s "$prebuilt/$name" ] || refuse "LIVE_RIG_PREBUILT names $prebuilt, which holds no $name"
   done
 fi
@@ -159,23 +161,19 @@ fi
 export LEGION_E2E_REPO_ROOT=$root
 mkdir -p "$prep/bin" "$prep/claude-code" "$prep/npm-cache"
 if [ -n "$prebuilt" ]; then
-  cp "$prebuilt/envoy-listener" "$prep/bin/envoy-listener" && chmod 0755 "$prep/bin/envoy-listener" ||
-    fail "could not take the prebuilt checkout listener from $prebuilt"
-  cp "$prebuilt/fixturebuckets" "$prep/bin/fixturebuckets" && chmod 0755 "$prep/bin/fixturebuckets" ||
-    fail "could not take the prebuilt fixturebuckets from $prebuilt"
+  cp "$prebuilt/envoy-listener" "$prep/envoy-listener" && chmod 0755 "$prep/envoy-listener" ||
+    fail "could not take the prebuilt listener from $prebuilt"
   for binary in legion legiond; do
     cp "$prebuilt/$binary" "$prep/bin/$binary" && chmod 0755 "$prep/bin/$binary" ||
       fail "could not take the prebuilt $binary from $prebuilt"
   done
   export LEGION_E2E_LEGION_BINARY=$prep/bin/legion LEGION_E2E_CHECKOUT_ROOT=$root
-  note "took this checkout's listener, fixturebuckets, legion and legiond from $prebuilt"
+  note "took the listener, and this checkout's legion and legiond, from $prebuilt"
 else
-  go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
-    fail "./internal/testnats/cmd/fixturebuckets did not build"
+  live_rig_pinned_listener "$prep" "$evidence/logs/build-listener.log" >/dev/null ||
+    fail "the listener did not build; see $evidence/logs/build-listener.log"
 fi
-export LEGION_E2E_LISTENER_BIN=$prep/bin/envoy-listener
-export LEGION_E2E_PREBUILT_ENVOY=$prep/bin
+export LEGION_E2E_ENVOY_LISTENER=$prep/envoy-listener
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$prep/claude-envoy" >"$evidence/logs/build-claude-envoy.log" 2>&1 ||
   fail "packages/claude-envoy did not build; see $evidence/logs/build-claude-envoy.log"
 export LEGION_E2E_CLAUDE_PLUGIN_DIR=$prep/claude-envoy
@@ -190,7 +188,7 @@ installed=$("$claude_bin" --version) || fail "the installed Claude Code does not
 export LEGION_E2E_CLAUDE_PATH=$claude_bin
 export LEGION_E2E_BUN_PATH=${LEGION_E2E_BUN_PATH:-$host_bin/bun}
 export LEGION_E2E_CLAUDE_MODEL=${LEGION_E2E_CLAUDE_MODEL:-claude-sonnet-4-5}
-note "this checkout's listener and claude-envoy; Claude Code $installed, model $LEGION_E2E_CLAUDE_MODEL; bun $LEGION_E2E_BUN_PATH"
+note "the listener of $(live_rig_pin PinnedRelease) and this checkout's claude-envoy; Claude Code $installed, model $LEGION_E2E_CLAUDE_MODEL; bun $LEGION_E2E_BUN_PATH"
 pass
 
 begin driver

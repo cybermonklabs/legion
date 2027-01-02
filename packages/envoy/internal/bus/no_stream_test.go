@@ -685,8 +685,8 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	if err != nil {
 		t.Fatalf("open admin JetStream: %v", err)
 	}
-	if _, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: InterestBucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatalf("create bucket %s: %v", InterestBucket, err)
+	if _, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: CIStateBucket, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("create bucket %s: %v", CIStateBucket, err)
 	}
 
 	logs := captureLogs()
@@ -696,9 +696,9 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	}
 	t.Cleanup(client.Close)
 
-	opened, err := OpenKeyValue(rowWait(t), client.Conn, client.JS(), InterestBucket)
+	opened, err := OpenKeyValue(rowWait(t), client.Conn, client.JS(), CIStateBucket)
 	if err != nil {
-		t.Fatalf("open bucket %s: %v", InterestBucket, err)
+		t.Fatalf("open bucket %s: %v", CIStateBucket, err)
 	}
 	var writeSends atomic.Int32
 	counted := &countedLegacy{KeyValue: opened.Legacy(), conn: client.Conn}
@@ -711,7 +711,7 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 	kv := NewKeyValue(counted, opened.WatchHandle(), opened.Streams())
 	kv.noStreamWait = noStreamRowWait
 
-	if err := adminJS.DeleteStream("KV_" + InterestBucket); err != nil {
+	if err := adminJS.DeleteStream("KV_" + CIStateBucket); err != nil {
 		t.Fatalf("delete bucket stream: %v", err)
 	}
 

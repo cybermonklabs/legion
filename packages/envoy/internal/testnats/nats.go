@@ -744,25 +744,6 @@ func (s *Server) storedOn(t testing.TB, ctx context.Context, stream, subject str
 	return info.State.Subjects[subject], nil
 }
 
-func (s *Server) ConsumersOn(t testing.TB, ctx context.Context, stream string) int {
-	t.Helper()
-	srv := s.natsServer()
-	if srv == nil {
-		t.Fatalf("read stream %s of a NATS server that is not running", stream)
-	}
-	conn := Connect(t, srv.ClientURL())
-	defer conn.Close()
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream on the NATS server in this process: %v", err)
-	}
-	info, err := js.StreamInfo(stream, natsgo.Context(ctx))
-	if err != nil {
-		t.Fatalf("read the consumers of stream %s in the NATS server itself: %v", stream, err)
-	}
-	return info.State.Consumers
-}
-
 func (s *Server) Reload(t testing.TB, config string) error {
 	t.Helper()
 	s.mu.Lock()

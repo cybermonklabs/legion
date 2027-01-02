@@ -22,9 +22,8 @@ import {
 } from "./stand-in-host";
 
 const SESSION = "ses_native_path";
-const [entry = "", path = "", directory = ""] = process.argv.slice(2);
-if (directory === "")
-  throw new Error("native-path-process.ts needs an entry, a path and a directory");
+const [entry = "", directory = ""] = process.argv.slice(2);
+if (directory === "") throw new Error("native-path-process.ts needs an entry and a directory");
 
 const modules = watchNativeModules();
 plugin({
@@ -55,7 +54,7 @@ const listener = standInListenerFetch();
 globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
   const { host } = new URL(input instanceof Request ? input.url : input.toString());
   return host === "broker.test"
-    ? Response.json(pathGrant(fixtureSecret("nats"), { envoy_path: path }))
+    ? Response.json(pathGrant(fixtureSecret("nats"), { envoy_path: "native" }))
     : await listener(input, init);
 }) as typeof fetch;
 

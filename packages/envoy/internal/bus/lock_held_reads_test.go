@@ -316,10 +316,8 @@ func TestARequestsPublishEndsWithItsRequestWhileNatsLockIsHeld(t *testing.T) {
 		release, err := hold.TakeWriteLock(conn)
 		locked <- taken{release, err}
 	})}
-	wentOut := false
-	call := startHeldCall(func() (err error) {
-		wentOut, err = client.publishConfirmedNoting(ctx, request, client.watchConnection(), &nats.Msg{Subject: subject, Data: []byte("{}")})
-		return err
+	call := startHeldCall(func() error {
+		return client.publishConfirmedOn(ctx, request, client.watchConnection(), &nats.Msg{Subject: subject, Data: []byte("{}")})
 	})
 	lock := testwait.Receive(t, "nats.go's lock to be taken between the publish's read of the connection and its send", locked)
 	if lock.err != nil {
@@ -328,8 +326,8 @@ func TestARequestsPublishEndsWithItsRequestWhileNatsLockIsHeld(t *testing.T) {
 	t.Cleanup(lock.release)
 	cancel()
 	err := answeredWhileHeld(t, conn, "a request whose publish waits for nats.go's lock as its caller cancels it", call)
-	if !errors.Is(err, context.Canceled) || !mayHaveGoneOut(err) || !wentOut {
-		t.Errorf("the request answered %v, went out: %t, want its caller's cancel, and that its publish may have gone out", err, wentOut)
+	if !errors.Is(err, context.Canceled) || !mayHaveGoneOut(err) {
+		t.Errorf("the request answered %v, want its caller's cancel, and that its publish may have gone out", err)
 	}
 	lock.release()
 	if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {
@@ -340,7 +338,7 @@ func TestARequestsPublishEndsWithItsRequestWhileNatsLockIsHeld(t *testing.T) {
 func awaitLeftIn(t *testing.T, call heldCall, frames ...string) {
 	t.Helper()
 	started := fmt.Sprintf("in goroutine %d\n", call.id)
-	testwait.Until(t, "the create to wait on a goroutine of its own in "+strings.Join(frames, " and "), func() (int, bool) {
+	testwait.Until(t, "the request to wait on a goroutine of its own in "+strings.Join(frames, " and "), func() (int, bool) {
 		waiting := 0
 		for _, trace := range goroutinetest.Traces() {
 			if strings.Contains(trace, started) && !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) }) {
@@ -351,32 +349,28 @@ func awaitLeftIn(t *testing.T, call heldCall, frames ...string) {
 	})
 }
 
-func TestACreateWhoseSubscribeIsLeftAtNatsLockWasNotSent(t *testing.T) {
+func TestARequestWhoseSubscribeIsLeftAtNatsLockIsNotSent(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
 	conn := client.Connection()
-	subject, responder, counted := answeringSubject(t, "unsent-create")
+	subject, responder, counted := answeringSubject(t, "unsent-request")
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	watch := client.watchConnection()
-	create := &SentCreate{}
-	create.Sends()
 	release := hold.HoldWriteLockUnfrozen(t, conn)
 	call := startHeldCall(func() error {
-		_, err := client.requestConfirmedOn(ctx, watch, &nats.Msg{Subject: subject}, false, 0)
-		create.Answers(nil, err)
+		_, err := client.requestConfirmedOn(ctx, watch, &nats.Msg{Subject: subject}, 0)
 		return err
 	})
 	awaitLeftIn(t, call, ".SubscribeSync(", "sync.(*RWMutex).")
 	cancel()
-	err := answeredWhileHeld(t, conn, "a create whose subscribe waits for nats.go's lock as its caller cancels it", call)
-	var unsent notSent
-	if !errors.Is(err, context.Canceled) || !errors.As(err, &unsent) || create.Open() {
-		t.Errorf("the create answered %v, not sent: %t, open: %t, want its caller's cancel, true and false: nothing was published", err, errors.As(err, &unsent), create.Open())
+	err := answeredWhileHeld(t, conn, "a request whose subscribe waits for nats.go's lock as its caller cancels it", call)
+	if !errors.Is(err, context.Canceled) || mayHaveGoneOut(err) {
+		t.Errorf("the request answered %v, want its caller's cancel, and no word that its publish may have gone out", err)
 	}
 	release()
 	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
-		t.Errorf("%d request(s) reached the subject, want none: the create ended before its publish", reached)
+		t.Errorf("%d request(s) reached the subject, want none: the request ended before its publish", reached)
 	}
 }
 
@@ -388,12 +382,6 @@ func TestACallWithABoundEndsWhileNatsLockIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("make the rooms on the client: %v", err)
 	}
-	consumers := sessionConsumersOn(client, 0, nil)
-	const session = "ses_detach_lock_held"
-	if _, err := consumers.Ensure(testwait.Context(t), session, []string{contracts.LegacyAgentSubject(session)}, 0); err != nil {
-		t.Fatalf("ensure the session's consumer: %v", err)
-	}
-	pull := pullSession(t, consumers, session)
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	rows := []struct {
@@ -405,7 +393,6 @@ func TestACallWithABoundEndsWhileNatsLockIsHeld(t *testing.T) {
 			_, err := rooms.Request(ctx, roomStateSubject, []byte("query"), RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(RoomMessage) bool { return true })
 			return err
 		}},
-		{what: "SessionPull.Detach", want: context.Canceled, call: func() error { return pull.Detach(ctx) }},
 		{what: "SubscribeAccepted", want: context.DeadlineExceeded, call: func() error {
 			const subject = "lock.held.accepted"
 			current := func() *nats.Conn { return conn }
@@ -430,9 +417,6 @@ func TestACallWithABoundEndsWhileNatsLockIsHeld(t *testing.T) {
 		}
 	}
 	release()
-	if err := pull.Detach(testwait.Context(t)); err != nil {
-		t.Errorf("a later Detach answered %v, want the end of the drain that the first one left behind", err)
-	}
 }
 
 func TestALockHeldSizeCheckGivesItsLimitReadConnLockWait(t *testing.T) {
@@ -483,12 +467,8 @@ func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testin
 	stored := contracts.LegacyAgentSubject(fmt.Sprintf("ses_lock_held_down_%d", time.Now().UnixNano()))
 	var bucketCalls atomic.Int64
 	calls := map[string]func(ctx context.Context) error{
-		"StartRequestStoredWithin": func(ctx context.Context) error {
-			_, err := client.StartRequestStoredWithin(ctx, stored, contracts.Envelope{EventID: "evt-lock-held-down", Topic: stored}, "lock-held-down", Keep{})
-			return err
-		},
-		"HandoverSuccessors": func(ctx context.Context) error {
-			_, err := client.HandoverSuccessors(ctx, "ses_lock_held_down")
+		"requestConfirmed": func(ctx context.Context) error {
+			_, err := client.requestConfirmed(ctx, stored, []byte("{}"))
 			return err
 		},
 		"UpdateExistingConsumer": func(ctx context.Context) error {
@@ -507,7 +487,7 @@ func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testin
 			return err
 		},
 	}
-	names := []string{"StartRequestStoredWithin", "HandoverSuccessors", "UpdateExistingConsumer", "Bounded", "RequestConfirmedMsgOnConn"}
+	names := []string{"requestConfirmed", "UpdateExistingConsumer", "Bounded", "RequestConfirmedMsgOnConn"}
 
 	for _, c := range []*nats.Conn{conn, unowned} {
 		reconnecting := c.StatusChanged(nats.RECONNECTING)

@@ -312,35 +312,32 @@ describe("a person's message at a Stop on the native path", () => {
     })
   );
 
-  test(
-    "one whose Retry the agent has had is not named by a Stop, and its person is told",
-    async () =>
-      await inRow(async () => {
-        const { host, envoy } = await queuedInATurn("stop-retry", {
-          runEphemeralTurn: async () => ({ replyText: "the side answer" }),
-        });
-        const retry = personMail({ attempt: 2, mode: "btw" });
-        host.dispatch.stores(retry);
-        host.takeIntoRun(RECORDED_MESSAGE);
-        void envoy.library.give("m-2", retry);
-        await until(
-          "the answer to the Retry",
-          rowProbe(() => host.dispatch.replies.length > 0)
-        );
-        const withdrawn = await host.pressStop();
-        await host.abortTurn();
-        await until(
-          "the person to be told",
-          rowProbe(() => host.stopAnswers().length > 0 && host.dispatch.replies.length > 1)
-        );
-        expect(withdrawn()).toEqual([]);
-        expect(recorded(host.journal())).toBe("withdrawn");
-        expect(told(host)).toEqual([
-          [2, undefined],
-          [1, STOP_WITHDREW],
-        ]);
-      })()
-  );
+  test("one whose Retry the agent has had is not named by a Stop, and its person is told", async () =>
+    await inRow(async () => {
+      const { host, envoy } = await queuedInATurn("stop-retry", {
+        runEphemeralTurn: async () => ({ replyText: "the side answer" }),
+      });
+      const retry = personMail({ attempt: 2, mode: "btw" });
+      host.dispatch.stores(retry);
+      host.takeIntoRun(RECORDED_MESSAGE);
+      void envoy.library.give("m-2", retry);
+      await until(
+        "the answer to the Retry",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the person to be told",
+        rowProbe(() => host.stopAnswers().length > 0 && host.dispatch.replies.length > 1)
+      );
+      expect(withdrawn()).toEqual([]);
+      expect(recorded(host.journal())).toBe("withdrawn");
+      expect(told(host)).toEqual([
+        [2, undefined],
+        [1, STOP_WITHDREW],
+      ]);
+    })());
 });
 
 describe("the life of a session on the native path", () => {

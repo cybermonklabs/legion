@@ -57,20 +57,15 @@ func TestListenerConfigCheckHoldsTheMachineIDToItsFixedDurable(t *testing.T) {
 	t.Parallel()
 	const fixedTooLong = "machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
 	for _, row := range []struct {
-		mode  string
 		bytes int
 		want  string
 	}{
-		{mode: "", bytes: 246},
-		{mode: "fixed", bytes: 246},
-		{mode: "", bytes: 247, want: fixedTooLong},
-		{mode: "fixed", bytes: 247, want: fixedTooLong},
-		{mode: "fresh", bytes: 246},
-		{mode: "fresh", bytes: 247, want: fixedTooLong},
+		{bytes: 246},
+		{bytes: 247, want: fixedTooLong},
 	} {
-		t.Run(fmt.Sprintf("consumerNames %q with an id of %d bytes", row.mode, row.bytes), func(t *testing.T) {
+		t.Run(fmt.Sprintf("an id of %d bytes", row.bytes), func(t *testing.T) {
 			t.Parallel()
-			config := core.ListenerConfig{MachineID: strings.Repeat("a", row.bytes), Port: core.DefaultListenerPort, ConsumerNames: row.mode}
+			config := core.ListenerConfig{MachineID: strings.Repeat("a", row.bytes), Port: core.DefaultListenerPort}
 			env, err := config.Env([]string{"nats://127.0.0.1:4222"})
 			if row.want == "" {
 				require.NoError(t, config.Check())

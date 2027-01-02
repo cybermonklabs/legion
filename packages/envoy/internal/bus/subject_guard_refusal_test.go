@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,7 +33,7 @@ func requireWriteUnknown(t *testing.T, err error) {
 func guardedAPI(requests Requester, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
 	registry := metrics.New()
 	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
 	return api, registry
 }
 
@@ -369,100 +368,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 	})
 }
 
-func TestExpectEmptyGuardKeepingItsReadReadsAgainAfterAWrongLastSequence(t *testing.T) {
-	t.Parallel()
-	const stream, subject = "GUARD_KEPT", "guard.kept.k1"
-	const (
-		info = "$JS.API.STREAM.INFO." + stream
-		get  = "$JS.API.STREAM.MSG.GET." + stream
-
-		noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	)
-	listed := InfoOf(stream, `"total":1,"state":{"messages":1,"subjects":{"guard.kept.k1":1}},"cluster":{"leader":"n1"}`)
-	notListed := InfoOf(stream, `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
-	value, err := json.Marshal(map[string]any{"message": map[string]any{"subject": subject, "seq": 7, "data": []byte("v1")}})
-	if err != nil {
-		t.Fatalf("encode a message answer: %v", err)
-	}
-	for _, row := range []struct {
-		name       string
-		refusal    error
-		answers    []string
-		sent       []string
-		answer     error
-		unreadable int64
-	}{
-		{"a 10071 above 0 meets a value",
-			&nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"},
-			[]string{notListed, listed, string(value)}, []string{info, info, get}, ErrSubjectExists, 0},
-		{"a 10164 meets an absent subject",
-			&jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequenceConstant, Description: "wrong last sequence"},
-			[]string{notListed, notListed}, []string{info, info}, ErrWriteUnknown, 0},
-		{"a 10071 at 0 meets an absent subject",
-			&nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 0"},
-			[]string{notListed, notListed}, []string{info, info}, ErrUnreadableSubject, 0},
-		{"a 10071 at 0 meets an unreadable subject",
-			&nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 0"},
-			[]string{notListed, listed, noMessage, listed, noMessage}, []string{info, info, get, info, get}, ErrUnreadableSubject, 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			requests := &scriptedRequests{answers: row.answers}
-			api, registry := guardedAPI(requests, "", stream)
-			writes := 0
-			_, err := CreateIfAbsentKeepingRead(testwait.Context(t), api, stream, subject, guardWriter, func(context.Context) (struct{}, error) {
-				writes++
-				return struct{}{}, row.refusal
-			})
-			if !errors.Is(err, row.answer) || IsCASConflict(err) {
-				t.Fatalf("answered %v, want %v and no conflict", err, row.answer)
-			}
-			if writes != 1 {
-				t.Fatalf("wrote %d times, want once and no write after the refusal", writes)
-			}
-			if !slices.Equal(requests.sent, row.sent) {
-				t.Fatalf("the guard sent %v, want %v", requests.sent, row.sent)
-			}
-			if got := unreadableCount(t, registry, stream, guardWriter); got != row.unreadable {
-				t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want %d", stream, guardWriter, got, row.unreadable)
-			}
-		})
-	}
-}
-
-func TestExpectEmptyGuardKeepingItsReadWritesNothingOverAMarker(t *testing.T) {
-	t.Parallel()
-	const bucket = "envoy_guard_kept_marker"
-	stream := "KV_" + bucket
-	js, kv, api := lonelyBucket(t, bucket)
-	for name, remove := range map[string]func(key string) error{
-		"deleted": func(key string) error { return kv.Delete(key) },
-		"purged":  func(key string) error { return kv.Purge(key) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			subject := "$KV." + bucket + "." + name
-			put(t, kv, name)
-			if err := remove(name); err != nil {
-				t.Fatalf("remove %s: %v", name, err)
-			}
-			marker := lastSequence(t, js, stream, subject)
-			var wrote []uint64
-			write := publishAt(js, subject, "created", &wrote)
-			_, err := CreateIfAbsentKeepingRead(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context) (*nats.PubAck, error) {
-				return write(ctx, 0)
-			})
-			if !errors.Is(err, ErrChangedSinceRead) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || IsCASConflict(err) {
-				t.Fatalf("answered %v, want ErrChangedSinceRead alone: the key was removed after the writer read it", err)
-			}
-			if len(wrote) > 0 {
-				t.Fatalf("wrote at expected sequences %v, want no write over the marker", wrote)
-			}
-			if got := lastSequence(t, js, stream, subject); got != marker {
-				t.Fatalf("the key's last sequence is %d, want %d, its marker's", got, marker)
-			}
-		})
-	}
-}
-
 func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "GUARD_FAILED_READ", "guard.failed.read"
@@ -490,7 +395,7 @@ func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) 
 			t.Parallel()
 			requests := &scriptedRequests{answers: row.answers}
 			writes := 0
-			_, err := CreateIfAbsentKeepingRead(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context) (uint64, error) {
+			_, err := CreateIfAbsent(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context, uint64) (uint64, error) {
 				writes++
 				return 0, row.refusal
 			})
@@ -509,7 +414,7 @@ func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) 
 	t.Run("an unanswered write may still apply", func(t *testing.T) {
 		requests := &scriptedRequests{answers: []string{absent}}
 		unanswered := errors.New("the write's acknowledgement was lost")
-		_, err := CreateIfAbsentKeepingRead(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context) (uint64, error) {
+		_, err := CreateIfAbsent(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context, uint64) (uint64, error) {
 			return 0, unanswered
 		})
 		var notApplied *GuardedWriteNotAppliedError

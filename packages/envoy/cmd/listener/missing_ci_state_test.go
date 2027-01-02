@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -79,7 +80,7 @@ func TestAWriteThatNeedsTheCIStateBucketAnswers503WhileItIsMissing(t *testing.T)
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("a check_suite delivery that needs the missing CI state bucket answered %d %q, want 503", code, answer)
 	}
-	requireBucketMissing(t, js, bus.CIStateBucket, "after the delivery that needed it")
+	healthtest.RequireBucketMissing(t, js, bus.CIStateBucket, "after the delivery that needed it")
 	select {
 	case <-listener.Exited:
 		t.Fatalf("the listener exited over a missing CI state bucket, want it serving on:\n%s", listener.Output.String())

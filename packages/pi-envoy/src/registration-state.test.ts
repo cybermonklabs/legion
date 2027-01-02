@@ -1350,7 +1350,6 @@ describe("claimRole", () => {
       "has not named the session it acts for"
     );
   });
-
 });
 
 // If this test fails because it is brittle, delete it.
@@ -1786,7 +1785,8 @@ describe("a claim that is refused naming another holder", () => {
       return GRANTED;
     };
     control.unsubscribe = async ({ sessionID }) => {
-      if (!service.takesHandBacks) throw new EnvoyUnansweredError("the hand-back got no answer: ECONNREFUSED");
+      if (!service.takesHandBacks)
+        throw new EnvoyUnansweredError("the hand-back got no answer: ECONNREFUSED");
       if (service.holder === sessionID) service.holder = undefined;
     };
     await harness.hold("alpha", "ses_a");

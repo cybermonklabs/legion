@@ -128,27 +128,6 @@ func controlRoutes(p *probe.Probe) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /test/role", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Claim *bool `json:"claim"`
-		}
-		if !decode(w, r, &body) {
-			return
-		}
-		if body.Claim == nil {
-			writeError(w, http.StatusBadRequest, errors.New("name claim, true or false"))
-			return
-		}
-		do := p.ReleaseRole
-		if *body.Claim {
-			do = p.ClaimRole
-		}
-		if err := do(); err != nil {
-			writeError(w, http.StatusBadGateway, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
 	return mux
 }
 

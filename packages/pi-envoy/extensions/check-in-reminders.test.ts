@@ -15,12 +15,7 @@ import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { span, until } from "@legion/test-fixtures/wait";
-import {
-  bootConsumer,
-  RELAY,
-  SESSION,
-  WRITTEN_DISPATCH_TOKEN,
-} from "../test/consumer-delivery-session";
+import { bootSession, SESSION, WRITTEN_DISPATCH_TOKEN } from "../test/consumer-delivery-session";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -405,7 +400,7 @@ describe("Dispatch check-in reminders", () => {
         }
       });
       const dispatch = checkInDispatch();
-      const session = await bootConsumer("check-in-due", {
+      const session = await bootSession("check-in-due", {
         turn: "streaming",
         dispatch: dispatch.answer,
       });
@@ -436,7 +431,7 @@ describe("Dispatch check-in reminders", () => {
     "a reminder the host files with no turn gets one hidden wake, as an Envoy card does",
     inRow(async () => {
       const dispatch = checkInDispatch();
-      const session = await bootConsumer("check-in-wake", { dispatch: dispatch.answer });
+      const session = await bootSession("check-in-wake", { dispatch: dispatch.answer });
       await until(
         "the check-in reminder",
         rowProbe(() => reminders(session).length > 0)
@@ -468,7 +463,7 @@ describe("Dispatch check-in reminders", () => {
         const broker = stubBroker(`check-in-credential-${moved}`);
         try {
           const dispatch = checkInDispatch({ broker, dueInMs: moved ? 1_500 : 0 });
-          const session = await bootConsumer(`check-in-credential-${moved}`, {
+          const session = await bootSession(`check-in-credential-${moved}`, {
             dispatch: dispatch.answer,
             dispatchCredential: "broker",
           });
@@ -507,9 +502,14 @@ describe("Dispatch check-in reminders", () => {
         : `with a token ${where} and no broker, the check-in calls carry that token and the record names the session`,
       inRow(async () => {
         const stub = broker ? stubBroker(`check-in-${label}`) : undefined;
+        if (stub === undefined) {
+          delete process.env.AGENT_SECRETS_URL;
+          delete process.env.AGENT_SECRETS_MACHINE_IDENTITY;
+          delete process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE;
+        }
         try {
           const dispatch = checkInDispatch(stub === undefined ? {} : { broker: stub });
-          const session = await bootConsumer(`check-in-${label}-${broker}`, {
+          const session = await bootSession(`check-in-${label}-${broker}`, {
             dispatch: dispatch.answer,
             ...(label === "written" && { dispatchCredential: "written" as const }),
           });
@@ -542,7 +542,7 @@ describe("Dispatch check-in reminders", () => {
       inRow(async () => {
         if (managed === "LEGION_ROLE") process.env.LEGION_ROLE = "worker";
         const dispatch = checkInDispatch();
-        await bootConsumer(`check-in-managed-${managed}`, {
+        await bootSession(`check-in-managed-${managed}`, {
           dispatch: dispatch.answer,
           entries: managed === "transcript" ? [MANAGED_ENTRY] : [],
         });
@@ -572,7 +572,7 @@ describe("Dispatch check-in reminders", () => {
       let host = SESSION;
       const entries: unknown[] = [MANAGED_ENTRY];
       const dispatch = checkInDispatch({ dueInMs: 3_600_000 });
-      const session = await bootConsumer("check-in-managed-new", {
+      const session = await bootSession("check-in-managed-new", {
         dispatch: dispatch.answer,
         entries,
         hostSessionID: () => host,
@@ -622,7 +622,7 @@ describe("Dispatch check-in reminders", () => {
     inRow(async () => {
       let host = SESSION;
       const dispatch = checkInDispatch({ dueInMs: 200 });
-      const session = await bootConsumer("check-in-switch", {
+      const session = await bootSession("check-in-switch", {
         dispatch: dispatch.answer,
         hostSessionID: () => host,
       });
@@ -656,7 +656,7 @@ describe("Dispatch check-in reminders", () => {
       const dispatch = checkInDispatch({ dueInMs: 200 });
       const held = Promise.withResolvers<void>();
       let posted = false;
-      const session = await bootConsumer("check-in-host-moved", {
+      const session = await bootSession("check-in-host-moved", {
         dispatch: async (url, init) => {
           if ((init?.method ?? "GET") === "POST" && url.pathname === RECORD) {
             posted = true;
@@ -692,7 +692,7 @@ describe("Dispatch check-in reminders", () => {
     "shutdown stops the timer",
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 200 });
-      const session = await bootConsumer("check-in-shutdown", { dispatch: dispatch.answer });
+      const session = await bootSession("check-in-shutdown", { dispatch: dispatch.answer });
       await until(
         "the first list",
         rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
@@ -709,7 +709,7 @@ describe("Dispatch check-in reminders", () => {
     "check_in.changed for this session re-reads its check-ins and shows nothing, even with the session as actor",
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 3_600_000 });
-      const session = await bootConsumer("check-in-changed", { dispatch: dispatch.answer });
+      const session = await bootSession("check-in-changed", { dispatch: dispatch.answer });
       await until(
         "the first list",
         rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
@@ -717,10 +717,10 @@ describe("Dispatch check-in reminders", () => {
       await quiet();
       const before = dispatch.sent(`GET ${LIST}`);
       const shown = session.fixture.deliveries.length;
-      const inbox = session.relay(1, checkInChanged("check-in-changed"));
+      const given = session.give(1, checkInChanged("check-in-changed"));
       await until(
-        "the notice's done",
-        rowProbe(() => session.replies(inbox).includes("done"))
+        "the word on the notice",
+        rowProbe(() => given.word === "handled")
       );
       await until(
         "the re-read",
@@ -738,7 +738,7 @@ describe("Dispatch check-in reminders", () => {
     "a moved notice re-reads the list and drops the old id's wait, so its due time passes with no call",
     inRow(async () => {
       const dispatch = checkInDispatch({ dueInMs: 2_500 });
-      const session = await bootConsumer("check-in-moved", { dispatch: dispatch.answer });
+      const session = await bootSession("check-in-moved", { dispatch: dispatch.answer });
       await until(
         "the first list",
         rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
@@ -746,7 +746,7 @@ describe("Dispatch check-in reminders", () => {
       await quiet();
       const before = dispatch.sent(`GET ${LIST}`);
       dispatch.move();
-      const inbox = session.relay(
+      const given = session.give(
         1,
         checkInChanged("check-in-moved", {
           check_in_id: MOVED_CHECK_IN,
@@ -756,8 +756,8 @@ describe("Dispatch check-in reminders", () => {
         })
       );
       await until(
-        "the notice's done",
-        rowProbe(() => session.replies(inbox).includes("done"))
+        "the word on the notice",
+        rowProbe(() => given.word === "handled")
       );
       await until(
         "the re-read",
@@ -772,27 +772,6 @@ describe("Dispatch check-in reminders", () => {
 
       expect(dispatch.sent(`GET ${LIST}`)).toBe(before + 1);
       expect(dispatch.calls.filter(({ call }) => call.startsWith("POST"))).toEqual([]);
-      expect(reminders(session)).toEqual([]);
-    })
-  );
-
-  test(
-    "a reconnect re-reads the session's check-ins",
-    inRow(async () => {
-      const dispatch = checkInDispatch({ dueInMs: 3_600_000 });
-      const session = await bootConsumer("check-in-reconnect", { dispatch: dispatch.answer });
-      await until(
-        "the first list",
-        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
-      );
-      await quiet();
-      const before = dispatch.sent(`GET ${LIST}`);
-      await session.reconnect();
-      await until(
-        "the re-read",
-        rowProbe(() => dispatch.sent(`GET ${LIST}`) > before)
-      );
-
       expect(reminders(session)).toEqual([]);
     })
   );
@@ -895,31 +874,6 @@ describe("Dispatch check-in reminders", () => {
   );
 
   test(
-    "a fresh connection, dialled after the old one closed, re-reads the session's check-ins",
-    inRow(async () => {
-      const dispatch = checkInDispatch({ dueInMs: 3_600_000 });
-      await bootConsumer("check-in-redial", { dispatch: dispatch.answer });
-      await until(
-        "the first list",
-        rowProbe(() => dispatch.sent(`GET ${LIST}`) > 0)
-      );
-      await quiet();
-      const before = dispatch.sent(`GET ${LIST}`);
-      const dials = natsState.connectedNames.length;
-      await natsState.connections[0]?.close();
-      natsState.controls.get(RELAY)?.end();
-      await until(
-        "the fresh connection",
-        rowProbe(() => natsState.connectedNames.length > dials)
-      );
-      await until(
-        "the re-read",
-        rowProbe(() => dispatch.sent(`GET ${LIST}`) > before)
-      );
-    })
-  );
-
-  test(
     "a Dispatch without the check-in routes gets one info line and no retry each minute",
     inRow(async () => {
       const informed: string[] = [];
@@ -930,7 +884,7 @@ describe("Dispatch check-in reminders", () => {
         if (entry.level === "warn") warned.push(entry.message);
       });
       let lists = 0;
-      await bootConsumer("check-in-no-routes", {
+      await bootSession("check-in-no-routes", {
         dispatch: async (url) => {
           if (url.pathname === "/api/v2/issues") return filterUnknown();
           if (url.pathname !== SESSION_LIST) return undefined;
@@ -958,7 +912,7 @@ describe("Dispatch check-in reminders", () => {
     "a Dispatch that refuses the check_in filter as an unknown key gives the reminder through the session list",
     inRow(async () => {
       const dispatch = checkInDispatch({ beforeTheFilter: true });
-      const session = await bootConsumer("check-in-before-the-filter", {
+      const session = await bootSession("check-in-before-the-filter", {
         dispatch: dispatch.answer,
       });
       await until(

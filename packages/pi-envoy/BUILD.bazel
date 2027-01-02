@@ -137,34 +137,14 @@ bun_output(
     tools = ["//bazel/tools:omp"],
 )
 
-_HARNESS_TESTS = [
-    "extensions/harness-rows.test.ts",
-]
-
 _LIFECYCLE_TESTS = [
     "extensions/stopping-gates.test.ts",
-    "extensions/stopping-session.test.ts",
     "src/skills-guard.test.ts",
 ]
 
 _REGISTRATION_TESTS = [
     "extensions/heartbeat-registration.test.ts",
 ]
-
-bun_test(
-    name = "bun_test_harness",
-    size = "small",
-    srcs = _HARNESS_TESTS,
-    bun_args = ["--parallel=2"] + _TIMEOUT,
-    data = _TEST_DATA,
-    overlay = API_GENERATED,
-    script = None,
-    tags = [
-        "cpu:2",
-        "x86_64",
-    ],
-    tools = ["omp"],
-)
 
 bun_test(
     name = "bun_test_lifecycle",
@@ -193,7 +173,7 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + _HARNESS_TESTS + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + _SCHEMAS_AT_IMPORT_TESTS + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + _SCHEMAS_AT_IMPORT_TESTS + [
             "src/host-records-%s.test.ts" % part
             for part in _HOST_RECORDS
         ] + [
@@ -409,51 +389,6 @@ bun_test(
     script = None,
     tools = ["envoy_stack"],
 )
-
-[bun_script_test(
-    name = "smoke_role_takeover_" + group,
-    size = "small",
-    command = [
-        "bash",
-        "packages/pi-envoy/scripts/smoke-role-takeover.sh",
-        "--rows",
-        ",".join(rows),
-    ],
-    data = _STACK_DATA + [
-        "//packages/claude-envoy:channel_server",
-        "//packages/contracts:daemon_api_fixtures",
-        "//scripts/e2e/lib:host-tools.sh",
-    ],
-    directory = "",
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
-    },
-    tools = [
-        "envoy_stack",
-        "jq",
-    ],
-) for group, rows in {
-    "claude_claims": [
-        "row1_claude",
-        "row4_handoff",
-    ],
-    "handbacks": [
-        "row7_handback_mark",
-        "row8_handback_frees",
-        "row10_live_restart",
-    ],
-    "no_instance": ["row9_no_instance"],
-    "omp_claims": [
-        "row1_omp",
-        "row2_fork",
-        "row3_move",
-    ],
-    "refusals": [
-        "row5_omp",
-        "row6_predecessor",
-        "row5_claude",
-    ],
-}.items()]
 
 tool_harness_test(
     name = "sign_in_files_test",

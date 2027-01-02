@@ -248,23 +248,20 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 				"users":[` + authUser + `],
 				"privateProjects":true,
 				"accountLayout":"first-hold",
-				"accountLayoutEdgeMachines":["fixture-edge"],
 				"loginLevel":1,
 				"loginJudge":true,
 				` + callout + `
 			}`,
 			authorization: envoyaws.AuthorizationArgs{
-				Users:                     []envoyaws.UserArgs{authService},
-				Callout:                   calloutArgs,
-				PrivateProjects:           true,
-				AccountLayout:             "first-hold",
-				AccountLayoutEdgeMachines: []string{"fixture-edge"},
-				LoginLevel:                pulumi.IntRef(1),
-				LoginJudge:                true,
+				Users:           []envoyaws.UserArgs{authService},
+				Callout:         calloutArgs,
+				PrivateProjects: true,
+				AccountLayout:   "first-hold",
+				LoginLevel:      pulumi.IntRef(1),
+				LoginJudge:      true,
 			},
 			contains: []renderedField{
 				{"accountLayout", `"envoy-layout-first-hold"`},
-				{"accountLayoutEdgeMachines", `"_INBOX_envoy_edge_fixture-edge.>"`},
 				{"loginLevel", `"envoy-login-level": "1"`},
 				{"loginJudge", `"$SYS.REQ.USER.AUTH envoy-auth-judge"`},
 			},
@@ -303,10 +300,8 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 
 func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
 	t.Parallel()
-	const callout = `"callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", ` +
-		`"xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", "serviceUser": "example-daemon"}`
 	withKey := func(entry string) string { return strings.TrimSuffix(authorizationJSON, "}") + ", " + entry + "}" }
-	inFirstUser := func(old, replacement string) string { return strings.Replace(authorizationJSON, old, replacement, 1) }
+	edited := func(old, replacement string) string { return strings.Replace(authorizationJSON, old, replacement, 1) }
 	for _, row := range []struct {
 		name            string
 		defect, control string
@@ -314,21 +309,21 @@ func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
 	}{
 		{
 			name: "Google's permissions input on a user",
-			defect: inFirstUser(`"hasSeed": true`,
+			defect: edited(`"hasSeed": true`,
 				`"hasSeed": true, "permissions": {"publish": {"allow": ["envoy.example.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}`),
 			control: authorizationJSON,
 			want:    `json: unknown field "permissions"`,
 		},
 		{
 			name:    "Google's authCallout input",
-			defect:  withKey(strings.Replace(callout, `"callout"`, `"authCallout"`, 1)),
-			control: withKey(callout),
+			defect:  edited(`"callout"`, `"authCallout"`),
+			control: authorizationJSON,
 			want:    `json: unknown field "authCallout"`,
 		},
 		{
 			name:    "a callout key in another case",
-			defect:  withKey(strings.Replace(callout, `"serviceUser"`, `"serviceuser"`, 1)),
-			control: withKey(callout),
+			defect:  edited(`"serviceUser"`, `"serviceuser"`),
+			control: authorizationJSON,
 			want:    `callout: key "serviceuser" is spelled "serviceUser" in the schema`,
 		},
 		{
@@ -351,25 +346,31 @@ func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
 		},
 		{
 			name:    "omitted users, where aws:Authorization takes no listener",
-			defect:  `{"noAuthUser": ""}`,
+			defect:  `{` + calloutJSON + `}`,
 			control: authorizationJSON,
 			want:    "authorization: users: at least one user is required\n",
 		},
 		{
 			name:    "an omitted allow, which nats-server reads as every subject",
-			defect:  inFirstUser(`"publish": {"allow": ["envoy.example.>"], "deny"`, `"publish": {"deny"`),
+			defect:  edited(`"publish": {"allow": ["envoy.example.>"], "deny"`, `"publish": {"deny"`),
 			control: authorizationJSON,
 			want:    "authorization: users[0]: its publish rules admit notifications.envoy.hold.barrier",
 		},
 		{
+			name:    "an omitted callout",
+			defect:  edited(",\n  "+calloutJSON, ""),
+			control: authorizationJSON,
+			want:    "authorization: callout is required: a session gets its messages only",
+		},
+		{
 			name:    "an omitted callout xkey",
-			defect:  withKey(strings.Replace(callout, `"xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", `, "", 1)),
-			control: withKey(callout),
+			defect:  edited(`"xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", `, ""),
+			control: authorizationJSON,
 			want:    "authorization: callout.xkey is required",
 		},
 		{
 			name:    "an omitted user name",
-			defect:  inFirstUser(`"name": "example-listener",`, ""),
+			defect:  edited(`"name": "example-listener",`, ""),
 			control: authorizationJSON,
 			want:    `authorization: users[0] "": name must match`,
 		},

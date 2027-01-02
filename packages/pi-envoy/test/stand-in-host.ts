@@ -44,12 +44,14 @@ export type SessionContext = {
     readonly getEntries: () => readonly unknown[];
     readonly getSessionFile: () => string | undefined;
     readonly ensureOnDisk: () => Promise<void>;
+    readonly flushSyncThenConfirm?: () => Promise<void>;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
   readonly isIdle?: () => boolean;
   readonly abort?: (this: SessionContext) => void | Promise<void>;
   readonly withdrawQueued?: HostSessionContext["withdrawQueued"];
+  readonly withdrawsQueuedCards?: HostSessionContext["withdrawsQueuedCards"];
   readonly runEphemeralTurn?: HostSessionContext["runEphemeralTurn"];
   readonly hasPendingMessages?: HostSessionContext["hasPendingMessages"];
   readonly ui: {
@@ -258,6 +260,7 @@ export function processSessionContext(options: {
       getEntries: (): readonly unknown[] => options.entries,
       getSessionFile: () => undefined,
       ensureOnDisk: async (): Promise<void> => undefined,
+      flushSyncThenConfirm: async (): Promise<void> => undefined,
     },
     isIdle: () => true,
     hasPendingMessages: () => false,

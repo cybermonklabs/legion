@@ -26,8 +26,7 @@ type MeasureEvent struct {
 	Store string
 	// Path is the file or directory involved at a file store point. At api.worker it says
 	// whether the request was served from the queue ("queued") or in its client's read loop
-	// ("inline"): v2.10.29 serves a request from a client of the server itself in that client's
-	// read loop, and queues only one that came over a route, a gateway or a leafnode.
+	// ("inline").
 	Path string
 	// State is the encoded consumer state involved (the bytes being written), if any.
 	State []byte
@@ -98,84 +97,6 @@ func MeasureSourceDigest() string {
 // MeasureDecodeConsumerState decodes an o.dat state file with the server's own decoder.
 func MeasureDecodeConsumerState(buf []byte) (*ConsumerState, error) {
 	return decodeConsumerState(buf)
-}
-
-// MeasureCampaign has each Raft group of s that is a follower, knows no leader and whose peer ID is
-// the least of its group's start a vote at a campaign's timeout (Campaign, 100 to 800 ms), rather
-// than at the end of its election timeout (4 to 9 s), and answers how many groups it started. A
-// group a server recovers at its start waits out that election timeout before its first vote,
-// where one an assignment creates campaigns at once: a test that restarts every member of a
-// cluster calls this on each member, so their recovered groups elect a leader as new groups do.
-// One peer of a group campaigns, the same one on whichever member it is called, so two calls do
-// not split the group's vote. A group with a leader, or with a vote under way, is left as it is,
-// and a group that is behind its log puts its vote off as any campaign of it does.
-func (s *Server) MeasureCampaign() int {
-	s.rnMu.RLock()
-	nodes := make([]RaftNode, 0, len(s.raftNodes))
-	for _, n := range s.raftNodes {
-		nodes = append(nodes, n)
-	}
-	s.rnMu.RUnlock()
-	started := 0
-	for _, n := range nodes {
-		if n.State() != Follower || n.GroupLeader() != noLeader {
-			continue
-		}
-		first := n.ID()
-		for _, p := range n.Peers() {
-			first = min(first, p.ID)
-		}
-		if first == n.ID() && n.Campaign() == nil {
-			started++
-		}
-	}
-	return started
-}
-
-// MeasureObserveConsumer puts s's copy of consumer's Raft group, on stream in account, into
-// observer mode, as nats-server puts every group of a server in lame duck (transferRaftLeaders),
-// and answers whether s held a copy that does not lead the group; a copy that leads it is left as
-// it is. An observer starts no vote, neither when its election timeout ends (switchToCandidate) nor
-// when the leader hands it the group as it steps down (processAppendEntry's EntryLeaderTransfer),
-// so it goes on naming that leader after the leader has deleted its own copy while no other copy of
-// the group starts a vote: a vote request of a later term clears an observer's leader too
-// (processVoteRequest). The lookups are JetStreamStepdownConsumer's.
-func (s *Server) MeasureObserveConsumer(account, stream, consumer string) bool {
-	acc, err := s.LookupAccount(account)
-	if err != nil {
-		return false
-	}
-	mset, err := acc.lookupStream(stream)
-	if err != nil {
-		return false
-	}
-	n := mset.lookupConsumer(consumer).raftNode()
-	if n == nil || n.Leader() {
-		return false
-	}
-	n.SetObserver(true)
-	return true
-}
-
-// MeasureStepDownMeta has s, while it leads the JetStream meta group, hand the group to the member
-// whose node name is preferred (Server.NodeName), as $JS.API.META.LEADER.STEPDOWN with a preferred
-// server does (jsLeaderStepDownRequest), without the system account's connection that request
-// needs. It answers the step down's error: errNotLeader when s does not lead the group. A preferred
-// member the leader does not hear from is passed over for another (raft StepDown). The group is read
-// under the JetStream lock, as jsLeaderStepDownRequest reads it, since a shutdown clears it under
-// that lock (shutdownJetStream).
-func (s *Server) MeasureStepDownMeta(preferred string) error {
-	js, cc := s.getJetStreamCluster()
-	if js == nil || cc == nil {
-		return errNotLeader
-	}
-	js.mu.RLock()
-	meta := cc.meta
-	js.mu.RUnlock()
-	if meta == nil {
-		return errNotLeader
-	}
-	return meta.StepDown(preferred)
 }
 
 func (o *consumerFileStore) mev(point string, buf []byte, seq uint64, err error) *MeasureEvent {
@@ -266,25 +187,9 @@ func measureVote(n *raft, point string) {
 
 // measureServer reports a point of the server's own life: server.shutdown when its Shutdown
 // begins, before it stops anything, and server.down once every goroutine it waits for has ended.
-// v2.10.29 can report server.shutdown more than once for one run, from concurrent Shutdown calls,
-// and a late report can follow server.down: the run's ID is what lets the harness ignore it.
 func measureServer(s *Server, point string) {
 	if MeasureHook.Load() == nil {
 		return
 	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), ServerID: s.ID(), Store: s.getOpts().StoreDir})
-}
-
-// measureSendQ reports the client of s's Raft send queue registered with the account
-// SystemAccount answered (sendq.registered), naming that account, "" for none: a client with no
-// account delivers nothing, so every Raft message s sends then goes nowhere.
-func measureSendQ(s *Server, c *client, point string) {
-	if MeasureHook.Load() == nil {
-		return
-	}
-	var account string
-	if c.acc != nil {
-		account = c.acc.Name
-	}
-	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: account})
 }

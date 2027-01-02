@@ -220,7 +220,7 @@ const (
 // from a Path must name it. With FromAny it asks for a new id of the path To and for nothing else.
 // Place counts only with FromAny. Empty is a request that names its transfer, its place or its after
 // and gives it no value, which no ChangeRequest without it can say. By is the caller's account, and
-// Operator is false for the move tool's own kind.
+// Operator says whether that is the operator.
 type ChangeRequest struct {
 	Session, Transfer, From, To, After string
 	Place                              int64
@@ -288,8 +288,8 @@ type ChangeRefused struct {
 }
 
 // The codes of ChangeRefused, in the order in which they are judged. While a restore is not finished,
-// RefusedTryAgain comes before each one after RefusedInvalid, and it also answers the move tool's
-// FromAny, which is RefusedNotOperator at every other time.
+// RefusedTryAgain comes before each one after RefusedInvalid, and it also answers a FromAny of
+// another caller than the operator, which is RefusedNotOperator at every other time.
 const (
 	RefusedNotOperator   = "not_operator"
 	RefusedInvalid       = "invalid"

@@ -30,7 +30,6 @@ go_test(
     srcs = [
         "head_test.go",
         "judge_test.go",
-        "role_claim_test.go",
     ],
     data = [
         ":nats_server_srcs",
@@ -44,16 +43,9 @@ go_test(
     # //packages/envoy/scripts:lastseqfault_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/lastseqfault/window",
-        "//packages/envoy/internal/store",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/natsversion",
-        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_x_mod//module",
     ],

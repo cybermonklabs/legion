@@ -93,12 +93,7 @@ func TestClusteredHubChartPassesTheClosedLimitCheck(t *testing.T) {
 		{"route stage env", withRoute("env")},
 		{"route stage routes", withRoute("routes")},
 		{"route stage authorization", withRoute("authorization")},
-		{"callout without tailnet", func() *gcp.ClusteredNatsHubArgs {
-			args := withoutTailnet(liveHubArgs(keys))
-			args.Users = append(args.Users, authServiceUser())
-			args.AuthCallout = authCallout()
-			return args
-		}},
+		{"without tailnet", func() *gcp.ClusteredNatsHubArgs { return withoutTailnet(liveHubArgs(keys)) }},
 		{"websocket", func() *gcp.ClusteredNatsHubArgs {
 			args := calloutClusteredHub()
 			args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: "nats-websocket-tls"}

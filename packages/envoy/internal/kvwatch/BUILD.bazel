@@ -72,7 +72,6 @@ go_test(
         "scan_beside_damage_test.go",
         "scan_end_test.go",
         "scan_whole_test.go",
-        "scheduled_read_test.go",
         "settle_test.go",
         "subscription_end_test.go",
         "unchanged_record_test.go",

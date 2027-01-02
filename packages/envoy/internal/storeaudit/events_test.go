@@ -13,14 +13,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -37,7 +34,6 @@ type event struct {
 
 var (
 	reconnect          = event{name: "reconnect", send: (*cluster).reconnect}
-	ciCopyReference    = event{name: "ci-copy-reference", send: (*cluster).ciCopyReference}
 	ciVerificationRead = event{name: "ci-verification-read", send: (*cluster).ciVerificationRead, again: true}
 	issueOutbox        = event{name: "issue-outbox", send: (*cluster).issueOutbox}
 	roleComment        = event{name: "role-comment", send: (*cluster).roleComment, again: true}
@@ -124,81 +120,6 @@ func unreconnected(dropped []string, output string) []string {
 		logged[name]--
 	}
 	return missing
-}
-
-func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string, error) {
-	t.Helper()
-	const session, owner, repo = "storeaudit-ci-follower", "storeaudit", "audit"
-	registration, err := json.Marshal(listenerwire.SubscribeRequest{
-		SessionID:      session,
-		SelfSubscribed: true,
-		Topics:         []string{contracts.LegacyAgentSubject(session), contracts.GithubSubject(owner, repo, contracts.GithubCIKind+".>")},
-		Delivery:       &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "storeaudit"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, answer := s.call(t, http.MethodPost, "/v1/interests/subscribe", string(registration), l.bearer(), eventSettle)
-	steps := []string{fmt.Sprintf("subscribe the session %s: %d", session, status)}
-	if status != http.StatusOK {
-		return steps, fmt.Errorf("the subscription was answered %d: %s", status, answer)
-	}
-	const raw = `{"action":"completed","repository":{"full_name":"` + owner + "/" + repo + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
-	input := contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: "storeaudit-delivery", EventID: "raw", TraceID: "storeaudit"}
-	if err := json.Unmarshal([]byte(raw), &input.Body); err != nil {
-		t.Fatal(err)
-	}
-	copied, ok := contracts.GithubCICopy(input, []byte(raw))
-	if !ok {
-		t.Fatal("the rig's workflow_job delivery has no CI copy")
-	}
-	input.EventID = "receipt"
-	receipt, err := contracts.GitHubCIReceiptForCopy(input, 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reference, err := contracts.GitHubCICopyReference(copied, receipt, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := c.connect(t, 0)
-	if !testwait.Holds(eventSettle, eventPoll, func() bool { return c.follows(t, conn, session, reference.Topic) }) {
-		return steps, fmt.Errorf("no durable of the session followed %s within %s", reference.Topic, eventSettle)
-	}
-	seen := len(s.Output.String())
-	// The relay withholds a reference only with a message before it. That message is another session's here: nobody answers
-	// this session's frames, so the relay would wait on its receipt and never come to the reference.
-	beside := receipt
-	beside.Topic = contracts.LegacyAgentSubject("storeaudit-beside")
-	for _, item := range []contracts.Envelope{beside, reference} {
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := errors.Join(conn.Publish(item.Topic, data), conn.Flush()); err != nil {
-			return steps, fmt.Errorf("publish %s: %w", item.Topic, err)
-		}
-	}
-	steps = append(steps, "published another session's message and the reference "+reference.Topic)
-	if !testwait.Holds(eventSettle, eventPoll, func() bool {
-		return strings.Contains(s.Output.String()[seen:], `"subject":"`+reference.Topic+`"`)
-	}) {
-		return steps, fmt.Errorf("the relay logged no line of the reference within %s", eventSettle)
-	}
-	return append(steps, "the relay logged what it did with the reference"), nil
-}
-
-func (c *cluster) follows(t testing.TB, conn *nats.Conn, session, subject string) bool {
-	t.Helper()
-	name, ok := bus.SessionConsumerName(session)
-	if !ok {
-		t.Fatalf("the session %s has no consumer name", session)
-	}
-	return slices.ContainsFunc(listAll[nats.ConsumerInfo](t, c, conn, consumerRequests+"LIST."+bus.Stream), func(info nats.ConsumerInfo) bool {
-		filters := append([]string{info.Config.FilterSubject}, info.Config.FilterSubjects...)
-		return (info.Name == name || info.Config.Metadata[consumernames.SessionIDMetadataKey] == session) &&
-			slices.ContainsFunc(filters, func(filter string) bool { return filter != "" && server.SubjectsCollide(filter, subject) })
-	})
 }
 
 var dispatchPerson = map[string]string{"X-Dispatch-User": "storeaudit"}

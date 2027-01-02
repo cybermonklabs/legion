@@ -25,6 +25,7 @@ sources = (
     "packages/envoy/scripts/lib/approve-stack.sh",
     "packages/envoy/scripts/lib/callout-stack.sh",
     "packages/envoy/scripts/lib/exec-env.sh",
+    "packages/envoy/scripts/lib/native-stack.sh",
     "packages/envoy/scripts/lib/pg-url.sh",
     "packages/envoy/scripts/lib/project-access-stack.sh",
     "packages/envoy/scripts/lib/rig-banner.sh",

@@ -64,10 +64,8 @@ func TestAScanLeavesOutAListedKeyTheLeaderDoesNotFind(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		beforeRead func(kv bus.KeyValue) error
-		opts       []kvwatch.ScanOption
 	}{
 		{name: "deleted since the listing", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }},
-		{name: "deleted since the listing, a scan that fails on an unread key", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
 		{name: "still listed", beforeRead: func(bus.KeyValue) error { return natsgo.ErrKeyNotFound }},
 		{name: "still listed, and its store cannot read the message", beforeRead: func(bus.KeyValue) error {
 			return &natsgo.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}
@@ -81,7 +79,7 @@ func TestAScanLeavesOutAListedKeyTheLeaderDoesNotFind(t *testing.T) {
 			handle, leader := scanLeavingOut(kv, omitted, func() error { return row.beforeRead(kv) })
 
 			got := make(scanVisits)
-			scan, err := runWholeScan(testwait.Context(t), handle, nil, "visit surviving keys", got, row.opts...)
+			scan, err := runWholeScan(testwait.Context(t), handle, nil, "visit surviving keys", got)
 			if err != nil {
 				t.Fatalf("scan: %v", err)
 			}
@@ -98,16 +96,11 @@ func TestAScanLeavesOutAListedKeyTheLeaderDoesNotFind(t *testing.T) {
 func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		legacy  bool
-		answers error
-		want    error
-		opts    []kvwatch.ScanOption
+		name   string
+		legacy bool
 	}{
 		{name: "leader read fails"},
 		{name: "legacy key is refused", legacy: true},
-		{name: "leader lists the key and does not find it", answers: natsgo.ErrKeyNotFound, want: bus.ErrUnreadableSubject, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
-		{name: "leader lists the key and its store cannot read the message", answers: &natsgo.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}, want: bus.ErrUnreadableSubject, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -118,10 +111,6 @@ func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 			key := "b"
 			wantErr := errors.New("the leader did not answer")
 			beforeRead := func() error { return wantErr }
-			if row.answers != nil {
-				wantErr = row.want
-				beforeRead = func() error { return row.answers }
-			}
 			if row.legacy {
 				_, key = testnats.LegacyKeys(bucket, "u")
 				if _, err := kv.Streams().Publish(ctx, testnats.KVSubject(bucket, key), []byte("legacy")); err != nil {
@@ -135,7 +124,7 @@ func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 			handle, _ := scanLeavingOut(kv, key, beforeRead)
 
 			got := make(scanVisits)
-			_, err := runWholeScan(ctx, handle, nil, what, got, row.opts...)
+			_, err := runWholeScan(ctx, handle, nil, what, got)
 			if _, visited := got[key]; visited {
 				t.Errorf("scan visited the omitted %d-byte key even though its leader read should fail", len(key))
 			}
@@ -363,11 +352,11 @@ func (v scanVisits) visit(entry kvwatch.Entry) error {
 	return nil
 }
 
-func runWholeScan(ctx context.Context, kv bus.KeyValue, filters []string, what string, visits scanVisits, opts ...kvwatch.ScanOption) (kvwatch.KeyScan, error) {
+func runWholeScan(ctx context.Context, kv bus.KeyValue, filters []string, what string, visits scanVisits) (kvwatch.KeyScan, error) {
 	if len(filters) == 0 {
-		return kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit, opts...)
+		return kvwatch.ScanExistingKeys(ctx, kv, jetstream.AllKeys, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit)
 	}
-	return kvwatch.ScanFilteredKeys(kv, filters, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit, opts...)
+	return kvwatch.ScanFilteredKeys(kv, filters, what, kvwatch.ScanIdleTimeout, slog.Default(), visits.visit)
 }
 
 type leaveOut struct {

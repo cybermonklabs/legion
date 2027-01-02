@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
-import type { logger } from "@oh-my-pi/pi-utils";
+import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
-import { AGENT, bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
+import { AGENT, bootSession, peer, SESSION } from "../test/consumer-delivery-session";
 import {
-  ledgerSeam,
   onPassClock,
   rowLogSink,
   rowProbe,
@@ -16,191 +15,56 @@ import {
   useExtensionHarness,
   withEnvoyTimings,
 } from "../test/extension-harness";
-import { inRow, response, rowCheck } from "../test/listener-stand-in";
+import { inRow, response } from "../test/listener-stand-in";
 
 useExtensionHarness();
 
-describe("consumer delivery", () => {
-  // If this test fails because it is brittle, delete it.
+describe("the messages of a session", () => {
   test(
-    "a late BTW is shown as a card that starts no turn and asks for no answer, and runs no side turn",
+    "a person's request that comes in a controller's first turn is put off, and is shown once when it comes after that turn",
     inRow(async () => {
-      let sideTurns = 0;
-      const session = await bootConsumer("consumer-late-btw", {
+      const message = "11111111-1111-4111-8111-111111111111";
+      const session = await bootSession("consumer-startup-turn", {
         dispatch: (url) =>
-          url.pathname.includes("/messages/")
+          url.pathname.endsWith(`/messages/${message}`)
             ? response({
-                message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+                message: {
+                  id: message,
+                  body: "Delivery aside startup",
+                  author: { kind: "user", id: "alice" },
+                  deleted_at: null,
+                  deliveries: [{ session_id: SESSION, attempt: 1, delivery: "aside" }],
+                },
                 replies: [],
               })
             : undefined,
-        runEphemeralTurn: async () => {
-          sideTurns += 1;
-          return { replyText: "too late" };
-        },
       });
+      const plugin = envoyPluginInterface();
+      plugin.roleClaim.controllerProcess = true;
+      plugin.startupTurn = { session: SESSION, sentAt: undefined };
+      const request = targetedDispatchEnvelope("aside", "startup");
+      const shown = () => session.cards("Delivery aside startup").length;
+      await onPassClock(async (clock) => {
+        const first = session.give(1, request);
+        await clock.wait("the word on the early request", () => first.word !== undefined);
+        expect(first.word).toBe("not-now");
+        expect(shown()).toBe(0);
 
-      const question = JSON.stringify({
-        ...JSON.parse(targetedDispatchEnvelope("btw", "late-btw")),
-        expects_reply: "required",
+        plugin.startupTurn = undefined;
+        const again = session.give(1, request);
+        await clock.hold("the word on the request", () => again.word !== undefined);
+        expect(again.word).toBe("handled");
+        expect(shown()).toBe(1);
       });
-      const inbox = session.relay(9, question, { delivered: 2 });
-      await until(
-        "the late BTW's done",
-        rowProbe(() => session.replies(inbox).includes("done"))
-      );
-
-      const cards = session.cards("dispatch-late-btw");
-      expect(cards).toHaveLength(1);
-      expect(cards[0]?.content).toContain("runs no side turn");
-      expect(cards[0]?.content).not.toMatch(/^ *(?:expects_reply|reply_with):/m);
-      expect(cards[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
-      expect(cards[0]?.details).toMatchObject({ handOver: "inert" });
-      expect(session.events.indexOf("written dispatch-late-btw")).toBeLessThan(
-        session.events.indexOf(`${inbox} done`)
-      );
-      expect(sideTurns).toBe(0);
-      expect(session.dispatchReplies).toHaveLength(0);
     })
   );
 
   test(
-    "shows no late BTW card when the host left inside the read of its body, and naks the frame",
-    inRow(async () => {
-      const warnings: string[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn") warnings.push(entry.message);
-      });
-      const move: { fire?: () => Promise<void> } = {};
-      let moved = false;
-      try {
-        const session = await bootConsumer("consumer-late-btw-moved", {
-          dispatch: async (url) => {
-            if (!url.pathname.includes("/messages/")) return undefined;
-            if (!moved) {
-              moved = true;
-              await move.fire?.();
-            }
-            return response({
-              message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
-              replies: [],
-            });
-          },
-        });
-        move.fire = async () => {
-          await session.fixture.handlers.get("session_switch")?.(
-            { reason: "new" },
-            {
-              ...sessionContext("ses_after_btw"),
-              hasPendingMessages: () => false,
-              isIdle: () => true,
-            }
-          );
-        };
-
-        await onPassClock(async (clock) => {
-          const inbox = session.relay(
-            9,
-            targetedDispatchEnvelope("btw", "late-btw-moved", { bodyTruncated: true }),
-            { delivered: 2 }
-          );
-          await clock.wait("the late BTW's nak", () => session.replies(inbox).includes("nak"));
-
-          expect(moved).toBe(true);
-          expect(session.cards("dispatch-late-btw-moved")).toHaveLength(0);
-          expect(warnings).toContain(
-            "envoy: a card was not shown here; the session it names is closed"
-          );
-          expect(session.replies(inbox)).toEqual([
-            "received",
-            "refusal:closed:0:0:1:switch",
-            "refused:switch",
-            "nak",
-          ]);
-        });
-      } finally {
-        stopSink();
-      }
-    })
-  );
-
-  test(
-    "holds a give-up's notice to the session its frame was relayed to, showing the conversation the host moved to nothing of it",
-    inRow(async () => {
-      const ownRow = rowCheck();
-      const moved = "ses_moved_notice";
-      const warnings: logger.LogEvent[] = [];
-      const stopSink = rowLogSink((entry) => {
-        if (entry.level === "warn") warnings.push(entry);
-      });
-      try {
-        const session = await bootConsumer("consumer-notice-addressed", {
-          refuseCard: (message) =>
-            String(message.details?.event_id ?? "").startsWith("evt-notice-") &&
-            !message.content.includes("message not shown"),
-        });
-        await onPassClock(async (clock) => {
-          const givenUp = async (seq: number, label: string): Promise<string[]> => {
-            let inbox = "";
-            for (const delivered of [1, 2, 3]) {
-              inbox = session.relay(seq, peer(label), { delivered });
-              await clock.hold(
-                `the answer to delivery ${delivered} of ${label}`,
-                () => session.replies(inbox).length > 1
-              );
-            }
-            return session.replies(inbox);
-          };
-
-          expect(await givenUp(9, "notice-shown")).toEqual(["received", "done"]);
-          const shown = session.cards("evt-notice-shown");
-          expect(shown).toHaveLength(1);
-          expect(shown[0]?.content).toContain("notice: message not shown");
-
-          ledgerSeam.beforeFailureNotice = async () => {
-            ledgerSeam.beforeFailureNotice = undefined;
-            await session.fixture.handlers.get("session_switch")?.(
-              { reason: "new" },
-              { ...sessionContext(moved), hasPendingMessages: () => false, isIdle: () => true }
-            );
-          };
-          expect(await givenUp(10, "notice-moved")).toEqual([
-            "received",
-            "refusal:closed:0:0:7:busy+switch",
-            "refused:switch",
-            "nak",
-          ]);
-
-          expect(session.cards("evt-notice-moved")).toHaveLength(0);
-          expect(
-            session.fixture.deliveries.filter((delivery) =>
-              JSON.stringify(delivery).includes("evt-notice-moved")
-            )
-          ).toEqual([]);
-          expect(
-            warnings
-              .filter(
-                (entry) =>
-                  entry.message ===
-                  "envoy: a card was not shown here; the session it names is closed"
-              )
-              .map((entry) => entry.context)
-          ).toEqual([{ addressed: SESSION, eventID: "evt-notice-moved", open: moved }]);
-          expect(session.cards("evt-notice-shown")).toHaveLength(1);
-        });
-      } finally {
-        if (ownRow()) ledgerSeam.beforeFailureNotice = undefined;
-        stopSink();
-      }
-    })
-  );
-
-  test(
-    "a BTW whose side turn is still running delays neither the next frame's received nor its card",
+    "a BTW whose side turn is still running does not delay the next message",
     inRow(async () => {
       const answering = Promise.withResolvers<{ replyText: string }>();
       let sideTurns = 0;
-      const session = await bootConsumer("consumer-btw-off-worker", {
+      const session = await bootSession("consumer-btw-off-worker", {
         runEphemeralTurn: () => {
           sideTurns += 1;
           return answering.promise;
@@ -208,57 +72,53 @@ describe("consumer delivery", () => {
       });
 
       await onPassClock(async (clock) => {
-        const btw = session.relay(1, targetedDispatchEnvelope("btw", "btw-running"));
+        const btw = session.give(1, targetedDispatchEnvelope("btw", "btw-running"));
         await clock.hold("the BTW's side turn", () => sideTurns === 1);
-        const next = session.relay(2, peer("after-btw"));
-        await clock.hold("the next frame's done", () => session.replies(next).includes("done"));
+        const next = session.give(2, peer("after-btw"));
+        await clock.hold("the word on the next message", () => next.word !== undefined);
 
-        expect(session.replies(next)).toEqual(["received", "done"]);
+        expect(next.word).toBe("handled");
         expect(session.cards("evt-after-btw")).toHaveLength(1);
-        expect(session.replies(btw)).toEqual(["received"]);
+        expect(btw.word).toBeUndefined();
 
         answering.resolve({ replyText: "the answer" });
-        await clock.wait("the BTW's done", () => session.replies(btw).includes("done"));
-        expect(session.dispatchReplies).toHaveLength(1);
+        await clock.wait("the word on the BTW", () => btw.word === "handled");
+        await clock.wait("the answer at Dispatch", () => session.dispatchReplies.length === 1);
         expect(session.cards("dispatch-btw-running")).toHaveLength(0);
       });
     })
   );
 
   test(
-    "a card Escape cleared from the queue between received and done is shown once afterwards, and done only after that write",
+    "a card that Escape cleared from the queue is shown once afterwards, and is handled only after that write",
     inRow(async () => {
-      const session = await bootConsumer("consumer-queue-cleared", { turn: "streaming" });
+      const session = await bootSession("consumer-queue-cleared", { turn: "streaming" });
 
       await onPassClock(async (clock) => {
-        const inbox = session.relay(5, peer("cleared"));
+        const given = session.give(5, peer("cleared"));
         const handed = () => session.cards("evt-cleared").length > 0;
-        await clock.hold("the frame's card, handed to the streaming turn", handed);
-        expect(session.replies(inbox)).toEqual(["received"]);
+        await clock.hold("the card, handed to the streaming turn", handed);
 
         await clock.run("the interrupt", session.interrupt());
-        expect(session.replies(inbox)).toEqual(["received"]);
+        expect(given.word).toBeUndefined();
         const naming = session
           .entries()
           .map((entry) => JSON.stringify(entry))
           .filter((entry) => entry.includes("evt-cleared"));
         expect(naming.filter((entry) => !entry.includes('"kind":"hand-over"'))).toEqual([]);
 
-        await session.tick(clock);
-        await clock.hold("the frame's done", () => session.replies(inbox).includes("done"));
+        await session.beat();
+        await clock.hold("the word on the message", () => given.word !== undefined);
 
-        expect(session.events.filter((event) => event === "written evt-cleared")).toHaveLength(1);
-        expect(session.events.indexOf("written evt-cleared")).toBeLessThan(
-          session.events.indexOf(`${inbox} done`)
-        );
-        expect(session.replies(inbox)).toEqual(["received", "done"]);
-        await session.tick(clock);
-        expect(session.events.filter((event) => event === "written evt-cleared")).toHaveLength(1);
+        const about = () =>
+          session.events.filter((event) => !event.includes("arrived with no turn"));
+        expect(about()).toEqual(["written evt-cleared", "handled 5"]);
+        await session.beat();
+        expect(about()).toHaveLength(2);
       });
     })
   );
 
-  // If this test fails because it is brittle, delete it.
   test(
     "a message whose payload is nested 9,999 deep is shown as its text, taken, and logged once with its id",
     inRow(async () => {
@@ -267,20 +127,17 @@ describe("consumer delivery", () => {
         if (entry.level === "warn")
           warnings.push({ message: entry.message, context: entry.context });
       });
-      const session = await bootConsumer("consumer-deep-payload");
+      const session = await bootSession("consumer-deep-payload");
       try {
         const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`;
         await onPassClock(async (clock) => {
-          const inbox = session.relay(
+          const given = session.give(
             1,
             JSON.stringify({ event_id: "evt-deep", source: "agent", topic: AGENT, payload: nested })
           );
-          await clock.hold(
-            "the frame's settling answer",
-            () => session.replies(inbox).includes("done") || session.replies(inbox).includes("nak")
-          );
+          await clock.hold("the word on the message", () => given.word !== undefined);
 
-          expect(session.replies(inbox)).toEqual(["received", "done"]);
+          expect(given.word).toBe("handled");
           expect(session.cards("evt-deep").map((card) => card.content)).toEqual([
             expect.stringContaining(`\n  message: ${JSON.stringify(nested)}`),
           ]);
@@ -306,12 +163,12 @@ describe("consumer delivery", () => {
     test(
       "a card the host writes hours after its send shows every model request when it was delivered and how long it waited",
       inRow(async () => {
-        const session = await bootConsumer("card-age-late", { turn: "streaming" });
+        const session = await bootSession("card-age-late", { turn: "streaming" });
         await onPassClock(async (clock) => {
           const sentAt = Date.now() - (5 * 3_600_000 + 30_000);
           const frame = JSON.stringify({ ...JSON.parse(peer("card-age-late")), issued_at: sentAt });
 
-          session.relay(1, frame);
+          session.give(1, frame);
           await clock.hold(
             "the card, handed to the streaming turn",
             () => session.cards("evt-card-age-late").length > 0
@@ -354,21 +211,24 @@ describe("consumer delivery", () => {
       })
     );
 
-    // If this test fails because it is brittle, delete it.
     test(
       "a card from a listener whose clock runs hours behind this machine's says so, and states no wait",
       inRow(async () => {
         const behind = 4 * 3_600_000 + 45 * 60_000;
-        const session = await bootConsumer("card-age-clocks", {
+        const session = await bootSession("card-age-clocks", {
           turn: "streaming",
-          listenerClock: () => Date.now() - behind,
+          dispatch: () =>
+            new Response(JSON.stringify([]), {
+              headers: { date: new Date(Date.now() - behind).toUTCString() },
+            }),
         });
+        await session.fixture.tools.find(({ name }) => name === "envoy_sessions")?.execute("", {});
         const sentAt = Date.now() - behind - 1_000;
         const frame = JSON.stringify({ ...JSON.parse(peer("card-age-clocks")), issued_at: sentAt });
 
-        session.relay(1, frame);
+        session.give(1, frame);
         await until(
-          "the relayed card",
+          "the card",
           rowProbe(() => session.cards("evt-card-age-clocks").length > 0)
         );
         await session.take();
@@ -395,15 +255,14 @@ describe("consumer delivery", () => {
       })
     );
 
-    // If this test fails because it is brittle, delete it.
     test(
       "an event in the session the host moved to reads that session's own delivery time",
       inRow(async () => {
         await withEnvoyTimings({ passDeadlineMs: UNRACED_PASS_DEADLINE_MS }, async () => {
-          const session = await bootConsumer("card-age-moved", { turn: "streaming" });
-          session.relay(1, peer("card-age-moved"));
+          const session = await bootSession("card-age-moved", { turn: "streaming" });
+          session.give(1, peer("card-age-moved"));
           await until(
-            "the relayed card",
+            "the card",
             rowProbe(() => session.cards("evt-card-age-moved").length > 0)
           );
           await session.take();
@@ -475,14 +334,13 @@ describe("consumer delivery", () => {
       })
     );
 
-    // If this test fails because it is brittle, delete it.
     test(
       "a card's write records its delivery in the session once",
       inRow(async () => {
-        const session = await bootConsumer("card-age-recorded", { turn: "streaming" });
-        session.relay(1, peer("card-age-recorded"));
+        const session = await bootSession("card-age-recorded", { turn: "streaming" });
+        session.give(1, peer("card-age-recorded"));
         await until(
-          "the relayed card",
+          "the card",
           rowProbe(() => session.cards("evt-card-age-recorded").length > 0)
         );
         await session.take();
@@ -578,7 +436,7 @@ describe("consumer delivery", () => {
       read: (path: string) => Response | undefined,
       omitted = false
     ): Promise<string> {
-      const session = await bootConsumer(name);
+      const session = await bootSession(name);
       await session.follow(CUT_TOPIC);
       await settle();
       const listener = globalThis.fetch;
@@ -586,10 +444,10 @@ describe("consumer delivery", () => {
         read(new URL(input.toString()).pathname) ?? (await listener(input, init))) as typeof fetch;
 
       await onPassClock(async (clock) => {
-        const inbox = session.relay(1, cutCommentEnvelope(CUT_SUBJECT, omitted), {
+        const given = session.give(1, cutCommentEnvelope(CUT_SUBJECT, omitted), {
           subject: CUT_SUBJECT,
         });
-        await clock.wait("the cut comment's done", () => session.replies(inbox).includes("done"));
+        await clock.wait("the word on the cut comment", () => given.word === "handled");
       });
       const card = session.cards("dispatch-cut-1")[0]?.content;
       if (card === undefined) throw new Error("no card was delivered for the cut comment");

@@ -81,7 +81,7 @@ export interface RecordRuntime {
   readonly hold: StoreHold;
   readonly tellsSaves: boolean;
   open(): Promise<HostRead<RecordView>>;
-  waits(answered: Promise<void>): void;
+  waits(answered: Promise<unknown>): void;
   begin(): Promise<void>;
   view(): Promise<RecordView>;
   save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;

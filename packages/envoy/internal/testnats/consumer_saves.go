@@ -22,10 +22,6 @@ type lateWrites struct {
 }
 
 var knownServers = map[string]lateWrites{
-	"2.10.29": {
-		consumerSave:   "(*consumerFileStore).writeState",
-		streamCleanups: []string{"(*fileStore).Delete", "(*stream).stop"},
-	},
 	"2.15.4": {
 		consumerSave:   "(*consumerFileStore).writeState",
 		streamCleanups: []string{"(*fileStore).Delete"},
@@ -42,7 +38,7 @@ func requireKnownServer(t testing.TB) lateWrites {
 		t.Fatalf("testnats does not know how nats-server %s names the functions that write in its store directory after a stop or a stream's delete: "+
 			"read server/filestore.go and server/stream.go of that version for the function that saves a consumer's state ((*consumerFileStore).writeStateLocked in 2.15.4), "+
 			"for each that starts the removal of a deleted stream ((*fileStore).Delete in 2.15.4), and for how long the shutdown waits for a consumer's save before it leaves the save running "+
-			"(saveGrace: 100 ms in 2.15.4, zero in 2.10.29, which does not wait), add the version to knownServers in packages/envoy/internal/testnats/consumer_saves.go, "+
+			"(saveGrace: 100 ms in 2.15.4, zero in a version that does not wait), add the version to knownServers in packages/envoy/internal/testnats/consumer_saves.go, "+
 			"and run the control tests of %s, which show whether the names still find their goroutines", natsserver.VERSION, controlTests)
 	}
 	return known

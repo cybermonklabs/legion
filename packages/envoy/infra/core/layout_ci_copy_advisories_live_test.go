@@ -145,12 +145,12 @@ func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 	}
 }
 
-func TestSessionServingListenersProveCICopyAbsenceThroughAccountImports(t *testing.T) {
+func TestEachReaderOfTheCICopiesReachesThemThroughAccountImports(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			in := productionInputs(t, []string{rigEdge})
+			in := productionInputs(t)
 			layout := declaredStep(t, step, in)
 			sides, added := storeSides(t, layout, topology.CICopiesStream)
 			r := startStepRig(t, step, &in, "", added...)
@@ -173,41 +173,47 @@ func TestSessionServingListenersProveCICopyAbsenceThroughAccountImports(t *testi
 			retained := storeOn(t, side.Conn, subject, "retained")
 			require.NoError(t, stream.DeleteMsg(ctx, deleted))
 			epoch := bus.StreamEpoch(stream.CachedInfo().Created)
-			for _, name := range []string{rigListener, rigListenerHost, "service-listener", "service-edge-listener"} {
-				t.Run(name, func(t *testing.T) {
-					options := []bus.ConnectOption{bus.WithStreamMessageReads(), bus.WithEnvironment(testnats.SeedOnly(""))}
-					switch name {
-					case rigListener, rigListenerHost:
-						options = append(options, bus.WithEnvironment(testnats.SeedOnly(r.hub.seeds[name])))
-					default:
-						kind := natsgrant.KindListener
-						if name == "service-edge-listener" {
-							kind = natsgrant.KindEdgeListener
-							options = append(options, bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(rigEdge)))
-						}
-						options = append(options, bus.WithCredential(natsgo.UserInfo(rigService(t, kind).user, rigTokenOf(kind)), nil))
+			for _, login := range []struct {
+				name, host, kind string
+				readsEpoch       bool
+			}{
+				{name: "listener", host: rigListener},
+				{name: "listener host", host: rigListenerHost},
+				{name: "service listener", kind: natsgrant.KindListener},
+				{name: "webhook listener host", host: rigWebhook, readsEpoch: true},
+				{name: "service webhook listener", kind: natsgrant.KindWebhookListener, readsEpoch: true},
+			} {
+				t.Run(login.name, func(t *testing.T) {
+					options := []bus.ConnectOption{bus.WithStreamMessageReads(), bus.WithEnvironment(testnats.SeedOnly(r.hub.seeds[login.host]))}
+					if login.kind != "" {
+						options = append(options, bus.WithCredential(natsgo.UserInfo(rigService(t, login.kind).user, rigTokenOf(login.kind)), nil))
 					}
 					client, err := bus.Connect([]string{r.s.url}, options...)
 					require.NoError(t, err)
 					t.Cleanup(client.Close)
 					require.Equal(t, natslayout.ClientsAccount, r.s.account(t, client.Conn))
-					targets := []bus.SequenceTarget{{Sequence: deleted}, {Sequence: retained}, {Sequence: retained + 1}}
-					results := client.ReadSequencePresence(ctx, topology.CICopiesStream, bus.SequenceBinding{Epoch: epoch}, targets)
-					require.Len(t, results, 3)
-					require.Equal(t, bus.SequenceAbsent, results[0].Presence, "%+v", results[0])
-					require.NoError(t, results[0].Err)
-					require.Equal(t, bus.SequencePresent, results[1].Presence, "%+v", results[1])
-					require.NoError(t, results[1].Err)
-					require.Equal(t, bus.SequenceUnknown, results[2].Presence, "%+v", results[2])
-					require.Error(t, results[2].Err)
-					wrongEpoch := client.ReadSequencePresence(ctx, topology.CICopiesStream, bus.SequenceBinding{Epoch: epoch + 1}, targets[:1])
-					require.Equal(t, bus.SequenceUnknown, wrongEpoch[0].Presence, "%+v", wrongEpoch[0])
-					require.Error(t, wrongEpoch[0].Err)
-					body, err := client.JS().GetMsg(topology.CICopiesStream, retained, natsgo.Context(ctx))
-					require.NoError(t, err)
-					require.Equal(t, []byte("retained"), body.Data)
+					read, _, err := bus.StreamEpochFromLeader(ctx, client.Conn, topology.CICopiesStream)
+					if login.readsEpoch {
+						require.NoError(t, err)
+						require.Equal(t, epoch, read)
+					} else {
+						require.ErrorIs(t, err, bus.ErrPublishDenied)
+					}
+					_, err = bus.ReadExactValue(ctx, bus.JetStreamAPI{Requests: client.APIRequester()}, topology.CICopiesStream, retained)
+					require.ErrorIs(t, err, bus.ErrPublishDenied)
 				})
 			}
+			t.Run("read service", func(t *testing.T) {
+				reader, err := service(t, r.s.url, natsgrant.KindCatchupStore, "", "")
+				require.NoError(t, err)
+				require.Equal(t, natslayout.CatchupStoreAccount, r.s.account(t, reader.Conn))
+				api := bus.JetStreamAPI{Requests: reader.Conn}
+				held, err := bus.ReadExactValue(ctx, api, topology.CICopiesStream, retained)
+				require.NoError(t, err)
+				require.Equal(t, []byte("retained"), held.Value.Data)
+				_, err = bus.ReadExactValue(ctx, api, topology.CICopiesStream, deleted)
+				require.ErrorIs(t, err, bus.ErrNoMessage)
+			})
 			info, err := stream.Info(ctx)
 			require.NoError(t, err)
 			require.Equal(t, uint64(2), info.State.Msgs)

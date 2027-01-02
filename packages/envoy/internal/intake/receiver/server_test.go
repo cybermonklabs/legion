@@ -73,7 +73,7 @@ func (g refusalLogGate) Write(p []byte) (int, error) {
 }
 
 func TestCompleteSignedRefusalWithBlockedDiagnostic(t *testing.T) {
-	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "refusal-test", io.Discard, eventline.AwaitRolesHeld())
+	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "refusal-test", io.Discard, eventline.MarkEvery(time.Hour))
 	t.Cleanup(restore)
 	for proto, name := range []string{"HTTP1", "HTTP2"} {
 		t.Run(name, func(t *testing.T) {

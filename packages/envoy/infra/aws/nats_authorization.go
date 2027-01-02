@@ -10,19 +10,18 @@ import (
 
 // AuthorizationArgs is the named authorization input accepted by aws:NatsService.
 type AuthorizationArgs struct {
-	Users                     []UserArgs              `pulumi:"users"`
-	NoAuthUser                string                  `pulumi:"noAuthUser,optional"`
-	Callout                   *nats.AuthCalloutArgs   `pulumi:"callout,optional"`
-	PrivateProjects           bool                    `pulumi:"privateProjects,optional"`
-	PrivateProjectsDaemon     string                  `pulumi:"privateProjectsDaemon,optional"`
-	ProtectedConsumers        *ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
-	StreamsOperatorMade       bool                    `pulumi:"streamsOperatorMade,optional"`
-	AccountLayout             string                  `pulumi:"accountLayout,optional"`
-	AccountLayoutEdgeMachines []string                `pulumi:"accountLayoutEdgeMachines,optional"`
-	HeldRender                bool                    `pulumi:"heldRender,optional"`
-	StaticPublishDeny         []string                `pulumi:"staticPublishDeny,optional"`
-	LoginLevel                *int                    `pulumi:"loginLevel,optional"`
-	LoginJudge                bool                    `pulumi:"loginJudge,optional"`
+	Users                 []UserArgs              `pulumi:"users"`
+	NoAuthUser            string                  `pulumi:"noAuthUser,optional"`
+	Callout               *nats.AuthCalloutArgs   `pulumi:"callout,optional"`
+	PrivateProjects       bool                    `pulumi:"privateProjects,optional"`
+	PrivateProjectsDaemon string                  `pulumi:"privateProjectsDaemon,optional"`
+	ProtectedConsumers    *ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
+	StreamsOperatorMade   bool                    `pulumi:"streamsOperatorMade,optional"`
+	AccountLayout         string                  `pulumi:"accountLayout,optional"`
+	HeldRender            bool                    `pulumi:"heldRender,optional"`
+	StaticPublishDeny     []string                `pulumi:"staticPublishDeny,optional"`
+	LoginLevel            *int                    `pulumi:"loginLevel,optional"`
+	LoginJudge            bool                    `pulumi:"loginJudge,optional"`
 }
 
 func (a *AuthorizationArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "Authorization") }
@@ -80,7 +79,7 @@ func (a *AuthorizationArgs) plain() *rendering.NatsAuthorization {
 	return &rendering.NatsAuthorization{
 		Users: users, NoAuthUser: a.NoAuthUser, Callout: a.Callout.Core(), PrivateProjects: a.PrivateProjects,
 		PrivateProjectsDaemon: a.PrivateProjectsDaemon, ProtectedConsumers: protected, StreamsOperatorMade: a.StreamsOperatorMade,
-		AccountLayout: a.AccountLayout, AccountLayoutEdgeMachines: a.AccountLayoutEdgeMachines, HeldRender: a.HeldRender,
+		AccountLayout: a.AccountLayout, HeldRender: a.HeldRender,
 		StaticPublishDeny: a.StaticPublishDeny, LoginLevel: a.LoginLevel, LoginJudge: a.LoginJudge,
 	}
 }

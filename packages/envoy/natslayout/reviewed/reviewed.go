@@ -33,13 +33,12 @@ var steps = []string{"first-hold", "containment"}
 
 // The identities the reviewed rows name: the writers of the family table, the holders of the
 // residual exceptions and of the fixture grants. The listener processes are the NATS listener, the
-// webhook listener and the listener beside Dispatch, which runs under natsgrant.Dispatch.
+// webhook listener and the listener beside Dispatch, which runs under natsgrant.DispatchListener.
 const (
 	IdentityListener            = "listener"
 	IdentityWebhookListener     = "webhook-listener"
 	IdentityDispatchListener    = "dispatch-listener"
 	IdentityDispatchOutbox      = "dispatch-outbox"
-	IdentityEdgeListener        = "edge-listener"
 	IdentityIntakeReceiver      = "intake-receiver"
 	IdentityBrokerWake          = "broker-wake"
 	IdentityDaemon              = "daemon"
@@ -57,7 +56,6 @@ const (
 	IdentityNonWriter           = "non-writer"
 	IdentityRoleMarkerCollector = "role-marker-collector"
 	IdentityRoleMove            = "role-move"
-	IdentitySessionMove         = "session-move"
 	IdentityTopology            = "topology"
 )
 
@@ -339,12 +337,12 @@ type familyRow struct {
 
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
-	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
+	IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
 	IdentityBrokerWake,
 	IdentityCatchupStore, IdentityHeldOperator, IdentityOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
-	IdentityRoleMove, IdentitySessionMove, IdentityTopology,
+	IdentityRoleMove, IdentityTopology,
 }
 
 var classes = []Class{ClassNeverJoins, ClassMayJoin, ClassNoCrossing}

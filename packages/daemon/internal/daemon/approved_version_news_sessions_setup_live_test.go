@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -107,8 +108,7 @@ func startSessionsNATS(t *testing.T, logs string) string {
 
 func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	t.Helper()
-	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
-	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	binary := testenvoy.PinnedBinary(t)
 	held, port := heldSocket(t)
 	command := exec.Command(binary)
 	command.Env = []string{

@@ -43,12 +43,12 @@ func openUnderListenerGrant(t *testing.T, name string) *Store {
 		t.Fatalf("Dispatch's user makes the CI bucket: %v", err)
 	}
 
-	conn, err := testnats.AwaitConnectSeed(t, uri, storeSeed)
+	client, err := bus.Connect([]string{uri}, bus.WithStreamMessageReads(), bus.WithEnvironment(testnats.SeedOnly(storeSeed)))
 	if err != nil {
 		t.Fatalf("connect as the webhook listener's user: %v", err)
 	}
-	t.Cleanup(conn.Close)
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	t.Cleanup(client.Close)
+	s, err := Open(t.Context(), client.Connection(), logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
 	}
@@ -122,7 +122,11 @@ func TestAHeldWriteUnderTheWebhookListenersGrantReachesTheRecordOfItsCommit(t *t
 	if stale.reads.Load() == 0 {
 		t.Fatal("the held write read nothing through the stale copy, so this row took no leader read")
 	}
-	if run, held := getState(t, s, h.owner, h.repo, h.number, h.sha).Checks["lint"]; !held || run.CheckRunID != 500 {
+	state, _, _, found, err := leaderRecord(testwait.Context(t), s.kv(), h.key())
+	if err != nil || !found {
+		t.Fatalf("read the record of %s from the leader under the grant: found %t, %v", h.key(), found, err)
+	}
+	if run, held := state.Checks["lint"]; !held || run.CheckRunID != 500 {
 		t.Fatalf("the record of %s holds lint %+v under the grant, want the held run 500", h.key(), run)
 	}
 }

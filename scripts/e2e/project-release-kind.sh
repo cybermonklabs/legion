@@ -77,9 +77,6 @@ host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
 note "the worker image $image; the proof's evidence goes to $evidence"
-# The driver container renders the rig's grants at the pinned revision, then runs the check's exact go test
-# command. The proof builds the listener from this checkout, so LEGION_E2E_ENVOY_LISTENER only marks the
-# rig's inputs as present.
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 12g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
@@ -98,8 +95,9 @@ evidence=$2
 work=$(mktemp -d "$TMPDIR/project-release-driver.XXXXXXXX")
 export LEGION_E2E_RUN=$work
 require_nats_server
+live_rig_pinned_listener "$work" "$evidence/listener-build.log" >/dev/null ||
+  fail "the pinned Envoy listener did not build; see $evidence/listener-build.log"
 grants_revision=$(live_rig_pin PinnedGrantsRevision)
-git init -q "$work/pinned"
 live_rig_fetch "$work/pinned" "$root" "$grants_revision" "$work/grants-src" >/dev/null
 cp "$root/scripts/e2e/lib/live-rig-grants.go.txt" "$work/grants-src/packages/envoy/infra/live-rig-grants.go"
 # shellcheck disable=SC2046 # nats_server_stamp prints separate go flags
@@ -107,7 +105,7 @@ cp "$root/scripts/e2e/lib/live-rig-grants.go.txt" "$work/grants-src/packages/env
 python3 -I -c "import json,sys; g=json.load(open(sys.argv[1])); g[\"revision\"]=sys.argv[2]; json.dump(g, open(sys.argv[3], \"w\"), indent=2)" \
   "$work/grants.raw.json" "$grants_revision" "$evidence/grants.json"
 set +e
-LEGION_E2E_NATS_BIN="$nats_bin" LEGION_E2E_RIG_GRANTS="$evidence/grants.json" LEGION_E2E_ENVOY_LISTENER=checkout-build \
+LEGION_E2E_NATS_BIN="$nats_bin" LEGION_E2E_RIG_GRANTS="$evidence/grants.json" LEGION_E2E_ENVOY_LISTENER="$work/envoy-listener" \
   go test -C packages/daemon -tags=e2e -count=1 -parallel=1 -timeout=12m -v \
   -run "^TestInstalledProjectReleaseAuthority\$/^(waiting|between-turn|eligible|r36)\$" ./internal/daemon 2>&1 | tee "$evidence/proof.log"
 status=${PIPESTATUS[0]}

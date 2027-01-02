@@ -42,9 +42,7 @@ func TestTheListenerIsAnsweredThePathThatIsStoredNow(t *testing.T) {
 	tokens[none.name], _, _ = none.token(t, startsNative)
 	begun(old, startsNative, "native")
 	tokens[old.name] = old.releasedToken(t, startsLegacy)
-	if status, answer := s.ask(t, moved.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"}); status != http.StatusOK {
-		t.Fatalf("the move of %s = %d %v, want 200", moved.name, status, answer)
-	}
+	s.change(t, moved.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
 	for _, row := range []struct {
 		session pathSession
 		want    storedPathAnswer
@@ -111,12 +109,6 @@ func (s *pathStand) pathLabel(t *testing.T, conn *nats.Conn) string {
 	return label
 }
 
-func timeOf(answer map[string]any, name string) time.Time {
-	text, _ := answer[name].(string)
-	at, _ := time.Parse(time.RFC3339Nano, text)
-	return at
-}
-
 func (s *pathStand) ended(t *testing.T, cid uint64) *natsserver.ConnInfo {
 	t.Helper()
 	return testwait.Until(t, "the hub to end a login", func() (*natsserver.ConnInfo, bool) {
@@ -148,12 +140,8 @@ func TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, answer := s.ask(t, p.name, there)
-		change, _ := answer["change"].(map[string]any)
-		at, fromPathEnds := timeOf(change, "at"), timeOf(answer, "from_path_ends")
-		if status != http.StatusOK || at.IsZero() || fromPathEnds.IsZero() {
-			t.Fatalf("the move of %s = %d %v, want 200 with its time and from_path_ends", p.name, status, answer)
-		}
+		change := s.change(t, p.name, there).Change
+		at, fromPathEnds := change.At, change.FromPathEnds
 		ended := s.ended(t, cid)
 		if ended.Reason != "Authentication Expired" || ended.Stop.After(fromPathEnds) {
 			t.Fatalf("the hub ended the login on the old path at %s (%s), want its expiry by from_path_ends, %s", ended.Stop.UTC(), ended.Reason, fromPathEnds)

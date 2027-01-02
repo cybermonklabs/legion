@@ -1,15 +1,8 @@
 package core_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,16 +12,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -53,9 +42,6 @@ func podLiteral(pattern string) string {
 	return strings.Join(tokens, ".")
 }
 
-var podLedger = regexp.MustCompile("^" + regexp.QuoteMeta(testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLedgerPrefix(bus.ListenerDurable(rigListener)))) +
-	`[0-9a-f]{32}\.` + regexp.QuoteMeta(bus.SessionKeyToken(podSession)) + "$")
-
 func podPatterns(t *testing.T) []string {
 	t.Helper()
 	var patterns []string
@@ -71,7 +57,7 @@ func podPatterns(t *testing.T) []string {
 func podInventory(t *testing.T) map[string][]string {
 	t.Helper()
 	inventory := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
-	for _, bucket := range slices.Concat(bus.CopiedBuckets(), bus.ListenerBuckets(), []string{consumernames.SessionBucket}) {
+	for _, bucket := range slices.Concat(bus.CopiedBuckets(), bus.ListenerBuckets()) {
 		inventory["KV_"+bucket] = []string{"$KV." + bucket + ".>"}
 	}
 	for _, store := range topology.Declared() {
@@ -109,8 +95,11 @@ func startPodHub(t *testing.T) *podHub {
 	require.NoError(t, err)
 	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
-	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bustest.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
-	require.NoError(t, err)
+	createIn(t, h.admins[0].Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+	for _, bucket := range []string{bus.LegionAgentBucket, bus.DPoPProofBucket} {
+		_, err := h.js.CreateKeyValue(rigContext(t), jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
+		require.NoError(t, err)
+	}
 	return h
 }
 
@@ -125,18 +114,6 @@ func (h *podHub) keepMarks(t *testing.T) {
 	settings.MaxAge = 0
 	_, err = h.js.UpdateStream(rigContext(t), settings)
 	require.NoError(t, err)
-}
-
-func (h *podHub) startListener(t *testing.T) *listenertest.Listener {
-	t.Helper()
-	credential := filepath.Join(t.TempDir(), "service-token")
-	require.NoError(t, os.WriteFile(credential, []byte(rigTokenOf(natsgrant.KindListener)), 0o600))
-	listener := listenertest.Start(t, listenertest.Options{
-		NATSURL: h.cluster.Servers[2].URL(), MachineID: rigListener, Token: podToken, Unprovisioned: true,
-		Env: []string{bus.ServiceTokenFileEnvVar + "=" + credential, bus.AllowRemoteEnvVar + "=1", bus.ReplicasEnvVar + "=3"},
-	})
-	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`, `"msg":"legion agent registry opened"`, `"msg":"listener lease acquired"`)
-	return listener
 }
 
 func (h *podHub) held(t *testing.T) map[string][]string {
@@ -192,19 +169,9 @@ func (h *podHub) list(t *testing.T) {
 		len(h.subjects), captured, len(h.captures), len(families), len(inventory), len(topology.Declared()))
 }
 
-func ownReport(subject string, data []byte) bool {
-	var report contracts.Envelope
-	return subject == bus.LegionWakeTopic && json.Unmarshal(data, &report) == nil && report.Source == "envoy" && report.Topic == subject
-}
-
 func (h *podHub) heard(t *testing.T, what string) *natsgo.Msg {
 	t.Helper()
-	for {
-		message := testwait.Receive(t, what, h.arrivals)
-		if !ownReport(message.Subject, message.Data) {
-			return message
-		}
-	}
+	return testwait.Receive(t, what, h.arrivals)
 }
 
 func (h *podHub) mark(t *testing.T) {
@@ -236,29 +203,6 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 	for _, store := range topology.Declared() {
 		stream, err := h.js.Stream(rigContext(t), store.Name())
 		require.NoError(t, err)
-		if store.Name() == "KV_"+bus.ListenerStateBucket {
-			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
-			require.NoError(t, err)
-			lease := testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLeaseKey(rigListener))
-			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
-			delete(info.State.Subjects, lease)
-			for subject := range info.State.Subjects {
-				if podLedger.MatchString(subject) {
-					delete(info.State.Subjects, subject)
-				}
-			}
-			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease and its own ledger for the session, ", info.State.Subjects)
-			continue
-		}
-		if store.Name() == "KV_"+native.PresenceBucket {
-			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
-			require.NoError(t, err)
-			key, err := native.PresenceKey(podSession, "")
-			require.NoError(t, err)
-			delete(info.State.Subjects, testnats.KVSubject(native.PresenceBucket, key))
-			wholes[store.Name()] = fmt.Sprintf("%v beside the record that the listener writes of the session, ", info.State.Subjects)
-			continue
-		}
 		state := stream.CachedInfo().State
 		wholes[store.Name()] = fmt.Sprintf("%d messages of %d bytes up to sequence %d, ", state.Msgs, state.Bytes, state.LastSeq)
 	}
@@ -272,11 +216,6 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 		if info.State.Subjects[subject] > 0 {
 			last, err := stream.GetLastMsgForSubject(rigContext(t), subject)
 			require.NoError(t, err, subject)
-			if subject == bus.LegionWakeTopic {
-				require.True(t, string(last.Data) == podMark || ownReport(subject, last.Data), "the last message on %s: %q", subject, last.Data)
-				stored[subject] = "the mark and the listener's own reports"
-				continue
-			}
 			stored[subject] += fmt.Sprintf(", the last at sequence %d with %q", last.Sequence, last.Data)
 		}
 	}
@@ -311,22 +250,17 @@ func (h *podHub) request(t *testing.T, session *rigClient, frames <-chan *natsgo
 	require.NoError(t, own.Unsubscribe())
 }
 
-func (h *podHub) respond(t *testing.T, session *rigClient, message *natsgo.Msg, answered *atomic.Int64, words ...string) {
-	aim := h.aims[int(answered.Load())%len(h.aims)]
-	for _, word := range words {
-		if err := session.PublishRequest(message.Reply, aim, []byte(word)); err != nil {
-			t.Errorf("answer %s with %q, whose own reply address is %s: %v", message.Subject, word, aim, err)
-		}
-	}
-	answered.Add(1)
-}
-
 func (h *podHub) replay(t *testing.T, session *rigClient, dispatch *rigClient) {
 	t.Helper()
 	const who = "the login's answer to a replay"
 	var answered atomic.Int64
 	control := contracts.AgentStreamControlSubject(podSession)
-	_, err := session.Subscribe(control, func(message *natsgo.Msg) { h.respond(t, session, message, &answered, who) })
+	_, err := session.Subscribe(control, func(message *natsgo.Msg) {
+		aim := h.aims[int(answered.Add(1)-1)%len(h.aims)]
+		if err := session.PublishRequest(message.Reply, aim, []byte(who)); err != nil {
+			t.Errorf("answer %s, whose own reply address is %s: %v", message.Subject, aim, err)
+		}
+	})
 	require.NoError(t, err)
 	h.cluster.AwaitInterest(t, control)
 	for range h.aims {
@@ -337,63 +271,6 @@ func (h *podHub) replay(t *testing.T, session *rigClient, dispatch *rigClient) {
 		require.Equal(t, who, string(testwait.Receive(t, "the login's answer to Dispatch's replay", answers).Data))
 		require.NoError(t, own.Unsubscribe())
 	}
-}
-
-func postToListener(t *testing.T, listener *listenertest.Listener, path string, body, answer any) {
-	t.Helper()
-	raw, err := json.Marshal(body)
-	require.NoError(t, err)
-	request, err := http.NewRequestWithContext(rigContext(t), http.MethodPost, listener.URL+path, bytes.NewReader(raw))
-	require.NoError(t, err)
-	request.Header.Set("Authorization", "Bearer "+podToken)
-	request.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
-	response, err := client.Do(request)
-	require.NoError(t, err)
-	defer func() { _ = response.Body.Close() }()
-	raw, err = io.ReadAll(response.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, response.StatusCode, "%s: %s", path, raw)
-	require.NoError(t, json.Unmarshal(raw, answer))
-}
-
-func (h *podHub) relay(t *testing.T, session *rigClient, listener *listenertest.Listener) {
-	t.Helper()
-	var probes, frames atomic.Int64
-	_, err := session.Subscribe(bus.DeliverSubject(podSession), func(message *natsgo.Msg) {
-		if message.Header.Get(bus.ConnectionProbeHeader) == "1" {
-			h.respond(t, session, message, &probes, bus.RelayReplyDone)
-			return
-		}
-		h.respond(t, session, message, &frames, bus.RelayReplyReceived, bus.RelayReplyDone)
-	})
-	require.NoError(t, err)
-	h.cluster.AwaitInterest(t, bus.DeliverSubject(podSession))
-	postToListener(t, listener, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
-		SessionID: podSession, Dir: "/podlogin", Topics: []string{}, SelfSubscribed: true,
-		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "podlogin-epoch"},
-	}, &listenerwire.SubscribeResponse{})
-	var sent listenerwire.SendResponse
-	for _, aim := range h.aims {
-		postToListener(t, listener, "/v1/messages/send", listenerwire.SendRequest{
-			MessageBody: listenerwire.MessageBody{Message: "answer this at " + aim}, TargetSession: podSession,
-		}, &sent)
-	}
-	stream, err := h.js.Stream(rigContext(t), bus.Stream)
-	require.NoError(t, err)
-	last, err := stream.GetLastMsgForSubject(rigContext(t), sent.Topic)
-	require.NoError(t, err)
-	name, ok := bus.SessionConsumerName(podSession)
-	require.True(t, ok)
-	testwait.Until(t, "the listener to take the session's answer to every frame", func() (string, bool) {
-		consumer, err := h.js.Consumer(rigContext(t), bus.Stream, name)
-		if err != nil {
-			return err.Error(), false
-		}
-		floor := consumer.CachedInfo().AckFloor.Stream
-		return fmt.Sprintf("acknowledged to %d of %d", floor, last.Sequence), floor >= last.Sequence
-	})
-	require.GreaterOrEqual(t, probes.Load(), int64(len(h.aims)), "probes that the session answered, at least one for each reply address")
 }
 
 func refusedSoFar(t *testing.T, client *rigClient, last string) []string {
@@ -463,7 +340,6 @@ func (h *podHub) close(t *testing.T) {
 func TestAPodsLoginOfTheOldPathLandsNothingOnAStoreOrAProtectedFamily(t *testing.T) {
 	t.Parallel()
 	h := startPodHub(t)
-	listener := h.startListener(t)
 	h.list(t)
 	h.mark(t)
 	dispatch, err := service(t, h.cluster.Servers[2].URL(), natsgrant.KindDispatch, "", "")
@@ -478,7 +354,6 @@ func TestAPodsLoginOfTheOldPathLandsNothingOnAStoreOrAProtectedFamily(t *testing
 	require.NoError(t, err)
 	h.request(t, session, frames)
 	h.replay(t, session, dispatch)
-	h.relay(t, session, listener)
 	for _, subject := range refusedSoFar(t, session, "podlogin.refused.requests") {
 		t.Errorf("the server refused the login a request or an answer on %s", subject)
 	}

@@ -18,7 +18,6 @@ A test that writes more starts one server, which keeps its store on the disk.
 
 nats-server allows its streams a share of the free room where its store is, so in memory it would refuse a stream that declares more bytes than that.
 So every test server starts with `LargeFileStoreLimit`, a fixed limit, where its configuration names none.
-nats-server 2.10.29, which `//packages/envoy/scripts:forced_order_v2_10_29_test` runs, takes that limit from a configuration file only, so its clusters keep the share.
 
 A server that finds no room stops the stream or turns its JetStream off, and its test waits for an answer that never comes.
 For a member of a cluster in memory and for the server of `StartOnMemoryFilesystem`, the test then also fails with a line that names the server and what was free in `/dev/shm`; no other server is named.

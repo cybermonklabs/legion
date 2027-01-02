@@ -16,7 +16,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -172,82 +171,6 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 		if len(lines) != 1 || lines[0] != want {
 			t.Errorf("%s logged %+v; want one line %q:\n%+v", row.name, lines, bus.UnreadableSubjectLine, want)
 		}
-	}
-}
-
-func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name           string
-		mode           consumernames.Mode
-		subject, query string
-	}{
-		{"fixed", consumernames.ModeFixed, "notifications.agent.PRIV.ses_first_own_project", "notifications.agent.*.ses_first_own_project"},
-		{"fresh", consumernames.ModeFresh, "notifications.agent.PRIV.ses_first_own_project", "notifications.agent.*.ses_first_own_project"},
-		{"fixed, on Dispatch's form", consumernames.ModeFixed, "notifications.dispatch.agent.PRIV.ses_first_own_project", "notifications.dispatch.agent.*.ses_first_own_project"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			mode, subject, query := row.mode, row.subject, row.query
-			s := newUnreadableStream(t)
-			registry := metrics.New()
-			logs := &loggedLines{}
-			logger := slog.New(slog.NewJSONHandler(logs, nil))
-			consumers, err := bus.ConnectSessionConsumers([]string{s.reads.URL()}, 0, logger,
-				bus.WithConsumerNames(mode), bus.WithLogger(logger),
-				bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), "listener"))
-			if err != nil {
-				t.Fatalf("connect session consumers: %v", err)
-			}
-			t.Cleanup(consumers.Close)
-			ctx := testwait.Context(t)
-			if mode == consumernames.ModeFresh {
-				conn := s.client.Connection()
-				if _, err := consumernames.CreateSessionBucket(ctx, conn, bustest.ConnRequester{Conn: conn}, 1,
-					consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
-					t.Fatalf("create the selection bucket: %v", err)
-				}
-			}
-			const session = "ses_first_own_project"
-			const legacy = "notifications.agent.ses_first_own_project"
-			first := s.store(t, subject, 1)[0]
-			s.reads.Fail(bustest.NextRead, query, -1)
-			start, err := consumers.Ensure(ctx, session, []string{legacy}, 0)
-			requireUnreadable(t, "the consumer's first own message", start.StartSeq, err, query)
-			if start.Created {
-				t.Errorf("the unreadable first own message created a consumer: %+v", start)
-			}
-			reads := s.reads.Reads()
-			if readsOf(reads, bustest.NextRead, legacy) != 0 ||
-				readsOf(reads, bustest.NextRead, query) != 2 ||
-				readsOf(reads, bustest.LastRead, query) != 2 {
-				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want no legacy next, two project nexts and two project end reads", reads)
-			}
-			for _, read := range reads {
-				if read.Kind == bustest.LastRead && read.Subject == query && !read.NoHeader {
-					t.Errorf("the project end read asked for a full message: %+v", read)
-				}
-			}
-			lines := logs.unreadable(t)
-			want := unreadableLine{
-				Level: "ERROR", Stream: bus.Stream, Subject: query, Kind: "agent", SessionID: session,
-				Read: "next", FromSequence: 1, NewestSequence: first, Writer: "listener_session",
-			}
-			if len(lines) != 1 || lines[0] != want {
-				t.Errorf("the consumer's project read logged %+v; want one ERROR naming its known session:\n%+v", lines, want)
-			}
-			requireListenerUnreadableMetrics(t, registry, 1, 0)
-
-			s.reads.Fail(bustest.NextRead, query, 1)
-			start, err = consumers.Ensure(ctx, session, []string{legacy}, 0)
-			if err != nil || !start.Created || start.StartSeq != first {
-				t.Errorf("a first own message whose second read recovers = %+v, %v; want a consumer created at %d", start, err, first)
-			}
-			s.reads.Heal()
-			if lines := logs.unreadable(t); len(lines) != 1 {
-				t.Errorf("the recovered consumer start left %d persistent ERROR lines; want only the first one", len(lines))
-			}
-			requireListenerUnreadableMetrics(t, registry, 1, 0)
-		})
 	}
 }
 

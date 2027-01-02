@@ -364,7 +364,7 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 				}
 			},
 			bad:   map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": varGoogleAud},
-			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES", "BROKER_NATS_SERVICES"},
+			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES"},
 		},
 		{
 			variable: "BROKER_VM_SERVICES",
@@ -592,13 +592,13 @@ func TestEveryRefusalPathOfAnAccountSettingNamesItsSettings(t *testing.T) {
 			path:  "BROKER_GOOGLE_OIDC_AUDIENCE/no-caller-before-the-lease",
 			env:   map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": "example-aud", "BROKER_LEASE_SECONDS": "0"},
 			nats:  false,
-			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES", "BROKER_NATS_SERVICES"},
+			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES"},
 		},
 		{
 			path:  "BROKER_GOOGLE_OIDC_AUDIENCE/no-caller-before-the-pod-operators",
 			env:   map[string]string{"BROKER_GOOGLE_OIDC_AUDIENCE": "example-aud", "BROKER_POD_OPERATORS": "not-an-entry"},
 			nats:  false,
-			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES", "BROKER_NATS_SERVICES"},
+			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES"},
 		},
 		{
 			path: "BROKER_GOOGLE_OIDC_AUDIENCE/a-nats-service-is-no-caller",
@@ -608,7 +608,7 @@ func TestEveryRefusalPathOfAnAccountSettingNamesItsSettings(t *testing.T) {
 				"BROKER_NATS_SERVICES":        "jsread/-/*=google:example-fleet@example-project.iam.gserviceaccount.com",
 			},
 			nats:  true,
-			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES", "BROKER_NATS_SERVICES"},
+			names: []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_API_ACCOUNTS", "BROKER_VM_SERVICES"},
 		},
 		{
 			path:  "BROKER_VM_SERVICES/no-google-audience",

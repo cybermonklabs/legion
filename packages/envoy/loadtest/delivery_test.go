@@ -263,9 +263,9 @@ func TestStepNamesEveryLostPair(t *testing.T) {
 	writes, commits := loopWrite(1, 50, "LOOP-1", 5000*msNs)
 	other, otherCommits := loopWrite(2, 60, "LOOP-1", 6000*msNs)
 	receipts := []receipt{
-		{EventID: 50, Recv: 5100 * msNs, Published: 5050 * msNs, Session: driver.ID},
-		{EventID: 60, Recv: 6100 * msNs, Published: 6050 * msNs, Session: driver.ID},
-		{EventID: 60, Recv: 6200 * msNs, Published: 6050 * msNs, Session: unit.ID},
+		{EventID: 50, Recv: 5100 * msNs, Session: driver.ID},
+		{EventID: 60, Recv: 6100 * msNs, Session: driver.ID},
+		{EventID: 60, Recv: 6200 * msNs, Session: unit.ID},
 	}
 	j := deliveryJoin{writes: append(writes, other...), commits: append(commits, otherCommits...),
 		receipts: receipts, windows: []sessionWindow{unit, driver}, deadline: time.Second, durationS: 10}
@@ -281,12 +281,11 @@ func TestStepNamesEveryLostPair(t *testing.T) {
 	want := lostPair{EventID: 50, Kind: kindComment, Marker: 1, Issue: "LOOP-1", CommitNs: 5000 * msNs,
 		Session: unit.ID, Class: deliveryClassUnit,
 		SubSentNs: unit.SubSent, SubAckNs: unit.SubAck, UnsubSentNs: unit.UnsubSent, UnsubAckNs: unit.UnsubAck,
-		WriteStatus: 201, EventReceipts: 1, EventRelayFrames: 1,
-		SessionReceived: 1, SessionLastRecvNs: 6200 * msNs}
+		WriteStatus: 201, EventReceipts: 1, SessionReceived: 1, SessionLastRecvNs: 6200 * msNs}
 	if got.Pairs[0] != want {
 		t.Fatalf("the lost pair is\n%+v\nwant\n%+v", got.Pairs[0], want)
 	}
-	j.receipts = append(receipts, receipt{EventID: 50, Recv: 5200 * msNs, Published: 5050 * msNs, Session: unit.ID})
+	j.receipts = append(receipts, receipt{EventID: 50, Recv: 5200 * msNs, Session: unit.ID})
 	dir, none := lostPairsOfAStep(t, j)
 	if none != nil {
 		t.Fatalf("a step that lost no pair wrote %s in %s: %+v", lostPairsName, dir, *none)

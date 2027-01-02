@@ -92,14 +92,14 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 	}
 
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	live := newRealServiceRigFor(t, project, nil, string(token))
+	live := newRealServiceRigFor(t, project)
 	session, epoch := live.claims(t, string(token))
 	conn := live.daemon(t, tokenAccount, true)
 	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := notify.BySide(service, notify.New(live.listener.url, live.listener.bearer))
+	publisher := notify.BySide(service, notify.New(live.listener.url, ""))
 	if holder, err := publisher.RoleHolder(ctx, string(token)); err != nil || holder.Session != session || holder.State != notify.StateLive || holder.Epoch != epoch {
 		t.Fatalf("the architect's live role holder = %+v, %v, want %s with epoch %d", holder, err, session, epoch)
 	}
@@ -281,14 +281,14 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	}
 	setMergeVisible(false, 44, 45)
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	mail := newRealServiceRigFor(t, project, nil, string(token))
+	mail := newRealServiceRigFor(t, project)
 	session, epoch := mail.claims(t, string(token))
 	conn := mail.daemon(t, tokenAccount, true)
 	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
 	if err != nil {
 		t.Fatal(err)
 	}
-	publisher := notify.BySide(service, notify.New(mail.listener.url, mail.listener.bearer))
+	publisher := notify.BySide(service, notify.New(mail.listener.url, ""))
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	pool, records := st.Pool(), record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{

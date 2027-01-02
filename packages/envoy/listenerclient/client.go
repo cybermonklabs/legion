@@ -143,13 +143,6 @@ func list[Row any](ctx context.Context, c *Client, path string) ([]Row, error) {
 	return rows, nil
 }
 
-// Subscribe registers a session, or renews it, and its topics.
-func (c *Client) Subscribe(ctx context.Context, r listenerwire.SubscribeRequest) (listenerwire.SubscribeResponse, error) {
-	var answer listenerwire.SubscribeResponse
-	_, err := c.Call(ctx, http.MethodPost, "/v1/interests/subscribe", r, &answer)
-	return answer, err
-}
-
 // Unsubscribe removes topics from a session's interests and returns the topics the listener says
 // it removed.
 func (c *Client) Unsubscribe(ctx context.Context, r listenerwire.UnsubscribeRequest) ([]string, error) {
@@ -173,7 +166,7 @@ type SessionsQuery struct {
 	Unresponsive bool
 }
 
-// Sessions reads the sessions the listener holds a registration for.
+// Sessions reads the sessions that the listener lists.
 func (c *Client) Sessions(ctx context.Context, q SessionsQuery) ([]listenerwire.SessionInfo, error) {
 	query := url.Values{}
 	if len(q.IDs) > 0 {
@@ -206,10 +199,4 @@ func (c *Client) Interests(ctx context.Context, subject string) ([]listenerwire.
 		path += "?subject=" + url.QueryEscape(subject)
 	}
 	return list[listenerwire.InterestRow](ctx, c, path)
-}
-
-// EndSession removes a session's registration.
-func (c *Client) EndSession(ctx context.Context, id string) error {
-	_, err := c.Call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
-	return err
 }

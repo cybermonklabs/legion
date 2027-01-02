@@ -114,7 +114,7 @@ func TestAnOperatorMadeHandleOpenNamesAMissingBucketsMaker(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	for _, bucket := range []string{"envoy_handle_gap", SessionBucket} {
+	for _, bucket := range []string{"envoy_handle_gap", CIStateBucket} {
 		for _, ensure := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/ensure=%t", bucket, ensure), func(t *testing.T) {
 				if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}); err != nil {
@@ -138,7 +138,7 @@ func TestAnOperatorMadeHandleOpenNamesAMissingBucketsMaker(t *testing.T) {
 				if !errors.Is(openErr, jetstream.ErrBucketNotFound) {
 					t.Fatalf("typed lookup's cause = %v, want bucket not found", openErr)
 				}
-				if bucket == SessionBucket {
+				if bucket == CIStateBucket {
 					if !errors.Is(openErr, ErrBucketMissing) || !strings.Contains(openErr.Error(), "envoy-infra buckets create") {
 						t.Fatalf("copied bucket's second lookup = %v, want its operator repair", openErr)
 					}
@@ -175,7 +175,7 @@ func TestAnOperatorMadeReadOfALostBucketNamesItsMaker(t *testing.T) {
 		{"a bucket of a row", MergeStateBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairTopologyJob, false},
 		{"a bucket of the session listener's start", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairSessionListener, false},
 		{"a bucket of that start in a process that makes it too", LegionAgentBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment), WithKeptBuckets(LegionAgentBucket)}, RepairSessionListener, true},
-		{"a copied bucket", SessionBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, 0, false},
+		{"a copied bucket", CIStateBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, 0, false},
 		{"a bucket of a row, with the variable unset", MergeStateBucket, nil, 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

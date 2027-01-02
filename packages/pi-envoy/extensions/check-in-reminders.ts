@@ -1,4 +1,4 @@
-import { parseDispatchFrame, readInboundEnvelope } from "@legion/envoy-client/delivery";
+import { parseDispatchFrame, type RenderInboundResult } from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
   DispatchNoRouteError,
@@ -101,13 +101,10 @@ export class CheckInReminders {
     this.#session = undefined;
   }
 
-  inbound(raw: string, session: string): void {
-    if (session !== this.#session || !raw.includes(CHECK_IN_CHANGED)) return;
-    const reading = readInboundEnvelope(raw);
-    if (reading.kind !== "envelope" || reading.envelope.source !== "dispatch") return;
-    const { payload } = reading.envelope;
-    if (payload === undefined) return;
-    const frame = parseDispatchFrame(payload);
+  inbound({ envelope }: RenderInboundResult, session: string): void {
+    if (session !== this.#session || envelope?.source !== "dispatch") return;
+    if (envelope.payload?.includes(CHECK_IN_CHANGED) !== true) return;
+    const frame = parseDispatchFrame(envelope.payload);
     if (!("event" in frame) || frame.event.type !== CHECK_IN_CHANGED) return;
     if (namesSession(frame.event.payload, session)) this.#timer.onNotice(CHECK_IN_CHANGED);
   }

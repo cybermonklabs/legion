@@ -151,10 +151,6 @@ func TestReleaseCheckOfTheWebhookListener(t *testing.T) { releaseCheck(t, webhoo
 
 func TestReleaseCheckOfTheListenerBesideDispatch(t *testing.T) { releaseCheck(t, dispatchListener) }
 
-func TestReleaseCheckOfTheListenerBesideDispatchWithConsumerCalls(t *testing.T) {
-	releaseCheck(t, dispatchListenerConsumerCalls)
-}
-
 func TestReleaseCheckOfDispatchsWorker(t *testing.T) { releaseCheck(t, dispatchWorker) }
 
 func TestReleaseCheckOfDispatchsAPI(t *testing.T) { releaseCheck(t, dispatchAPI) }

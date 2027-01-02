@@ -106,3 +106,13 @@ go_test(
     )
     for part in _ORDER_PARTS
 ]
+
+# keep
+exports_files(
+    [
+        "end.go",
+        "receipt.go",
+        "send.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

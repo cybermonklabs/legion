@@ -36,6 +36,7 @@ func clusteredArgs() *gcp.ClusteredNatsHubArgs {
 		Users:              exampleArgs().Users,
 		ProtectedConsumers: exampleArgs().ProtectedConsumers,
 		SessionUser:        &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions},
+		AuthCallout:        authCallout(),
 		Tailnet: &gcp.ClusteredHubTailnetArgs{
 			ServiceName:    "envoy-hub",
 			TailnetDnsName: "example-tailnet.ts.net",
@@ -183,16 +184,18 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 		return ""
 	}
 	raise := func(bucket string) string { return `"$JS.API.STREAM.UPDATE.KV_` + bucket + `"` }
-	listenerBuckets := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket}
-	for _, user := range []struct{ name, nkey string }{
-		{"the tailnet listener", keyListener}, {"Dispatch's user", keyC},
+	for _, user := range []struct {
+		name, nkey string
+		buckets    []string
+	}{
+		{"the tailnet listener", keyListener, bus.ListenerBuckets()},
+		{"Dispatch's user", keyC, []string{bus.CIStateBucket, bus.MergeStateBucket, bus.WebhookRedeliveryBucket}},
 	} {
-		for _, bucket := range listenerBuckets {
+		for _, bucket := range user.buckets {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
-	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
-	require.Contains(t, userLine(keyA), `"$KV.`+bus.InterestBucket+`.>"`, "the host user's line is not the host's grant")
+	require.NotContains(t, userLine(keyA), `"$KV.`, "the host user reaches no bucket")
 	for _, call := range []string{"$JS.API.STREAM.CREATE.", "$JS.API.STREAM.UPDATE."} {
 		require.NotContains(t, userLine(keyA), call, "the host user, whose listener owns no stream, holds %s", call)
 	}

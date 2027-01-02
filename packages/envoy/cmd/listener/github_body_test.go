@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
@@ -146,52 +145,6 @@ func TestTheListenerPublishesRepositoryCacheNotificationsOnlyWhenEnabled(t *test
 	}
 }
 
-func TestOnlyASessionThatNamesTheBodySubjectReceivesTheBodyCopy(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	const repository = "notifications.github.acme.widgets"
-	for _, row := range []struct {
-		session, topic string
-	}{
-		{"ses_body_wide", repository + ".>"},
-		{"ses_body_kind", repository + ".*"},
-		{"ses_body_named", repository + "." + contracts.GithubBodyKind},
-	} {
-		registerFollowedSession(t, rig, row.session, row.session, contracts.LegacyAgentSubject(row.session), row.topic)
-		awaitSessionConsumerStored(t, rig.harness.client.Conn, row.session)
-	}
-	bodySeq := rig.store(t, repository+"."+contracts.GithubBodyKind)
-	prSeq := rig.store(t, repository+".pr.7")
-	ctx := testwait.Context(t)
-	for _, row := range []struct {
-		session string
-		want    []uint64
-	}{
-		{"ses_body_wide", []uint64{prSeq}},
-		{"ses_body_kind", nil},
-		{"ses_body_named", []uint64{bodySeq}},
-	} {
-		pull, err := rig.consumers.Pull(ctx, row.session, fixedConsumerName(t, row.session), nil)
-		if err != nil {
-			t.Fatalf("pull the consumer of %s: %v", row.session, err)
-		}
-		for _, want := range row.want {
-			msg, err := pull.Next(ctx)
-			if err != nil {
-				t.Fatalf("%s: pull sequence %d: %v", row.session, want, err)
-			}
-			if msg.StreamSeq != want {
-				t.Fatalf("%s: delivered sequence %d, want %d (body copy=%d, PR=%d)", row.session, msg.StreamSeq, want, bodySeq, prSeq)
-			}
-			if err := msg.Ack(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		rig.awaitPending(t, row.session, 0)
-		pull.Stop()
-	}
-}
-
 // The listener sends a body copy whole only while its envelope fits the hub's max payload less
 // contracts.GithubBodyHeadroom, the room its headers and a session relay's frame take. Past that it
 // sends the copy as the omitted marker and logs the copy's omission, the delivery's own envelope
@@ -211,8 +164,6 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 	listener := startCILaneListener(t, uri, "github-body-limit", true, ciLaneListenerEnv("ENVOY_GITHUB_BODIES=on")...)
 	recorded := recordedDelivery(t, "pull_request-opened")
 	const own, copied = "notifications.github.scrubbed-login-1.Hello-World.pr.2", "notifications.github.scrubbed-login-1.Hello-World.body"
-	// A label's name is kept by the copy's projection and by no field of the capped payload or of the
-	// cut body, so each byte of it is one more byte of the copy's github_body and nothing else.
 	deliver := func(t *testing.T, label int) (string, []byte, map[string]*natsgo.RawStreamMsg) {
 		t.Helper()
 		decoder := json.NewDecoder(bytes.NewReader(recorded))
@@ -245,7 +196,7 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 	}
 	const calibration = 1 << 10
 	_, _, calibrated := deliver(t, calibration)
-	headers := inventoryMessageBytes(&natsgo.Msg{Header: calibrated[copied].Header})
+	headers := (&natsgo.Msg{Header: calibrated[copied].Header}).Size()
 	if headers == 0 || calibrated[copied].Header.Get(natsgo.MsgIdHdr) == "" {
 		t.Fatalf("UNKNOWN: the stored copy has %d bytes of headers and Nats-Msg-Id %q, want some", headers, calibrated[copied].Header.Get(natsgo.MsgIdHdr))
 	}
@@ -269,7 +220,7 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 			var items [2]contracts.Envelope
 			for i, subject := range []string{own, copied} {
 				msg := stored[subject]
-				if size := inventoryMessageBytes(&natsgo.Msg{Header: msg.Header, Data: msg.Data}); size > maxPayload {
+				if size := (&natsgo.Msg{Header: msg.Header, Data: msg.Data}).Size(); size > maxPayload {
 					t.Errorf("%s holds a message of %d bytes with its headers, past the hub's %d", subject, size, maxPayload)
 				}
 				if err := json.Unmarshal(msg.Data, &items[i]); err != nil {

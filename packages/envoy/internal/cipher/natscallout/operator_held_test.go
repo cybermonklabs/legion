@@ -151,8 +151,8 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	r.makeStreams(t, 20, 1024, 0)
 	_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: "retired-1", AckPolicy: nats.AckExplicitPolicy})
 	require.NoError(t, err)
-	sessions := kvBucket(bus.SessionBucket)
-	created := streamConfig(t, adminNC, sessions)
+	states := kvBucket(bus.CIStateBucket)
+	created := streamConfig(t, adminNC, states)
 	measure := map[string]any{"name": "ENVOY_MEASURE", "subjects": []string{"envoy.measure.>"}, "storage": "file", "num_replicas": 1}
 
 	const heldLife = 2 * time.Second
@@ -160,14 +160,14 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator := r.connectOperator(t, reader)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 	snapshot := map[string]any{"deliver_subject": operator.NewRespInbox(), "no_consumers": true, "chunk_size": snapshotChunk}
-	operator.refused(t, "$JS.API.STREAM.SNAPSHOT."+sessions, snapshot)
+	operator.refused(t, "$JS.API.STREAM.SNAPSHOT."+states, snapshot)
 
 	r.setPhase(t, natsgrant.OperatorPhasePrepare)
 	seen := r.decisions.count(operatorName)
 	operator.reconnect(t)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhasePrepare)
-	operator.refused(t, "$JS.API.STREAM.SNAPSHOT."+sessions, snapshot)
-	operator.refused(t, "$JS.API.STREAM.CREATE."+sessions, created)
+	operator.refused(t, "$JS.API.STREAM.SNAPSHOT."+states, snapshot)
+	operator.refused(t, "$JS.API.STREAM.CREATE."+states, created)
 	operator.refused(t, "$JS.API.STREAM.CREATE.ENVOY_MEASURE", measure)
 	operator.refused(t, "$JS.API.CONSUMER.DELETE."+bus.Stream+".retired-1", nil)
 	operator.refused(t, "$JS.API.STREAM.LIST", nil)
@@ -177,30 +177,30 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	operator.reconnect(t)
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseHeld)
 
-	backup, err := backupStream(t, operator.Conn, sessions)
-	require.NoError(t, err, "the held operator's snapshot of %s; the server sent:\n%s", sessions, operator.errs)
+	backup, err := backupStream(t, operator.Conn, states)
+	require.NoError(t, err, "the held operator's snapshot of %s; the server sent:\n%s", states, operator.errs)
 	require.EqualValues(t, 20, backup.messages)
 	succeeds(t, operator.Conn, "$JS.API.STREAM.CREATE.ENVOY_MEASURE", measure)
-	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+sessions, nil)
-	createsAfterDelete(t, operator.Conn, "$JS.API.STREAM.CREATE."+sessions, created)
-	updated := streamConfig(t, operator.Conn, sessions)
+	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+states, nil)
+	createsAfterDelete(t, operator.Conn, "$JS.API.STREAM.CREATE."+states, created)
+	updated := streamConfig(t, operator.Conn, states)
 	updated["description"] = "updated under the hold"
-	succeeds(t, operator.Conn, "$JS.API.STREAM.UPDATE."+sessions, updated)
-	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+sessions, nil)
+	succeeds(t, operator.Conn, "$JS.API.STREAM.UPDATE."+states, updated)
+	succeeds(t, operator.Conn, "$JS.API.STREAM.DELETE."+states, nil)
 	restored, err := restoreStream(t, operator.Conn, backup)
-	require.NoError(t, err, "the held operator's restore of %s; the server sent:\n%s", sessions, operator.errs)
+	require.NoError(t, err, "the held operator's restore of %s; the server sent:\n%s", states, operator.errs)
 	require.EqualValues(t, 20, restored)
 	r.cluster.AwaitMetaApplied(t)
-	info, err := js.StreamInfo(sessions)
+	info, err := js.StreamInfo(states)
 	require.NoError(t, err)
-	require.EqualValues(t, 20, info.State.Msgs, "the restored %s lost messages", sessions)
+	require.EqualValues(t, 20, info.State.Msgs, "the restored %s lost messages", states)
 
 	succeeds(t, operator.Conn, "$JS.API.STREAM.LIST", nil)
 	var names struct {
 		Streams []string `json:"streams"`
 	}
 	require.NoError(t, json.Unmarshal(succeeds(t, operator.Conn, "$JS.API.STREAM.NAMES", nil).raw, &names))
-	require.Contains(t, names.Streams, sessions)
+	require.Contains(t, names.Streams, states)
 	succeeds(t, operator.Conn, "$JS.API.CONSUMER.LIST."+bus.Stream, nil)
 	succeeds(t, operator.Conn, "$JS.API.CONSUMER.DELETE."+bus.Stream+".retired-1", nil)
 	awaitConsumerGone(t, adminNC, bus.Stream, "retired-1")

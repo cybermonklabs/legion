@@ -106,13 +106,9 @@ func TestARoleSignsInToTheHubAlone(t *testing.T) {
 	if err := c.Serves(identity.UseNATS, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: "listener/" + role}); err != nil {
 		t.Errorf("Serves(the hub) = %v, want it served", err)
 	}
-	for _, site := range []identity.Site{
-		{Setting: "BROKER_API_ACCOUNTS"},
-		{Setting: "BROKER_NATS_SERVICES", Entry: "edge-listener/edge-a/EXAMPLE=" + role, Edge: true},
-	} {
-		if err := c.Serves(identity.UseAPI, site); err == nil || !strings.Contains(err.Error(), site.Setting) || !strings.Contains(err.Error(), "AWS role") {
-			t.Errorf("Serves(the API, %+v) = %v, want a refusal that names the setting", site, err)
-		}
+	site := identity.Site{Setting: "BROKER_API_ACCOUNTS"}
+	if err := c.Serves(identity.UseAPI, site); err == nil || !strings.Contains(err.Error(), site.Setting) || !strings.Contains(err.Error(), "AWS role") {
+		t.Errorf("Serves(the API, %+v) = %v, want a refusal that names the setting", site, err)
 	}
 	if _, err := c.EntryIssuers("BROKER_NATS_SERVICES", "listener/example/*="+role+"=first", "first"); err == nil {
 		t.Error("EntryIssuers took an issuer's name on a role's entry, want a refusal")

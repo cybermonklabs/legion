@@ -12,12 +12,11 @@ files=$5
 out=$PWD/$6
 proxy=$PWD/$7
 module=$8
-server=$9
-patch=$(readlink -f "${10}")
-seedcache=$PWD/${11}
-seed=$PWD/${12}
-zig_cache=$PWD/${13}
-shift 13
+patch=$(readlink -f "$9")
+seedcache=$PWD/${10}
+seed=$PWD/${11}
+zig_cache=$PWD/${12}
+shift 12
 
 work=$(mktemp -d "$PWD/forced-order.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
@@ -28,17 +27,13 @@ export PATH="${go%/*}:${jq%/*}:${patch%/*}:$PATH"
 # The linker's debug information holds the paths of Zig's headers and cache.
 export GOFLAGS="-modcacherw -ldflags=-w"
 cd "$work/src"
-"$seedcache" exec "$seed" bash packages/envoy/scripts/forced-order.sh -C "$module" ${server:+-server "$server"} -compile "$out" "$@"
+"$seedcache" exec "$seed" bash packages/envoy/scripts/forced-order.sh -C "$module" -compile "$out" "$@"
 """
-
-def _memory_2000(_os, _inputs):
-    return {"cpu": 1, "memory": 2000}
 
 def _memory_4000(_os, _inputs):
     return {"cpu": 1, "memory": 4000}
 
 _MEMORY = {
-    2000: _memory_2000,
     4000: _memory_4000,
 }
 
@@ -61,7 +56,6 @@ def _binaries(ctx):
             out.path,
             ctx.file._proxy.path,
             ctx.attr.module,
-            ctx.attr.server,
             ctx.file._patch.path,
             ctx.executable._seedcache.path,
             ctx.file.seed.path,
@@ -93,7 +87,6 @@ forced_order_binaries = rule(
             doc = "The MB the build holds at its peak, measured on 4 CPUs (go compiles as many packages at once as it sees CPUs), reserved from Bazel's local resources.",
         ),
         "packages": attr.string_list(mandatory = True),
-        "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
         "_patch": attr.label(default = "@patch//:patch", allow_single_file = True, cfg = "exec"),

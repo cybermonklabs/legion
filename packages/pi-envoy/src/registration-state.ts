@@ -456,11 +456,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
     const listenerReads = createListenerReads({ guard, client: deps.client });
 
-    const giveBackLeft = async ({
-      role,
-      sessionID,
-      leftBy,
-    }: LeftHold): Promise<boolean> => {
+    const giveBackLeft = async ({ role, sessionID, leftBy }: LeftHold): Promise<boolean> => {
       const id = actingFor();
       const isLeft = (other: string | undefined): boolean =>
         other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);

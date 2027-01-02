@@ -59,6 +59,7 @@ func clusteredPlainInputs() map[string]property.Value {
 		"users":              plainInputs()["users"],
 		"protectedConsumers": plainInputs()["protectedConsumers"],
 		"sessionUser":        plainInputs()["sessionUser"],
+		"authCallout":        plainInputs()["authCallout"],
 		"tailnet": property.New(property.NewMap(map[string]property.Value{
 			"serviceName":    property.New("envoy-hub"),
 			"tailnetDnsName": property.New("example-tailnet.ts.net"),
@@ -280,9 +281,6 @@ func TestConstructTakesClusteredHubWebsocketInputs(t *testing.T) {
 	inputs := clusteredPlainInputs()
 	delete(inputs, "tailnet")
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
-	inputs["authCallout"] = property.New(property.NewMap(map[string]property.Value{
-		"issuer": property.New(calloutIssuer), "xkey": property.New(calloutXKey), "serviceUser": property.New("example-host-a"),
-	}))
 	inputs["websocket"] = property.New(property.NewMap(map[string]property.Value{
 		"hostname": property.New("nats.internal.example"), "tlsSecretName": property.New("nats-websocket-tls"),
 	}))

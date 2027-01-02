@@ -19,7 +19,7 @@
 #   capture.sh 69d535656cbbd4b0138e0e5fd0f265ccd727a8bf 413-forward-too-large 413-forward-relay-room
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 #
-# It is heavy work: it compiles the listener, and for 403-reserved-key the listener's tests, and
+# It is heavy work: it compiles the listener, and for 403-reserved-key the program calls' tests, and
 # runs up to five NATS servers and two listeners at once, so it runs in a build Job or a CI step,
 # never in an issue pod. It needs go, git, curl, python3 and jq, and the loopback ports 4221-4251,
 # 6231-6233, 8221-8251 and 19020-19059 free; it fetches the nats CLI it uses (natscli v0.5.2, the
@@ -43,7 +43,7 @@
 #
 # Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
 # and the program and the notify test binary are built from the checkout's packages/daemon, whose
-# go.mod replaces github.com/sjawhar/envoy with ../envoy, and the listener test binary from its
+# go.mod replaces github.com/sjawhar/envoy with ../envoy, and the program calls' test binary from its
 # packages/envoy. So the script refuses to start when git status shows a change under
 # packages/daemon or packages/envoy, before it builds anything, but to a fixture of this directory
 # (<id>.json, <id>.request.json.gz), which a run writes and no binary is built from.
@@ -55,8 +55,8 @@
 # subtest of the fixture's id of TestPublishSendsTheCapturedRequest and of
 # TestPublishAnswersTheHolderTheListenerForwardedTo (../../publish_request_test.go), whose subtests
 # are the ids of capturedAnswerRules (../../publish_answers_test.go); for 403-reserved-key the
-# listener test binary, built once from the same checkout, also runs
-# TestCallerKeyReservedKeyAnswerIsTheCapturedFixture (packages/envoy/cmd/listener). The fixture
+# program calls' test binary, built once from the same checkout, also runs
+# TestCallerKeyReservedKeyAnswerIsTheCapturedFixture (packages/envoy/internal/programcalls). The fixture
 # passes only where each binary exits 0 and prints the PASS line of each test and of each subtest
 # of its id. The run exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or
 # the relay-room search met an answer it cannot use (relay_band_answer), after it has written every
@@ -233,12 +233,12 @@ build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/n
 "$repo/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
-listener_test=
+program_calls_test=
 if wants 403-reserved-key; then
-	(cd "$repo/packages/envoy" && go test -tags testhooks -c $(scripts/nats-server-stamp.sh) -o "$bin/listener.test" ./cmd/listener)
-	listener_test=", the listener test binary"
+	(cd "$repo/packages/envoy" && go test -tags testhooks -c $(scripts/nats-server-stamp.sh) -o "$bin/programcalls.test" ./internal/programcalls)
+	program_calls_test=", the program calls' test binary"
 fi
-echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program, the notify test binary$listener_test, and fetched natscli v0.5.2"
+echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program, the notify test binary$program_calls_test, and fetched natscli v0.5.2"
 
 # --- NATS and the listener -----------------------------------------------------------------------
 
@@ -411,7 +411,7 @@ judge() {
 		grep -qE "^ +--- PASS: $test/$id \(" "$log" || return 1
 	done
 	[ "$id" = 403-reserved-key ] || return 0
-	(cd "$repo/packages/envoy/cmd/listener" && "$bin/listener.test" -test.v -test.run "^$replay_test\$") >>"$log" 2>&1 &&
+	(cd "$repo/packages/envoy/internal/programcalls" && "$bin/programcalls.test" -test.v -test.run "^$replay_test\$") >>"$log" 2>&1 &&
 		grep -qE "^--- PASS: $replay_test \(" "$log"
 }
 

@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The hub lets the user of the listener that receives GitHub's webhook create its repairs durable
-// (bus.ListenerCIRepairsDurable) with the listener's own declaration, read it, pull Dispatch's
-// repair answers from it and acknowledge them. Control: a host's user (natsgrant.Host), which holds
-// no call of the durable, is refused the create by name. A listener's own set holds the session
-// consumers' calls on every consumer of the stream (sessionConsumerCalls), so it is no control.
 func TestTheWebhookListenerPullsItsRepairsDurable(t *testing.T) {
 	t.Parallel()
 	const durable = bus.ListenerCIRepairsDurable

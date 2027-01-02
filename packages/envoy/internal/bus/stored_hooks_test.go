@@ -35,7 +35,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 
 	ctx := testwait.Context(t)
 	reply := SessionReplySubject(nats.NewInbox(), "ses_answers")
-	if _, err := client.RequestCore(ctx, DeliverSubject("ses_answers"), reply, probeHeader); err != nil {
+	if _, err := client.requestCore(ctx, DeliverSubject("ses_answers"), reply, probeHeader); err != nil {
 		t.Fatalf("request to a subscriber that answers = %v, want its reply", err)
 	}
 	select {
@@ -47,7 +47,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatal("the request was answered without reaching the subscriber")
 	}
 
-	if _, err := client.RequestCore(ctx, DeliverSubject("ses_nobody"), SessionReplySubject(nats.NewInbox(), "ses_nobody"), probeHeader); !errors.Is(err, nats.ErrNoResponders) {
+	if _, err := client.requestCore(ctx, DeliverSubject("ses_nobody"), SessionReplySubject(nats.NewInbox(), "ses_nobody"), probeHeader); !errors.Is(err, nats.ErrNoResponders) {
 		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
 	}
 
@@ -61,7 +61,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		}
 		fake.Advance(silence)
 	})
-	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrNoReply) {
+	if _, err := client.requestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrNoReply) {
 		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded with ErrNoReply", err)
 	}
 
@@ -77,7 +77,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		<-unsentCtx.Done()
 		close(windowEnded)
 	}()
-	if _, err := unsent.RequestCore(unsentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrWindowEndedBeforePublish) || errors.Is(err, ErrNoReply) {
+	if _, err := unsent.requestCore(unsentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrWindowEndedBeforePublish) || errors.Is(err, ErrNoReply) {
 		t.Fatalf("request whose window ended before its publish = %v, want ctx's error and ErrWindowEndedBeforePublish, not ErrNoReply", err)
 	}
 }

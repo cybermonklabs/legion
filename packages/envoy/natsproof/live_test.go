@@ -123,11 +123,7 @@ func TestLiveAccountsThatOneServerRunsOtherwiseAreFound(t *testing.T) {
 			{"an export too few", edited(openExport, ""), []string{`"EXAMPLE_A" lacks 1 service export`}},
 			{"an export to one more account", edited(`["EXAMPLE_B"], "service": "example.project-7.two"`, `["EXAMPLE_B", "EXAMPLE_C"], "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
 			{"an export with another kind of answer", edited(`"service": "example.project-7.two"`, `"response_type": "stream", "service": "example.project-7.two"`), []string{`"EXAMPLE_A" lacks 1 service export of the file, has 1`}},
-			{"a crossing of one more machine", func(t *testing.T, text string) string {
-				other := withMachine(t, text, "machine-9")
-				requireOneDigest(t, []byte(text), []byte(other))
-				return other
-			}, []string{`"CLIENTS" has 1 stream import`, `"JETSTREAM" has 1 stream export`}},
+			{"a crossing of one more machine", func(t *testing.T, text string) string { return withMachine(t, text, "machine-9") }, []string{`"CLIENTS" has 1 stream import`, `"JETSTREAM" has 1 stream export`}},
 			{"an import of the system account", func(t *testing.T, text string) string {
 				text = replacedOnce(t, text, openExport, strings.Replace(openExport, `"EXAMPLE_B"`, `"EXAMPLE_B", "$SYS"`, 1))
 				return replacedOnce(t, text, "  \"$SYS\" {\n", "  \"$SYS\" {\n    imports: [\n      {\"service\": {\"account\": \"EXAMPLE_A\", \"subject\": \"example.project-7.open\"}}\n    ]\n")
@@ -183,15 +179,6 @@ func inList(t *testing.T, text, account, list, row string) string {
 	require.Positive(t, at, "the %s of %s", list, account)
 	at += start + len("    "+list+": [\n")
 	return text[:at] + "      " + row + "\n" + text[at:]
-}
-
-func requireOneDigest(t *testing.T, one, other []byte) {
-	t.Helper()
-	want, err := natslayout.DeclaredGraphDigestOf(one)
-	require.NoError(t, err)
-	got, err := natslayout.DeclaredGraphDigestOf(other)
-	require.NoError(t, err)
-	require.Equal(t, want, got, "the digest leaves the row out")
 }
 
 // One error names every difference: both servers that differ, the first and the second, and on one of them

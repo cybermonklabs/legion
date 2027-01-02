@@ -24,7 +24,7 @@ import (
 
 var theAdapters = []string{
 	"public", "launcherAuth", "launcherEndAuth", "sessionAuth", "sessionEndAuth", "renewAuth",
-	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth", "sessionMoveAuth", "holdReadAuth",
+	"accountAuth", "serviceAuth", "signInAuth", "operatorAuth", "sessionMoveAuth", "holdReadAuth",
 	"accountOrOperatorAuth",
 }
 
@@ -53,8 +53,6 @@ func adapterOf(h routeHandler) string {
 		return "accountAuth"
 	case authService:
 		return "serviceAuth"
-	case authEdgeListener:
-		return "edgeListenerAuth"
 	case authSignIn:
 		return "signInAuth"
 	case authOperator:
@@ -112,15 +110,12 @@ func principalRows() map[string]principalRow {
 			caller: caller{account: Account{Name: "dispatch"}, proved: identity.Account{Kind: "kubernetes", Address: exampleAccount}},
 			want:   Principal{Kind: answer.CallerAccount, Subject: exampleAccount, Service: "dispatch", recorded: "dispatch"}},
 		"serviceAuth": {auth: authService, caller: caller{service: login}, want: loginWant},
-		"edgeListenerAuth": {auth: authEdgeListener,
-			caller: caller{edge: EdgeListener{Account: identity.Account{Kind: "kubernetes", Address: exampleAccount}, Projects: []string{"ACME"}}},
-			want:   Principal{Kind: answer.CallerEdgeListener, Subject: exampleAccount, Projects: []string{"ACME"}, recorded: exampleAccount}},
 		"signInAuth": {auth: authSignIn, caller: caller{signIn: approval.Session{Login: person}},
 			want: Principal{Kind: answer.CallerSignIn, Subject: person, Person: person, recorded: person}},
 		"operatorAuth": {auth: authOperator, caller: caller{operator: exampleAccount},
 			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}},
-		"sessionMoveAuth": {auth: authSessionMove, caller: caller{path: pathCaller{account: exampleAccount}},
-			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "session-move", recorded: "session-move@" + exampleAccount}},
+		"sessionMoveAuth": {auth: authSessionMove, caller: caller{operator: exampleAccount},
+			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}},
 		"holdReadAuth": {auth: authHoldRead, caller: caller{holdReader: exampleReader},
 			want: Principal{Kind: answer.CallerService, Subject: exampleReader, Service: "hold-reader", recorded: "hold-reader@" + exampleReader}},
 	}
@@ -177,7 +172,7 @@ func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 	if got := (caller{}).principal(authSignIn); got.Kind != answer.CallerUnauthenticated || got.Person != "" {
 		t.Errorf("a page request with no live sign-in normalizes to %#v, want unauthenticated and no person", got)
 	}
-	operator := caller{path: pathCaller{account: exampleAccount, operator: true}}.principal(authSessionMove)
+	operator := caller{operator: exampleAccount}.principal(authSessionMove)
 	if want := principalRows()["operatorAuth"].want; !reflect.DeepEqual(operator, want) {
 		t.Errorf("the operator on a session's path normalizes to %#v, want %#v, as on the hold's routes", operator, want)
 	}

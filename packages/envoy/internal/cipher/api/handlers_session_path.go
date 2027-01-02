@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // SessionPathStore is the store of each session's mail path as the routes ask it, sessionpath.Store
@@ -23,32 +21,19 @@ type SessionPathStore interface {
 	ChangedSince(ctx context.Context, since time.Time, after string, limit int) (page []sessionpath.SessionChange, next string, err error)
 }
 
-// SessionMover is a session-move entry of BROKER_NATS_SERVICES: the account of the tool that moves
-// sessions, and the names of the issuers its token is taken from.
-type SessionMover struct {
-	Account identity.Account
-	Issuers []string
-}
-
 // SessionPaths is what the routes of a session's mail path need beside NATSHold, whose operator
-// entry they admit too. Token verifies a platform token for the NATS audiences, as
+// entry they admit. Token verifies a platform token for the NATS audiences, as
 // NATSHold.OperatorToken does; nil, a broker with no NATS audience, admits no caller.
 type SessionPaths struct {
-	Store  SessionPathStore
-	Rules  sessionpath.Rules
-	Token  func(ctx context.Context, raw string) (identity.Caller, error)
-	Movers []SessionMover
-}
-
-type pathCaller struct {
-	account  string
-	operator bool
+	Store SessionPathStore
+	Rules sessionpath.Rules
+	Token func(ctx context.Context, raw string) (identity.Caller, error)
 }
 
 func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	paths, hold := s.deps.SessionPaths, s.deps.NATSHold
-	if paths.Token == nil || (hold.OperatorAccount.Address == "" && len(paths.Movers) == 0) {
-		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "this broker admits no caller here: BROKER_NATS_SERVICES lists no operator entry and no session-move entry, or no NATS audience verifies its token", nil)
+	if paths.Token == nil || hold.OperatorAccount.Address == "" {
+		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "this broker admits no caller here: BROKER_NATS_SERVICES lists no operator entry, or no NATS audience verifies its token", nil)
 		return caller{}, false
 	}
 	verified, err := verifyPlatformToken(r, paths.Token)
@@ -56,12 +41,8 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 		s.refuseHoldCaller(w, "verify the caller's platform token", err)
 		return caller{}, false
 	}
-	who := pathCaller{account: verified.Account.Address, operator: hold.namesOperator(verified)}
-	mover := slices.ContainsFunc(paths.Movers, func(m SessionMover) bool {
-		return m.Account == verified.Account && oidc.NamesIssuer(m.Issuers, verified.Issuer)
-	})
-	if !who.operator && !mover {
-		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
+	if !hold.namesOperator(verified) {
+		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry of BROKER_NATS_SERVICES", nil)
 		return caller{}, false
 	}
 	ended, err := s.hasEnded(r.Context(), s.deps.Enroll.Store.Pool, verified)
@@ -72,7 +53,7 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 	case ended:
 		writePathRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, sessionpath.Changed{})
 	default:
-		return caller{path: who}, true
+		return caller{operator: verified.Account.Address}, true
 	}
 	return caller{}, false
 }
@@ -96,28 +77,15 @@ type pathChange struct {
 
 // pathAnswer is PUT /v1/nats/sessions/{session}/path's answer.
 type pathAnswer struct {
-	// The session's path now: legacy, native, or none if its stored path has lapsed. Where it is not
-	// the change's to, the change no longer counts.
+	// The path that the session has now: native.
 	Path string `json:"path"`
-	// The path's new link, 64 lower-case hex characters, where the request asked for one; absent for
-	// every other request. A repeated request is answered with its change's own link alone, since a
-	// caller that was given up must not learn the present one.
-	Link string `json:"link,omitempty"`
-	// The change that the request made or repeats; absent for a request without a transfer.
-	Change *pathChange `json:"change,omitempty"`
-	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC, by
-	// the database's clock. A caller does not compare it with its own clock: it sends the same request
-	// again until from_path_ended is true.
-	FromPathEnds string `json:"from_path_ends,omitempty"`
-	// Whether that time is over, or, where the broker cuts connections, whether those logins are gone.
-	FromPathEnded *bool `json:"from_path_ended,omitempty"`
 }
 
 // pathRefusal is a refusal of a session path's routes, with the session's state where the store
 // read it.
 type pathRefusal struct {
-	// The refusal's code: invalid, not_operator, service_ended, no_path, other_path, change_open,
-	// transfer_used, program_too_old, not_offered, try_again or issuer_unavailable.
+	// The refusal's code: invalid, not_operator, service_ended, old_path_ended, try_again or
+	// issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -148,13 +116,12 @@ type pathState struct {
 	// The session's stored path: legacy, native, none without one, or unknown for a word that this
 	// release does not know. A caller waits with such a session, as after a 503.
 	Path string `json:"path"`
-	// The random id of the stored path, 64 lower-case hex characters, which a request to move the
-	// session names in after; absent where no path is stored.
+	// The random id of the stored path, 64 lower-case hex characters; absent where no path is stored.
 	Link string `json:"link,omitempty"`
 	// The paths that the session's program said it can run, and both for an actor, whose program counts
 	// as able; null where a program has not said so.
 	ProgramPaths []string `json:"program_paths"`
-	// Whether the stack offers native to this session. Where it does not, a move there is refused.
+	// Whether the stack offers native to this session.
 	Offered bool `json:"offered"`
 	// Each change of the session's path by its place; empty when there is none.
 	Changes []recordedPathChange `json:"changes"`
@@ -219,16 +186,6 @@ func refusePathUnread(w http.ResponseWriter, op string, err error, attrs ...any)
 	refusePathForNow(w, "the broker could not read or store the paths of the sessions")
 }
 
-const pathsRestoring = "a restore of the sessions' paths is not finished"
-
-func (p SessionPaths) holdsReader(w http.ResponseWriter, who pathCaller) bool {
-	if p.Rules.Offer != sessionpath.Restoring || who.operator {
-		return false
-	}
-	refusePathForNow(w, pathsRestoring)
-	return true
-}
-
 func pathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
 	session := r.PathValue("session")
 	if !exchange.ValidStoredSession(session) {
@@ -240,37 +197,29 @@ func pathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
 
 // sessionPathBody is PUT /v1/nats/sessions/{session}/path's body.
 type sessionPathBody struct {
-	// The move's id, 32 lower-case hex characters. With from none it is absent, and with from any it
-	// is there where the change is recorded as that move's.
-	Transfer *string `json:"transfer,omitempty"`
-	// The path that the caller expects: legacy or native; none, for the operator's step that stores a
-	// path where there is none; or any, for the operator's new link of the path and, without an after,
-	// for its request after a restore of the sessions' paths.
+	// The path that the caller expects: any, since the request stores a path whatever was stored.
 	From string `json:"from"`
-	// The path that the caller wants: legacy or native; legacy alone with from none, and the present
-	// path for a new link.
+	// The path that the caller wants: native.
 	To string `json:"to"`
-	// With from any and a transfer, the place that the change gets, from 1 to 9007199254740991; absent
-	// otherwise.
+	// The id of a move. A request that names one is refused as old_path_ended.
+	Transfer *string `json:"transfer,omitempty"`
+	// The place of a move's change. A request that names one is refused as old_path_ended.
 	Place *int64 `json:"place,omitempty"`
-	// The link of the stored path as the caller read it before its first request, 64 lower-case hex
-	// characters. With from legacy or native it is required, and with from any it asks for a new link;
-	// absent otherwise.
+	// The link of the stored path. A request that names one is refused as old_path_ended.
 	After *string `json:"after,omitempty"`
 }
 
-func (b sessionPathBody) request(session string, who pathCaller) sessionpath.ChangeRequest {
-	asked := sessionpath.ChangeRequest{Session: session, From: b.From, To: b.To, By: who.account, Operator: who.operator}
-	if b.Transfer != nil {
-		asked.Transfer, asked.Empty = *b.Transfer, *b.Transfer == ""
+// refusesChange refuses each request but the one that gives a session its path after a restore. No release
+// of the listener serves legacy, so a session that went there would hear nothing. One that came from there
+// would hear nothing either: its change has a number, and the read service serves a session with such a
+// number only by the record of its move, which no program writes.
+func refusesChange(w http.ResponseWriter, rules sessionpath.Rules, asked sessionPathBody) bool {
+	if rules.Offer == sessionpath.Restoring && asked == (sessionPathBody{From: sessionpath.FromAny, To: string(sessionpath.Native)}) {
+		return false
 	}
-	if b.Place != nil {
-		asked.Place, asked.Empty = *b.Place, asked.Empty || *b.Place == 0
-	}
-	if b.After != nil {
-		asked.After, asked.Empty = *b.After, asked.Empty || *b.After == ""
-	}
-	return asked
+	writePathRefusal(w, http.StatusConflict, "old_path_ended", "no release of the listener serves the old path, so no session changes its path: give the agent a new session. "+
+		`Only after a restore of the sessions' paths, while BROKER_NATS_SESSION_PROFILES is restore, is {"from": "any", "to": "native"} taken, with no other field`, sessionpath.Changed{})
+	return true
 }
 
 func readPathBody(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -287,7 +236,7 @@ func readPathBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return false
 }
 
-func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who pathCaller) {
+func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, operator string) {
 	session, ok := pathSession(w, r)
 	if !ok {
 		return
@@ -297,56 +246,30 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 		return
 	}
 	paths := s.deps.SessionPaths
-	changed, refused, err := paths.Store.Change(r.Context(), paths.Rules, body.request(session, who))
+	if refusesChange(w, paths.Rules, body) {
+		return
+	}
+	changed, refused, err := paths.Store.Change(r.Context(), paths.Rules, sessionpath.ChangeRequest{
+		Session: session, From: body.From, To: body.To, By: operator, Operator: true,
+	})
 	switch {
 	case err != nil:
 		refusePathUnread(w, "change the session's path", err, "session", session)
+	case refused != nil && refused.Code == sessionpath.RefusedInvalid:
+		refusePathRequest(w, refused.Why)
 	case refused != nil:
-		writeChangeRefused(w, *refused)
+		writeInternal(w, "change the session's path", fmt.Errorf("the store refused with the code %q", refused.Code))
 	default:
-		answer := pathAnswer{Path: changed.Path, Link: changed.Link}
-		answer.Change, answer.FromPathEnds, answer.FromPathEnded = pathChangeOf(changed)
-		writeJSON(w, http.StatusOK, answer)
+		writeJSON(w, http.StatusOK, pathAnswer{Path: changed.Path})
 	}
 }
 
-func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused) {
-	why := func(reason string) string {
-		if refused.Before {
-			return "this move was refused before, for the same reason, and stays refused: a new try is a new move, with another transfer"
-		}
-		return reason
-	}
-	switch refused.Code {
-	case sessionpath.RefusedTryAgain:
-		refusePathForNow(w, pathsRestoring)
-	case sessionpath.RefusedInvalid:
-		writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, refused.Why, refused.Changed)
-	case sessionpath.RefusedNotOperator:
-		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any" is the operator's alone`, refused.Changed)
-	case sessionpath.RefusedNoPath:
-		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
-	case sessionpath.RefusedOtherPath:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(refused.Why), refused.Changed)
-	case sessionpath.RefusedChangeOpen:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedChangeOpen, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
-	case sessionpath.RefusedTransferUsed:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedTransferUsed, "the transfer is the id of another session's move", refused.Changed)
-	case sessionpath.RefusedProgramTooOld:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedProgramTooOld, why(`the session's last token request did not say that its program can run "to", or there was none: start or update the program`), refused.Changed)
-	case sessionpath.RefusedNotOffered:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedNotOffered, why("the stack does not offer native to this session"), refused.Changed)
-	default:
-		writeInternal(w, "change the session's path", fmt.Errorf("the store refused with the unknown code %q", refused.Code))
-	}
-}
-
-func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, who pathCaller) {
+func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, _ string) {
 	session, ok := pathSession(w, r)
-	paths := s.deps.SessionPaths
-	if !ok || paths.holdsReader(w, who) {
+	if !ok {
 		return
 	}
+	paths := s.deps.SessionPaths
 	state, err := paths.Store.Read(r.Context(), session)
 	if err != nil {
 		refusePathUnread(w, "read the session's path", err, "session", session)
@@ -369,7 +292,7 @@ func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, who pat
 
 const changedSessionsPage = 500
 
-func (s *server) readChangedSessions(w http.ResponseWriter, r *http.Request, who pathCaller) {
+func (s *server) readChangedSessions(w http.ResponseWriter, r *http.Request, _ string) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	known := err == nil
 	for name, values := range query {
@@ -389,11 +312,7 @@ func (s *server) readChangedSessions(w http.ResponseWriter, r *http.Request, who
 		refusePathRequest(w, "after is the next of the page before")
 		return
 	}
-	paths := s.deps.SessionPaths
-	if paths.holdsReader(w, who) {
-		return
-	}
-	page, next, err := paths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
+	page, next, err := s.deps.SessionPaths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
 	if err != nil {
 		refusePathUnread(w, "read the sessions whose path changed", err)
 		return

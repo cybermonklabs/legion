@@ -88,58 +88,6 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
-func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
-	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {
-		t.Helper()
-		hold := testnats.StartReplyHold(t, testnats.URL(t))
-		proxy := testnats.StartProxy(t, hold.URL())
-		client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
-			WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(client.Close)
-		t.Cleanup(proxy.Restore)
-		return client, proxy, hold
-	}
-	t.Run("publish", func(t *testing.T) {
-		subject := contracts.LegacyAgentSubject("ses_forward_publish")
-		client, proxy, hold := forwardClient(t)
-		held := hold.HoldFlush(subject)
-		proxy.FreezeServerReplies()
-		answered := make(chan jetStreamPlaceAnswer, 1)
-		go func() {
-			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait, Keep{})
-			if forward != nil {
-				defer func() { _, _ = forward.Wait() }()
-			}
-			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-		}()
-		awaitJetStreamPlaceSend(t, answered, held.Withheld(), "the PONG of the forward's pending flush to be withheld")
-		requireJetStreamPlaceLoss(t, client, proxy, answered)
-	})
-	t.Run("wait", func(t *testing.T) {
-		subject := contracts.LegacyAgentSubject("ses_forward_wait")
-		client, proxy, hold := forwardClient(t)
-		held := hold.Hold(subject)
-		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", jetStreamPlaceWait, Keep{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		testwait.Receive(t, "the stream acknowledgement to be withheld", held.Withheld())
-		proxy.FreezeServerReplies()
-		answered := make(chan jetStreamPlaceAnswer, 1)
-		go func() {
-			_, err := forward.Wait()
-			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-		}()
-		requireJetStreamPlaceLoss(t, client, proxy, answered)
-	})
-}
-
 type jetStreamPlaceAnswer struct {
 	err error
 	at  time.Time

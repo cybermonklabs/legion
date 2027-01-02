@@ -137,10 +137,6 @@ func serverWroteHeaders(header nats.Header) bool {
 	return false
 }
 
-// readStoredHeaders reads block, a header block as the stream stores it, as nats.go does, and says whether
-// the NATS server wrote it. A block in any other form than the one that listenerwire.ParseStoredHeaderBlock
-// reads counts as the server's: nats.go shows no header after the block's first empty line, and none at all
-// of a block that it cannot decode.
 func readStoredHeaders(block []byte) (header nats.Header, servers bool) {
 	if len(block) == 0 {
 		return nil, false
@@ -187,15 +183,6 @@ func (e LeaderEntry) WrittenByServer() bool { return e.Kind == LeaderServerWritt
 
 func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry, error) {
 	return leaderReadOf(kv.NewestFromLeader(ctx, key))
-}
-
-// ReadRevisionFromLeader reads key's message at revision from the stream's leader
-// (GetRevisionFromLeader) and classifies it as ReadFromLeader classifies the newest: a message the
-// server wrote is LeaderServerWritten, never a value. A revision the leader answers for no record
-// of key, a marker among them, is LeaderAbsent, since GetRevisionFromLeader answers those as the
-// key being absent.
-func (kv KeyValue) ReadRevisionFromLeader(ctx context.Context, key string, revision uint64) (LeaderEntry, error) {
-	return leaderReadOf(kv.GetRevisionFromLeader(ctx, key, revision))
 }
 
 func leaderReadOf(entry nats.KeyValueEntry, err error) (LeaderEntry, error) {

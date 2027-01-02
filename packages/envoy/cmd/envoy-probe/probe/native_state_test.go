@@ -10,8 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,10 +20,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe/mailtest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -261,8 +257,6 @@ type nativeRig struct {
 	client *cipherclient.Client
 	stop   context.CancelFunc
 	ended  chan struct{}
-	stays  atomic.Int32
-	left   atomic.Int32
 }
 
 func withNative(t *testing.T, test func(r *nativeRig)) {
@@ -275,38 +269,14 @@ func withNative(t *testing.T, test func(r *nativeRig)) {
 
 func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 	t.Helper()
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("an identity the stubs read not\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	broker, logs := &stubBroker{status: http.StatusOK, answer: offeredNative()}, &logtest.Buffer{}
+	client := brokerClient(t, broker)
 	r := &nativeRig{
-		stateRig: newStateRigOn(t, listener, roundtrip.Handler(listener.server.Config.Handler), nativeID),
-		t:        t, broker: &stubBroker{status: http.StatusOK, answer: offeredNative()}, hub: &stubHub{t: t, mail: mailtest.New(t, nativeID), answer: standing},
-		start: stateStart, logs: &logtest.Buffer{},
+		stateRig: newStateRigOn(t, listener, roundtrip.Handler(listener.server.Config.Handler), client, slog.New(slog.NewJSONHandler(logs, nil))),
+		t:        t, broker: broker, hub: &stubHub{t: t, mail: mailtest.New(t, nativeID), answer: standing},
+		start: stateStart, logs: logs, client: client,
 	}
-	key, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.client, err = cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(token), Session: nativeID,
-		NoLauncherCredential: true, Paths: []string{MailPathLegacy, MailPathNative}, HTTP: &http.Client{Transport: roundtrip.Handler(r.broker)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	presence := nativePresence(func(name string) string {
-		return map[string]string{"ENVOY_MACHINE_ID": "machine-1", "ENVOY_MACHINE_LABEL": " probe host "}[name]
-	})
-	r.probe.log = slog.New(slog.NewJSONHandler(r.logs, nil))
-	r.probe.instance = nativeProcess
-	r.probe.native = r.probe.newNativeSession(r.client, presence)
-	r.probe.native.listens = func(ctx context.Context) {
-		r.stays.Add(1)
-		<-ctx.Done()
-		r.left.Add(1)
-	}
-	r.probe.third = r.probe.native.onListener(r.probe.holder.http)
+	r.probe.native.instance = nativeProcess
 	return r
 }
 
@@ -448,8 +418,8 @@ func TestAnAnsweredNativeHeartbeatStands(t *testing.T) {
 			got.Host != want.Host || got.MachineLabel != want.MachineLabel || got.Title != want.Title || got.TmuxPlace != nil {
 			t.Errorf("the presence is %+v, want %+v", got, want)
 		}
-		if asked := r.broker.asked; !slices.Equal(slices.Compact(slices.Clone(asked)), []string{"legacy native"}) {
-			t.Errorf("the trades named the paths %q, want legacy native in each", asked)
+		if asked := r.broker.asked; !slices.Equal(slices.Compact(slices.Clone(asked)), []string{"native"}) {
+			t.Errorf("the trades named the paths %q, want native in each", asked)
 		}
 	})
 }
@@ -625,7 +595,7 @@ func TestAnUnreadableNativeAnswerDoesNotStand(t *testing.T) {
 	}
 }
 
-func TestASessionNotOfferedTheNativePathLeavesTodaysProbeAsItIs(t *testing.T) {
+func TestASessionNotOfferedTheNativePathDialsNoHub(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, code string
@@ -656,9 +626,6 @@ func TestASessionNotOfferedTheNativePathLeavesTodaysProbeAsItIs(t *testing.T) {
 				if r.hub.dials != 0 {
 					t.Errorf("the session dialled the hub %d times, want none: a login stores the session's path for good", r.hub.dials)
 				}
-				if stays, left := r.stays.Load(), r.left.Load(); stays != 1 || left != 0 {
-					t.Errorf("the session went to the listener %d times and left it %d times, want it there", stays, left)
-				}
 			})
 		})
 	}
@@ -668,17 +635,10 @@ func (r *nativeRig) stillSends() {
 	r.t.Helper()
 	at := stateStart.Add(time.Duration(r.sends+1) * DefaultInterval)
 	r.after(at.Sub(r.clock.Now()))
-	want := map[string]float64{}
-	for path, name := range paths[:nativeSessionPath] {
-		if words := r.deliver(r.t, r.listener.last(r.t, path)); !slices.Equal(words, []string{bus.RelayReplyReceived, bus.RelayReplyDone}) {
-			r.t.Fatalf("the probe answered its message on %s %v", name, words)
-		}
-		want[on(LastSendMetric, name)] = seconds(at)
-		want[SendsMetric+`{path="`+name+`",result="accepted"}`] = float64(r.sends)
-		want[on(SendToReceiptMetric+"_count", name)] = float64(r.sends)
-		want[on(OverdueTotalMetric, name)] = 0
-	}
-	r.expect(r.t, want)
+	r.expect(r.t, map[string]float64{
+		on(LastSendMetric, PathNativeSession):                     seconds(at),
+		SendsMetric + `{path="native_session",result="accepted"}`: float64(r.sends),
+	})
 }
 
 func TestTheNativePathCanBeOfferedAndWithdrawn(t *testing.T) {
@@ -1183,7 +1143,7 @@ func TestTheNativeSessionDialsNoServerThatOnlyAServerNames(t *testing.T) {
 	}
 }
 
-func TestTheNativeSessionsServersTakeTheRulesOfTheProbesOwn(t *testing.T) {
+func TestTheNativeSessionsServersTakeTheRulesOfTheBus(t *testing.T) {
 	t.Parallel()
 	const here, elsewhere, unreadable = "nats://127.0.0.1:4222", "nats://hub.example:4222", "nats://127.0.0.1:4222/a@b"
 	for _, row := range []struct {
@@ -1198,70 +1158,72 @@ func TestTheNativeSessionsServersTakeTheRulesOfTheProbesOwn(t *testing.T) {
 		{"through a proxy, allowed", elsewhere, map[string]string{natscred.SOCKS5ProxyEnvVar: "127.0.0.1:1080", bus.AllowRemoteEnvVar: "1"}, nil},
 		{"unreadable", unreadable, nil, bus.ErrUnreadableNATSURL},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newNativeRig(t, newStubListener(t))
-			r.probe.lookup = func(name string) (string, bool) { value, set := row.environment[name]; return value, set }
-			r.probe.settings.NativeNATSURLs = []string{row.server}
-			r.probe.settings.NATSURLs = []string{unreadable}
-			err := r.probe.Run(t.Context())
-			want := row.refusal
-			if want == nil {
-				want = bus.ErrUnreadableNATSURL
-			}
-			if named := err != nil && strings.Contains(err.Error(), NativeNATSURLsSetting); !errors.Is(err, want) || named != (row.refusal != nil) {
-				t.Errorf("Run ended with %v, want %v, and %s named only where its own server is refused", err, want, NativeNATSURLsSetting)
-			}
-		})
+		for setting, give := range map[string]func(*Settings){
+			NATSURLsSetting:       func(s *Settings) { s.NATSURLs = []string{row.server} },
+			NativeNATSURLsSetting: func(s *Settings) { s.NATSURLs, s.NativeNATSURLs = []string{unreadable}, []string{row.server} },
+		} {
+			t.Run(row.name+" in "+setting, func(t *testing.T) {
+				t.Parallel()
+				r := newNativeRig(t, newStubListener(t))
+				r.probe.lookup = func(name string) (string, bool) { value, set := row.environment[name]; return value, set }
+				give(&r.probe.settings)
+				if row.refusal == nil {
+					if servers, err := r.probe.nativeServers(); err != nil || !slices.Equal(servers, []string{row.server}) {
+						t.Errorf("the session dials %q (%v), want %s", servers, err, row.server)
+					}
+					return
+				}
+				err := r.probe.Run(t.Context())
+				if !errors.Is(err, row.refusal) || !strings.Contains(err.Error(), "the servers "+setting+" names") {
+					t.Errorf("Run ended with %v, want %v of the servers that %s names", err, row.refusal, setting)
+				}
+				if written := r.out.String(); written != "" {
+					t.Errorf("the probe wrote %q before it refused its servers, want nothing", written)
+				}
+			})
+		}
 	}
 }
 
-func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
+func TestTheSettingsNameASessionOfTheNativePathAndItsSender(t *testing.T) {
 	t.Parallel()
 	base := map[string]string{
-		ListenerURLSetting: "http://listener.example", NATSURLsSetting: "nats://127.0.0.1:4222", SessionSetting: "ses_holder", SenderSetting: "ses_sender",
-		RoleSetting: "probe", MetricsAddrSetting: "127.0.0.1:0",
+		ListenerURLSetting: "http://listener.example", NATSURLsSetting: "nats://127.0.0.1:4222", SenderSetting: "ses_sender",
+		NativeSessionSetting: "ses_native", MetricsAddrSetting: "127.0.0.1:0",
 	}
 	for _, row := range []struct {
-		name, value, token, servers string
-		refusal                     []string
+		name            string
+		set             map[string]string
+		session, server string
+		refusal         []string
 	}{
-		{"unset", "", "", "", nil},
-		{"unset beside a bearer file", "", "/a/bearer", "", nil},
-		{"a third session", " ses_native ", "", "", nil},
-		{"a third session on servers of its own", "ses_native", "", " nats://127.0.0.1:4223 , ", nil},
-		{"no id of the native path", "ses.native", "", "", []string{NativeSessionSetting}},
-		{"an id that the listener cannot serve", "ses/native", "", "", []string{NativeSessionSetting, "consumer"}},
-		{"the probe's session", "ses_holder", "", "", []string{NativeSessionSetting, SessionSetting}},
-		{"the probe's sender", "ses_sender", "", "", []string{NativeSessionSetting, SenderSetting}},
-		{"beside a bearer file", "ses_native", "/a/bearer", "", []string{NativeSessionSetting, TokenFileSetting}},
-		{"servers for no session", "", "", "nats://127.0.0.1:4223", []string{NativeNATSURLsSetting, NativeSessionSetting}},
-		{"a third session on a list of no server", "ses_native", "", ",", []string{NativeNATSURLsSetting}},
+		{"the required ones alone", nil, "ses_native", "", nil},
+		{"with white space", map[string]string{NativeSessionSetting: " ses_native "}, "ses_native", "", nil},
+		{"with servers of its own", map[string]string{NativeNATSURLsSetting: " nats://127.0.0.1:4223 , "}, "ses_native", "nats://127.0.0.1:4223", nil},
+		{"with a session id that holds a slash", map[string]string{NativeSessionSetting: "ses/native"}, "ses/native", "", nil},
+		{"with variables that the probe does not read", map[string]string{"ENVOY_PROBE_SESSION_ID": "ses_holder", "ENVOY_PROBE_ROLE": "probe"}, "ses_native", "", nil},
+		{"with no sender", map[string]string{SenderSetting: " "}, "", "", []string{SenderSetting}},
+		{"with no session", map[string]string{NativeSessionSetting: ""}, "", "", []string{NativeSessionSetting}},
+		{"with no id of the native path", map[string]string{NativeSessionSetting: "ses.native"}, "", "", []string{NativeSessionSetting}},
+		{"with the sender as the session", map[string]string{NativeSessionSetting: "ses_sender"}, "", "", []string{NativeSessionSetting, SenderSetting}},
+		{"with a list of no server", map[string]string{NativeNATSURLsSetting: ","}, "", "", []string{NativeNATSURLsSetting}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			settings, err := LoadSettings(func(name string) string {
-				switch name {
-				case NativeSessionSetting:
-					return row.value
-				case TokenFileSetting:
-					return row.token
-				case NativeNATSURLsSetting:
-					return row.servers
+				if value, set := row.set[name]; set {
+					return value
 				}
 				return base[name]
 			})
 			if row.refusal == nil {
-				if err != nil || settings.NativeSessionID != strings.TrimSpace(row.value) {
-					t.Fatalf("LoadSettings gave the session %q and %v, want %q", settings.NativeSessionID, err, strings.TrimSpace(row.value))
-				}
-				if got, want := strings.Join(settings.NativeNATSURLs, ","), strings.Trim(row.servers, " ,"); got != want {
-					t.Errorf("LoadSettings gave that session the servers %q, want %q", got, want)
+				if err != nil || settings.NativeSessionID != row.session || settings.SenderID != "ses_sender" || strings.Join(settings.NativeNATSURLs, ",") != row.server {
+					t.Fatalf("LoadSettings gave %+v (%v), want the session %s and its servers %q", settings, err, row.session, row.server)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("LoadSettings took %q, want it refused", row.value)
+				t.Fatalf("LoadSettings took %v, want it refused", row.set)
 			}
 			for _, setting := range row.refusal {
 				if !strings.Contains(err.Error(), setting) {

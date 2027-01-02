@@ -86,36 +86,3 @@ func TestTheReadServiceAnswersTheOperatorInItsOwnPart(t *testing.T) {
 	require.Empty(t, refusals)
 	intakePublishRefused(t, service, refusals, natsgrant.OperatorInbox+".other.1", "an answer")
 }
-
-func TestOnlyTheMoveToolAsksForTheEndOfAnySession(t *testing.T) {
-	t.Parallel()
-	session, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	grants := map[string]natsgrant.Permissions{
-		"service": natsgrant.CatchupAnswer(), "tool": natsgrant.SessionMove(), "session": session,
-		"listener": natsgrant.Listener("example-hub", storeWords), "dispatch": natsgrant.Dispatch("example-hub", storeWords),
-	}
-	seeds := map[string]string{}
-	var users []testnats.GrantedUser
-	for name, grant := range grants {
-		seed, public := testnats.User(t)
-		seeds[name], users = seed, append(users, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(grant)})
-	}
-	server := testnats.StartGranted(t, users...)
-	service, refusals := intakeSeedConnection(t, server.URL(), seeds["service"], nats.CustomInboxPrefix(natsgrant.CatchupAnswerInbox))
-	_, err = service.QueueSubscribe(native.CatchupMoveEndPrefix+"*", natsgrant.CatchupQueue, func(msg *nats.Msg) { _ = msg.Respond([]byte(msg.Subject)) })
-	require.NoError(t, err)
-	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
-	subject, err := native.CatchupMoveEndSubject("ses_a")
-	require.NoError(t, err)
-	tool, errs := intakeSeedConnection(t, server.URL(), seeds["tool"], nats.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
-	answer := publishAnswer(t, tool, errs, subject, "tool")
-	require.NotNil(t, answer, "the hub refuses the tool")
-	require.Equal(t, subject, string(answer.Data))
-	require.Empty(t, refusals)
-	for _, name := range []string{"session", "listener", "dispatch"} {
-		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
-		intakePublishRefused(t, conn, errs, subject, name)
-	}
-	intakePublishRefused(t, service, refusals, natsgrant.SessionMoveInbox+".other.1", "an answer")
-}

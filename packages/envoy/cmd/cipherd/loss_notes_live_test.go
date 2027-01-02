@@ -381,9 +381,7 @@ func TestALossIsCutWithinTenSeconds(t *testing.T) {
 			case "new-path":
 				path = "native"
 			case "old-path":
-				if status, answer := s.ask(t, p.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
-					t.Fatalf("the operator's step = %d %v, want 200", status, answer)
-				}
+				s.change(t, p.name, pathAsked{From: "none", To: "legacy"})
 			case "old-program":
 				loses.enters(t, p.name, by, private).conn.Close()
 				ask.Del(oauthwire.FormPaths)

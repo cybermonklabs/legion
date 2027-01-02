@@ -1,90 +1,69 @@
 #!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 import type { PiApi } from "@legion/pi-shared/pi-types";
-import { plainTimers } from "../../src/session-timers";
-import { type BranchEntry, createStandInHost, type EventHandler } from "../../test/stand-in-host";
-
-const ROLE_CLAIM_ENTRY = "envoy-role-claim";
+import { createStandInHost, type EventHandler } from "../../test/stand-in-host";
 
 interface Command {
   readonly id?: string;
   readonly op?: string;
   readonly session?: string;
   readonly reason?: string;
-  readonly roles?: readonly (string | null)[];
-  readonly branch?: readonly BranchEntry[];
-  readonly name?: string;
-  readonly args?: Record<string, unknown>;
-  readonly everyMs?: number;
 }
 
-const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ROLE_TAKEOVER_PLUGIN, ENVOY_HEARTBEAT_MS } =
-  process.env;
+interface JournalRow {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly timestamp: string;
+  readonly type: string;
+  readonly [field: string]: unknown;
+}
+
+const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ROLE_TAKEOVER_PLUGIN } = process.env;
 const { default: envoyExtension }: typeof import("../../extensions/envoy") = await import(
   ROLE_TAKEOVER_PLUGIN ?? "../../extensions/envoy"
 );
 const cwd = ROLE_TAKEOVER_CWD ?? process.cwd();
-const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 
 let sessionID = "";
-const armed = Promise.withResolvers<() => void>();
-let heartbeatPass = armed.promise;
-let heartbeatTimer: Timer | undefined;
-let ticking: Timer | undefined;
+const { handlers, messages, pi, userMessages } = createStandInHost();
+const journal: JournalRow[] = [];
 
-// The registry heartbeat runs on a plain timer (src/session-timers.ts) of the plugin this tree
-// holds. The driver holds it and runs it only when asked, as it did the host's timer; the host's
-// timers here run nothing, and the hand-back's one shares the heartbeat's cadence.
-const runPlainInterval = plainTimers.setInterval;
-const stopPlainInterval = plainTimers.clearInterval;
-plainTimers.setInterval = (run: () => void, delayMs: number): Timer => {
-  if (delayMs !== heartbeatMs) return runPlainInterval(run, delayMs);
-  armed.resolve(run);
-  heartbeatPass = Promise.resolve(run);
-  heartbeatTimer = runPlainInterval(() => undefined, delayMs);
-  return heartbeatTimer;
-};
-plainTimers.clearInterval = (handle: Timer): void => {
-  if (handle === heartbeatTimer) {
-    heartbeatPass = Promise.resolve(() => undefined);
-    heartbeatTimer = undefined;
-  }
-  stopPlainInterval(handle);
-};
-const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
-const journal: object[] = [];
-const appendEntry = pi.appendEntry;
-const entryHost: { appendEntry: typeof appendEntry } = pi;
-entryHost.appendEntry = (customType, data) => {
-  appendEntry(customType, data);
-  journal.push({
-    type: "custom",
-    id: `entry-${journal.length}`,
+function append(type: string, fields: Readonly<Record<string, unknown>>): JournalRow {
+  const row: JournalRow = {
+    ...fields,
+    type,
+    id: crypto.randomUUID(),
+    parentId: journal.at(-1)?.id ?? null,
     timestamp: new Date().toISOString(),
-    customType,
-    data,
-  });
-};
-
-const sessionManager = {
-  getSessionId: () => sessionID,
-  getSessionName: () => undefined,
-  getBranch: (): readonly unknown[] => journal,
-  getEntries: (): readonly unknown[] => journal,
-  getSessionFile: () => undefined,
-  ensureOnDisk: async (): Promise<void> => undefined,
-};
+  };
+  journal.push(row);
+  return row;
+}
 
 const context = {
   cwd,
   hasUI: true,
   agent: { kind: "main" as const },
-  sessionManager,
+  sessionManager: {
+    getSessionId: () => sessionID,
+    getSessionName: () => undefined,
+    getBranch: (): readonly unknown[] => [...journal],
+    getEntries: (): readonly unknown[] => [...journal],
+    getEntry: (id: string) => journal.find((row) => row.id === id),
+    getLeafId: () => journal.at(-1)?.id ?? null,
+    getSessionFile: () => undefined,
+    ensureOnDisk: async (): Promise<void> => undefined,
+    flushSyncThenConfirm: async (): Promise<void> => undefined,
+  },
   isIdle: () => true,
   hasPendingMessages: () => false,
-  setInterval: () => undefined,
-  setTimeout: (callback: () => void) => {
-    setTimeout(callback, 0);
+  withdrawsQueuedCards: true as const,
+  withdrawQueued: () => ({ withdrawn: [], taken: [] }),
+  setInterval: (callback: () => void, intervalMs: number) => {
+    setInterval(callback, intervalMs);
+  },
+  setTimeout: (callback: () => void, delayMs: number) => {
+    setTimeout(callback, delayMs);
   },
   ui: {
     notify: (message: string, level: string) => {
@@ -97,44 +76,38 @@ const context = {
   },
 };
 
-const recordCard = pi.sendMessage;
-const host: { sendMessage: typeof recordCard } = pi;
-host.sendMessage = (message, options) => {
-  recordCard(message, options);
+const sendMessage: typeof pi.sendMessage = (message, options) => {
+  pi.sendMessage(message, options);
   queueMicrotask(() => {
-    journal.push({
-      ...message,
-      type: "custom_message",
-      id: `entry-${journal.length}`,
-      timestamp: new Date().toISOString(),
-    });
+    const row = append("custom_message", { ...message });
     void handlers.get("message_end")?.(
-      { message: { role: "custom", ...message, timestamp: Date.now() } },
+      { message: { ...message, role: "custom", timestamp: Date.parse(row.timestamp) } },
       context
     );
   });
 };
 
-await envoyExtension(pi as unknown as PiApi);
+const sendUserInput: NonNullable<PiApi["sendUserInput"]> = async (text, options) => {
+  const tag = options?.tag;
+  const message = {
+    role: "user",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+    ...(tag === undefined ? {} : { tag }),
+  };
+  userMessages.push({ content: text, options });
+  append("message", { message });
+  await handlers.get("message_start")?.({ message }, context);
+  await handlers.get("message_end")?.({ message }, context);
+  return { handled: "prompt" };
+};
 
-function setBranch(
-  roles: readonly (string | null)[] | undefined,
-  branch?: readonly BranchEntry[]
-): void {
-  if (roles === undefined && branch === undefined) return;
-  entries.length = 0;
-  journal.length = 0;
-  if (branch !== undefined) {
-    entries.push(...branch);
-    journal.push(...branch);
-    return;
-  }
-  for (const role of roles ?? []) {
-    const entry: BranchEntry = { type: "custom", customType: ROLE_CLAIM_ENTRY, data: { role } };
-    entries.push(entry);
-    journal.push(entry);
-  }
-}
+await envoyExtension({
+  ...pi,
+  appendEntry: (customType: string, data: unknown) => void append("custom", { customType, data }),
+  sendMessage,
+  sendUserInput,
+} as unknown as PiApi);
 
 function handlerFor(event: string): EventHandler {
   const handler = handlers.get(event);
@@ -144,60 +117,21 @@ function handlerFor(event: string): EventHandler {
 
 async function run(command: Command): Promise<Record<string, unknown>> {
   switch (command.op) {
-    case "start": {
+    case "start":
       sessionID = command.session ?? "";
-      setBranch(command.roles ?? [], command.branch);
       await handlerFor("session_start")({}, context);
       return { session: sessionID };
-    }
-    case "switch": {
+    case "switch":
       await handlerFor("session_before_switch")({ reason: command.reason }, context);
       sessionID = command.session ?? sessionID;
-      setBranch(command.roles);
+      journal.length = 0;
       await handlerFor("session_switch")({ reason: command.reason }, context);
       return { session: sessionID };
-    }
-    case "tree": {
-      sessionID = command.session ?? sessionID;
-      setBranch(command.roles);
-      await handlerFor("session_tree")({}, context);
-      return { session: sessionID };
-    }
-    case "tool": {
-      const tool = tools.find((candidate) => candidate.name === command.name);
-      if (tool === undefined) throw new Error(`no tool named ${command.name}`);
-      return {
-        result: await tool.execute("smoke", command.args ?? {}, undefined, undefined, context),
-      };
-    }
-    case "shutdown":
-      await handlerFor("session_shutdown")({}, context);
-      return { session: sessionID };
-    case "heartbeat": {
-      const pass = await heartbeatPass;
-      pass();
-      return { session: sessionID };
-    }
-    case "heartbeats": {
-      if (ticking !== undefined) throw new Error("heartbeats are already ticking");
-      await armed.promise;
-      const beat = (): void => void heartbeatPass.then((pass) => pass());
-      ticking = setInterval(beat, command.everyMs ?? heartbeatMs);
-      return { session: sessionID };
-    }
-    case "heartbeats-stop": {
-      if (ticking === undefined) throw new Error("no heartbeats are ticking");
-      clearInterval(ticking);
-      ticking = undefined;
-      return { session: sessionID };
-    }
     case "deliveries":
       return {
         deliveries: [...messages],
         turns: userMessages.map((turn) => turn.content),
       };
-    case "entries":
-      return { entries: [...entries] };
     default:
       throw new Error(`unknown op ${command.op}`);
   }

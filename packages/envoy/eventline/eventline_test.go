@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -38,9 +36,8 @@ func TestAProcessCopy(t *testing.T) {
 	switch role := os.Getenv(copyRole); role {
 	case "":
 	case "start":
-		log := eventline.Start(eventline.Daemon, "replica-copy")
-		eventline.NewSessionStart("ses_copy").Write()
-		fmt.Printf("lifetime %s %s\n", log.LifetimeID(), log.LifetimeStart().Format(time.RFC3339Nano))
+		eventline.Start(eventline.Daemon, "replica-copy")
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_copy").Write()
 		eventline.Stop()
 	case "start twice":
 		eventline.Start(eventline.Daemon, "replica-copy")
@@ -48,11 +45,9 @@ func TestAProcessCopy(t *testing.T) {
 		eventline.Start(eventline.Daemon, "replica-copy")
 	case "write before start":
 		writeEachLine()
-		eventline.RegisterRolesHeld(func() int { return 2 })
 		fmt.Fprintln(os.Stderr, startMarker)
-		eventline.Start(eventline.Listener, "replica-copy", eventline.AwaitRolesHeld())
+		eventline.Start(eventline.Listener, "replica-copy")
 		writeEachLine()
-		eventline.RegisterRolesHeld(func() int { return 2 })
 		eventline.Stop()
 	default:
 		t.Fatalf("%s=%q names no role of a copy", copyRole, role)
@@ -115,26 +110,22 @@ func number(entry map[string]any, key string) float64 {
 
 // Each of two processes that start makes a lifetime of its own: a different id of 32 lower-case
 // hexadecimal digits, a start in RFC 3339 in UTC, and its own line sequence from 1, its mark at
-// Start first. Every line carries the stamp the process's Log answers, the start in the same text
-// whether written with a fraction of a second or without.
+// Start first. Every line of a process carries the same id and start.
 func TestTwoStartsInTwoProcessesGiveTwoLifetimeIDs(t *testing.T) {
 	t.Parallel()
 	seen := map[string]bool{}
 	for range 2 {
-		stdout, stderr := runCopy(t, "start")
-		var id, start string
-		if _, err := fmt.Sscanf(stdout, "lifetime %s %s\n", &id, &start); err != nil {
-			t.Fatalf("the copy's standard output %q names no lifetime: %v", stdout, err)
-		}
-		if !lifetimeIDForm.MatchString(id) {
-			t.Errorf("LifetimeID() = %q, want 32 lower-case hexadecimal digits", id)
-		}
-		if _, err := time.Parse(time.RFC3339, start); err != nil || !strings.HasSuffix(start, "Z") {
-			t.Errorf("LifetimeStart() = %q, want RFC 3339 in UTC (%v)", start, err)
-		}
+		_, stderr := runCopy(t, "start")
 		lines := decodeLines(t, stderr)
-		if len(lines) != 2 || lines[0]["event"] != "envoy.mark" || lines[1]["event"] != "envoy.session_start" {
-			t.Fatalf("the copy wrote %v; want its mark at Start, then its session start", lines)
+		if len(lines) != 2 || lines[0]["event"] != "envoy.mark" || lines[1]["event"] != "envoy.role_send" {
+			t.Fatalf("the copy wrote %v; want its mark at Start, then its role send", lines)
+		}
+		id, start := fmt.Sprint(lines[0]["lifetime_id"]), fmt.Sprint(lines[0]["lifetime_start"])
+		if !lifetimeIDForm.MatchString(id) {
+			t.Errorf("lifetime_id = %q, want 32 lower-case hexadecimal digits", id)
+		}
+		if _, err := time.Parse("2006-01-02T15:04:05Z", start); err != nil {
+			t.Errorf("lifetime_start = %q, want RFC 3339 in UTC, to the second (%v)", start, err)
 		}
 		for i, line := range lines {
 			if line["lifetime_id"] != id || line["lifetime_start"] != start || line["line"] != float64(i+1) ||
@@ -158,8 +149,7 @@ func TestASecondStartInOneProcessPanics(t *testing.T) {
 	}
 }
 
-// Before Start each write does nothing, a registration of roles held among them; after it, the
-// same writes write their lines.
+// Before Start each write does nothing; after it, the same writes write their lines.
 func TestNothingIsWrittenBeforeStart(t *testing.T) {
 	t.Parallel()
 	_, stderr := runCopy(t, "write before start")
@@ -185,9 +175,8 @@ func TestNothingIsWrittenBeforeStart(t *testing.T) {
 	}
 }
 
-// A program that registers no roles held marks at its Start, with line 1 and last_line 0 and no
-// roles_held, and then once each interval: each mark takes the next line number and carries the
-// one issued before it.
+// A program marks at its Start, with line 1 and last_line 0, and then once each interval: each mark
+// takes the next line number and carries the one issued before it.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMarkTakesTheNextLineAndCarriesTheLineIssuedBeforeIt(t *testing.T) {
@@ -206,85 +195,17 @@ func TestAMarkTakesTheNextLineAndCarriesTheLineIssuedBeforeIt(t *testing.T) {
 		t.Fatalf("the first mark = %v, want %v", first[0], want)
 	}
 	for range 3 {
-		eventline.NewSessionStart("ses_a").Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_a").Write()
 	}
 	testwait.Until(t, "a mark after the three lines", func() (float64, bool) {
 		line := number(lastMark(lines.Entries(t)), "line")
 		return line, line > 4
 	})
 	for _, mark := range marks(lines.Entries(t)) {
-		if _, held := mark["roles_held"]; held || mark["last_line"] != number(mark, "line")-1 {
-			t.Errorf("mark %v: want last_line one below its line, and no roles_held", mark)
+		if mark["last_line"] != number(mark, "line")-1 {
+			t.Errorf("mark %v: want last_line one below its line", mark)
 		}
 	}
-}
-
-// The listener's Log writes no mark until the listener registers its count of roles held; that
-// registration writes its first mark at once, on the next line, and every mark from then on
-// carries the count as it stands.
-//
-//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestEveryMarkOfTheListenerCarriesTheRolesHeldItRegistered(t *testing.T) {
-	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", 2*time.Millisecond, eventline.AwaitRolesHeld())
-	eventline.NewSessionStart("ses_a").Write()
-	eventline.NewSessionEnd("ses_a", eventline.SessionEndLapsed).Write()
-	if entries := lines.Entries(t); len(entries) != 2 || len(marks(entries)) != 0 {
-		t.Fatalf("before the registration the Log wrote %v; want the two lines and no mark", entries)
-	}
-	var held atomic.Int64
-	held.Store(4)
-	eventline.RegisterRolesHeld(func() int { return int(held.Load()) })
-	entries := lines.Entries(t)
-	if len(entries) < 3 {
-		t.Fatalf("the registration left %v; want its mark after the two lines", entries)
-	}
-	want := map[string]any{
-		"time": entries[2]["time"], "severity": "INFO", "message": "envoy.mark", "event": "envoy.mark",
-		"program": "listener", "replica": "replica-a",
-		"lifetime_id": entries[0]["lifetime_id"], "lifetime_start": entries[0]["lifetime_start"],
-		"line": float64(3), "last_line": float64(2), "roles_held": float64(4),
-	}
-	if !maps.Equal(entries[2], want) {
-		t.Fatalf("the registration's mark = %v, want %v", entries[2], want)
-	}
-	held.Store(7)
-	testwait.Until(t, "a mark with roles_held 7", func() (float64, bool) {
-		count := number(lastMark(lines.Entries(t)), "roles_held")
-		return count, count == 7
-	})
-	for _, mark := range marks(lines.Entries(t)) {
-		if count := mark["roles_held"]; count != float64(4) && count != float64(7) {
-			t.Errorf("mark %v: want roles_held 4 or 7", mark)
-		}
-	}
-}
-
-// Roles held are registered once, and only with a Log whose start awaits them: a second
-// registration, or one with a Log that already marks without them, would leave a mark of the
-// lifetime without roles_held or with a count of another registry.
-//
-//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestRolesHeldAreRegisteredOnceAndOnlyWhereTheStartAwaitsThem(t *testing.T) {
-	count := func() int { return 1 }
-	t.Run("a Log that marks without them", func(t *testing.T) {
-		eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-		if recovered := panics(func() { eventline.RegisterRolesHeld(count) }); recovered == nil {
-			t.Fatal("RegisterRolesHeld returned; want a panic")
-		}
-	})
-	t.Run("a second registration", func(t *testing.T) {
-		eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour, eventline.AwaitRolesHeld())
-		eventline.RegisterRolesHeld(count)
-		if recovered := panics(func() { eventline.RegisterRolesHeld(count) }); recovered == nil {
-			t.Fatal("the second RegisterRolesHeld returned; want a panic")
-		}
-	})
-}
-
-func panics(f func()) (recovered any) {
-	defer func() { recovered = recover() }()
-	f()
-	return nil
 }
 
 // Lines written from many goroutines at once, of every kind, and the marks between them, take the
@@ -428,7 +349,7 @@ func within(t *testing.T, what string, done <-chan struct{}) {
 func sessionsAndLines(entries []map[string]any) []string {
 	got := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		name, ok := entry["session"]
+		name, ok := entry["caller"]
 		if !ok {
 			name = entry["event"]
 		}
@@ -453,7 +374,7 @@ func TestAWriteWaitsForNoOutputAndTheNextLinesTakeLaterNumbers(t *testing.T) {
 	go func() {
 		defer close(wrote)
 		for _, session := range []string{"ses_1", "ses_2", "ses_3"} {
-			eventline.NewSessionStart(session).Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, session).Write()
 		}
 	}()
 	within(t, "three writes returned while the output took nothing; want each to return at once", wrote)
@@ -483,23 +404,23 @@ func TestALineTheFullQueueHasNoRoomForIsLostAsAGap(t *testing.T) {
 	wrote := make(chan struct{})
 	go func() {
 		defer close(wrote)
-		eventline.NewSessionStart("ses_written").Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_written").Write()
 		<-waiting
 		for i := range queueLength + dropped {
-			eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, fmt.Sprintf("ses_%d", i)).Write()
 		}
 	}()
 	within(t, "the writes returned while the output took nothing; want each to return at once", wrote)
 	release()
 	log.Flush()
-	eventline.NewSessionStart("ses_after").Write()
+	eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_after").Write()
 	log.Flush()
 	entries := decodeLines(t, output.String())
 	var numbers []float64
 	sessions := map[string]float64{}
 	for _, entry := range entries {
 		numbers = append(numbers, number(entry, "line"))
-		if session, ok := entry["session"].(string); ok {
+		if session, ok := entry["caller"].(string); ok {
 			sessions[session] = number(entry, "line")
 		}
 	}
@@ -540,16 +461,16 @@ func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
 	wrote := make(chan struct{})
 	go func() {
 		defer close(wrote)
-		eventline.NewSessionStart("ses_written").Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_written").Write()
 		<-waiting
 		for i := range written {
-			eventline.NewSessionStart(fmt.Sprintf("ses_%04d", i) + strings.Repeat("x", sessionBytes-len("ses_0000"))).Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, fmt.Sprintf("ses_%04d", i)+strings.Repeat("x", sessionBytes-len("ses_0000"))).Write()
 		}
 	}()
 	within(t, "the writes returned while the output took nothing; want each to return at once", wrote)
 	release()
 	log.Flush()
-	eventline.NewSessionStart("ses_after").Write()
+	eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_after").Write()
 	log.Flush()
 	entries := decodeLines(t, output.String())
 	held := len(entries) - len([]string{"envoy.mark", "ses_written", "ses_after"})
@@ -587,7 +508,7 @@ func TestALongTextOfACallerTakesNoOtherLinesPlace(t *testing.T) {
 	log.Flush()
 	waiting, release := output.hold()
 	t.Cleanup(release)
-	eventline.NewSessionStart("ses_written").Write()
+	eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_written").Write()
 	within(t, "the Log's writer wrote to the output", waiting)
 	for range long {
 		eventline.NewRoleSend(eventline.ViaPublish, text, eventline.CallerOther, text).Write()
@@ -596,11 +517,11 @@ func TestALongTextOfACallerTakesNoOtherLinesPlace(t *testing.T) {
 		eventline.Hand(slog.NewJSONHandler(output, nil), record)
 	}
 	for i := range others {
-		eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, fmt.Sprintf("ses_%d", i)).Write()
 	}
 	release()
 	log.Flush()
-	sends, records, sessions := 0, 0, 0
+	sends, records, short := 0, 0, 0
 	for _, entry := range decodeLines(t, output.String()) {
 		socket, _ := entry["socket"].(map[string]any)
 		switch {
@@ -608,13 +529,13 @@ func TestALongTextOfACallerTakesNoOtherLinesPlace(t *testing.T) {
 			sends++
 		case socket["reason"] == bounded:
 			records++
-		case entry["event"] == "envoy.session_start":
-			sessions++
+		case entry["event"] == "envoy.role_send":
+			short++
 		}
 	}
-	if sends != long || records != long || sessions != others+1 {
-		t.Errorf("the output took %d role sends and %d handed records with their texts bounded and %d session starts; want %d, %d and %d",
-			sends, records, sessions, long, long, others+1)
+	if sends != long || records != long || short != others+1 {
+		t.Errorf("the output took %d role sends and %d handed records with their texts bounded and %d short role sends; want %d, %d and %d",
+			sends, records, short, long, long, others+1)
 	}
 }
 
@@ -634,7 +555,7 @@ func TestAQueuedEntryHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
 	log.Flush()
 	waiting, release := output.hold()
 	t.Cleanup(release)
-	eventline.NewSessionStart("ses_written").Write()
+	eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_written").Write()
 	within(t, "the Log's writer wrote to the output", waiting)
 	heap := func() int64 {
 		runtime.GC()
@@ -647,7 +568,7 @@ func TestAQueuedEntryHoldsOnlyTheStringsTheQueueCounts(t *testing.T) {
 	}
 	before := heap()
 	for i := range written {
-		eventline.NewSessionStart(trimmed("ses", i)).Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, trimmed("ses", i)).Write()
 	}
 	if grown := heap() - before; grown > megabyte {
 		t.Fatalf("while %d lines wait in the queue the heap grew %d bytes, want a few lines' worth, under %d", written, grown, megabyte)
@@ -699,7 +620,7 @@ func TestAStopWritesWhatWasQueuedWithinItsBound(t *testing.T) {
 		waiting, release := output.hold()
 		t.Cleanup(release)
 		for i := range 100 {
-			eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, fmt.Sprintf("ses_%d", i)).Write()
 		}
 		within(t, "the Log's writer wrote to the output", waiting)
 		stopped := make(chan struct{})
@@ -715,12 +636,12 @@ func TestAStopWritesWhatWasQueuedWithinItsBound(t *testing.T) {
 		release()
 		within(t, "the stop returned", stopped)
 		entries := decodeLines(t, output.String())
-		if len(entries) != 101 || number(entries[100], "line") != 101 || entries[100]["session"] != "ses_99" {
+		if len(entries) != 101 || number(entries[100], "line") != 101 || entries[100]["caller"] != "ses_99" {
 			t.Fatalf("after the stop the output holds %d lines, the last %v; want the mark and the 100 queued lines, ses_99 at 101", len(entries), entries[len(entries)-1])
 		}
-		eventline.NewSessionStart("ses_after_stop").Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_after_stop").Write()
 		log.Flush()
-		if after := decodeLines(t, output.String()); len(after) != 102 || after[101]["session"] != "ses_after_stop" || number(after[101], "line") != 102 {
+		if after := decodeLines(t, output.String()); len(after) != 102 || after[101]["caller"] != "ses_after_stop" || number(after[101], "line") != 102 {
 			t.Errorf("after a line written after the stop the output holds %v; want that line as line 102", after[100:])
 		}
 	})
@@ -732,7 +653,7 @@ func TestAStopWritesWhatWasQueuedWithinItsBound(t *testing.T) {
 			log.Flush()
 			waiting, release := output.hold()
 			defer release()
-			eventline.NewSessionStart("ses_held").Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_held").Write()
 			<-waiting
 			began := time.Now()
 			eventline.Stop()
@@ -745,9 +666,7 @@ func TestAStopWritesWhatWasQueuedWithinItsBound(t *testing.T) {
 
 // A stop by a deadline waits for the queued lines until that deadline at the latest, however long
 // the output takes nothing, and not at all once it has passed; called again, it waits again by its
-// own deadline. A mark that waits on the program's count of roles held does not hold it past its
-// deadline either, the first mark, which the registration of that count writes, among them. With
-// no Log installed it waits for nothing.
+// own deadline. With no Log installed it waits for nothing.
 //
 //nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
 func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
@@ -759,7 +678,7 @@ func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
 			log.Flush()
 			waiting, release := output.hold()
 			defer release()
-			eventline.NewSessionStart("ses_held").Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_held").Write()
 			<-waiting
 			for _, by := range []time.Duration{2 * time.Second, time.Second, 0, -time.Second} {
 				began := time.Now()
@@ -769,46 +688,6 @@ func TestAStopByADeadlineWaitsNoLaterThanIt(t *testing.T) {
 				}
 			}
 		})
-	})
-	t.Run("a mark waiting on the roles held", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			_, restore := eventline.InstallForTest(eventline.Listener, "replica-a", io.Discard, eventline.MarkEvery(time.Minute), eventline.AwaitRolesHeld())
-			defer restore()
-			counting, answer := make(chan struct{}), make(chan struct{})
-			calls := 0
-			eventline.RegisterRolesHeld(func() int {
-				if calls++; calls == 2 {
-					close(counting)
-					<-answer
-				}
-				return 1
-			})
-			<-counting
-			began := time.Now()
-			eventline.StopBy(began.Add(time.Second))
-			if waited := time.Since(began); waited != time.Second {
-				t.Errorf("a stop by 1s from now waited %v for a mark waiting on the roles held; want 1s", waited)
-			}
-			close(answer)
-		})
-	})
-	t.Run("the first mark waiting on the roles held", func(t *testing.T) {
-		_, restore := eventline.InstallForTest(eventline.Listener, "replica-a", io.Discard, eventline.MarkEvery(time.Hour), eventline.AwaitRolesHeld())
-		t.Cleanup(restore)
-		counting, answer := make(chan struct{}), make(chan struct{})
-		t.Cleanup(func() { close(answer) })
-		go eventline.RegisterRolesHeld(func() int {
-			close(counting)
-			<-answer
-			return 1
-		})
-		within(t, "the first mark asked for the roles held", counting)
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			eventline.StopBy(time.Now().Add(100 * time.Millisecond))
-		}()
-		within(t, "a stop by 100ms from now returned while the first mark waited on the roles held", stopped)
 	})
 	t.Run("no Log", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -834,10 +713,10 @@ func TestARestoreThatFindsTheQueueFullStillEndsTheWriter(t *testing.T) {
 		log, restore := eventline.InstallForTest(eventline.Dispatch, "replica-a", output, eventline.MarkEvery(time.Hour))
 		log.Flush()
 		waiting, release := output.hold()
-		eventline.NewSessionStart("ses_written").Write()
+		eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_written").Write()
 		<-waiting
 		for i := range queueLength {
-			eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, fmt.Sprintf("ses_%d", i)).Write()
 		}
 		began := time.Now()
 		restore()
@@ -847,7 +726,7 @@ func TestARestoreThatFindsTheQueueFullStillEndsTheWriter(t *testing.T) {
 		release()
 		synctest.Wait()
 		entries := decodeLines(t, output.String())
-		if last := fmt.Sprintf("ses_%d", queueLength-1); len(entries) != 2+queueLength || entries[len(entries)-1]["session"] != last {
+		if last := fmt.Sprintf("ses_%d", queueLength-1); len(entries) != 2+queueLength || entries[len(entries)-1]["caller"] != last {
 			t.Fatalf("once the output took lines again it held %d lines, the last %v; want the mark, ses_written and the %d queued, %s last",
 				len(entries), entries[len(entries)-1], queueLength, last)
 		}
@@ -874,14 +753,15 @@ func TestARecordHandedToTheLogWaitsForNoOutput(t *testing.T) {
 	})
 	t.Run("with a Log whose output takes nothing", func(t *testing.T) {
 		output := &heldOutput{}
-		log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.AwaitRolesHeld())
+		log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.MarkEvery(time.Hour))
 		t.Cleanup(restore)
+		log.Flush()
 		waiting, release := output.hold()
 		t.Cleanup(release)
 		handed := make(chan struct{})
 		go func() {
 			defer close(handed)
-			eventline.NewSessionStart("ses_before").Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_before").Write()
 			eventline.Hand(slog.NewJSONHandler(output, nil), record(7))
 		}()
 		within(t, "the write and the hand returned while the output took nothing; want each to return at once", handed)
@@ -889,8 +769,8 @@ func TestARecordHandedToTheLogWaitsForNoOutput(t *testing.T) {
 		release()
 		log.Flush()
 		entries := decodeLines(t, output.String())
-		if len(entries) != 2 || entries[0]["session"] != "ses_before" || entries[1]["msg"] != "a handed record" || entries[1]["record_seq"] != 7.0 {
-			t.Fatalf("the output took %v; want the line, then the handed record", entries)
+		if len(entries) != 3 || entries[1]["caller"] != "ses_before" || entries[2]["msg"] != "a handed record" || entries[2]["record_seq"] != 7.0 {
+			t.Fatalf("the output took %v; want the mark, the line, then the handed record", entries)
 		}
 	})
 }

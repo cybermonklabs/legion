@@ -42,11 +42,10 @@ type commitTagRow struct {
 }
 
 type receipt struct {
-	EventID   int64
-	Recv      int64
-	Agent     bool
-	Published int64
-	Session   string
+	EventID int64
+	Recv    int64
+	Agent   bool
+	Session string
 }
 
 type sessionWindow struct {
@@ -99,7 +98,6 @@ type eventsSummary struct {
 	DeliveryMsFromSent         stat                     `json:"delivery_ms_from_sent"`
 	DeliveryMsFromArrival      stat                     `json:"delivery_ms_from_arrival"`
 	DeliveryMsFromCommit       stat                     `json:"delivery_ms_from_commit"`
-	DeliveryMsFromPublish      stat                     `json:"delivery_ms_from_publish"`
 	IssueTopicReceipts         int                      `json:"issue_topic_receipts"`
 	ExpectedIssueTopicReceipts int                      `json:"expected_issue_topic_receipts"`
 	Missing                    int                      `json:"missing"`
@@ -199,7 +197,7 @@ func (j deliveryJoin) join() (eventsSummary, *lostPairsFile) {
 	}
 	out.OtherEvents = len(other)
 
-	var fromSent, fromArrival, fromCommit, fromPublish []float64
+	var fromSent, fromArrival, fromCommit []float64
 	kindArrival := map[string][]float64{}
 	kindCommit := map[string][]float64{}
 	for _, r := range j.receipts {
@@ -219,9 +217,6 @@ func (j deliveryJoin) join() (eventsSummary, *lostPairsFile) {
 		}
 		out.IssueTopicReceipts++
 		fromSent = append(fromSent, float64(r.Recv-t.w.Sent)/1e6)
-		if r.Published != 0 {
-			fromPublish = append(fromPublish, float64(r.Recv-r.Published)/1e6)
-		}
 		arrival := t.w.Arrival
 		ms := float64(r.Recv-arrival) / 1e6
 		fromArrival = append(fromArrival, ms)
@@ -243,7 +238,6 @@ func (j deliveryJoin) join() (eventsSummary, *lostPairsFile) {
 	out.DeliveryMsFromSent = mkStat(fromSent)
 	out.DeliveryMsFromArrival = mkStat(fromArrival)
 	out.DeliveryMsFromCommit = mkStat(fromCommit)
-	out.DeliveryMsFromPublish = mkStat(fromPublish)
 	out.ConnWaitMs = mkStat(connWait)
 	out.Refusals = refusals.summary()
 	for kind, k := range out.ByKind {
@@ -365,7 +359,6 @@ type lostPair struct {
 	WriteStatus       int    `json:"write_status"`
 	WriteError        string `json:"write_error,omitempty"`
 	EventReceipts     int    `json:"event_receipts"`
-	EventRelayFrames  int    `json:"event_relay_frames"`
 	SessionReceived   int    `json:"session_received"`
 	SessionLastRecvNs int64  `json:"session_last_recv_ns"`
 }
@@ -393,17 +386,14 @@ func (j deliveryJoin) lostPairs(c *classCounts, primary map[int64]primaryWrite) 
 	}
 	out.Written = len(keys)
 
-	type eventEvidence struct{ receipts, frames int }
 	type sessionEvidence struct {
 		received int
 		last     int64
 	}
-	events := make(map[int64]*eventEvidence, len(keys))
+	events := make(map[int64]int, len(keys))
 	sessions := make(map[string]*sessionEvidence, len(keys))
 	for _, k := range keys {
-		if events[k.event] == nil {
-			events[k.event] = &eventEvidence{}
-		}
+		events[k.event] = 0
 		if sessions[k.session] == nil {
 			sessions[k.session] = &sessionEvidence{}
 		}
@@ -417,11 +407,8 @@ func (j deliveryJoin) lostPairs(c *classCounts, primary map[int64]primaryWrite) 
 		if _, ok := primary[r.EventID]; !ok {
 			continue
 		}
-		if e := events[r.EventID]; e != nil {
-			e.receipts++
-			if r.Published != 0 {
-				e.frames++
-			}
+		if _, lost := events[r.EventID]; lost {
+			events[r.EventID]++
 		}
 		if r.Agent {
 			continue
@@ -434,14 +421,13 @@ func (j deliveryJoin) lostPairs(c *classCounts, primary map[int64]primaryWrite) 
 	out.Pairs = make([]lostPair, 0, len(keys))
 	for _, k := range keys {
 		p, w := primary[k.event], c.byID[k.session]
-		e, s := events[k.event], sessions[k.session]
+		s := sessions[k.session]
 		out.Pairs = append(out.Pairs, lostPair{
 			EventID: k.event, Kind: p.w.Kind, Marker: p.w.Marker, Issue: p.w.Issue, CommitNs: p.commit,
 			Session: k.session, Class: w.Class,
 			SubSentNs: w.SubSent, SubAckNs: w.SubAck, UnsubSentNs: w.UnsubSent, UnsubAckNs: w.UnsubAck,
 			WriteStatus: p.w.Status, WriteError: p.w.TransportErr,
-			EventReceipts: e.receipts, EventRelayFrames: e.frames,
-			SessionReceived: s.received, SessionLastRecvNs: s.last,
+			EventReceipts: events[k.event], SessionReceived: s.received, SessionLastRecvNs: s.last,
 		})
 	}
 	return out

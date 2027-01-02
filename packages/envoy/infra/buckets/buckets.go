@@ -68,7 +68,7 @@ func Grant() (publish, subscribe []string) {
 		}
 		publish = append(publish, "$JS.SNAPSHOT.RESTORE.KV_"+bucket+".*")
 	}
-	return publish, []string{InboxPrefix + ".>"}
+	return append(publish, retireGrant()...), []string{InboxPrefix + ".>"}
 }
 
 const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold,
@@ -82,14 +82,14 @@ const bestEffortWarning = `envoy-infra buckets: WARNING: this proof is best effo
   - an omitted host or dev box: only the --kube-context, --host and --this-machine you name are checked;
   - a renamed binary: a host is checked by process name (envoy-listener, listener, dispatch, ...);
   - an unheld restore: check holds nothing through a later nats stream restore.
-Before a check, stop every envoy-listener of the deployment (and every envoy-dispatch, for
-envoy_ci_state) and confirm on each host that it has ended. A create takes no proof: it makes
-only a bucket that is absent. A server-side hold, which leaves no writer a connection, replaces
-this.
+Before a check, stop every envoy-listener and every envoy-dispatch of the deployment, and
+confirm on each host that it has ended. A create takes no proof: it makes only a bucket that is
+absent. A server-side hold, which leaves no writer a connection, replaces this.
 `
 
 const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]
        envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
+       envoy-infra buckets retire --nats URL [--apply]
 
   create     make every absent operator-managed bucket (or each --bucket), at --replicas copies
              with its own configuration, and take no writer proof: an absent bucket holds no
@@ -99,11 +99,17 @@ const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [opti
   recreate   refused: it deletes no bucket outside the writer hold, envoy-infra hold, which this
              build does not carry. It reads, connects to and deletes nothing, whatever its flags
              (exit 1)
+  retire     with --apply, delete what the listener's old path left on the hub: its buckets, and the
+             consumers of ENVOY_NOTIFICATIONS named s-* and listener-<machine>. No release that
+             reads these stores can come back on this hub afterwards. Without --apply, print what
+             it would delete, and change nothing (exit 0). It deletes nothing while one of these
+             consumers, or a consumer of one of these buckets, is bound or has waiting pulls, and
+             names it (exit 1). An interrupted run finishes at the next one, and a run that finds
+             nothing left succeeds
   check      prove no writer runs, and change nothing
 
-The writers are every envoy-listener of the deployment, and every envoy-dispatch when the CI state
-bucket is among the buckets. check requires the proof, and create refuses its flags, which would
-check nothing:
+The writers are every envoy-listener and every envoy-dispatch of the deployment. check requires the
+proof, and create refuses its flags, which would check nothing:
   --kube-context CTX   a Kubernetes context to check, repeatable ("" is kubectl's current one)
   --host TARGET        a machine to query through ssh, repeatable
   --ssh PROGRAM        the program run as ssh (default ssh), such as a wrapper over SSM
@@ -113,16 +119,17 @@ check nothing:
   --connz URL          a hub server's monitoring URL whose connections to read, repeatable
   --first-deployment   also require that the server holds no notification stream and no bucket
 
-  --nats URL           the NATS server, as a user that may read and create the buckets'
+  --nats URL           the NATS server, as a user that may read, create and retire the buckets'
                        streams (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED in the environment)
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
   --bucket NAME        an operator-managed bucket to act on, repeatable (default: every one, for create)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
+  --apply              delete what retire finds; retire takes --nats, --inbox-prefix and --apply alone
 
-create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
-a grant just applied reaches a hub at its next reload; then the refusal fails the run.
+create and retire send a request their user's grant refuses again every 5s, for up to 180s from the
+start, since a grant just applied reaches a hub at its next reload; then the refusal fails the run.
 
 Until the auth service's cutover, create runs with a listener's credential instead:
   --break-glass        run create as a listener's NATS user (NATS_NKEY_SEED_FILE or
@@ -142,7 +149,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "%s", recreateRefusal)
 		return 1
 	}
-	if len(args) == 0 || (args[0] != "create" && args[0] != "check") {
+	if len(args) == 0 || !slices.Contains([]string{"create", "check", "retire"}, args[0]) {
 		stderrf(stderr, "%s", bestEffortWarning)
 		help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 		stderrf(stderr, "%s", usage)
@@ -158,7 +165,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	var f fence
 	var buckets stringList
 	var natsURL, operator, inboxPrefix string
-	var breakGlass bool
+	var breakGlass, apply bool
 	replicas := 0
 	flags.Var((*stringList)(&f.kubeContexts), "kube-context", "a Kubernetes context to check")
 	flags.Var((*stringList)(&f.hosts), "host", "a machine to query through ssh")
@@ -172,6 +179,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
 	flags.BoolVar(&breakGlass, "break-glass", false, "run create as a listener's NATS user")
 	flags.StringVar(&operator, "operator", "", "who runs a --break-glass create")
+	flags.BoolVar(&apply, "apply", false, "delete what retire finds")
 	err := flags.Parse(args[1:])
 	if action == "check" {
 		stderrf(stderr, "%s", bestEffortWarning)
@@ -209,6 +217,10 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: --nats is required\n%s", usage)
 		return 2
 	}
+	if refusal := retireUsage(flags, action); refusal != "" {
+		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
+		return 2
+	}
 	for _, bucket := range buckets {
 		if _, ok := bus.CopiedBucketConfig(bucket, 1); !ok {
 			stderrf(stderr, "envoy-infra buckets: --bucket %q is outside the operator-managed set (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
@@ -234,6 +246,9 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		return 2
 	}
 	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(operatorEnvironment(env))}, inbox)
+	if action == "retire" {
+		return retireCommand(ctx, clk, stdout, stderr, natsURL, options, apply)
+	}
 	if len(buckets) == 0 {
 		buckets = bus.CopiedBuckets()
 	}
@@ -259,7 +274,6 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		return 2
 	}
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
-	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
 	nc := connect(stderr, natsURL, append(options, bus.WithName(connectionName), bus.WithDialClock(clk))...)
 	if nc == nil {
@@ -535,7 +549,7 @@ func compareBucketConfig(have jetstream.StreamConfig, version, bucket string, re
 	if err != nil {
 		return nil, fmt.Errorf("compare %s: %w", bucket, err)
 	}
-	return bucketDifferences(bucket, have, want), nil
+	return bucketDifferences(have, want), nil
 }
 
 func asServed(stream nats.StreamConfig) (jetstream.StreamConfig, error) {
@@ -564,10 +578,7 @@ func judgeMadeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, dea
 	}
 }
 
-func bucketDifferences(bucket string, have, want jetstream.StreamConfig) []string {
-	if bucket == bus.SessionBucket {
-		have.MaxAge = want.MaxAge
-	}
+func bucketDifferences(have, want jetstream.StreamConfig) []string {
 	have.Metadata, want.Metadata = withoutServerMetadata(have.Metadata), withoutServerMetadata(want.Metadata)
 	haveFields, wantFields := reflect.ValueOf(have), reflect.ValueOf(want)
 	config := haveFields.Type()
@@ -713,35 +724,16 @@ type fence struct {
 	ssh             string
 	connz           []string
 	firstDeployment bool
-	dispatch        bool
 	run             Runner
 	http            *http.Client
 	clock           clock.Clock
 }
 
-func (f fence) writerContainers() []string {
-	names := []string{"listener", "envoy-listener"}
-	if f.dispatch {
-		names = append(names, "envoy-dispatch")
-	}
-	return names
-}
-
-func (f fence) writerProcesses() []string {
-	names := []string{"envoy-listener", "envoy-listener-*", "listener"}
-	if f.dispatch {
-		names = append(names, "envoy-dispatch", "dispatch", "dispatch-*")
-	}
-	return names
-}
-
-func (f fence) writerConnections() []string {
-	names := []string{"envoy-role-lane", "envoy-session-consumers"}
-	if f.dispatch {
-		names = append(names, "dispatch")
-	}
-	return names
-}
+var (
+	writerContainers  = []string{"listener", "envoy-listener", "envoy-dispatch"}
+	writerProcesses   = []string{"envoy-listener", "envoy-listener-*", "listener", "envoy-dispatch", "dispatch", "dispatch-*"}
+	writerConnections = []string{"envoy-role-lane", "envoy-session-consumers", "dispatch"}
+)
 
 func (f fence) prove(ctx context.Context, out io.Writer, js nats.JetStreamContext) ([]string, error) {
 	var blockers []string
@@ -848,7 +840,6 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 	if label == "" {
 		label = "the current context"
 	}
-	writers := f.writerContainers()
 	var blockers []string
 	raw, err := f.kubectl(ctx, kube, "get", "pods", "--all-namespaces", "-o", "json")
 	var pods podList
@@ -860,7 +851,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 	}
 	for _, pod := range pods.Items {
 		for _, container := range pod.Spec.Containers {
-			if !slices.Contains(writers, container.Name) {
+			if !slices.Contains(writerContainers, container.Name) {
 				continue
 			}
 			terminated := false
@@ -895,7 +886,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 		}
 		for _, pod := range running.Items {
 			for _, container := range pod.Spec.Containers {
-				if slices.Contains(writers, container.Name) {
+				if slices.Contains(writerContainers, container.Name) {
 					blockers = append(blockers, fmt.Sprintf("kubernetes %s: node %s's runtime still runs pod %s/%s (uid %s) container %s, whatever the API lists",
 						label, node, pod.Metadata.Namespace, pod.Metadata.Name, pod.Metadata.UID, container.Name))
 				}
@@ -903,7 +894,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 		}
 	}
 	if len(blockers) == 0 {
-		_, err := fmt.Fprintf(out, "proven: kubernetes %s: no pod the API lists and no running pod of %d nodes' runtimes runs %s\n", label, len(nodes), strings.Join(writers, " or "))
+		_, err := fmt.Fprintf(out, "proven: kubernetes %s: no pod the API lists and no running pod of %d nodes' runtimes runs %s\n", label, len(nodes), strings.Join(writerContainers, " or "))
 		return nil, err
 	}
 	return blockers, nil
@@ -917,7 +908,7 @@ func hostQuery(names []string) string {
 }
 
 func (f fence) proveHost(ctx context.Context, out io.Writer, host string) ([]string, error) {
-	raw, err := f.call(ctx, f.ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, hostQuery(f.writerProcesses()))
+	raw, err := f.call(ctx, f.ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, hostQuery(writerProcesses))
 	if err != nil {
 		return []string{fmt.Sprintf("host %s: unreachable or the query failed: %v", host, err)}, nil
 	}
@@ -928,7 +919,7 @@ func (f fence) proveThisMachine(ctx context.Context, out io.Writer) ([]string, e
 	if f.pid == 1 {
 		return []string{"this machine: the command is process 1 of its PID namespace, so it runs in a container that does not share the machine's, and its query would read that container's processes alone: run it with docker's --pid host, or compose's pid: host"}, nil
 	}
-	raw, err := f.call(ctx, "sh", "-c", hostQuery(f.writerProcesses()))
+	raw, err := f.call(ctx, "sh", "-c", hostQuery(writerProcesses))
 	if err != nil {
 		return []string{fmt.Sprintf("this machine: the query failed: %v", err)}, nil
 	}
@@ -949,7 +940,7 @@ func (f fence) processBlockers(out io.Writer, place string, raw []byte) ([]strin
 		blockers = append(blockers, fmt.Sprintf("%s: process %s runs", place, line))
 	}
 	if len(blockers) == 0 {
-		_, err := fmt.Fprintf(out, "proven: %s: none of its %d processes is %s\n", place, count, strings.Join(f.writerProcesses(), " or "))
+		_, err := fmt.Fprintf(out, "proven: %s: none of its %d processes is %s\n", place, count, strings.Join(writerProcesses, " or "))
 		return nil, err
 	}
 	return blockers, nil
@@ -967,7 +958,6 @@ type connzPage struct {
 }
 
 func (f fence) census(ctx context.Context, out io.Writer, monitor string) ([]string, error) {
-	names := f.writerConnections()
 	var blockers []string
 	read := 0
 	for offset := 0; ; {
@@ -988,7 +978,7 @@ func (f fence) census(ctx context.Context, out io.Writer, monitor string) ([]str
 			return append(blockers, fmt.Sprintf("connz %s: %v", monitor, err)), nil
 		}
 		for _, connection := range page.Connections {
-			if slices.Contains(names, connection.Name) {
+			if slices.Contains(writerConnections, connection.Name) {
 				blockers = append(blockers, fmt.Sprintf("connz %s: connection %q from %s:%d as %q is open", monitor, connection.Name, connection.IP, connection.Port, connection.User))
 			}
 		}
@@ -999,7 +989,7 @@ func (f fence) census(ctx context.Context, out io.Writer, monitor string) ([]str
 		}
 	}
 	if len(blockers) == 0 {
-		_, err := fmt.Fprintf(out, "census: connz %s: none of %d connections is named %s (this adds to the proof above and is none on its own)\n", monitor, read, strings.Join(names, " or "))
+		_, err := fmt.Fprintf(out, "census: connz %s: none of %d connections is named %s (this adds to the proof above and is none on its own)\n", monitor, read, strings.Join(writerConnections, " or "))
 		return nil, err
 	}
 	return blockers, nil

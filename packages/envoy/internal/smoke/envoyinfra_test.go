@@ -83,7 +83,7 @@ func assertInfraBucketCreate(t *testing.T, clientURL, commandURL string, run fun
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	const stream = "KV_envoy_sessions"
+	const stream = "KV_envoy_ci_state"
 	if _, err := js.StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
 		t.Fatalf("before buckets create, reading %s returned %v, want stream not found", stream, err)
 	}
@@ -97,7 +97,7 @@ func assertInfraBucketCreate(t *testing.T, clientURL, commandURL string, run fun
 			}
 		})
 	}
-	printed := run([]string{"buckets", "create", "--nats", commandURL, "--replicas", "1", "--bucket", "envoy_sessions"})
+	printed := run([]string{"buckets", "create", "--nats", commandURL, "--replicas", "1", "--bucket", "envoy_ci_state"})
 	info, err := js.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read %s after buckets create: %v\n%s", stream, err, printed)

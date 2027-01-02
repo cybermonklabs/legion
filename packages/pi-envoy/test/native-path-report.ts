@@ -8,16 +8,12 @@ export interface NativePathReport {
   readonly modules: readonly string[];
 }
 
-export async function reportOfPath(
-  entry: string,
-  path: "legacy" | "native",
-  directory: string
-): Promise<NativePathReport> {
+export async function reportOfPath(entry: string, directory: string): Promise<NativePathReport> {
   return (await runReportingProcess({
     script: join(import.meta.dir, "native-path-process.ts"),
-    args: [entry, path, directory],
+    args: [entry, directory],
     marker: NATIVE_PATH_MARKER,
-    what: `a session whose token says ${path}`,
+    what: "a session's own dial",
     env: { PATH: process.env.PATH, HOME: directory, TMPDIR: directory },
   })) as NativePathReport;
 }

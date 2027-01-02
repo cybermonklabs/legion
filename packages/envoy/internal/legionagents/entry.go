@@ -1,7 +1,6 @@
 package legionagents
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"regexp"
@@ -16,8 +15,6 @@ import (
 
 type Entry = listenerwire.LegionAgentEntry
 
-type Agent = listenerwire.LegionAgent
-
 var Harnesses = []string{"omp", "claude", "codex"}
 
 const MaxBatch = 256
@@ -26,7 +23,6 @@ const (
 	maxSessionIDBytes = 128
 	maxProjectBytes   = 64
 	maxIssueBytes     = 32
-	maxRoleBytes      = legionclaim.MaxRoleBytes
 	maxTitleBytes     = 1024
 )
 
@@ -41,20 +37,6 @@ var ErrInvalid = errors.New("invalid legion agent")
 var ErrNotFound = errors.New("unknown legion agent")
 
 var ErrMalformedRecord = errors.New("malformed legion agent registry record")
-
-// MalformedEntriesError is what a list answers beside the entries it decoded, one MalformedEntry for
-// each that it did not. It reads as the first of them.
-type MalformedEntriesError []MalformedEntry
-
-// MalformedEntry is the ErrMalformedRecord of a listed entry, with the session its key names.
-type MalformedEntry struct {
-	SessionID string
-	Err       error
-}
-
-func (e MalformedEntriesError) Error() string { return e[0].Err.Error() }
-
-func (e MalformedEntriesError) Unwrap() error { return e[0].Err }
 
 var ErrTooMany = fmt.Errorf("a batch takes at most %d legion agents", MaxBatch)
 
@@ -110,31 +92,7 @@ func ValidateIssue(issue string) error {
 	return nil
 }
 
-func ValidateRoleToken(token string) error {
-	if limit := len("legion-") + maxProjectBytes + 1 + maxIssueBytes + 1 + maxRoleBytes; len(token) > limit {
-		return invalid("role_token is %d bytes, past %d", len(token), limit)
-	}
-	if project, ok := legionclaim.CutControllerToken(token); ok {
-		return ValidateProject(project)
-	}
-	if _, _, _, ok := legionclaim.CutClaimToken(token); !ok {
-		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or legion-<legion_project>-controller", token)
-	}
-	return nil
-}
-
 const controllerRole = "controller"
-
-func RoleTokenParts(token string) (project, issue string) {
-	if ValidateRoleToken(token) != nil {
-		return "", ""
-	}
-	if project, ok := legionclaim.CutControllerToken(token); ok {
-		return project, ""
-	}
-	project, issue, _, _ = legionclaim.CutClaimToken(token)
-	return project, issue
-}
 
 func Validate(entry Entry) error {
 	if err := ValidateSessionID(entry.SessionID); err != nil {
@@ -164,8 +122,6 @@ func Validate(entry Entry) error {
 	return validateDescription(entry)
 }
 
-// numberedAgentToken mirrors the daemon's claim.NumberedAgentName: <role>-<n>, n from 2, with the
-// role cut so the name keeps to 32 bytes.
 func numberedAgentToken(entry Entry) bool {
 	project, issue, agent, ok := legionclaim.CutClaimToken(entry.RoleToken)
 	if !ok || project != entry.LegionProject || issue != entry.Issue {
@@ -208,46 +164,4 @@ func isUTCTimestamp(value string) bool {
 func sameSession(stored, next Entry) bool {
 	return stored.LegionProject == next.LegionProject && stored.Issue == next.Issue &&
 		stored.Role == next.Role && stored.RoleToken == next.RoleToken
-}
-
-func startedAt(e Entry) time.Time {
-	at, _ := time.Parse(time.RFC3339, e.StartedAt)
-	return at
-}
-
-func oldestFirst(a, b Entry) int {
-	return cmp.Or(startedAt(a).Compare(startedAt(b)), cmp.Compare(a.RecordedAt, b.RecordedAt), cmp.Compare(a.SessionID, b.SessionID))
-}
-
-func succession(entries []Entry) []Agent {
-	slices.SortFunc(entries, oldestFirst)
-	agents := make([]Agent, len(entries))
-	for i, entry := range entries {
-		agents[i] = Agent{LegionAgentEntry: entry}
-		if i+1 < len(entries) {
-			next := entries[i+1]
-			agents[i].ReplacedBy, agents[i].ReplacedAt = &next.SessionID, &next.StartedAt
-		}
-	}
-	slices.Reverse(agents)
-	return agents
-}
-
-func issueOrder(entries []Entry) []Agent {
-	byToken := map[string][]Entry{}
-	for _, entry := range entries {
-		byToken[entry.RoleToken] = append(byToken[entry.RoleToken], entry)
-	}
-	agents := make([]Agent, 0, len(entries))
-	for _, sessions := range byToken {
-		agents = append(agents, succession(sessions)...)
-	}
-	slices.SortStableFunc(agents, func(a, b Agent) int {
-		return cmp.Or(
-			legionclaim.CompareRoles(a.Role, b.Role),
-			cmp.Compare(a.RoleToken, b.RoleToken),
-			-oldestFirst(a.LegionAgentEntry, b.LegionAgentEntry),
-		)
-	})
-	return agents
 }

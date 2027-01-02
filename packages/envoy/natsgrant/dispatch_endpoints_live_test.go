@@ -16,30 +16,30 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The requester runs under Dispatch's grant, and the service under that or under the grant of the
-// listener beside Dispatch. Without the grant's row for the answers, the server refuses each answer and
-// the request ends with none.
-func TestTheServiceAnswersThroughTheRenderedDispatchGrant(t *testing.T) {
+func TestTheListenerBesideDispatchAnswersItThroughItsGrant(t *testing.T) {
+	t.Parallel()
 	const machine = "example-dispatch"
 	replies := natsgrant.DispatchEndpointsReplyPrefix(machine)
-	unanswering := natsgrant.Dispatch(machine, storeWords)
-	unanswering.Publish = slices.DeleteFunc(slices.Clone(unanswering.Publish), func(entry string) bool { return entry == replies+".>" })
-	require.Len(t, unanswering.Publish, len(natsgrant.Dispatch(machine, storeWords).Publish)-1)
+	dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch)
+	listener := natsgrant.FamilyDeny(natsgrant.DispatchListener(machine, storeWords), natsgrant.FamilyGrantDispatchListener)
+	unanswering := listener
+	unanswering.Publish = slices.DeleteFunc(slices.Clone(listener.Publish), func(entry string) bool { return entry == replies+".>" })
+	require.Len(t, unanswering.Publish, len(listener.Publish)-1)
 	for _, row := range []struct {
 		name     string
 		service  natsgrant.Permissions
 		answered bool
 	}{
-		{"under Dispatch's grant", natsgrant.Dispatch(machine, storeWords), true},
-		{"under the grant of the listener beside Dispatch", natsgrant.DispatchListener(machine, storeWords), true},
+		{"under the grant", listener, true},
 		{"without the row for the answers", unanswering, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			serviceSeed, servicePublic := testnats.User(t)
 			requesterSeed, requesterPublic := testnats.User(t)
 			server := testnats.StartGranted(t,
 				testnats.GrantedUser{Public: servicePublic, Grant: streamNamesServerGrant(row.service)},
-				testnats.GrantedUser{Public: requesterPublic, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine, storeWords))})
+				testnats.GrantedUser{Public: requesterPublic, Grant: streamNamesServerGrant(dispatch)})
 			service, serviceErrs := grantedConnection(t, server.URL(), serviceSeed)
 			requester, _ := grantedConnection(t, server.URL(), requesterSeed, natsgo.CustomInboxPrefix(replies))
 			for _, endpoint := range native.DispatchEndpoints() {
@@ -50,18 +50,22 @@ func TestTheServiceAnswersThroughTheRenderedDispatchGrant(t *testing.T) {
 			}
 			require.NoError(t, service.FlushWithContext(testnats.Context(t)))
 			for _, endpoint := range native.DispatchEndpoints() {
-				subject := endpointSubject(t, endpoint, machine)
-				if row.answered {
-					answer, err := requester.RequestWithContext(testnats.Context(t), subject, nil)
-					require.NoError(t, err, "request %s", subject)
-					require.Equal(t, endpoint, string(answer.Data))
-					continue
-				}
-				err := refusedRequest(t, serviceErrs, `Publish to "`+replies+".", func(ctx context.Context) error {
-					_, err := requester.RequestWithContext(ctx, subject, nil)
+				var body string
+				failure, refusal := answerOrRefusal(t, serviceErrs, func(ctx context.Context) error {
+					answer, err := requester.RequestWithContext(ctx, endpointSubject(t, endpoint, machine), nil)
+					if err == nil {
+						body = string(answer.Data)
+					}
 					return err
 				})
-				require.ErrorIs(t, err, context.Canceled)
+				if row.answered {
+					require.NoError(t, refusal, endpoint)
+					require.NoError(t, failure, endpoint)
+					require.Equal(t, endpoint, body)
+					continue
+				}
+				require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation, endpoint)
+				require.ErrorContains(t, refusal, `Publish to "`+replies+".")
 			}
 		})
 	}

@@ -65,14 +65,8 @@ mark() {
   rest=${rest%%[!0-9]*}
   printf '%s' "$rest"
 }
-mark_word() {
-  local rest=" $2"
-  rest=${rest#*" $1="}
-  [ "$rest" != " $2" ] || return 0
-  printf '%s' "${rest%%[ ;]*}"
-}
 
-public_rows='P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 C0 C1 C2 C3 C4 C5 C6 C7'
+public_rows='P1 P2 P3 P4 P6 P7 P8 P9 C0 C1 C2 C3 C4 C5 C6 C7'
 project=${1:-}
 person=${OUTSIDE_PERSON:-}
 canary=${OUTSIDE_CANARY:-}
@@ -168,8 +162,7 @@ esac
 
 
 dispatch_commits=${OUTSIDE_DISPATCH_COMMITS:-}
-pin_names='broker dispatch edge-listener'
-[ "$outside_gate" != browser ] || pin_names='broker dispatch'
+pin_names='broker dispatch'
 want_pins="the broker's pin holds ${commit:-<OUTSIDE_ENROLL_REFUSAL_COMMIT>}; Dispatch serves its pin's build on every process (/healthz commit and fleet_commit), and that build holds ${dispatch_commits:-<OUTSIDE_DISPATCH_COMMITS>}; the pins printed"
 problem=$(lacking OUTSIDE_PINS OUTSIDE_ENROLL_REFUSAL_COMMIT OUTSIDE_DISPATCH_COMMITS OUTSIDE_TAILNET_DISPATCH_URL)
 [ -n "$project" ] || problem="${problem:+$problem; }the project key (\$1) is not given"
@@ -1074,11 +1067,11 @@ else
   fi
 fi
 
-want_t5="once the owner removes ${person:-<OUTSIDE_PERSON>} from ${project:-<project>}'s access list: the person's cookie gets 401 within 30 s, their passkey sign-in is refused, a fresh trade of their live device login is refused and no later trade answered, and the relay socket open then, opened before the removal, closes 4401 or 4403, each within 325 s"
+want_t5="once the owner removes ${person:-<OUTSIDE_PERSON>} from ${project:-<project>}'s access list: the person's cookie gets 401 within 30 s, their passkey sign-in is refused, and a fresh trade of their live device login is refused and no later trade answered, each of these two within 325 s"
 trade_bound=325
 t5_tsv=$public_tsv
 t5_source='the public TSV'
-t5_parts="T5-agent:refused_at:$trade_bound T5-agent:socket_closed_at:$trade_bound T5-cookie:at:30 T5-passkey:at:$trade_bound"
+t5_parts="T5-agent:refused_at:$trade_bound T5-cookie:at:30 T5-passkey:at:$trade_bound"
 t5_readd="Re-adding ${person:-<OUTSIDE_PERSON>} is the owner's own act"
 if [ "$outside_gate" = browser ]; then
   want_t5="once the owner's remove command takes ${person:-<OUTSIDE_PERSON>} off ${project:-<project>}'s access list while the workflow's step '$window_step' runs: the person's cookie gets 401 within 30 s, and their passkey sign-in is refused within $trade_bound s"
@@ -1110,15 +1103,12 @@ else
     verdict=${read_row%%"$tab"*}
     got=${read_row#*"$tab"}
     at=$(mark "$key" "$got")
-    opened_at=$(mark socket_opened_at "$got")
     if [ -z "$read_row" ]; then
       unread="${unread:+$unread; }$t5_source has no $name row"
     elif [ "$verdict" = FAIL ]; then
       wrong="${wrong:+$wrong; }$name: $got"
     elif [ "$verdict" != PASS ] || [ -z "$at" ]; then
       unread="${unread:+$unread; }$name ($key) not read: ${got:0:200}"
-    elif [ "$key" = socket_closed_at ] && { [ -z "$opened_at" ] || [ "$opened_at" -ge "$removal_from" ]; }; then
-      unread="${unread:+$unread; }$name: the socket open at the refusal opened at ${opened_at:-no time read}, not before the removal began at $removal_from, so its close says nothing of the removal"
     elif [ "$at" -lt "$removal_from" ]; then
       unread="${unread:+$unread; }$name ($key) stopped $((removal_from - at)) s before the removal began, for another reason"
     elif [ $((at - removal_from)) -le "$bound" ]; then
@@ -1158,14 +1148,9 @@ EOF
   held_by=''
   case $name:$verdict in
     P4:*) held_by=$peer_problem ;;
-    P5:PASS) passed issue || held_by="the issue row did not pass, so no repository is known to resolve to $project" ;;
     P6:PASS) held_by=$peer_problem${foreign_problem:+${peer_problem:+; }$foreign_problem} ;;
     C4:PASS) [ -z "$foreign_problem" ] || held_by="its control's session outside the project: $foreign_problem" ;;
-    P6:FAIL)
-      case $(mark_word sub "$got") in
-        refused | unread) [ -z "$foreign_in_project" ] || held_by=$foreign_in_project ;;
-      esac
-      ;;
+    P6:FAIL) held_by=$foreign_in_project ;;
     P7:PASS) held_by=${p7_control_problem:+no positive control: $p7_control_problem} ;;
   esac
   if [ -n "$held_by" ] && [ "$verdict" != UNKNOWN ]; then
@@ -1196,15 +1181,13 @@ EOF
       [ "$lag" -ge -2 ] || ahead="${ahead:+$ahead, }$word $lag s"
     done
     if [ -n "$late" ]; then
-      row P4 "$want" "the $peer_kind peer was shown the public side's $late after it was sent; $got" FAIL
+      row P4 "$want" "the peer was shown the public side's $late after it was sent; $got" FAIL
     elif [ -n "$unseen" ]; then
-      row P4 "$want" "PASS as the public leg read it, unproven here: the $peer_kind peer's transcript never held its $unseen of nonce $exchange; $got" UNKNOWN
+      row P4 "$want" "PASS as the public leg read it, unproven here: the peer's transcript never held its $unseen of nonce $exchange; $got" UNKNOWN
     elif [ -n "$ahead" ]; then
-      row P4 "$want" "PASS as the public leg read it, unproven here: the $peer_kind peer was shown the public side's $ahead, before it was sent, so the runner's clock and this box's disagree; $got" UNKNOWN
-    elif [ "$peer_kind" = probe ]; then
-      row P4 "$want" "$got; the scripted control peer was shown the $lags after they were sent: the path passes with no model in the loop, and the gate needs the model peer (OUTSIDE_PEER=omp)" UNKNOWN
+      row P4 "$want" "PASS as the public leg read it, unproven here: the peer was shown the public side's $ahead, before it was sent, so the runner's clock and this box's disagree; $got" UNKNOWN
     else
-      row P4 "$want" "$got; the $peer_kind peer was shown the $lags after they were sent" PASS
+      row P4 "$want" "$got; the peer was shown the $lags after they were sent" PASS
     fi
   elif [ "$name:$verdict" = P7:PASS ]; then
     row P7 "$want" "$got; the positive control: $p7_control" PASS

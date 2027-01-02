@@ -14,6 +14,6 @@
 +			return Config{}, fmt.Errorf("BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s to nats, and BROKER_NATS_URLS is unset", account.Address)
 +		}
 +	}
- 	for _, edge := range cfg.NATS.edgeEntries() {
- 		callerKinds[edge.Account.Kind] = true
- 		if err := cfg.Identity.Serves(edge.Account.Kind, identity.UseAPI, identity.Site{Setting: NATSServicesVariable, Entry: edge.Text, Edge: true}); err != nil {
+ 	var natsServices []identity.NATSService
+ 	if cfg.NATS.Enabled() {
+ 		for _, entry := range cfg.NATS.Services {

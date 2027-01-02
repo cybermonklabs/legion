@@ -43,7 +43,7 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2*time.Hour, consumer.Config.InactiveThreshold, "the prepare operator's update did not raise the threshold")
 
-	operator.refused(t, "$JS.API.STREAM.DELETE."+kvBucket(bus.SessionBucket), nil)
+	operator.refused(t, "$JS.API.STREAM.DELETE."+kvBucket(bus.CIStateBucket), nil)
 	operator.refused(t, "$JS.API.CONSUMER.DELETE."+bus.Stream+".x", nil)
 	operator.refused(t, "$JS.API.STREAM.LIST", nil)
 }

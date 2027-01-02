@@ -29,7 +29,7 @@ CLUSTER = [
     "TestTheOperatorDeletesTheRoleServicesStores",
     "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
     "TestThePrepareOperatorReadsEveryProtectedStream",
-    "TestTheReleasedOperatorReadsAndBacksUp",
+    "TestTheReleasedOperatorReadsAndWritesNoStream",
 ]
 
 # keep
@@ -169,9 +169,8 @@ LOGIN = [
 # keep
 LISTENER_ROLES = [
     "TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone",
-    "TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone",
+    "TestAListenerReachesNoneOfTheRoleServicesStores",
     "TestAListenerReceivesItsOwnRoleRepliesAlone",
-    "TestAQuestionWhoHoldsARoleReachesOneListenerAndComesBack",
     "TestDispatchAsksWhoHoldsARoleInItsOwnNameAlone",
     "TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone",
     "TestNobodyElseHoldsAListenersRoleRights",
@@ -180,27 +179,24 @@ LISTENER_ROLES = [
 # keep
 ROLES_AND_LONGEST = [
     "TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant",
-    "TestAListenerTakesNoSecondCopyOfAHandOver",
-    "TestARoleSendCrossesTheRoleServiceAndOneListenerAndComesBack",
+    "TestARoleSendIsAnsweredByTheRoleServiceAlone",
     "TestASessionOfAPersonWhoseNameJSONEscapesGetsItsRoleSend",
     "TestASessionPublishesItsOwnRoleSendAndNoOthers",
     "TestASessionReachesItsOwnRepliesAndNoHandOver",
     "TestASessionWhoseIDNoRoleSubjectTakesKeepsItsGrant",
     "TestASessionsRoleSubjectsNameItsVerifiedAuthority",
     "TestATokenWithNoReadableAuthorityKeepsItsGrantAndSendsToNoRole",
-    "TestAWebhookListenerTakesAHandOverAndStoresItsRoleMessage",
     "TestAnAuthorityThatCannotBeReadIsLoggedWithItsSession",
     "TestDispatchPublishesItsOwnRoleSendAndNoOthers",
     "TestDispatchReceivesItsOwnRoleRepliesAlone",
     "TestEveryAdmittedUserExpiresWithin900Seconds",
+    "TestNobodyTakesAHandOver",
     "TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins",
-    "TestOnlyAnAllProjectListenerEntryHoldsTheHandOver",
-    "TestOnlyAnAllProjectListenerTakesAHandOver",
+    "TestOnlyAnAllProjectListenerEntryCallsTheRoleService",
     "TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther",
     "TestOnlyTheRoleServicesUserAndAccountGetItsGrant",
     "TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable",
     "TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore",
-    "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
     "TestTheHandOverGrantsNoLaterOperation",
     "TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain",
     "TestTheRoleServiceAnswersOnNoOtherInboxOfACaller",
@@ -321,7 +317,6 @@ go_test(
         "private_projects_test.go",
         "proof_frontier_test.go",
         "protected_test.go",
-        "publishers_test.go",
         "queue_test.go",
         "reads_test.go",
         "redial_test.go",
@@ -352,7 +347,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "decide.go",
-        "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",
     ],  # keep
     embed = [":natscallout"],
     race = "on",  # keep
@@ -374,7 +368,6 @@ go_test(
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -425,7 +418,6 @@ go_test(
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -476,7 +468,6 @@ go_test(
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -527,7 +518,6 @@ go_test(
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -578,7 +568,6 @@ go_test(
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -629,7 +618,6 @@ go_test(
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -680,7 +668,6 @@ go_test(
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -731,7 +718,6 @@ go_test(
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -782,7 +768,6 @@ go_test(
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -833,7 +818,6 @@ go_test(
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
@@ -884,7 +868,6 @@ go_test(
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/clock",
-            "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",

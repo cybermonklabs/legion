@@ -26,7 +26,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		"notifications.envoy.mark.*.*", "notifications.envoy.mark.owner.>", "notifications.envoy.ownerwake.>",
 		"notifications.envoy.kept.session.>", "notifications.envoy.kept.daemon.>",
 	}
-	listenerWritten := []string{
+	dispatchWritten := []string{
 		"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>",
 		"notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake",
 	}
@@ -54,8 +54,6 @@ func TestEarlyFamilyCallout(t *testing.T) {
 				switch kind {
 				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
 					entry.MachineID = "example-machine"
-				case config.NATSEdgeListener:
-					entry.MachineID, entry.AllProjects, entry.Projects = "example-machine", false, []string{"INFRA"}
 				case config.NATSProofFrontier:
 					entry.AllProjects, entry.Projects = false, []string{"INFRA"}
 				}
@@ -66,17 +64,18 @@ func TestEarlyFamilyCallout(t *testing.T) {
 					}),
 				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 				switch kind {
-				case config.NATSEdgeListener:
-					for _, family := range slices.Concat(families, listenerWritten) {
+				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatchListener:
+					require.Subset(t, grant.PublishDeny, families)
+					for _, family := range dispatchWritten {
 						require.True(t, natsgrant.PassesFamily(grant, family), "%s publishes on %s", kind, family)
 					}
-				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch, config.NATSDispatchListener:
+				case config.NATSDispatch:
 					require.Subset(t, grant.PublishDeny, families)
-					for _, family := range listenerWritten {
+					for _, family := range dispatchWritten {
 						require.NotContains(t, grant.PublishDeny, family, "%s's deny of %s", kind, family)
 					}
 				default:
-					for _, family := range slices.Concat(families, listenerWritten) {
+					for _, family := range slices.Concat(families, dispatchWritten) {
 						require.NotContains(t, grant.PublishDeny, family, "%s's deny of %s", kind, family)
 					}
 				}

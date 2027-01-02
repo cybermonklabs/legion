@@ -37,7 +37,7 @@ func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *t
 	if err != nil {
 		t.Fatalf("open the fixture administrator's JetStream client: %v", err)
 	}
-	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage}); err != nil {
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.MemoryStorage}); err != nil {
 		t.Fatalf("create the real listener bucket: %v", err)
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{
@@ -47,7 +47,7 @@ func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *t
 	}
 	request, err := json.Marshal(struct {
 		Subject string `json:"subject"`
-	}{Subject: "$KV." + bus.InterestBucket + ".>"})
+	}{Subject: "$KV." + bus.CIStateBucket + ".>"})
 	if err != nil {
 		t.Fatalf("encode the production-shaped stream-name filter: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *t
 	if err := json.Unmarshal(message.Data, &answer); err != nil {
 		t.Fatalf("decode the server's STREAM.NAMES answer %q: %v", message.Data, err)
 	}
-	want := []string{"KV_" + bus.InterestBucket}
+	want := []string{"KV_" + bus.CIStateBucket}
 	if answer.Type != "io.nats.jetstream.api.v1.stream_names_response" || answer.Error != nil || answer.Total != 1 || !slices.Equal(answer.Streams, want) {
 		t.Fatalf("listener STREAM.NAMES assignment assertion: got %s, want the real server's successful filtered names response with total=1 and streams=%q (not PROOF_NAMES_DECOY)", message.Data, want)
 	}
