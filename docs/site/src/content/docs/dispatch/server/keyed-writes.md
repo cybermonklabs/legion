@@ -59,7 +59,7 @@ Their transaction stores the answer with that part as not known, and the full an
 A repeat during the step gets `409 KEY_IN_FLIGHT`.
 Where the server stopped in the step, a repeat is answered once the key's lease has ended, which is at most `IdempotencyLease` after the server last renewed it.
 It takes the step itself where a later result still answers the first request, and otherwise says that the part is not known.
-It writes nothing and sends nothing:
+It writes nothing and sends nothing, except for a failed result of a check that runs after the merge, where it sends the notice that is still owed:
 
 |Write|The step gives|The repeat where the server stopped in the step|
 |---|---|---|
@@ -68,6 +68,7 @@ It writes nothing and sends nothing:
 |An accept of a suggestion|`lost`|Gives `lost` null|
 |A new message to a session|How its delivery went|Reads the message and its attempts again|
 |A message or a mention sent again|How the delivery went|Reads the attempt again|
+|A failed result of a check that runs after the merge|In `write_recipients`, the architect of the issue, who gets a notice of the defect|Sends the notice where no request has sent it yet, and names the architect|
 |The switch of a project to private|Whether Envoy's list of private projects holds the project|Waits for the list again, and answers `200`, or `409 PRIVATE_LIST_BEHIND` where the list still does not hold it|
 
 These routes answer a repeat from the record they made rather than the stored body, and `/api/v2` adds others:
