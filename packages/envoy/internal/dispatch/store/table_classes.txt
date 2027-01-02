@@ -432,8 +432,10 @@ user_document_reads owned content
 user_issue_state project content
 user_sessions none issues
 user_threads project content
+verification_decisions server repositories
 verification_group_decisions server repositories
 verification_group_members server repositories
+verification_owed server repositories
 verification_owed_groups server repositories
 word_questions link content
 word_records_cursor server content

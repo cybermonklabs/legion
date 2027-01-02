@@ -41,6 +41,21 @@ var ownerRunFunctions = []string{
 	"meaning_vectors_queue_repeats",
 	"meaning_vectors_queue_text_change",
 	"priority_members_recompute",
+	"verification_owe_on_check_state_sets",
+	"verification_owe_on_check_states",
+	"verification_owe_on_design_gate_publications",
+	"verification_owe_on_issue_external_links",
+	"verification_owe_on_merge_bot_pull_request_claims",
+	"verification_owe_on_merge_window_repositories",
+	"verification_owe_on_pull_request_heads",
+	"verification_owe_on_pull_request_window_facts",
+	"verification_owe_on_workflow_nodes",
+	"verification_owe_on_workflow_run_launches",
+	"verification_owe_on_workflow_run_reports",
+	"verification_owe_on_workflow_task_pull_requests",
+	"verification_owe_on_workflow_task_readiness_base_tips",
+	"verification_owe_on_workflow_task_slots",
+	"verification_owe_test_report",
 }
 
 var (

@@ -1,5 +1,5 @@
-// Package verification holds the setting of the repositories where Dispatch is to write its own
-// verification check, Dispatch verification (spec R23). No writer reads it yet.
+// Package verification decides a pull request's Dispatch verification (spec R25) and writes that
+// check on the repositories whose entry the setting holds (spec R23).
 package verification
 
 import (

@@ -1,0 +1,3 @@
+drop trigger verification_owe_check_state_sets_insert on check_state_sets;
+drop trigger verification_owe_check_state_sets_update on check_state_sets;
+drop trigger verification_owe_check_state_sets_delete on check_state_sets;

@@ -1,0 +1,3 @@
+drop trigger verification_owe_workflow_task_pull_requests_insert on workflow_task_pull_requests;
+drop trigger verification_owe_workflow_task_pull_requests_update on workflow_task_pull_requests;
+drop trigger verification_owe_workflow_task_pull_requests_delete on workflow_task_pull_requests;
