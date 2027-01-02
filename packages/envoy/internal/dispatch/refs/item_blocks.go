@@ -1378,6 +1378,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
 		from p
 		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
+		where true`+store.EndListPlan(len(pairs))+`
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 }
