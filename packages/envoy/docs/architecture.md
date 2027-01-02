@@ -545,7 +545,7 @@ A request with `read_only` never has that reason, since it hands nothing off.
 A read of a stopped move answers `still_registered` where the route answers its 409 `still_registered`, and `not_found` where the route answers a 404.
 A read of a session says `from_record` where the session has no registration and its known-session record answers for it, as the route does.
 `sessions_roles` also lists, in `unregistered`, each session that runs with no registration, which has no presence record: `GET /v1/sessions` lists the same ones as `unresponsive`.
-Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket.
+Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket, while `GET /v1/sessions` answers `200` without them.
 Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
 `envoy_dispatch_endpoint_requests_total` counts the requests by `endpoint` and `outcome`, and `envoy_dispatch_endpoint_duration_seconds` measures the time to each answer; `/metrics` serves both whatever the setting.
 At a stop the pod ends its subscriptions first, and answers `busy` to a request that it can no longer serve.
@@ -598,7 +598,7 @@ completes; every row that read removes for lack of evidence reports a lapse too,
 for its local deadline. That deadline bounds the cache, not a session's life: state is computed
 from the record's `UpdatedAt`, and an entry the cache no longer holds is read through to the bucket,
 where a record the bucket does not hold is `gone` and nothing else.
-A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see. A caller from the edge gets no unregistered session at any time, so its list is served. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
+A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. Where the bucket of the known sessions is missing or was never opened, the list answers `200` without the sessions that only a record names. A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see. A caller from the edge gets no unregistered session at any time, so its list is served. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
 Every `/v1` request with a body must set `Content-Type: application/json` (parameters such as
 `charset=utf-8` are accepted). The listener returns a JSON 415 error otherwise. Webhook routes
 retain their signature and content handling. Every route that reads a body reads it to a limit,
@@ -5467,6 +5467,7 @@ An expiry notice ends each attempt without a reply that holds the envelope of th
 There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
 That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
 The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
+At `DISPATCH_ROLE_DELIVERY=listener` the listener gives no such notice for a post that was sent to a holder, because that send names the role and not the post: the attempt stays `sent`.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
 So the intent of a role's post
@@ -5567,6 +5568,21 @@ No message of that send was stored.
 The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+
+At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy.
+`Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.
+So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
+It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
+A hand-off to a Legion daemon takes that id only at the route, so a message can be handed off once at each value, and the daemon takes it once, by the envelope's dedupe key.
+A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
+A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
+
+The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
+A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
+The outbox's own copies to a claimant, an author and a follower need no wake, so the outbox asks about them alone, and only where the event's project is private when the batch reads it (`PrivateCopyRefusal`).
+It asks on a goroutine of its own for each copy, so a slow answer holds back that copy's chain and no other.
+A session that may not have the copy, or that Envoy does not know, stands in `refused_destinations`; an ask without an answer fails the copy, and the event is tried again.
+A private message to a session that Envoy does not know is the exception: it is queued on the stream, and the listener judges it when it hands it over.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a

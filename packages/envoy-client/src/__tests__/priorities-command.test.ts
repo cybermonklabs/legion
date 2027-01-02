@@ -207,7 +207,7 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/comments" && request.method === "POST") {
       return Response.json({ id: "comment-1", issue_key: "DSP-1" });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {

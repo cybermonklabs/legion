@@ -106,6 +106,7 @@ var directPostMembers = map[string]Member{
 	"under":        {Unsent: "a direct post has no place in an issue's tree"},
 	"after":        {Unsent: "a direct post has no place in an issue's tree"},
 	"responds_to":  {Unsent: "a direct post has no place in an issue's tree"},
+	"note":         {Unsent: "a direct post belongs to no issue"},
 	"images":       noPictures,
 }
 

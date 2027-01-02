@@ -77,6 +77,16 @@ export function refuseUnplacedComment(
   throw new Error(`Dispatch posted comment ${comment.id} ${lost}`);
 }
 
+export function unmarkedNoteLines(
+  comment: { readonly note?: boolean | undefined },
+  note: boolean
+): string[] {
+  if (!note || comment.note === true) return [];
+  return [
+    "The comment stands under Agents in the issue's Conversation, not under All: this Dispatch server predates note. To reach a person, name them with dispatch comment --mention-person <login>.",
+  ];
+}
+
 export function refuseUnplacedAsk(
   ask: { readonly id: string; readonly under?: string | null },
   under: string | undefined,

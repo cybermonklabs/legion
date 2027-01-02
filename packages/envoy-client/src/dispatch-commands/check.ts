@@ -17,6 +17,7 @@ import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
 import { type Owner, type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
+import { normalizeUUID } from "../uuid";
 import { realZodSchemaApi } from "../zod-schema-api";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
 import {
@@ -42,7 +43,6 @@ import {
   innerRefProblem,
   itemRefProblem,
   messageRefProblem,
-  normalizeUUID,
   refOwnerName,
   replyBlockProblem,
   replyToProblem,

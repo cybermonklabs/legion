@@ -2,8 +2,12 @@ kind: Removed
 body: |-
   The commands `dispatch message`, `dispatch edit-message`, `dispatch delete-message` and
   `dispatch send-to-agent`, and the flag `--message` of `dispatch read`, are removed. Dispatch
-  stores each message as a comment with the same id, so these do their work:
-  - `dispatch comment --issue <KEY> --body '…'` posts on an issue.
+  stores each message as a comment with the same id, so the commands below do their work. Each old form
+  does nothing, exits with 2 and names in one line what to use.
+  - `dispatch comment --issue <KEY> --body '…'` posts on an issue. An agent's comment that
+    names nobody stands under Agents in the issue's Conversation. To reach one person, name them with
+    `--mention-person`. For a note to everyone on the issue, add `--note`: it stands under All, and
+    comes to nobody's Inbox.
   - `dispatch comment --reply-to <id> --body '…'` answers a post, also a person's direct post.
   - `dispatch comment --session <id> --body '…'` writes to one agent session. It needs a credential
     that holds the person scope, as `dispatch send-to-agent` did.

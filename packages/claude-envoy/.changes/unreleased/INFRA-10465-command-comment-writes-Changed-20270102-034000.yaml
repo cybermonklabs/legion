@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  `dispatch comment` and `suggest` on an issue, `edit-comment`, `delete-comment`, `resolve-comment`,
+  `reopen-comment`, `accept-suggestion` and `reject-suggestion`, and `follow`, `unfollow` and `followers`
+  with `--comment`, call Dispatch's `/api/v2`, as does the closing reason of `issue-update`. What changes
+  for their user:
+  A delete, a change of a thread's state, a follow and an unfollow whose answer is lost are sent again
+  under the same key, and Dispatch makes each one once.
+  While the thread of a decided suggestion is still resolved, a repeated `accept-suggestion` or
+  `reject-suggestion` by the writer who decided it succeeds and writes nothing; it was refused with
+  `ALREADY_ACTIONED`. A repeated `accept-suggestion` says that the suggestion is accepted, and that Dispatch
+  did not confirm the document. After a reopen the repeat is refused, as are the other decision and a
+  decision on a suggestion that another writer decided.
+  `resolve-comment` on a suggestion that another writer decided, whose thread is still resolved, writes
+  nothing, and says who resolved the thread and how the suggestion was decided; it put the caller's name
+  over theirs. After a reopen, it resolves the thread in the caller's name.
+  `reopen-comment` on an open thread, and `resolve-comment` on a thread that the same writer resolved,
+  write nothing and end with `Recipients: nobody.`, on a closed issue too.
+  A thread that reaches no first comment is refused with the code `THREAD_ROOTLESS` in place of
+  `INVALID_COMMENT` by `follow`, `unfollow` and `followers`.
+  `follow` and `unfollow` on a comment of an ask's thread name the ask's `/api/v2` address in their refusal.
+  When Dispatch refuses an `edit-comment` for the scope of its credential, the command prints that
+  refusal; it said that the server predates post corrections, which was not the reason.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-10465
