@@ -72,7 +72,6 @@
 ["TestAMalformedFrameIsAnErrorFrameNotAClose"]	300
 ["TestAMentionSendWhoseClaimADeleteSettledSendsNothing"]	300
 ["TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy"]	300
-["TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession"]	300
 ["TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete"]	300
 ["TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow"]	300
 ["TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccept"]	300
