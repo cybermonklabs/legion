@@ -231,7 +231,7 @@ func (r *runner) stoppedFromOutside(job string) bool {
 }
 
 func (r *runner) addCancelled() {
-	for _, waiting := range r.journal.Cancelled() {
+	for _, waiting := range r.journal.Cancelled()[:0] {
 		if !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == waiting.Message }) {
 			r.items = append(r.items, &item{id: waiting.Message, blocks: cancelledMessage(waiting), cancelled: true})
 		}
