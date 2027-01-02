@@ -30,6 +30,10 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 	if err != nil {
 		return nil, err
 	}
+	program, err := Program(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -76,6 +80,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
 	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
+	grants["Program("+sessionID+", "+contextID+")"] = program
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
@@ -123,6 +128,11 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 			return nil, err
 		}
 		grants["RoleListener("+id+", "+listenerContext+")"] = roleListener
+		roleDispatchListener, err := RoleDispatchListener(id, scope)
+		if err != nil {
+			return nil, err
+		}
+		grants["RoleDispatchListener("+id+", "+listenerContext+")"] = roleDispatchListener
 	}
 	return grants, nil
 }

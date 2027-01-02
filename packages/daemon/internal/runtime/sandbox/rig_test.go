@@ -732,6 +732,8 @@ type rig struct {
 	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
+	envoyProgram          bool
+	envoyCommand          bool
 	givesReports          bool
 	lacksTaskStart        bool
 	refuseTaskCheckout    bool
@@ -1865,6 +1867,8 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
 		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
+		EnvoyProgram:      g.envoyProgram,
+		EnvoyCommand:      g.envoyCommand,
 		DispatchTaskStart: !g.lacksTaskStart,
 		CredentialWait:    !g.legacyCredentialHello,
 	})

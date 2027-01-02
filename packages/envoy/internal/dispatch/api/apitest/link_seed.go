@@ -99,7 +99,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		`, citing, b.id, node(b.id))
 		exec("store block "+b.id+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', $2, $3, now(), $4::jsonb, 0)
+			values ('block', $1, 'block', $2, $3, now(), $4::jsonb, 0)
 		`, node(b.id), b.visibility, b.state, author)
 	}
 	tuple := func(blockID, kind, toKind, toID string, asserted bool) {
@@ -183,17 +183,17 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 	mention("comment", privateComment, "issue", issue)
 
 	message := scan("create the message", `
-		insert into messages (issue_key, author, body) values ($1, $2::jsonb, 'a message') returning id::text
+		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'a message') returning id::text
 	`, host, author)
 	exec("index the message's block", `
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), now())
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
+		values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), 1, now())
 	`, message)
 	exec("cite the issue from the message's block", `
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'issue', $2, 'mentions')
+		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'issue', $2, 'mentions')
 	`, message, issue)
-	mention("message", message, "issue", issue)
+	mention("comment", message, "issue", issue)
 
 	exec("cite the issue from the citing ask's part", `
 		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
@@ -211,7 +211,7 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, 'an answer', $3::uuid)
 	`, issue, author, cited)
 
-	mention("future", "x#y", "issue", issue)
+	mention("invented_future", "x#y", "issue", issue)
 
 	return linkSeed{
 		Author: model.Actor{Kind: "user", ID: "alice"},

@@ -2,6 +2,7 @@ package sessionpath_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	put := func(changes ...func(*native.Transfer)) func(string) {
 		return func(sessionID string) { h.putRecord(sessionID, changes...) }
 	}
-	old, notOld := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}
+	old, open := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}
 	unread, saysUnknown := sessionpath.Answer{Lack: sessionpath.LacksRead}, sessionpath.Answer{Lack: sessionpath.LacksSide}
 	noPlace := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}
 	back := func(stay uint64) sessionpath.Answer {
@@ -34,9 +35,9 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	}{
 		"ses_without_a_record":  {func(string) {}, old},
 		"ses.no.key":            {func(string) {}, old},
-		"ses_open":              {put(), notOld},
-		"ses_on_its_way":        {put(went(native.SideNative, morning)), notOld},
-		"ses_on_its_way_back":   {put(went(native.SideLegacy, morning)), notOld},
+		"ses_open":              {put(), open},
+		"ses_on_its_way":        {put(went(native.SideNative, morning)), open},
+		"ses_on_its_way_back":   {put(went(native.SideLegacy, morning)), open},
 		"ses_delete":            {put(deletes), deleted},
 		"ses_new_side":          {put(closed, went(native.SideNative, morning)), newSide},
 		"ses_back":              {put(closed, went(native.SideLegacy, morning), kept), sessionpath.Answer{Side: sessionpath.Old, Moved: true}},
@@ -45,8 +46,8 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		"ses_given_up_no_place": {put(closed), noPlace},
 		"ses_back_from_new":     {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide), back(1)},
 		"ses_turned_round":      {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) { r.To, r.Change.Place, r.Change.Continues = native.SideNative, 4, 2 }), back(2)},
-		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), notOld},
-		"ses_moves_again":       {put(went(native.SideNative, morning), afterAWayBack), notOld},
+		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), sessionpath.Answer{Side: sessionpath.NotOld, Moved: true, GoesBack: true}},
+		"ses_moves_again":       {put(went(native.SideNative, morning), afterAWayBack), open},
 		"ses_unknown":           {put(func(r *native.Transfer) { *r = native.Transfer{State: native.TransferUnknown, SessionID: r.SessionID} }), saysUnknown},
 		"ses_damaged":           {func(sessionID string) { h.put(sessionID, []byte("{")) }, unread},
 		"ses_wrong_name":        {func(sessionID string) { h.put(sessionID, encoded(t, record("ses_other"))) }, unread},
@@ -233,6 +234,70 @@ func TestARecordThatHoldsASessionBackIsLoggedOnce(t *testing.T) {
 		require.Equal(t, times, h.lines(part), "%s in\n%s", part, h.log)
 	}
 	require.Equal(t, 1, strings.Count(h.log.String(), "every record"))
+}
+
+func TestAProgramThatStillAsksForTheOldPathLongAfterTheMoveEndedIsCounted(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	const stays, batch = "ses_never_changes_over", 100
+	moved := []string{stays}
+	for i := range batch {
+		moved = append(moved, fmt.Sprintf("ses_of_the_batch_%03d", i))
+	}
+	for _, sessionID := range moved {
+		h.putRecord(sessionID, closed, went(native.SideNative, morning))
+		require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, sessionID, nil).Side)
+	}
+	h.putRecord("ses_open")
+	require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, "ses_open", nil).Side)
+	late := func() int { return h.Measure().AskLate }
+
+	h.clock.Advance(sessionpath.LateAfter - time.Minute)
+	for _, sessionID := range moved {
+		h.Refused(sessionID)
+	}
+	require.Zero(t, late(), "a batch of %d whose programs ask within their 30 minutes", batch)
+
+	h.clock.Advance(2 * time.Minute)
+	h.Refused(stays)
+	h.Refused(stays)
+	h.Refused("ses_open")
+	h.Refused("ses_without_a_record")
+	require.Equal(t, 1, late(), "the one session whose program still asks")
+	require.Equal(t, 1, h.lines("session="+stays), "the session is named once while it counts:\n%s", h.log)
+
+	h.startAnew()
+	require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, stays, nil).Side)
+	h.Refused(stays)
+	require.Equal(t, 1, late(), "a listener that starts anew counts from the record's own time")
+
+	h.clock.Advance(5 * time.Minute)
+	require.Zero(t, late(), "a session that no longer asks")
+
+	h.Refused(stays)
+	require.Equal(t, 1, late())
+	h.putRecord(stays, closed, went(native.SideLegacy, morning), kept)
+	require.Equal(t, sessionpath.Old, h.Ask(h.ctx, stays, nil).Side)
+	require.Zero(t, late(), "a session that went back to the old path")
+}
+
+func TestAWayBackThatWasRefusedBeginsNoNewThirtyMinutes(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	changed := went(native.SideNative, h.clock.Now().Add(-sessionpath.LateAfter-time.Minute))
+	h.putRecord("ses_moved_just_now", closed, changed)
+	h.putRecord("ses_path_set_by_hand", closed, changed, func(r *native.Transfer) { r.Change.TransferID = strings.Repeat("e", 32) })
+	h.putRecord("ses_way_back_refused", closed, changed, func(r *native.Transfer) {
+		r.TransferID, r.To = strings.Repeat("e", 32), native.SideLegacy
+	})
+	for _, row := range []struct {
+		sessionID string
+		late      int
+	}{{"ses_moved_just_now", 0}, {"ses_path_set_by_hand", 0}, {"ses_way_back_refused", 1}} {
+		require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, row.sessionID, nil).Side, row.sessionID)
+		h.Refused(row.sessionID)
+		require.Equal(t, row.late, h.Measure().AskLate, row.sessionID)
+	}
 }
 
 func (h *hub) askUntil(limit time.Duration) sessionpath.Answer {

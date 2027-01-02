@@ -86,7 +86,7 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 			documents := deps.Docs.(*docs.Service)
 			issue := apitest.CreateInteractionIssue(t, handler, "ROLL", "A pending close that must roll back", "Context\n")
 			apitest.RequireTaken(t, "insert the pending block", apitest.SessionRequest(t, handler, http.MethodPost,
-				"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 					"actor": apitest.SessionActor(),
 					"ops": []map[string]string{{"op": "insert", "after": "end",
 						"markdown": ":::ask{#rollback-state urgency=\"med\" multiple=\"false\"}\nMay the pending close commit?\n:::\n"}},
@@ -114,10 +114,10 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 					create trigger atomic_state_readback_failure after update on issues
 					for each row execute function atomic_state_readback_failure();`)
 			} else {
-				apitest.SeedExec(t, database, "a trigger refusing the reason message", `
+				apitest.SeedExec(t, database, "a trigger refusing the reason comment", `
 					create function atomic_state_write_failure() returns trigger language plpgsql as $$
 					begin raise exception 'the reason cannot be inserted'; end $$;
-					create trigger atomic_state_write_failure before insert on messages
+					create trigger atomic_state_write_failure before insert on comments
 					for each row execute function atomic_state_write_failure();`)
 			}
 			testserver.AwaitBackgroundWrites(t, served)
@@ -137,7 +137,7 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 			if after, kept := apitest.RecordedAskAuthor(t, database, issue.PrimaryArtifactID, "rollback-state"); !kept || !reflect.DeepEqual(after, author) {
 				t.Errorf("the refused close consumed the original author: %+v, recorded %t", after, kept)
 			}
-			table := "messages"
+			table := "comments"
 			if readback {
 				table = "issues"
 			}
@@ -158,7 +158,7 @@ func TestIssueStateCloseKeepsAnUnchangedLatestEditorsCredit(t *testing.T) {
 	handler, database, _ := testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour)
 	issue := apitest.CreateInteractionIssue(t, handler, "CRED", "An unchanged latest version with a pending ask", "Context\n")
 	edited := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end",
 				"markdown": ":::ask{#unchanged-credit urgency=\"med\" multiple=\"false\"}\nWho wrote this?\n:::\n"}},
 		})

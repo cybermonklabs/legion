@@ -91,6 +91,7 @@ export interface NativeChannelHost {
   ) => SessionMailHarness
   readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
+  readonly left: (session: string) => Promise<readonly string[]>
   readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
   readonly began: NativeRegistryOptions["began"]
@@ -159,6 +160,7 @@ export interface NativeChannel {
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
+  namesLeft(session: string): Promise<void>
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
   markStop(relayed: () => StopQueueMark): StopQueueMark
   stopped(
@@ -178,6 +180,12 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const unsent = new Map<string, FollowChange>()
   const unsaved = new Map<string, FollowChange>()
   const savedHere = new WeakSet<FollowChange>()
+  const naming = new Map<string, PromiseWithResolvers<void>>()
+  const namingOf = (session: string): PromiseWithResolvers<void> => {
+    const known = naming.get(session) ?? Promise.withResolvers<void>()
+    naming.set(session, known)
+    return known
+  }
   let way: ClaudeSessionWay | undefined
   let mail: NativeMail | undefined
   let relay: NativeRelayLink | undefined
@@ -279,6 +287,16 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     host.pathMoved()
   }
 
+  const replacedBefore = async (session: string): Promise<readonly string[]> => {
+    const replaced: string[] = []
+    for (const left of await host.left(session)) {
+      const isReplaced = await native.startsNew?.(left, replaced.at(-1) ?? session)
+      if (isReplaced === false) break
+      replaced.push(left)
+    }
+    return replaced
+  }
+
   const startRelay = async (current: ClaudeSessionWay, given: RelayStart) => {
     const { runtime, sessionId } = current
     const link: NativeRelayLink = {
@@ -337,7 +355,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         log: (_level, text) => log(text),
         recordOf: host.recordOf,
         ...(before === undefined
-          ? {}
+          ? { replacedBefore: () => replacedBefore(sessionId) }
           : { replaces: { session: before.way.transport, roles: before.roles } }),
         signIn: (tokens, servers) => native.signIn(sessionId, tokens, servers),
         presence: (takes) => host.presence(sessionId, takes),
@@ -349,6 +367,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         startRelay: (given) => startRelay(current, given),
       })
       way = current
+      void current.transport.named.then(namingOf(sessionId).resolve)
       current.started.catch(failed(`session ${sessionId} has no path to Envoy`))
       if (before !== undefined) void current.transport.takenOver.then(before.left)
     },
@@ -439,6 +458,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         .setDeliveryModes(native.deliveryModes())
         .catch(failed("the session's delivery modes were not told to Envoy"))
     },
+    namesLeft: (session) => namingOf(session).promise,
     leave(cleared, left) {
       const leaving = way
       void leaving?.transport.leave().catch(failed("the session's mail was not put off"))
@@ -462,10 +482,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       replaced = { way: leaving, roles, left }
     },
     markStop(relayed) {
+      const ending = way
+      if (ending === undefined) return relayed()
       const current = standing()
       const own = current === undefined ? relayed() : undefined
-      const ending = current?.way ?? way
-      if (ending === undefined) return own ?? relayed()
       const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
       stop = marked
       return {

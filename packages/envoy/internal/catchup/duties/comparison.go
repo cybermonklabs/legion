@@ -130,7 +130,7 @@ func (r *run) look(ctx context.Context, store *stores.Store) error {
 	}
 	left := len(r.open())
 	r.held.settings.Open(left)
-	if err := r.note(ctx); err != nil {
+	if err := r.note(ctx, store); err != nil {
 		return err
 	}
 	if left > 0 {
@@ -284,7 +284,7 @@ func (r *run) every(ctx context.Context, store *stores.Store) (uncopied, others 
 		_, found := slices.BinarySearch(others, session)
 		return found
 	})
-	uncopied = inLogOrder(ctx, uncopied, func(session string) uint64 { return rowNumber(ctx, r.clock, store, session) })
+	uncopied = inLogOrder(ctx, r.clock, uncopied, func(ctx context.Context, session string) uint64 { return rowNumber(ctx, r.clock, store, session) })
 	return uncopied, others, ctx.Err()
 }
 
@@ -298,7 +298,7 @@ func rowNumber(ctx context.Context, c clock.Clock, store *stores.Store, session 
 }
 
 func (r *run) byCopy(ctx context.Context, store *stores.Store, sessions []string) []string {
-	return inLogOrder(ctx, sessions, func(session string) uint64 {
+	return inLogOrder(ctx, r.clock, sessions, func(ctx context.Context, session string) uint64 {
 		if seq := copyNumber(ctx, r.clock, store, session); seq != 0 {
 			return seq
 		}
@@ -417,18 +417,30 @@ func (r *run) mark(ctx context.Context) error {
 	})
 }
 
-func (r *run) note(ctx context.Context) error {
+// note writes the log's number after the run as well. A session that came back before it stands in the run as a session
+// of its own, so a reader that is still below it cannot go by the names alone.
+func (r *run) note(ctx context.Context, store *stores.Store) error {
 	duty := r.held.Duty()
 	open := r.open()
 	if len(open) > stores.DutyMaxOpen || r.named && len(open) == len(duty.Open) {
 		return nil
 	}
-	if r.named {
-		return r.held.Note(ctx, func(d *stores.Duty) { leaveOpen(d, open) })
+	ended, _, err := r.present(ctx, store)
+	if err == nil && !r.stores.SameStores(ended) {
+		err = bus.ErrStreamIdentityChanged
 	}
-	done, err := naming(duty.DoneFor, stores.Compared{LogID: r.stores.LogID, RecordsID: r.stores.RecordsID})
 	if err != nil {
 		return err
+	}
+	done, err := naming(duty.DoneFor, ended)
+	if err != nil {
+		return err
+	}
+	if r.named {
+		return r.held.Note(ctx, func(d *stores.Duty) {
+			leaveOpen(d, open)
+			d.DoneFor = done
+		})
 	}
 	now := r.clock.Now().UnixMilli()
 	err = r.held.Note(ctx, func(d *stores.Duty) {

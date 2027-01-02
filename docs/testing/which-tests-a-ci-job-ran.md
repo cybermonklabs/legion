@@ -20,8 +20,8 @@ Remove a label from `KNOWN_FAILURES` with its repair.
 To take one of the checks that the selector adds to every pull request out while it fails on `main`, follow `CONTRIBUTING.md`.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
-The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` names and the Gazelle and architecture notes tests described below.
-`CONTRIBUTING.md` says how to remove or rename a test in `RELATED_TESTS`.
+The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` and `DISTANT_TESTS` name and the Gazelle and architecture notes tests described below.
+`CONTRIBUTING.md` says how to remove or rename a test in either.
 When a change selects a test that `RELATED_TESTS` names (`CONTRIBUTING.md` says which changes select them), the check also fails if the change removes that test's package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list that test as a small, non-manual test.
 It also fails if a change selects the census part and the census package does not exist.
 Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
@@ -48,8 +48,8 @@ The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge ne
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of `api/tests/requests` and `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the subjects with more than one test package.
-It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
-Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
+Where it signs in to the build service, it also runs there the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, and its log says `Judged here`.
+Elsewhere, as on a fork's pull request, it leaves them out, because one GitHub runner cannot finish them before its time limit: its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
 On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
 On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.

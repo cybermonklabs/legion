@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { graphNode } from "../../__tests__/graph-fixture";
 import type {
   ArtifactBlock,
   DecisionEntry,
   DecisionLink,
   GraphReferences,
   IssueDecisions,
-} from "../../api/types";
+} from "@legion/contracts";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import {
   changedSinceRead,
@@ -249,6 +249,20 @@ test("changed since a read: the blocks above its version, named by the heading o
 test("no read version, or nothing changed since it, shows no line and marks nothing", () => {
   expect(changedSinceRead(blocks, specBlockParts(references), null)).toBeUndefined();
   expect(changedSinceRead(blocks, specBlockParts(references), 5)).toBeUndefined();
+});
+
+test("a changed block before any heading is named by its own words or its id, never by its directive's opening line", () => {
+  const part = (blockId: string, text: string) => ({ blockId, changedVersion: 4, text });
+  const changed = changedSinceRead(
+    [block("r1", "requirement", 0), block("r2", "requirement", 20), block("c1", "callout", 40)],
+    [
+      part("r1", ":::requirement{#r1}\nEvery page shows the plan.\n:::"),
+      part("r2", `:::requirement{#r2 serves="${"dispatch://CORE-1/spec#b-r1 ".repeat(30)}`),
+      part("c1", ':::callout{#c1 kind="note" title="Watch the relay"}\nRetry it once.\n:::'),
+    ],
+    3
+  );
+  expect(changed?.headings).toEqual(["Every page shows the plan.", "r2", "Watch the relay"]);
 });
 
 test("the editor's block marks: stale blocks with their title, changed blocks with theirs", () => {

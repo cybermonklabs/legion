@@ -17,8 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	least, fallback, most := searchRecordsList.Limits()
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-records", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightFiltered,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
@@ -116,8 +116,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue keeps only the project of a number, and names none - only to a caller who sees that project " +
 			"where it keeps one, and only to a caller that is not a restricted member where it keeps none, and, " +
 			"once any project is private, only to the one who made it or to a caller who sees every " +
-			"project; and the record of a search of issues that answered a key directly (shape " + searchkit.SearchShapeIssueKey +
-			") only to a caller who may see a project the key can name and " +
+			"project; and the record of a search that answered a key directly (shape " + searchkit.SearchShapeIssueKey +
+			", or " + searchkit.SearchShapeReferences + " where it listed what references the issue) only to a caller who may see a project the key can name and " +
 			"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 			"beside the projects the search named, each project the key can name that projects does not list; " +
 			"these are not projects the record leaves out. Among the records that name no project, those " +
@@ -129,6 +129,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
 			"records within these rules and reads a session's records where the viewer may see the session; " +
+			"once any project is private, a record of another session only where the viewer also sees the project that the session " +
+			"was recorded in when the record was stored, or sees every project where the session was not recorded by then; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
 			"(caller_kind user) or of a client that starts with " + strings.Join(realCallerClientPrefixes, ", ") +
 			", and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, " +

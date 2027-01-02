@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -364,8 +365,8 @@ type sameContent struct {
 
 func requireAPIAnswers(t *testing.T, process *dispatchProcess, step string) {
 	t.Helper()
-	if answer := process.send(t, http.MethodGet, "/api/v1", "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
-		t.Fatalf("%s: GET /api/v1 answered %s, want 200", step, answer)
+	if answer := process.send(t, http.MethodGet, "/api/v2", "", asUser(dispatchTestLogin)); answer.status != http.StatusOK {
+		t.Fatalf("%s: GET /api/v2 answered %s, want 200", step, answer)
 	}
 }
 
@@ -687,7 +688,7 @@ func storeCount(t testing.TB, store *telemetrytest.Store, query string) int {
 	return storeCountAs(t, store, telemetrytest.Admin, query)
 }
 
-func storeCountAs(t testing.TB, store *telemetrytest.Store, login telemetry.Login, query string) int {
+func storeCountAs(t testing.TB, store *telemetrytest.Store, login eventstoreaccess.Login, query string) int {
 	t.Helper()
 	answer := store.Query(t, login, query)
 	n, err := strconv.Atoi(answer)

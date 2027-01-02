@@ -674,7 +674,7 @@ func TestALineOfAnEarlierConnectionSaysNothing(t *testing.T) {
 	c := NewConversation(nil, nil)
 	c.Put(Message{ID: "m1"}, func(string) {})
 	c.open[0].state = held
-	earlier, current := &handler{c}, &handler{c}
+	earlier, current := &handler{c: c}, &handler{c: c}
 	c.current = current
 	line := acpclient.Update{Kind: legionacp.UpdateTurnComplete, Raw: json.RawMessage(`{"update":{"stopReason":"end_turn"}}`)}
 	earlier.Update(line)
@@ -914,6 +914,48 @@ func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(began), longestWait, "a refused message must not come again at once")
 	h.save()
 	r.wantSettled("m1")
+}
+
+func TestARefusedMessageOfARoleHoldsBackTheLaterOnesOfThatRole(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.refuses["lead-1"] = true
+	r := join(t, h)
+	for _, m := range []Message{{ID: "lead-1", Role: "lead"}, {ID: "lead-2", Role: "lead"}, {ID: "review-1", Role: "reviewer"}, {ID: "own-1"}, {ID: "lead-3", Role: "lead"}} {
+		m.Blocks = textBlocks("text of " + m.ID)
+		r.Put(m, func(string) {})
+	}
+	testwait.Eventually(t, "the launcher to refuse the first message twice", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.entry("lead-1").refused == 2
+	})
+	h.waitFor("review-1", "own-1")
+	h.mu.Lock()
+	delete(h.refuses, "lead-1")
+	h.mu.Unlock()
+	h.waitFor("review-1", "own-1", "lead-1", "lead-2", "lead-3")
+}
+
+func TestAMessageThatIsRefusedAgainAndAgainDoesNotStopItsRole(t *testing.T) {
+	t.Parallel()
+	c := NewConversation(nil, nil)
+	for _, id := range []string{"first", "second"} {
+		c.Put(Message{ID: id, Role: "lead"}, func(string) {})
+	}
+	for refusal := 1; refusal <= 5; refusal++ {
+		first, _, _ := c.next()
+		require.Equal(t, "first", first.ID)
+		first.state = sending
+		c.answered(t.Context(), first, acp.NewInternalError(nil), c.at)
+		later, _, _ := c.next()
+		if refusal < 5 {
+			require.Nil(t, later, "after refusal %d", refusal)
+		} else {
+			require.Equal(t, "second", later.ID)
+		}
+		first.after = time.Now()
+	}
 }
 
 func TestAMessageThatIsForgottenJustBeforeItIsSent(t *testing.T) {

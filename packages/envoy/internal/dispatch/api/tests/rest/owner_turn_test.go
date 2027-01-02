@@ -215,8 +215,21 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+		{"a repository's deploys", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			apitest.Created(t, "create the issue that names the repository", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "TEST", "title": "Deployed", "spec": "alpha\n", "repo": "acme/widgets", "force": true}, "alice"))
+			deploy := func(program string) turnRequest {
+				return turnRequest{name: "the deploy of " + program, method: http.MethodPost, target: "/api/v2/deploys", body: apitest.DeployBody(program, apitest.AfterMergeC2)}
+			}
+			return turnScene{
+				holds: deploy("holder"),
+				wait:  turnRequests(turnWriters, func(i int) turnRequest { return deploy(fmt.Sprintf("program-%d", i)) }),
+			}
+		}},
 		{"the fields of an issue", turnsOnFields},
 		{"the blockers of a project's issues", turnsOnBlockers},
+		{"the state of an issue", turnsOnState},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -241,9 +254,10 @@ func requireTurnScene(t *testing.T, build func(t *testing.T, process *turnProces
 	if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
 		t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
 	}
-	if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
-		t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
-	}
+	testwait.Until(t, "the working writer alone to have a connection of the pool (the connections in use last read)", func() (int32, bool) {
+		used := process.store.Pool.Stat().AcquiredConns()
+		return used, used == 1
+	})
 	process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
 	holder.holds.release()
 	requireTurnsSucceed(t, append(waiting, holder)...)

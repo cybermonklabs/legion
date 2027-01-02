@@ -111,6 +111,7 @@ import {
   resultChildren,
   TOOL_STARTS_KEPT,
   toolCallIds,
+  WAITING_RESULTS_KEPT,
   waitedWork,
   workState,
 } from "./agent-stream-tools";
@@ -1014,12 +1015,20 @@ function toolChild(subagent: AgentStreamSubagent, seq: number): AgentStreamToolC
   };
 }
 
-function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
+export function activeSubagentsFirst(
+  subagents: readonly AgentStreamSubagent[]
+): AgentStreamSubagent[] {
   const active = subagents.filter((subagent) => !agentStreamSubagentEnded(subagent));
   const ended = subagents
     .filter(agentStreamSubagentEnded)
     .sort((left, right) => (right.endedAt ?? 0) - (left.endedAt ?? 0));
-  const kept = new Set([...active, ...ended].slice(0, AGENT_STREAM_WORK_LIMITS.subagents));
+  return [...active, ...ended];
+}
+
+function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
+  const kept = new Set(
+    activeSubagentsFirst(subagents).slice(0, AGENT_STREAM_WORK_LIMITS.subagents)
+  );
   return subagents.filter((subagent) => kept.has(subagent));
 }
 
@@ -1468,8 +1477,7 @@ export class AgentStreamPublisher {
     }
   }
 
-  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
-    this.noteSubagents(subagents);
+  subagentsEnded(subject: string, subagents: readonly AgentStreamSubagent[]): void {
     this.workEnded(
       subject,
       subagents.flatMap(({ endedAt, id, state }) => {
@@ -1479,6 +1487,11 @@ export class AgentStreamPublisher {
           : [{ at: endedAt, endedAt, id, status }];
       })
     );
+  }
+
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
+    this.noteSubagents(subagents);
+    this.subagentsEnded(subject, subagents);
     const listed = keptSubagents(subagents).map(workSubagent);
     const omitted = subagents.length - listed.length;
     const json = JSON.stringify([listed, omitted]);
@@ -1661,12 +1674,16 @@ export class AgentStreamPublisher {
     this.#resend(subject);
   }
 
-  hostJobs(subject: string, read: () => readonly AgentStreamHostJob[], restore = false): void {
+  hostJobs(
+    subject: string,
+    read: () => readonly AgentStreamHostJob[],
+    restore = false,
+    at = this.#deps.now()
+  ): void {
     const waited = new Set(
       [...this.#waiting.values()].flatMap(({ work }) => waitedWork(this.#work, work))
     );
     if (!restore && waited.size === 0) return;
-    const at = this.#deps.now();
     const jobs = read();
     if (restore) {
       this.#work.listed = { at, jobs };
@@ -1677,6 +1694,22 @@ export class AgentStreamPublisher {
         status === "in_progress" || !(restore || waited.has(id))
           ? []
           : [{ at, endedAt, id, startedAt, status }]
+      )
+    );
+  }
+
+  endWork(subject: string): void {
+    const at = this.#deps.now();
+    this.workEnded(
+      subject,
+      [...this.#waiting.values()].flatMap(({ work }) =>
+        waitedWork(this.#work, work).map((id) => ({
+          at,
+          endedAt: at,
+          id,
+          inferred: true as const,
+          status: "incomplete" as const,
+        }))
       )
     );
   }
@@ -1692,7 +1725,7 @@ export class AgentStreamPublisher {
     if (work === undefined) return;
     this.#waiting.delete(entry.key);
     this.#waiting.set(entry.key, { entry, state: workState(this.#work, work), work });
-    if (this.#waiting.size <= AGENT_STREAM_LIMITS.historyMessages) return;
+    if (this.#waiting.size <= WAITING_RESULTS_KEPT) return;
     const ended = [...this.#waiting].find(([, call]) => !call.state.startsWith("in_progress"));
     this.#waiting.delete(ended?.[0] ?? this.#waiting.keys().next().value ?? entry.key);
   }

@@ -246,8 +246,8 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 // runSearchStages). Where the project is given to the reader after that read, the search still
 // finds nothing, calls no reranker, records no rerank step and keeps no meaning slot. The next
 // search reads the project: its words are reranked once, to the reverse of the same search without
-// the reranker, and a key alone keeps the order of that search without the reranker, though the two
-// issues that name the key give the reranker two hits to order below the named issue.
+// the reranker, and a key written twice, words that are keys alone, keeps the order of that search
+// without the reranker, though the issue and the two that name it give the reranker hits to order.
 func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *testing.T) {
 	t.Parallel()
 	const word = "Lanternwort"
@@ -259,7 +259,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 		reversed bool
 	}{
 		{"a word", func(string) string { return word }, 1, []string{"reranked"}, true},
-		{"a key alone", func(key string) string { return key }, 0, nil, false},
+		{"keys alone", func(key string) string { return key + " " + key }, 0, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -366,7 +366,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 		calls.Add(1)
 		return reverseRerank(ctx, q, inputs)
 	})}
-	path := "/api/v1/search?" + url.Values{"q": {key}}.Encode()
+	path := "/api/v1/search?" + url.Values{"q": {key + " " + key}}.Encode()
 	search := func(what string) []string {
 		t.Helper()
 		calls.Store(0)
@@ -608,7 +608,6 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 		key := rig.Issue(t, project, "Kestrel census "+place, map[string]any{"spec": "Count each kestrel " + place + "."})
 		for part, body := range map[string]map[string]any{
 			"comments": {"body": "A kestrel comment " + place + "."},
-			"messages": {"body": "A kestrel message " + place + "."},
 			"asks":     {"question": "Which kestrel " + place + "?", "options": []map[string]string{{"label": "Male"}, {"label": "Female"}}},
 		} {
 			apitest.RequireTaken(t, "add "+part+" to "+key, rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/"+part, body), http.StatusCreated)
@@ -633,7 +632,7 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 		slices.Sort(kinds)
 		return kinds
 	}
-	every := []string{"ask", "comment", "document", "issue", "message"}
+	every := []string{"ask", "comment", "document", "issue"}
 	apitest.RequireTaken(t, "a search by the project's owner", rig.AsPerson(t, http.MethodGet, path, nil), http.StatusOK)
 	if got := kindsOf(hidden, "behind the wall"); !slices.Equal(got, every) {
 		t.Fatalf("control: the reranker got %v of the private project for its owner, want %v: %+v", got, every, sent)

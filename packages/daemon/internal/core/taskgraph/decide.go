@@ -97,14 +97,14 @@ func Decide(issue Issue) []Action {
 	}
 	if issue.Runnable && issue.Selected && !slices.ContainsFunc(actions, func(action Action) bool {
 		return action.Kind == Return
-	}) && (issue.AllTasksCancelled || selectedWorkFinished(issue.SelectedWork)) {
+	}) && selectedWorkSettled(issue.SelectedWork, issue.AllTasksCancelled) {
 		actions = append(actions, Action{Kind: RequestClose})
 	}
 	return actions
 }
 
-func selectedWorkFinished(tasks []TaskSettlement) bool {
-	finished := false
+func selectedWorkSettled(tasks []TaskSettlement, allCancelled bool) bool {
+	settled := allCancelled
 	for _, task := range tasks {
 		if task.Cancelled {
 			continue
@@ -112,9 +112,9 @@ func selectedWorkFinished(tasks []TaskSettlement) bool {
 		if !task.Finished {
 			return false
 		}
-		finished = true
+		settled = true
 	}
-	return finished
+	return settled
 }
 
 type Role struct {

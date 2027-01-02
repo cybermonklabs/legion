@@ -20,35 +20,6 @@ export {
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
-export {
-  Combobox,
-  type ComboboxActions,
-  ComboboxChip,
-  type ComboboxChipProps,
-  ComboboxChipRemove,
-  type ComboboxChipRemoveProps,
-  ComboboxChips,
-  type ComboboxChipsProps,
-  ComboboxClear,
-  type ComboboxClearProps,
-  ComboboxEmpty,
-  type ComboboxEmptyProps,
-  ComboboxInput,
-  type ComboboxInputProps,
-  ComboboxItem,
-  type ComboboxItemProps,
-  ComboboxList,
-  type ComboboxListProps,
-  ComboboxPopup,
-  type ComboboxPopupProps,
-  type ComboboxProps,
-  ComboboxStatus,
-  type ComboboxStatusProps,
-  ComboboxTextarea,
-  type ComboboxTextareaProps,
-  ComboboxTrigger,
-  type ComboboxTriggerProps,
-} from "./Combobox";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
@@ -125,6 +96,7 @@ export {
   type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
+  ListboxStatus,
 } from "./Listbox";
 export {
   isPopupStop,
@@ -236,6 +208,7 @@ export {
   type ListboxReach,
   type ListboxRowsState,
   type ListboxState,
+  listboxOpeningWords,
   type UseListboxOptions,
   type UseListboxRowsOptions,
   useListbox,

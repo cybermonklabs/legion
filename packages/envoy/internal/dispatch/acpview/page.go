@@ -101,7 +101,6 @@ type turnFrame struct {
 	Running   bool   `json:"running"`
 	TurnID    string `json:"turnId,omitempty"`
 	Stoppable bool   `json:"stoppable"`
-	Reason    string `json:"reason"`
 	Silent    bool   `json:"silent,omitempty"`
 }
 
@@ -124,7 +123,9 @@ type subagentRow struct {
 	Activity         string `json:"activity,omitempty"`
 	StartedAt        int64  `json:"startedAt,omitempty"`
 	EndedAt          int64  `json:"endedAt,omitempty"`
+	ToolCount        *int64 `json:"toolCount,omitempty"`
 	TranscriptCursor string `json:"transcriptCursor,omitempty"`
+	ToolCallID       string `json:"toolCallId,omitempty"`
 }
 
 type contextFrame struct {
