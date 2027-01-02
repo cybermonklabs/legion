@@ -1,6 +1,5 @@
-import { referenceSpans } from "@legion/contracts/reference-spans";
-
 import { parseDispatchReference } from "../../refs/routes";
+import { readTextReferences } from "../../refs/text-references";
 import { type AssembledTree, answerRowId, firstLineIn, type TreeRow } from "../assemble";
 import { type NodeState, nodeAddress } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
@@ -54,9 +53,8 @@ export function furtherSources(tree: AssembledTree, row: TreeRow): readonly stri
 
 function citedAnswers(tree: AssembledTree, row: TreeRow): readonly string[] {
   const found: string[] = [];
-  for (const { value } of referenceSpans(row.text, "dispatch://")) {
-    const route = parseDispatchReference(value);
-    if (route?.kind !== "ask" || !("id" in route)) continue;
+  for (const { inCode, route } of readTextReferences(row.text).references) {
+    if (inCode || route?.kind !== "ask" || !("id" in route)) continue;
     const answer = answerRowId(rowIdOf("ask", route.id));
     const decided = tree.rows.get(answer);
     if (decided !== undefined && stands(tree, decided) && !found.includes(answer))
