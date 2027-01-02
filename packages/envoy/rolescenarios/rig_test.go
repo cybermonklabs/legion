@@ -42,6 +42,7 @@ type rig struct {
 	daemon, dispatch *caller
 	operator         *caller
 	catchup          *nats.Conn
+	options          []nats.Option
 }
 
 type replica struct {
@@ -71,6 +72,12 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 		p.start()
 		r.replicas = append(r.replicas, p)
 	}
+	r.programs()
+	return r
+}
+
+func (r *rig) programs() {
+	r.t.Helper()
 	under := func(kind string) *caller {
 		return r.caller(kind, "acme", native.CanonicalScope{
 			Scope: native.RoleScopeNamed, Projects: []string{"ACME"}, OnBehalfOf: native.RoleServiceOnBehalfOf(kind, "acme"),
@@ -79,15 +86,19 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 	r.daemon, r.operator = under(native.RoleCallerDaemon), under(native.RoleCallerOperator)
 	dispatch, err := native.RoleServiceDispatchScope("dispatch-a")
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	r.dispatch = r.caller(native.RoleCallerDispatch, "dispatch-a", dispatch)
 	replies, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
-	r.catchup = testnats.Connect(t, r.cluster.URL(), nats.CustomInboxPrefix(replies+"."+native.RoleReplyToken))
-	return r
+	r.catchup = r.connect(replies + "." + native.RoleReplyToken)
+}
+
+func (r *rig) connect(replies string) *nats.Conn {
+	r.t.Helper()
+	return testnats.Connect(r.t, r.cluster.URL(), append([]nats.Option{nats.CustomInboxPrefix(replies)}, r.options...)...)
 }
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
@@ -262,16 +273,20 @@ func (r *rig) caller(kind, identity string, scope native.CanonicalScope) *caller
 	r.t.Helper()
 	c := &caller{kind: kind, identity: identity, scope: scope}
 	var err error
-	if kind == native.RoleCallerSession {
-		if c.context, err = scope.ContextID(identity); err != nil {
-			r.t.Fatal(err)
-		}
+	switch kind {
+	case native.RoleCallerSession:
+		c.context, err = scope.ContextID(identity)
+	case native.RoleCallerListener:
+		c.context, err = native.ListenerContextID(identity, scope)
+	}
+	if err != nil {
+		r.t.Fatal(err)
 	}
 	replies, err := native.RoleServiceReplyPrefix(kind, identity, c.context)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	c.conn = testnats.Connect(r.t, r.cluster.URL(), nats.CustomInboxPrefix(replies))
+	c.conn = r.connect(replies)
 	return c
 }
 
@@ -659,9 +674,6 @@ func (r *rig) pushesTo(a *agent) <-chan *nats.Msg {
 	return pushed
 }
 
-// takes reads every push to the agent that a replica has sent so far. The engine does not wait for the
-// servers to take a push, so each replica sends a last message behind its own, on the connection that the
-// engine pushes with.
 func (a *agent) takes(pushed <-chan *nats.Msg) (n int) {
 	a.r.t.Helper()
 	const last = "last"

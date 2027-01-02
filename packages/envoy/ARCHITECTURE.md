@@ -4524,6 +4524,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Behind a newer cutoff the log refuses the notice: the message moves like each other one, and its sender must not hear that it has ended.
   A later walk sends a notice that is missing under the same id.
   It waits with that in a stop, and it sends none for a message that is done by the place.
+- A replica that stood still can write long after the group of a role has moved, and no wait proves that it has stopped, so the role service holds each act to the cutoff that the mover wrote into the store (`internal/roleservice/sight.go`).
+  A message carries the condition that the last cutoff of its group in its stream is still the one that the service read, and the stream refuses it otherwise (`rolemailbox.ErrCutOff`).
+  The server lets one conditioned write at a time rest on a cutoff and refuses each other one at once, so the store writes again after a random pause of 1 to 5 milliseconds.
+  A lease has to carry the condition on its own revision, so no store can refuse a late one: after each claim and release the service looks at the lease, the cutoff and the leader's record of the group, in that order, before it answers (`rolelease.Look`).
+  Where no cutoff stands, an answer that writes nothing needs the leader's record too, read after all that the answer rests on.
+  The acts that wait for that record at one moment share one read, and none takes an answer whose read began before it asked.
+
+- The outcome of a send keeps what the notice of its end needs (`rolelease.Sent`), since a copy can lie where nobody can read it when its end is decided.
+  Each try of a send makes new ids for that notice, so a repeat that finds the copy in the mailbox records those of the copy.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.

@@ -14,6 +14,7 @@ A bad value ends the start with exit code 2 and names the setting.
 | Setting | Default | Rule |
 | --- | --- | --- |
 | `NATS_URLS` | Required | The NATS servers, comma-separated. A server URL that holds a user name or a password is refused. |
+| `NATIVE_NATS_URLS` | Empty | The second of two sets of NATS servers, by the rules of `NATS_URLS`. An address that stands in both settings is refused. Empty means that one set holds every store. |
 | `NATS_SERVICE_TOKEN_FILE` | Unset | The file of the service's own identity token. It is read again at each connect, so its writer may replace it, and it may appear after the start. |
 | `NATS_SERVICE_GOOGLE_AUDIENCE` | Unset | The audience of the service's Google identity token. Set this or the file, not both. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Unset | `1` allows a NATS server on another machine. |
@@ -193,6 +194,7 @@ Who makes a store by hand gives it these settings, and as many copies (`num_repl
 
 A process that has started and then cannot reach a store answers each call and each send `unavailable`.
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
+While the servers of `NATS_URLS` are away, a call on those of `NATIVE_NATS_URLS` can find nobody who takes it, and its caller repeats it until a replica answers.
 
 Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
 Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
@@ -211,10 +213,22 @@ Each group's record (`roles.Group`) names a side:
   What a listener passed on goes to no second listener: a send, a claim, a release or a `read` of one hears `unavailable`, and nothing is stored or changed.
 
 - `moving`, or no record that counts: neither side takes anything, and each send and each call about a role hears `unavailable`.
+  A receipt or a refusal is still taken while the group leaves this service, since it ends a message that lies here.
 
 - `service`: this service serves the group.
 
 A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
+
+A move of a group leaves a cutoff with its number in the leases and in each stream of role mail.
+A replica does nothing for a role while the group's record has no higher number than the cutoff.
+So a replica that stood still, or a write that was long on its way, changes nothing after the group has left:
+
+- A stream of role mail refuses a message that was sent under an older cutoff.
+- After each claim and each release the replica reads the lease, the cutoff and the group's record again, and says that it is done only if all three still hold.
+- A page, the holder of a role, the list of all holders and each refusal rest on the cutoff too, and where none stands on the group's record as its leader has it at that moment.
+
+The caller hears `unavailable` otherwise, and repeats the call.
+Nobody deletes a cutoff: without one each late write would count again.
 
 A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
 While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
@@ -705,6 +719,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
 | `envoy_role_service_group_stores_differ` | 1 while the two buckets of the groups' records do not hold the same good record of each group, or nobody serves a group. Where one bucket is enough, the roles go on with it, and the next minute pass puts the other one right. After 5 minutes the alert `envoy_role_group_stores_differ` fires (`alerts/README.md`), and the log says which bucket and why ("The two buckets of the groups' records"). |
+| `envoy_role_service_servers_connected` | 1 for each `set` of NATS servers to which the replica has its connections and where it has opened the stores: `log` for those of `NATS_URLS`, `native` for those of `NATIVE_NATS_URLS`. Without `NATIVE_NATS_URLS` both are those of `NATS_URLS`. While only `native` is 0, `/readyz` answers `200`, and the log line `the role service goes on without the native servers` says why. It answers `503` while the hub's rule refuses the build of a native server, also in a process that has started. |
 
 ### An older lease
 

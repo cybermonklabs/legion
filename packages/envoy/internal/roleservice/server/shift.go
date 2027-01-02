@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const (
@@ -41,6 +42,12 @@ const (
 // served. Hub is an error while no role may be served on the build of a connection's server, or while that build
 // is unknown. A shift whose connection it refuses has no stores and is not ready, and still ends in time for the
 // next one.
+//
+// With Native the stores stand on two sets of servers, and a shift has connections to each. Its requests come from
+// either set, and one engine answers them all. Whoever asks about a role that a listener serves needs the servers of
+// Calls and Stores alone, so a shift goes on without the native ones: it answers the rest unavailable, and looks for
+// them again. It does not go on without the others, which say who serves a role. The first shift waits where the
+// native servers say that a store is missing or unfit, or where Hub refuses one of them.
 type Shifts struct {
 	Calls   func() (*nats.Conn, error)
 	Stores  func() (*nats.Conn, error)
@@ -50,46 +57,86 @@ type Shifts struct {
 	Trusted TrustedScopes
 	Sends   *Sends
 	Options roleservice.Options
+	Native  *NativeServers
 
-	seen     *rolestore.Seen
-	on       atomic.Pointer[shift]
-	reported atomic.Pointer[string]
+	seen           *rolestore.Seen
+	on             atomic.Pointer[shift]
+	reported       atomic.Pointer[string]
+	nativeReported atomic.Pointer[string]
+}
+
+// NativeServers are the second set of servers of Shifts. Calls and Stores dial them as those of Shifts do theirs. Open
+// opens the stores of both sets in place of the one of Shifts, and gets no connections to the native ones while they are
+// away.
+type NativeServers struct {
+	Calls  func() (*nats.Conn, error)
+	Stores func() (*nats.Conn, error)
+	Open   func(ctx context.Context, ofLog, ofNative rolestore.Connections, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
 }
 
 type shift struct {
+	pair
+	native atomic.Pointer[pair]
+	passOn *Pass
+	looked time.Time
+	held   atomic.Pointer[string]
+	next   time.Time
+	ends   time.Time
+}
+
+type pair struct {
 	calls    *nats.Conn
 	endpoint *Endpoint
-	stores   atomic.Pointer[shiftStores]
-	held     atomic.Pointer[string]
-	next     time.Time
-	ends     time.Time
 	refused  bool
+	stores   atomic.Pointer[shiftStores]
 }
 
 type shiftStores struct {
 	engine    *roleservice.Engine
 	conn      *nats.Conn
-	closed    <-chan nats.Status
 	close     func()
 	endPasses func()
 }
 
-// NotReady says why no shift takes every request now, and is empty when one does.
+func storesOf(engine *roleservice.Engine, conn *nats.Conn, end func()) *shiftStores {
+	return &shiftStores{engine: engine, conn: conn, close: func() { end(); conn.Close() }, endPasses: func() {}}
+}
+
+// NotReady says why no shift takes every request now, and is empty when one does. A shift that only lacks the native
+// servers takes them.
 func (s *Shifts) NotReady() string {
 	on := s.on.Load()
-	switch {
-	case on == nil || on.calls.IsClosed():
+	if on == nil || on.calls.IsClosed() {
 		if why := s.reported.Load(); why != nil {
 			return *why
 		}
 		return "no NATS connection"
-	case on.refused:
+	}
+	if native := on.native.Load(); on.refused || native != nil && native.refused {
 		return "NATS refused a subscription of the service"
 	}
 	if held := on.held.Load(); held != nil {
 		return *held
 	}
 	return ""
+}
+
+func (s *Shifts) connected(values ...string) float64 {
+	on := s.on.Load()
+	if on == nil {
+		return 0
+	}
+	of := &on.pair
+	switch {
+	case values[0] == nativeServers && s.Native != nil:
+		of = on.native.Load()
+	case values[0] != logServers && values[0] != nativeServers:
+		return 0
+	}
+	if !of.serves() {
+		return 0
+	}
+	return 1
 }
 
 // Run serves until ctx ends. It returns once every shift has answered what it took and is closed.
@@ -110,6 +157,9 @@ func (s *Shifts) Run(ctx context.Context) {
 			wait(ctx, shiftRetry)
 			continue
 		}
+		if next.serves() {
+			s.reported.Store(nil)
+		}
 		relieve(shiftRest)
 		on = next
 		s.on.Store(on)
@@ -123,7 +173,7 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 	if err != nil {
 		return nil, err
 	}
-	next := &shift{calls: calls}
+	next := &shift{pair: pair{calls: calls}}
 	err = s.openStores(ctx, next)
 	switch {
 	case err != nil && (last == nil || last.serves()):
@@ -131,24 +181,32 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 		return nil, err
 	case err != nil:
 		s.report(ctx, err)
-	case last != nil:
+	case s.Native != nil && (last == nil || last.serves()):
+		native, err := s.openNative(ctx, next)
+		if err != nil && (last == nil && definite(err) || last != nil && last.native.Load().serves()) {
+			next.close()
+			return nil, err
+		}
+		s.reportNative(ctx, err)
+		next.native.Store(native)
+	}
+	if err == nil && last != nil {
 		if err := next.firstPass(ctx, last); err != nil {
 			s.Options.Logger.WarnContext(ctx, "the first pass on a new connection was not whole", "error", err)
 		}
 	}
-	pass := NewPass(calls, s.Options.Logger, s.Sends)
-	own := Own{Engine: next.engine, Next: pass, Sends: s.Sends, Logger: s.Options.Logger}
+	next.passOn = NewPass(calls, s.Options.Logger, s.Sends)
+	own := Own{Engine: next.engine, Next: next.passOn, Sends: s.Sends, Logger: s.Options.Logger}
 	if next.endpoint, err = Serve(calls, own, s.Trusted, s.Sends, s.Options.Logger); err == nil {
-		flush, done := context.WithTimeout(ctx, shiftOpen)
-		err = errors.Join(next.endpoint.AnswerCalls(next.engine, pass), calls.FlushWithContext(flush))
-		done()
+		err = next.answerCalls(ctx, next.engine, next.passOn)
+	}
+	if native := next.native.Load(); err == nil && native != nil {
+		err = next.answerOn(ctx, native)
 	}
 	if err != nil {
 		next.end(shiftRest, s.Options.Logger)
 		return nil, err
 	}
-	refusal := calls.LastError()
-	next.refused = errors.Is(refusal, nats.ErrPermissionViolation) && strings.Contains(refusal.Error(), "Subscription to ")
 	return next, nil
 }
 
@@ -167,11 +225,7 @@ func (s *Shifts) openStores(ctx context.Context, on *shift) error {
 		conn.Close()
 		return err
 	}
-	on.stores.Store(&shiftStores{
-		engine: roleservice.New(stores, s.Options), conn: conn, closed: conn.StatusChanged(nats.CLOSED),
-		close: func() { end(); conn.Close() }, endPasses: func() {},
-	})
-	s.reported.Store(nil)
+	on.stores.Store(storesOf(roleservice.New(stores, s.Options), conn, end))
 	return nil
 }
 
@@ -183,7 +237,65 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (role
 	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
+	if s.Native != nil {
+		return s.Native.Open(ctx, rolestore.Connections{Stores: conn, Calls: on.calls}, rolestore.Connections{}, s.seen, s.Options.Signals, s.Options.Logger)
+	}
 	return s.Open(ctx, conn, on.calls, s.seen, s.Options.Signals, s.Options.Logger)
+}
+
+func (s *Shifts) openNative(ctx context.Context, on *shift) (*pair, error) {
+	native, err := s.nativePair(ctx, on)
+	on.looked = time.Now()
+	var held *string
+	if errors.Is(err, natsversion.ErrHubNotFixed) {
+		why := err.Error()
+		held = &why
+	}
+	on.held.Store(held)
+	return native, err
+}
+
+func (s *Shifts) nativePair(ctx context.Context, on *shift) (*pair, error) {
+	ctx, done := context.WithTimeout(ctx, shiftOpen)
+	defer done()
+	calls, err := s.dialNative(ctx, on, s.Native.Calls)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := s.dialNative(ctx, on, s.Native.Stores)
+	if err != nil {
+		calls.Close()
+		return nil, err
+	}
+	ofLog, ofNative := rolestore.Connections{Stores: on.stores.Load().conn, Calls: on.calls}, rolestore.Connections{Stores: conn, Calls: calls}
+	stores, end, err := s.Native.Open(ctx, ofLog, ofNative, s.seen, s.Options.Signals, s.Options.Logger)
+	if err != nil {
+		conn.Close()
+		calls.Close()
+		return nil, err
+	}
+	native := &pair{calls: calls}
+	native.stores.Store(storesOf(roleservice.New(stores, s.Options), conn, end))
+	return native, nil
+}
+
+func (s *Shifts) dialNative(ctx context.Context, on *shift, dial func() (*nats.Conn, error)) (*nats.Conn, error) {
+	conn, err := dial()
+	if err != nil {
+		return nil, err
+	}
+	if err = s.Hub(ctx, conn); err == nil {
+		err = s.follow(ctx, on, conn)
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func definite(err error) bool {
+	return rolestore.Unfit(err) || errors.Is(err, natsversion.ErrHubNotFixed)
 }
 
 func (s *Shifts) allows(ctx context.Context, on *shift, conn *nats.Conn) error {
@@ -207,81 +319,174 @@ func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {
 }
 
 func (s *Shifts) hold(ctx context.Context, on *shift) {
-	closed := on.calls.StatusChanged(nats.CLOSED)
-	defer on.calls.RemoveStatusListener(closed)
-	for !on.calls.IsClosed() {
+	for ctx.Err() == nil && !on.calls.IsClosed() {
 		var next, again <-chan time.Time
 		if !on.next.IsZero() {
 			next = time.After(time.Until(on.next))
 		}
-		var storesClosed <-chan nats.Status
-		if stores := on.stores.Load(); stores == nil {
+		look := s.takeStores
+		switch native := on.native.Load(); {
+		case on.stores.Load() == nil:
 			again = time.After(shiftRetry)
-		} else if storesClosed = stores.closed; on.engine() == nil {
+		case !on.serves():
 			s.Options.Logger.WarnContext(ctx, "the connection to the role service's stores ended early")
 			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-next:
-			return
-		case <-closed:
-		case <-storesClosed:
-		case <-again:
-			if err := s.openStores(ctx, on); err != nil {
-				s.report(ctx, err)
-				continue
-			}
+		case s.Native == nil || native.serves():
+		case native != nil:
+			s.Options.Logger.WarnContext(ctx, "a connection to the native servers ended early")
+			on.native.Store(nil)
+			native.close()
 			on.pass()
+			continue
+		default:
+			look, again = s.takeNative, time.After(time.Until(on.looked.Add(shiftRetry)))
+		}
+		standing, done := on.standing(ctx)
+		select {
+		case <-next:
+			done()
+			return
+		case <-standing.Done():
+		case <-again:
+			look(standing, on)
+		}
+		done()
+	}
+}
+
+func (s *Shifts) takeStores(ctx context.Context, on *shift) {
+	if err := s.openStores(ctx, on); err != nil {
+		s.report(ctx, err)
+		return
+	}
+	s.reported.Store(nil)
+	on.pass()
+}
+
+func (s *Shifts) takeNative(ctx context.Context, on *shift) {
+	native, err := s.openNative(ctx, on)
+	if err == nil {
+		if err = on.answerOn(ctx, native); err != nil {
+			native.close()
 		}
 	}
+	s.reportNative(ctx, err)
+	if err != nil {
+		return
+	}
+	on.stores.Load().endPasses()
+	on.native.Store(native)
+	on.pass()
 }
 
 func (s *Shifts) report(ctx context.Context, err error) {
+	s.reportOnce(ctx, &s.reported, "the role service cannot serve roles on a new connection", err)
+}
+
+func (s *Shifts) reportNative(ctx context.Context, err error) {
+	if err == nil {
+		s.nativeReported.Store(nil)
+		return
+	}
+	s.reportOnce(ctx, &s.nativeReported, "the role service goes on without the native servers", err)
+}
+
+func (s *Shifts) reportOnce(ctx context.Context, reported *atomic.Pointer[string], message string, err error) {
 	text := err.Error()
-	if last := s.reported.Load(); (last == nil || *last != text) && ctx.Err() == nil {
-		s.reported.Store(&text)
-		s.Options.Logger.ErrorContext(ctx, "the role service cannot serve roles on a new connection", "error", err)
+	if last := reported.Load(); (last == nil || *last != text) && ctx.Err() == nil {
+		reported.Store(&text)
+		s.Options.Logger.ErrorContext(ctx, message, "error", err)
 	}
 }
 
-func (on *shift) engine() *roleservice.Engine {
-	if on == nil {
-		return nil
+func (on *shift) answerOn(ctx context.Context, native *pair) (err error) {
+	if native.endpoint, err = on.endpoint.beside(native.calls); err != nil {
+		return err
 	}
-	if stores := on.stores.Load(); stores != nil && !stores.conn.IsClosed() {
-		return stores.engine
+	return native.answerCalls(ctx, on.engine, on.passOn)
+}
+
+func (on *pair) answerCalls(ctx context.Context, engine func() *roleservice.Engine, pass *Pass) error {
+	ctx, done := context.WithTimeout(ctx, shiftOpen)
+	defer done()
+	if err := errors.Join(on.endpoint.AnswerCalls(engine, pass), on.calls.FlushWithContext(ctx)); err != nil {
+		return err
 	}
+	refusal := on.calls.LastError()
+	on.refused = errors.Is(refusal, nats.ErrPermissionViolation) && strings.Contains(refusal.Error(), "Subscription to ")
 	return nil
 }
 
-func (on *shift) serves() bool { return on.engine() != nil && !on.calls.IsClosed() }
+func (on *pair) serves() bool {
+	if on == nil || on.calls.IsClosed() {
+		return false
+	}
+	stores := on.stores.Load()
+	return stores != nil && !stores.conn.IsClosed()
+}
+
+func (on *pair) conns() []*nats.Conn {
+	conns := []*nats.Conn{on.calls}
+	if stores := on.stores.Load(); stores != nil {
+		conns = append(conns, stores.conn)
+	}
+	return conns
+}
+
+func (on *shift) acting() *shiftStores {
+	if native := on.native.Load(); native.serves() {
+		return native.stores.Load()
+	}
+	return on.stores.Load()
+}
+
+func (on *shift) engine() *roleservice.Engine {
+	if !on.serves() {
+		return nil
+	}
+	return on.acting().engine
+}
+
+func (on *shift) standing(ctx context.Context) (context.Context, context.CancelFunc) {
+	conns := on.conns()
+	if native := on.native.Load(); native != nil {
+		conns = append(conns, native.conns()...)
+	}
+	ctx, done := context.WithCancel(ctx)
+	for _, conn := range conns {
+		closed := conn.StatusChanged(nats.CLOSED)
+		go func() {
+			defer conn.RemoveStatusListener(closed)
+			select {
+			case <-ctx.Done():
+			case <-closed:
+				done()
+			}
+		}()
+		if conn.IsClosed() {
+			done()
+		}
+	}
+	return ctx, done
+}
 
 func (on *shift) firstPass(ctx context.Context, last *shift) error {
-	ctx, done := context.WithTimeout(ctx, min(firstPass, time.Until(last.ends)/2))
-	defer done()
-	closed := last.calls.StatusChanged(nats.CLOSED)
-	defer last.calls.RemoveStatusListener(closed)
 	if !last.serves() {
 		return nil
 	}
-	go func() {
-		select {
-		case <-ctx.Done():
-		case <-closed:
-		case <-last.stores.Load().closed:
-		}
-		done()
-	}()
-	return on.stores.Load().engine.Pass(ctx)
+	ctx, done := context.WithTimeout(ctx, min(firstPass, time.Until(last.ends)/2))
+	defer done()
+	standing, stop := last.standing(ctx)
+	defer stop()
+	return on.acting().engine.Pass(standing)
 }
 
 func (on *shift) pass() {
-	stores := on.stores.Load()
+	stores := on.acting()
 	if stores == nil {
 		return
 	}
+	stores.endPasses()
 	passes, stop := context.WithCancel(context.Background())
 	ended := make(chan struct{})
 	go func() {
@@ -294,11 +499,33 @@ func (on *shift) pass() {
 func (on *shift) end(limit time.Duration, logger *slog.Logger) {
 	ctx, done := context.WithTimeout(context.Background(), limit)
 	defer done()
-	if on.endpoint != nil {
-		if err := errors.Join(on.endpoint.Stop(ctx), on.calls.FlushWithContext(ctx)); err != nil && !on.calls.IsClosed() {
+	note := func(p *pair, err error) {
+		if err != nil && !p.calls.IsClosed() {
 			logger.Error("a connection of the role service ended with requests under way", "error", err)
 		}
 	}
+	native := on.native.Load()
+	both := native != nil && native.endpoint != nil
+	if both {
+		note(native, native.endpoint.takesNoMore(ctx))
+	}
+	if on.endpoint != nil {
+		note(&on.pair, errors.Join(on.endpoint.Stop(ctx), on.calls.FlushWithContext(ctx)))
+	}
+	if both {
+		note(native, native.calls.FlushWithContext(ctx))
+	}
+	on.close()
+}
+
+func (on *shift) close() {
+	if native := on.native.Load(); native != nil {
+		native.close()
+	}
+	on.pair.close()
+}
+
+func (on *pair) close() {
 	if stores := on.stores.Load(); stores != nil {
 		stores.endPasses()
 		stores.close()

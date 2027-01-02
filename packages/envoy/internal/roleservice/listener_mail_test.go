@@ -60,6 +60,8 @@ func (l *listenerLog) TellGap(context.Context, string, native.HeldRole, uint64) 
 
 func (l *listenerLog) Refusal(string, contracts.Envelope) string { return "" }
 
+func (*listenerLog) ServedHere(context.Context, native.HeldRole) bool { return false }
+
 func TestAListenerKeepsEachMessageWhileNobodyCanJudgeACopy(t *testing.T) {
 	const quote = `{"reply_block":{"node":"comment/7","text":"said elsewhere"}}`
 	for _, row := range []struct {

@@ -55,18 +55,30 @@ func TestAGroupMovesAndComesBack(t *testing.T) {
 	b.requireNothingLost(t)
 }
 
-// TestAMoveIsKilledAtEachStep lets a mover die at each kind of write of each step, there and back, and a new one starts
-// with an empty memory. The last writes of the dead one are done, or they arrive once the new one has begun.
 func TestAMoveIsKilledAtEachStep(t *testing.T) {
 	t.Parallel()
+	killsAMover(t, rolelease.SideService)
+}
+
+func TestAMoveBackIsKilledAtEachStep(t *testing.T) {
+	t.Parallel()
+	killsAMover(t, rolelease.SideListener)
+}
+
+// killsAMover lets a mover die at each kind of write of each step on one way, and a new one starts with an empty memory.
+// The last writes of the dead one are done, or they arrive once the new one has begun.
+func killsAMover(t *testing.T, goal rolelease.Side) {
+	t.Helper()
 	for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			b := startMoveBench(t)
-			for _, goal := range bothWays {
+			b.goesOn(t)
+			if goal == rolelease.SideListener {
+				b.finishes(t, b.newMover(rolelease.SideService))
 				b.goesOn(t)
-				t.Logf("on the way to the %s, movers died at %d kinds of write", goal, b.diesAtEachWrite(t, goal, late))
 			}
+			t.Logf("on the way to the %s, movers died at %d kinds of write", goal, b.diesAtEachWrite(t, goal, late))
 			b.goesOn(t)
 			b.requireNothingLost(t)
 		})

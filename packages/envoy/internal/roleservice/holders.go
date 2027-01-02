@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -19,7 +20,8 @@ var (
 
 // Holders lists the held roles that by may see, of the groups that this service serves and of one that moves
 // away from it, as far as their holder has a presence record. It reads a copy of the leases, so no act may
-// rest on it. Each page names every role of these whose lease cannot be decoded.
+// rest on it. Each page names every role of these whose lease cannot be decoded. While listeners serve both groups
+// it reads no lease, so that it answers without the servers that hold them.
 func (e *Engine) Holders(ctx context.Context, by rolelease.Caller, ask native.RoleHoldersRequest) native.RoleHoldersAnswer {
 	answer, err := e.holders(ctx, by, ask.After)
 	if err != nil {
@@ -48,23 +50,52 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 			return native.RoleHoldersAnswer{}, err
 		}
 	}
+	for range writeTries {
+		page, regrouped, err := e.holdersOnce(ctx, by, after, last)
+		if !regrouped {
+			return page, err
+		}
+	}
+	return native.RoleHoldersAnswer{}, errContended
+}
+
+func (e *Engine) holdersOnce(ctx context.Context, by rolelease.Caller, after string, last rolelease.Role) (page native.RoleHoldersAnswer, regrouped bool, err error) {
 	groups, _, _, err := e.groups.read(ctx)
 	if err != nil {
-		return native.RoleHoldersAnswer{}, err
+		return native.RoleHoldersAnswer{}, false, err
 	}
 	if groups.Small.Side == SideMissing || groups.Rest.Side == SideMissing {
-		return native.RoleHoldersAnswer{}, errNoGroupRecord
+		return native.RoleHoldersAnswer{}, false, errNoGroupRecord
 	}
-	leases, unreadable, err := e.heldLeases(ctx)
-	if leases == nil {
-		return native.RoleHoldersAnswer{}, err
+	listenerServesAll := groups.Small.Side == SideListener && groups.Rest.Side == SideListener
+	var leases []rolelease.Lease
+	var unreadable []rolelease.Role
+	if !listenerServesAll {
+		if leases, unreadable, err = e.heldLeases(ctx); leases == nil {
+			return native.RoleHoldersAnswer{}, false, err
+		}
 	}
 	if err != nil {
 		e.logger.ErrorContext(ctx, "the holders name what cannot be decoded as unreadable", "error", err)
 	}
+	for _, name := range [...]contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest} {
+		group := groups.named(name)
+		if !group.hasLeases() {
+			continue
+		}
+		seen, err := e.goesOnByLease(ctx, rolelease.ActHeartbeat, rolelease.Role{}, group)
+		switch {
+		case errors.Is(err, ErrListenerServes):
+			return native.RoleHoldersAnswer{}, true, nil
+		case err != nil:
+			return native.RoleHoldersAnswer{}, false, err
+		case seen.group.Number != group.Number || seen.group.Side != group.Side:
+			return native.RoleHoldersAnswer{}, true, nil
+		}
+	}
 	known, err := e.stores.Presence.Known(ctx)
 	if err != nil {
-		return native.RoleHoldersAnswer{}, err
+		return native.RoleHoldersAnswer{}, false, err
 	}
 	public := e.public(ctx)
 	lists := func(role rolelease.Role) bool {
@@ -72,7 +103,7 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 	}
 	unreadable = slices.DeleteFunc(unreadable, func(role rolelease.Role) bool { return !lists(role) })
 	if len(unreadable) > native.RoleHoldersMaxUnreadable {
-		return native.RoleHoldersAnswer{}, fmt.Errorf("%w: %d", errManyUnreadable, len(unreadable))
+		return native.RoleHoldersAnswer{}, false, fmt.Errorf("%w: %d", errManyUnreadable, len(unreadable))
 	}
 	leases = slices.DeleteFunc(leases, func(l rolelease.Lease) bool {
 		held := rolelease.Facts{Lease: l, Now: e.now()}.Held()
@@ -80,15 +111,16 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 			after != "" && byProject(l.Role, last) <= 0 || !lists(l.Role)
 	})
 	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
-	page := native.RoleHoldersAnswer{
-		Result: native.RoleHoldersResultPage, ListenerServesAll: groups.Small.Side == SideListener && groups.Rest.Side == SideListener,
+	page = native.RoleHoldersAnswer{
+		Result: native.RoleHoldersResultPage, ListenerServesAll: listenerServesAll,
 		Small: groups.Small.state(), Rest: groups.Rest.state(),
 	}
 	slices.SortFunc(unreadable, byProject)
 	for _, role := range unreadable {
 		page.Unreadable = append(page.Unreadable, native.RoleName{Project: role.Project, Role: role.Name})
 	}
-	return e.fillPage(page, leases)
+	page, err = e.fillPage(page, leases)
+	return page, false, err
 }
 
 func byProject(a, b rolelease.Role) int {

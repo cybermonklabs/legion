@@ -350,7 +350,7 @@ func texts(t *testing.T, copies []native.RoleMailCopy) []string {
 	return all
 }
 
-func (r *rig) chainOf(session string) []string {
+func (r *rig) triesToAskForChain(session string) native.RoleChainAnswer {
 	r.t.Helper()
 	ask := native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: session}
 	request, err := native.EncodeRoleChainRequest(ask)
@@ -361,13 +361,17 @@ func (r *rig) chainOf(session string) []string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	got := answered(r.t, func() native.RoleChainAnswer {
-		answer, err := native.DecodeRoleChainAnswer(r.ask(r.catchup, subject, nil, request).Data, ask)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		return answer
-	}, func(got native.RoleChainAnswer) bool { return got.Outcome == native.RoleChainOutcomeUnavailable })
+	answer, err := native.DecodeRoleChainAnswer(r.ask(r.catchup, subject, nil, request).Data, ask)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return answer
+}
+
+func (r *rig) chainOf(session string) []string {
+	r.t.Helper()
+	got := answered(r.t, func() native.RoleChainAnswer { return r.triesToAskForChain(session) },
+		func(got native.RoleChainAnswer) bool { return got.Outcome == native.RoleChainOutcomeUnavailable })
 	if got.Continuation != "" {
 		r.t.Fatalf("a chain of %d rows goes on", len(got.Rows))
 	}

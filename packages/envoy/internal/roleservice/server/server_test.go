@@ -306,11 +306,16 @@ func TestAServiceWithNoTrustedScopesTakesDispatchsSends(t *testing.T) {
 
 func runShifts(t *testing.T, shifts *Shifts) (base string, stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
+	return runShiftsLogging(t, shifts, slog.New(slog.DiscardHandler))
+}
+
+func runShiftsLogging(t *testing.T, shifts *Shifts, logger *slog.Logger) (base string, stop context.CancelFunc, ended <-chan error) {
+	t.Helper()
 	address, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- RunOn(ctx, address, shifts, func() {}, slog.New(slog.DiscardHandler)) }()
+	go func() { done <- RunOn(ctx, address, shifts, func() {}, logger) }()
 	return "http://" + address.Addr().String(), stop, done
 }
 
@@ -421,6 +426,17 @@ func TestSettings(t *testing.T) {
 	_, err = ReadSettings([]string{"NATS_URLS=nats://a:4222", token, "ENVOY_ALLOW_REMOTE_NATS=1"})
 	require.NoError(t, err)
 	require.Zero(t, values.Limit, "no setting is no limit")
+	require.Empty(t, values.NativeNATSURLs, "no setting is one set of servers")
+	newServers := func(urls string) []string {
+		return []string{"NATS_URLS=nats://127.0.0.1:4222,nats://localhost:4223", token, "NATIVE_NATS_URLS=" + urls}
+	}
+	values, err = ReadSettings(newServers(" "))
+	require.NoError(t, err)
+	require.Empty(t, values.NativeNATSURLs, "an empty setting is one set of servers")
+	values, err = ReadSettings(newServers(" nats://127.0.0.1:4224, , nats://127.0.0.2:4222"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"nats://127.0.0.1:4222", "nats://localhost:4223"}, values.NATSURLs)
+	require.Equal(t, []string{"nats://127.0.0.1:4224", "nats://127.0.0.2:4222"}, values.NativeNATSURLs)
 	_, err = ReadSettings([]string{urls, "NATS_SERVICE_GOOGLE_AUDIENCE=envoy-nats", "ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:1"})
 	require.NoError(t, err)
 	limited := func(settings ...string) []string { return append([]string{urls, token}, settings...) }
@@ -445,6 +461,12 @@ func TestSettings(t *testing.T) {
 		{"blank servers", "NATS_URLS", []string{"NATS_URLS= , ", token}},
 		{"credential in a server", "NATS_URLS", []string{"NATS_URLS=nats://user:secret@a:4222", token}},
 		{"server on another machine", "entry 2 is on another machine, which wants ENVOY_ALLOW_REMOTE_NATS=1", []string{"NATS_URLS=nats://localhost:4222,nats://a:4222", token}},
+		{"new servers that name none", "NATIVE_NATS_URLS is set and names no server", newServers(" , ")},
+		{"new server that cannot be read", "NATIVE_NATS_URLS entry 2: ", newServers("nats://127.0.0.1:4224,nats://user:secret/tail@a:1")},
+		{"credential in a new server", "NATIVE_NATS_URLS holds a credential", newServers("nats://user:secret@127.0.0.1:4224")},
+		{"new server on another machine", "NATIVE_NATS_URLS entry 2 is on another machine, which wants ENVOY_ALLOW_REMOTE_NATS=1", newServers("nats://localhost:4224,nats://a:4222")},
+		{"server of both sets", "NATIVE_NATS_URLS entry 2 is an address of NATS_URLS too", newServers("nats://127.0.0.1:4224,nats://127.0.0.1:4222")},
+		{"server of both sets, written another way", "NATIVE_NATS_URLS entry 2 is an address of NATS_URLS too", newServers("nats://127.0.0.1:4224,LocalHost.:4222")},
 		{"no credential", "NATS_SERVICE_TOKEN_FILE", []string{urls}},
 		{"two credentials", "NATS_SERVICE_GOOGLE_AUDIENCE", []string{urls, token, "NATS_SERVICE_GOOGLE_AUDIENCE=envoy-nats"}},
 		{"address with no port", "ENVOY_ROLE_LISTEN_ADDR", []string{urls, token, "ENVOY_ROLE_LISTEN_ADDR=localhost"}},

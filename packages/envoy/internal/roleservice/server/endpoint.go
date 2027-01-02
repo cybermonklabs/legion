@@ -41,27 +41,43 @@ type Endpoint struct {
 func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, logger *slog.Logger) (*Endpoint, error) {
 	e := &Endpoint{
 		conn: conn, sender: sender, trusted: trusted, sends: sends, logger: logger,
-		slots: make(chan struct{}, maxSends), places: make(chan struct{}, maxCalls), others: conn.NumSubscriptions(),
+		slots: make(chan struct{}, maxSends), places: make(chan struct{}, maxCalls),
 	}
-	service, err := micro.AddService(conn, micro.Config{
+	if err := e.subscribe(); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (e *Endpoint) beside(conn *nats.Conn) (*Endpoint, error) {
+	other := &Endpoint{
+		conn: conn, sender: e.sender, trusted: e.trusted, sends: e.sends, logger: e.logger,
+		slots: e.slots, places: e.places,
+	}
+	if err := other.subscribe(); err != nil {
+		return nil, err
+	}
+	return other, nil
+}
+
+func (e *Endpoint) subscribe() error {
+	e.others = e.conn.NumSubscriptions()
+	service, err := micro.AddService(e.conn, micro.Config{
 		Name: native.RoleServiceName, Version: "1.0.0", Description: "Passes a role send on to a listener", QueueGroup: native.RoleServiceName,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := service.AddEndpoint(native.RoleSendVerb, micro.HandlerFunc(e.take), micro.WithEndpointSubject(native.RoleServicePrefix+native.RoleSendVerb+".>")); err != nil {
-		return nil, errors.Join(err, service.Stop())
+		return errors.Join(err, service.Stop())
 	}
 	e.service = service
-	return e, nil
+	return nil
 }
 
 // Stop takes no new request and returns once each one that it took is answered, or once ctx ends.
 func (e *Endpoint) Stop(ctx context.Context) error {
-	stopped := e.service.Stop()
-	for e.conn.NumSubscriptions() > e.others && !e.conn.IsClosed() && ctx.Err() == nil {
-		wait(ctx, drainLook)
-	}
+	stopped := e.takesNoMore(ctx)
 	for _, taken := range []chan struct{}{e.slots, e.places} {
 		for range cap(taken) {
 			select {
@@ -70,6 +86,14 @@ func (e *Endpoint) Stop(ctx context.Context) error {
 				return errors.Join(stopped, ctx.Err())
 			}
 		}
+	}
+	return stopped
+}
+
+func (e *Endpoint) takesNoMore(ctx context.Context) error {
+	stopped := e.service.Stop()
+	for e.conn.NumSubscriptions() > e.others && !e.conn.IsClosed() && ctx.Err() == nil {
+		wait(ctx, drainLook)
 	}
 	return stopped
 }

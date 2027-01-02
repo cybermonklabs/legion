@@ -75,7 +75,6 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		m.note.Place = left[len(left)-1]
 	} else {
 		m.awaitEveryCallToWait(t)
-		testwait.Eventually(t, "the service to go by the note of the stop", func() bool { return time.Since(began) >= serviceLooks })
 		place := received[0]
 		mail, place.Void = m.mailToTheListeners(t)
 		holders = m.holdersToTheListeners(t)
@@ -145,9 +144,6 @@ func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Pla
 // listenerLooks is how long a listener waits at the most before it reads the note again while no move is open. A look
 // for a call shows it the note of a move and does not shorten that pause.
 const listenerLooks = 2 * time.Second
-
-// serviceLooks is how long the service goes by a note before it reads it again.
-const serviceLooks = 10 * time.Second
 
 // awaitNote returns once each listener goes by the newest note, and so reads the next one at its short pace.
 func (m *groupMover) awaitNote(t *testing.T) {

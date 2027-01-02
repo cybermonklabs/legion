@@ -118,6 +118,7 @@ func TestAReleaseGivesNoRoleOfTheServiceBackWhereAnotherOneHearsTryAgain(t *test
 				}
 				away(t, rig)
 				requireTryAgain(t, rig.release(t, token, sidesHolder, "epoch-1", named...), "the release", listenerwire.CodeBusUnanswered, "", "")
+				rig.serveAtOnce(t, onService(sidesSmall), onService())
 				for role, epoch := range epochs {
 					if lease := rig.lease(t, role); lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
 						t.Errorf("after the refused release the lease of %s is %+v (holder %+v), want %s with epoch %d", role, lease, lease.Holder, sidesHolder, epoch)

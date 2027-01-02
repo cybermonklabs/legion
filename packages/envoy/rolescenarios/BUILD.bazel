@@ -19,6 +19,17 @@ _PARTS = {
         "TestEverySendHasOneOutcome",
         "TestTheLargestMessageCanBeRead",
     ],
+    "rolescenarios_two_sets_clock_test": ["TestTheClockOfOneSetIsOff"],
+    "rolescenarios_two_sets_cut_test": [
+        "TestAClaimEndsWithTheConnectionOfItsGroup",
+        "TestAPageEndsWithTheConnectionOfItsPrivateProjects",
+    ],
+    "rolescenarios_two_sets_log_test": ["TestTodaysServersStop"],
+    "rolescenarios_two_sets_native_test": ["TestTheNewServersStop"],
+    "rolescenarios_two_sets_start_test": [
+        "TestAReplicaWithoutTheSecondAddressDoesNotStart",
+        "TestTwoSetsServeOneRole",
+    ],
 }
 
 go_test(
@@ -35,6 +46,7 @@ go_test(
         "rig_test.go",
         "send_test.go",
         "stopped_test.go",
+        "two_sets_test.go",
         "unseen_test.go",
     ],
     args = [
@@ -50,16 +62,20 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
         "//packages/envoy/rolecaller",
         "//packages/envoy/rolelease",

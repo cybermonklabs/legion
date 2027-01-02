@@ -27,6 +27,7 @@ SHIFT_CASES = [
 
 # keep
 SIDES_CASES = {
+    "server_group_move_back_killed_test": "TestAMoveBackIsKilledAtEachStep",
     "server_group_move_killed_test": "TestAMoveIsKilledAtEachStep",
     "server_group_move_steps_test": "TestAGroupMovesAndComesBack",
     "server_group_moves_test": "TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack",
@@ -92,6 +93,7 @@ go_test(
         "lost_cases_test.go",
         "metrics_test.go",
         "move_cases_test.go",
+        "native_servers_test.go",
         "plain_cases_test.go",
         "rig_test.go",
         "send_test.go",

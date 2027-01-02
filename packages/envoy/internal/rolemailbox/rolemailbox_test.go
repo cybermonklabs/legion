@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,7 +54,7 @@ func newFixture() *fixture {
 
 func (f *fixture) put(t *testing.T, to rolemailbox.Name, id rolemailbox.ID, body string) rolemailbox.Ref {
 	t.Helper()
-	if there, err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body)); err != nil || there != nil {
+	if there, err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body), rolemailbox.Cutoff{}); err != nil || there != nil {
 		t.Fatalf("put %s: %+v, %v", id, there, err)
 	}
 	c, err := f.store.Read(t.Context(), string(to)+"."+string(id))
@@ -341,7 +342,7 @@ func TestFinishEndsEndsNothingForItsAge(t *testing.T) {
 	f.now = f.now.Add(maxAge)
 	store.reads()
 
-	for _, read := range []string{"broken due old refused taken", "broken"} {
+	for _, read := range []string{"broken due old refused taken", "broken due"} {
 		unreadable, err := f.FinishEnds(t.Context(), inbox, o)
 		if got, left := store.reads(), f.ids(t); got != read || left != "broken due" || unreadable != 1 || err != nil {
 			t.Errorf("it read %q and left %q, unreadable %d, %v; want %q, %q and 1", got, left, unreadable, err, read, "broken due")
@@ -723,16 +724,16 @@ func TestPutAndFind(t *testing.T) {
 	f := newFixture()
 	f.PageBytes = 4
 	f.put(t, inbox, "a", "four")
-	if _, err := f.Put(t.Context(), inbox, "b", nil, []byte("fives")); !errors.Is(err, rolemailbox.ErrTooLarge) {
+	if _, err := f.Put(t.Context(), inbox, "b", nil, []byte("fives"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("one byte more than a page takes: %v", err)
 	}
 	for _, id := range []rolemailbox.ID{"", "*", "b.c", "b c"} {
 		_, err := f.Find(t.Context(), inbox, id)
-		if _, put := f.Put(t.Context(), inbox, id, nil, nil); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
+		if _, put := f.Put(t.Context(), inbox, id, nil, nil, rolemailbox.Cutoff{}); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
 			t.Errorf("the id %q: put %v, find %v", id, put, err)
 		}
 	}
-	if there, err := f.Put(t.Context(), inbox, "a", nil, []byte("more")); err != nil || there == nil || string(there.Body) != "four" {
+	if there, err := f.Put(t.Context(), inbox, "a", nil, []byte("more"), rolemailbox.Cutoff{}); err != nil || there == nil || string(there.Body) != "four" {
 		t.Errorf("a put under an id that is taken gives back %+v, %v, want the copy that is there", there, err)
 	}
 	if left := f.ids(t); left != "a" {
@@ -782,6 +783,7 @@ func TestStoreContract(t *testing.T) {
 				return []string{"notifications.agent.ses_1", "notifications.agent.ses_2"}, "notifications.agent.ses_3"
 			},
 			Stored: func(*testing.T) []string { return store.Stored() },
+			CutOff: func(_ *testing.T, group contracts.CutoffGroup, number uint64) { store.CutOff(group, number) },
 			StopLeader: func(*testing.T) func() {
 				store.StopLeader(true)
 				return func() { store.StopLeader(false) }

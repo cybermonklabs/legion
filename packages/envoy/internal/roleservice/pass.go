@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,7 @@ func (e *Engine) Run(ctx context.Context) {
 	due := time.NewTicker(e.passEvery)
 	defer due.Stop()
 	for {
-		if err := e.Pass(ctx); err != nil && ctx.Err() == nil {
+		if err := e.Pass(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, ErrAway) {
 			e.logger.ErrorContext(ctx, "the minute pass was not whole", "error", err)
 		}
 		select {
@@ -46,14 +47,18 @@ func (e *Engine) Run(ctx context.Context) {
 // back, and no holder reads them here. Until a move is finished no message ends by its age, since its copy can
 // lie on the other side too, and be read there. An end that was recorded already is finished meanwhile, in a stop too.
 //
-// It makes the groups' records whole first, whoever serves the roles.
+// It makes the groups' records whole first, whoever serves the roles. While the servers of the leases are away it does
+// no more than that.
 func (e *Engine) Pass(ctx context.Context) error {
 	wholeErr := e.stores.Groups.MakeWhole(ctx)
 	if wholeErr != nil {
 		wholeErr = fmt.Errorf("make the groups' records whole: %w", wholeErr)
 	}
 	groups, err := e.passGroups(ctx)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrAway):
+		return cmp.Or(wholeErr, err)
+	case err != nil:
 		return errors.Join(wholeErr, err)
 	}
 	mailErr := e.passMail(ctx)
@@ -78,13 +83,23 @@ func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 		return Groups{}, fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
-	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
+	if ask := e.stores.LeasesTime; ask != nil {
+		var leases time.Time
+		leases, err = twice(func() (time.Time, error) {
+			before = e.now()
+			return ask(ctx)
+		})
+		if err == nil {
+			apart = max(apart, before.Sub(leases), leases.Sub(e.now()))
+		}
+	}
+	e.signals.clock.Set(apart.Seconds())
 	if apart > ClockLimit {
 		return Groups{}, errClock
 	}
-	return answer, nil
+	return answer, err
 }
 
 type mailSight struct {
@@ -156,14 +171,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	var expired error
 	var untold int
 	if box.Due {
-		end, side := e.mail.Expire, group.Side
-		if side == SideMoving {
-			side = group.From
-		}
-		if !group.StartedAt.IsZero() {
-			end = e.mail.FinishEnds
-		}
-		untold, expired = end(ctx, box.Name, e.ender(role, side))
+		untold, expired = e.endDue(ctx, group, role, box.Name)
 	}
 	if box.Due && group.Side == SideService {
 		var err error
@@ -188,7 +196,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 			sight.first = c.First
 		}
 	}
-	f, _, err := e.read(ctx, group, role)
+	f, _, err := e.facts(ctx, group, role)
 	if err != nil {
 		return sight, errors.Join(expired, err)
 	}
@@ -201,6 +209,25 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	return sight, errors.Join(expired, e.nudge(ctx, f, mail))
 }
 
+func (e *Engine) endDue(ctx context.Context, group Group, role rolelease.Role, of rolemailbox.Name) (unreadable int, err error) {
+	cutoff, unread := e.stores.LeasesCutoff(ctx, group.name)
+	seen := sight{role: role, group: group, cutoff: cutoff}.rules()
+	may := func(byMover bool) bool { return rolelease.MayEndForAge(rolelease.SideService, byMover, seen) }
+	ends := e.ender(role, group.leads())
+	switch {
+	case unread != nil || !may(false):
+		unreadable, err = e.mail.FinishEnds(ctx, of, ends)
+	case !may(true):
+		unreadable, err = e.mail.ExpireBut(ctx, of, ends, func(c rolemailbox.Copy) bool {
+			record, err := copyRecord(c)
+			return err == nil && record.Move > 0
+		})
+	default:
+		unreadable, err = e.mail.Expire(ctx, of, ends)
+	}
+	return unreadable, errors.Join(err, unread)
+}
+
 func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.Lease) error {
 	now := e.now()
 	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
@@ -209,7 +236,7 @@ func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.L
 	return e.each(ctx, len(held), func(i int) error {
 		role := held[i].Role
 		return e.serve(ctx, role, func(ctx context.Context, group Group) error {
-			f, _, err := e.read(ctx, group, role)
+			f, _, err := e.facts(ctx, group, role)
 			if err != nil {
 				return err
 			}
