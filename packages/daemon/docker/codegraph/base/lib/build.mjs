@@ -27,6 +27,11 @@ import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.m
 
 const BROKER_PROFILE = "GITHUB_CODEGRAPH_BASES_READ";
 
+// The broker's --target for a repository: ACCOUNT/REPOSITORY (agent-secrets --help), owner/name with no host.
+export function brokerTarget(repo) {
+  return repo.split("/").slice(1).join("/");
+}
+
 class Refusal extends Error {}
 
 export function parseBuildArgs(args) {
@@ -190,7 +195,7 @@ function fetchTip({ dir, url, branch, broker, repo, env }) {
       [
         BROKER_PROFILE,
         "--target",
-        repo,
+        brokerTarget(repo),
         "--reason",
         "Fetch the default branch for a CodeGraph base Job",
         "--wait",
