@@ -12,19 +12,21 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 })
 
 var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"GET /api/v2/me/marks/{kind}/{id}: artifact",
 	"GET /api/v2/me/marks/{kind}/{id}: ask",
-	"GET /api/v2/me/marks/{kind}/{id}: document",
 	"GET /api/v2/me/marks/{kind}/{id}: issue",
 	"GET /api/v2/me/marks/{kind}/{id}: thread",
 	"GET /api/v2/me/marks: one kind on the targets named",
+	"GET /api/v2/me/marks: the default state of an answer",
+	"PATCH /api/v2/me/marks/{kind}/{id}: artifact",
 	"PATCH /api/v2/me/marks/{kind}/{id}: ask",
 	"PATCH /api/v2/me/marks/{kind}/{id}: ask un-snoozed",
-	"PATCH /api/v2/me/marks/{kind}/{id}: document",
 	"PATCH /api/v2/me/marks/{kind}/{id}: issue",
 	"PATCH /api/v2/me/marks/{kind}/{id}: thread",
 	"PATCH /api/v2/me/marks/{kind}/{id}: thread dismissed under its version",
 	"PATCH /api/v2/me/marks/{kind}/{id}: thread put back",
 	"PATCH /api/v2/me/marks: named marks of several kinds",
+	"PATCH /api/v2/me/marks: the agreement with an answer",
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
