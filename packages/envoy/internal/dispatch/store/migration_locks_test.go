@@ -124,6 +124,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		userAgentsMigration: {
+			"key_fills":        {"RowExclusiveLock"},
+			"user_agent_pin":   {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_read":  {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_state": {"RowExclusiveLock", "ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

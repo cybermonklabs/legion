@@ -80,6 +80,7 @@ const tables = [
   "user_agent_read",
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
+  "user_agents",
   "user_threads",
   "events",
   "session_titles",

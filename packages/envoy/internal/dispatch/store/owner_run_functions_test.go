@@ -92,6 +92,8 @@ var ownerRunFunctions = []string{
 	"search_upkeep_queue_truncate_refused",
 	"search_upkeep_touch_slots",
 	"search_upkeep_truncated",
+	"user_agents_from_old_table",
+	"user_agents_to_old_tables",
 }
 
 var (

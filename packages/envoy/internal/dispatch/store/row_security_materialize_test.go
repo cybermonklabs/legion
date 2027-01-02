@@ -62,6 +62,22 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}
 	}
 	matchCheckInRowSecurity(t)
+	matchUserAgentsRowSecurity(t)
+}
+
+func matchUserAgentsRowSecurity(t *testing.T) {
+	t.Helper()
+	const path = "migrations/" + userAgentsMigration + ".up.sql"
+	before, rest, started := strings.Cut(heldMigration(t, path), userAgentsRowSecurityStart)
+	_, after, ended := strings.Cut(rest, userAgentsRowSecurityEnd)
+	if !started || !ended {
+		t.Fatalf("%s lacks a line that starts or ends its generated part", path)
+	}
+	protection, err := userAgentsRowSecuritySQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, before+userAgentsRowSecurityStart+protection+userAgentsRowSecurityEnd+after)
 }
 
 func matchCheckInRowSecurity(t *testing.T) {

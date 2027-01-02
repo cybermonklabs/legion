@@ -303,6 +303,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityPrimaryKeyReadSQL,
 		RowSecurityUnseenReadersSQL,
 		checkInRowSecuritySQL,
+		userAgentsRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
 		RowSecurityInsertPassSQL,
 		RowSecurityDirectPostStampsSQL,

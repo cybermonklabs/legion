@@ -424,9 +424,15 @@ func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList 
 
 const checkInTableMigration = "20270101114856_check_ins"
 
-func checkInRowSecuritySQL() (string, error) {
-	const name = "check_ins"
-	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
+func checkInRowSecuritySQL() (string, error) { return newTableRowSecuritySQL("check_ins", "issues") }
+
+// newTableRowSecuritySQL renders the keys, the stamp and the policies of a table for the migration that creates it. parents are
+// the tables that its keys come from.
+func newTableRowSecuritySQL(name string, parents ...string) (string, error) {
+	classes := RowSecurityList{}
+	for _, table := range append([]string{name}, parents...) {
+		classes[table] = RowSecurityClasses[table]
+	}
 	statements, err := rowSecuritySQL(classes, []string{name})
 	if err != nil {
 		return "", err
@@ -444,6 +450,14 @@ const checkInKeyFillDone = `
 -- Every row is stamped from the first insert, so there is no earlier row for the key fill.
 insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
 `
+
+const (
+	userAgentsMigration        = "20270102043727_user_agents"
+	userAgentsRowSecurityStart = "-- Each row belongs to the person who made the marks.\n"
+	userAgentsRowSecurityEnd   = "\n-- The triggers that carry each mark to the older tables and back.\n"
+)
+
+func userAgentsRowSecuritySQL() (string, error) { return newTableRowSecuritySQL("user_agents") }
 
 const checkInEventsMigration = "20270101114857_events_check_in_judged"
 

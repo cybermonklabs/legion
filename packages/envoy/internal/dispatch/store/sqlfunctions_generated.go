@@ -303,6 +303,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_word_counts_add":                               {},
 	"task_progress_owe":                                    {},
 	"user_agent_thread_dismissed_clear":                    {},
+	"user_agents_from_old_table":                           {},
+	"user_agents_to_old_tables":                            {},
 	"user_threads_ask":                                     {},
 	"user_threads_comment":                                 {},
 	"user_threads_message":                                 {},

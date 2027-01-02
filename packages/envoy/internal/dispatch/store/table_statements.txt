@@ -450,11 +450,12 @@ task_run_starts_fill_unreadable duty | the versions in which no reading found wh
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
-user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
+user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it | into user_agents
+user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it | into user_agents
 user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agent_read holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_state mark | up to where a person cleared a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
+user_agent_state mark | up to where a person cleared a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it | into user_agents
 user_agent_thread_dismissed mark | that a person dismissed one thread of their conversation with a session | until the messages are comments, then INFRA-10505 deletes it
+user_agents mark | what a person marked on a session: read, cleared and pinned | replaces user_agent_read
 user_ask_snooze mark | until when a person put a question aside | until user_threads holds its rows, then INFRA-10505 deletes it | into user_threads
 user_document_reads mark | the version of a document that a person last read
 user_issue_state mark | what a person marked on an issue: pinned, dismissed, and how far they read
