@@ -21,10 +21,15 @@ end $$;
 drop trigger meaning_vectors_insert on public.embeddings;
 drop trigger meaning_vectors_update on public.embeddings;
 drop trigger meaning_vectors_relabel on public.embeddings;
+-- squawk-ignore ban-drop-function
 drop function public.meaning_vectors_embedding_insert();
+-- squawk-ignore ban-drop-function
 drop function public.meaning_vectors_embedding_update();
+-- squawk-ignore ban-drop-function
 drop function public.meaning_vectors_sync(text, text, text);
+-- squawk-ignore ban-drop-function
 drop function public.meaning_vectors_repair_owner(text, text);
+-- squawk-ignore ban-drop-function
 drop function public.search_texts_nearest(text, text, timestamptz, text, vector);
 
 -- embeddings_store stores the queued texts of the items named as embedded, and the vector of each in

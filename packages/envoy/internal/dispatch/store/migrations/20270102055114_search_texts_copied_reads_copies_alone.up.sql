@@ -53,4 +53,5 @@ end
 $$;
 
 -- Only the function above, as it was, called it.
+-- squawk-ignore ban-drop-function
 drop function public.dispatch_meaning_owners_queued(text);
