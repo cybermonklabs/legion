@@ -63,11 +63,6 @@ create function verification_landed_owners(p_repo text, p_number integer, p_head
     with recursive landing (repo, number, head_sha, base_ref, depth) as (
       select p_repo, p_number, p_head_sha, p_base_ref, 0
       union
-      select s.repo, s.number, s.head_sha, s.base_ref, 0
-      from pull_request_heads s
-      where s.number = p_number and s.pull_repository_id = p_repository_id and s.pull_request_id = p_pull_id
-        and p_pull_id > 0
-      union
       select merged.repo, merged.number, merged.head_sha, merged.base_ref, landing.depth + 1
       from landing
       cross join lateral (
