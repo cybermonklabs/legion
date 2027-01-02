@@ -50,6 +50,7 @@ import {
   wroteBy,
 } from "./assemble";
 import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
+import { useCriteria } from "./criteria/useCriteria";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
 import { rowIdOf } from "./row-id";
@@ -443,6 +444,14 @@ function ReadersTree({
     select(cameBack);
   }, [cameBack, itemOf, select]);
 
+  const criteria = useCriteria({
+    issueKey,
+    lines: lines.lines,
+    mayWrite,
+    parentOf: (key) => itemOf.get(key)?.parent,
+    show: showRow,
+    tree,
+  });
   const focusAfterDrop = useRef<string | undefined>(undefined);
   useEffect(() => {
     const arrived = lines.lines.filter(
@@ -1016,9 +1025,9 @@ function ReadersTree({
   );
 
   const openUnder = useCallback(
-    (parent: string | null, words?: string) => {
+    (parent: string | null, words?: string, kind?: LineKind) => {
       if (!mayWrite) return;
-      if (kindsAt(parent).length === 0) return;
+      if (kind === undefined && kindsAt(parent).length === 0) return;
       const at = placeFor(parent);
       if (at !== null) {
         setFolded((before) => {
@@ -1030,7 +1039,7 @@ function ReadersTree({
       }
       const children = at === null ? [] : (tree.rows.get(at)?.children ?? []);
       const checks = children.filter((id) => tree.rows.get(id)?.kind === "check");
-      const key = lines.open({ after: checks.at(-1) ?? null, parent: at });
+      const key = lines.open({ after: checks.at(-1) ?? null, parent: at }, kind);
       if (words !== undefined && words !== "") lines.type(key, words);
       setSelected(key);
     },
@@ -1219,6 +1228,11 @@ function ReadersTree({
           openBeside(row);
           return;
         }
+        if (act === "criterion") {
+          select(id, false);
+          openUnder(id, undefined, "criterion");
+          return;
+        }
         if (act === "indent" || act === "outdent") {
           moveRow(id, act);
           return;
@@ -1298,6 +1312,10 @@ function ReadersTree({
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
           if (line.text.trim() === "") return;
+          if (line.kind === "criterion") {
+            held.leave(key);
+            return;
+          }
           const after = kinds(item.parent);
           const nextKind: LineKind = after.includes("post") ? "post" : (after[0] ?? "post");
           const next = held.open({ after: key, parent: item.parent }, nextKind);
@@ -1566,6 +1584,7 @@ function ReadersTree({
         words: TREE_WORDS.menu.write,
       });
     }
+    if (criteria.takes(row)) items.push({ act: "criterion", words: TREE_WORDS.menu.criterion });
     if (mayEdit(row)) items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
     for (const way of ["indent", "outdent"] as const) {
       if (typeof movePlaces(row, way) === "string") continue;
@@ -1669,6 +1688,7 @@ function ReadersTree({
                               here={marks.get(item.id)}
                               issueKey={issueKey}
                               key={item.id}
+                              label={criteria.labelOf(line, item.parent)}
                               kinds={sameKinds(
                                 item.id,
                                 kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)
