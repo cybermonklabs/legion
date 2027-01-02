@@ -33,6 +33,9 @@ The programs that `agent-system-build.sh` made lie over those of the image.
 
 - With `--without-plugins`, no pod has the Envoy and Legion plugins of the image, so an agent can use the commands `dispatch` and `envoy` only.
 
+- NATS admits only whom the secrets broker admits (`NATS_AUTH: broker`), so Envoy's own program, `envoy-agent`, runs beside each agent of the launcher.
+  With `--services-only` it admits everyone, because no broker runs.
+
 - What a container writes outside its volumes is in memory.
 
 - All pods have the network of the machine, so two of them cannot listen on one port, and no NetworkPolicy acts.

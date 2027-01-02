@@ -18,12 +18,15 @@ export type BrokerSettings = {
   workers: Account;
   dispatch: Account;
   listener: Account;
+  /** NATS behind the broker's logins: where it is, the directory of its keys, and the machine of each service. */
+  nats: { url: string; keys: string; machines: Record<"listener" | "dispatch", string> };
   callers?: Record<string, Account>;
   controllerPod?: string;
 };
 
 const podAudience = "cipher";
 const exchangeAudience = "legion-broker-exchange";
+const natsAudience = "envoy-nats";
 
 const subject = (of: Account) => `system:serviceaccount:${of.namespace}:${of.account}`;
 
@@ -59,6 +62,13 @@ export async function startBroker(settings: BrokerSettings) {
   const listenerAudience = "envoy-listener";
   const dispatchAtListener = token(settings.dispatch, listenerAudience, "dispatch-listener");
 
+  const natsLogins = {
+    dispatch: token(settings.dispatch, natsAudience, "dispatch-nats"),
+    listener: token(settings.listener, natsAudience, "listener-nats"),
+  };
+  const daemonAtNats = token(settings.daemon, natsAudience, "daemon-nats", true);
+  const { nats } = settings;
+
   const address = `127.0.0.1:${freePort()}`;
   const url = `http://${address}`;
   const daemon = subject(settings.daemon);
@@ -91,6 +101,18 @@ export async function startBroker(settings: BrokerSettings) {
       `${workers}=${project}=${person}`,
     ].join(" "),
     BROKER_EXCHANGE_ISSUE_CREATE_PODS: `${workers}=${controller}`,
+    BROKER_NATS_URLS: nats.url,
+    BROKER_NATS_SEED_FILE: `${nats.keys}/service.seed`,
+    BROKER_NATS_ISSUER_SEED_FILE: `${nats.keys}/issuer.seed`,
+    BROKER_NATS_XKEY_SEED_FILE: `${nats.keys}/xkey.seed`,
+    BROKER_NATS_K8S_AUDIENCE: natsAudience,
+    BROKER_NATS_LEGION_PROJECTS: project,
+    BROKER_NATS_LISTENER_MACHINE_IDS: Object.values(nats.machines).join(" "),
+    BROKER_NATS_SERVICES: [
+      `listener/${nats.machines.listener}/*=${subject(settings.listener)}`,
+      `dispatch/${nats.machines.dispatch}/*=${subject(settings.dispatch)}`,
+      `daemon/-/*=${daemon}`,
+    ].join(" "),
   };
 
   let running: Bun.Subprocess | undefined;
@@ -139,13 +161,18 @@ export async function startBroker(settings: BrokerSettings) {
   return {
     url,
     log,
-    tokens: [login, identity, dispatchAtListener, ...Object.values(callers)],
+    tokens: [
+      ...[login, identity, daemonAtNats, dispatchAtListener],
+      ...Object.values(natsLogins),
+      ...Object.values(callers),
+    ],
     callers,
     dispatchEnv: {
       DISPATCH_AGENT_SECRETS_URL: url,
       DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: callers.dispatch.file,
       DISPATCH_ISSUE_CREATE_SCOPE: "on",
       ENVOY_ACCOUNT_TOKEN_FILE: dispatchAtListener.file,
+      NATS_SERVICE_TOKEN_FILE: natsLogins.dispatch.file,
     },
     listenerEnv: {
       ENVOY_AGENT_SECRETS_URL: url,
@@ -153,6 +180,7 @@ export async function startBroker(settings: BrokerSettings) {
       ENVOY_OIDC_ISSUER: settings.issuer,
       ENVOY_OIDC_AUDIENCE: listenerAudience,
       ENVOY_DISPATCH_PRINCIPAL: subject(settings.dispatch),
+      NATS_SERVICE_TOKEN_FILE: natsLogins.listener.file,
       SSL_CERT_FILE: env.SSL_CERT_FILE,
     },
     daemonEnv: {
@@ -162,10 +190,11 @@ export async function startBroker(settings: BrokerSettings) {
     },
     daemonConfig: {
       dispatch_token_broker: true,
+      nats_daemon_service_token_file: daemonAtNats.file,
       runtime: {
         kubernetes: {
           agent_secrets: { url, token_file: login.file, exchange_audience: exchangeAudience },
-          pod: { service_account: settings.workers.account },
+          pod: { service_account: settings.workers.account, env: { NATS_AUTH: "broker" } },
         },
       },
     },
