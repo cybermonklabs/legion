@@ -4,6 +4,7 @@ go_library(
     name = "threads",
     srcs = [
         "parties.go",
+        "places.go",
         "threads.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/inbox/threads",

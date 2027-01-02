@@ -17,9 +17,11 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -162,11 +164,25 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("lock the removed document %s: %w", artifact.ID, err))
 		return
 	}
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+	for _, clear := range []struct{ what, statement string }{
+		{"versions", versions.DeleteVersionsOf},
+		{"stored updates", docs.DeleteUpdatesStatement},
+		{"snapshots", docs.DeleteSnapshotsStatement},
+		{"checkpoints", docs.DeleteCheckpointStatement},
+		{"compaction owed", docs.DeleteCompactionOwedStatement},
+	} {
+		if _, err := tx.Exec(ctx, clear.statement, artifact.ID); err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
 			return
 		}
+	}
+	if err := threads.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("clear the inbox threads of the removed document: %w", err))
+		return
+	}
+	if err := upkeep.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("clear the search index of the removed document: %w", err))
+		return
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -318,24 +334,3 @@ func restoreNotAvailable(artifact model.Artifact) error {
 		"artifact %s (%s) is not restored: this Dispatch does not restore documents yet", artifact.Slug, artifact.Name)
 }
 
-type artifactClear struct {
-	what      string
-	statement string
-	args      []any
-}
-
-func artifactRemovalClears(artifact model.Artifact) []artifactClear {
-	id := []any{artifact.ID}
-	return []artifactClear{
-		{what: "versions", statement: versions.DeleteVersionsOf, args: id},
-		{what: "stored updates", statement: docs.DeleteUpdatesStatement, args: id},
-		{what: "snapshots", statement: docs.DeleteSnapshotsStatement, args: id},
-		{what: "checkpoints", statement: docs.DeleteCheckpointStatement, args: id},
-		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "compaction owed", statement: docs.DeleteCompactionOwedStatement, args: id},
-		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
-		{what: "embedding windows", statement: `delete from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1::text`, args: id},
-		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},
-		{what: "window state", statement: `delete from embedding_window_states where kind = 'document_block' and owner_key = $1::text`, args: id},
-	}
-}
