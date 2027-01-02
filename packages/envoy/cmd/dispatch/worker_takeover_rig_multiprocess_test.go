@@ -509,8 +509,8 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
 		`with stale as (
-				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)
+				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol, schema_version)
+				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `, 25)
 				returning instance
 			)
 			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale`,

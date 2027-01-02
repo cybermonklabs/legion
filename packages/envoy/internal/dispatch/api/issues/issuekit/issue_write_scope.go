@@ -145,7 +145,7 @@ func (joined *IssueWriteTransaction) readProvenSessions(_ context.Context, _ pgx
 }
 
 func (joined *IssueWriteTransaction) lockDependencies(ctx context.Context, _ pgx.Tx, key string, write treelocks.Write) (*treelocks.Trees, error) {
-	if held, err := joined.Trees.Covers(ctx, write); err != nil || held {
+	if held, err := joined.Trees.Covers(ctx, write.Named); err != nil || held {
 		return joined.Trees, err
 	}
 	return nil, fmt.Errorf("the state write of %s writes %s without the locks of its issue trees", joined.Named, key)

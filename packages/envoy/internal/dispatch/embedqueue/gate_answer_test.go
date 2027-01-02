@@ -69,7 +69,7 @@ func TestTheQueueStoresNothingOnceItMayNoLonger(t *testing.T) {
 	}{
 		"an older process registered": {
 			open: openBeforeUpkeepSwitch,
-			end:  `insert into server_processes (instance, commit, owner_lock_protocol) values ($1, 'earlier', 1)`,
+			end:  `insert into server_processes (instance, commit, owner_lock_protocol, schema_version) values ($1, 'earlier', 1, 25)`,
 		},
 		"another holder took the hold": {
 			open: func(t *testing.T) *store.Store { return storetest.Open(t) },

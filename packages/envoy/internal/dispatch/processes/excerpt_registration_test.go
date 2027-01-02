@@ -23,7 +23,7 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable,
 			owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), 'earlier-build', $1, 3, 3, $2, now() - make_interval(secs => $3))
+		values (gen_random_uuid(), 'earlier-build', $1, 25, 25, $2, now() - make_interval(secs => $3))
 		returning instance::text`,
 		fingerprints(t, processestest.MainProcessSigningKey), store.OwnerLockProtocol, age.Seconds(),
 	).Scan(&id); err != nil {

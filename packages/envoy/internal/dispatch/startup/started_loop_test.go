@@ -478,8 +478,8 @@ func TestTheAnnouncersReadsOfTheRegistryUseTheHeartbeatIndex(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into server_processes (instance, heartbeat_at, owner_lock_protocol)
-		select gen_random_uuid(), now() - interval '1 minute' - make_interval(secs => n), $1 from generate_series(1, 2000) n`,
+		insert into server_processes (instance, heartbeat_at, owner_lock_protocol, schema_version)
+		select gen_random_uuid(), now() - interval '1 minute' - make_interval(secs => n), $1, 25 from generate_series(1, 2000) n`,
 		store.OwnerLockProtocol); err != nil {
 		t.Fatalf("insert the rows of processes that died: %v", err)
 	}

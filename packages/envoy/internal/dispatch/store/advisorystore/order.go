@@ -36,11 +36,12 @@ package advisorystore
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
 // triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
 // takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
-// commit can take after it (below); and the locks of the sessions and then of the people of
-// person_nodes come after that one and after the lock of a command bar item, which its guards take
-// at the commit (going_copies_lock), since the deferred trigger that takes them runs behind every
-// other deferred trigger (person_nodes_settle) and each batch of their fill takes one person's lock
-// with no other.
+// commit can take after it (below) and the issue trees' locks, which the commit of a marked graph
+// write only tries after it (dependency_trees_hold); and the locks of the sessions and then of the
+// people of person_nodes come after that one and after the lock of a command bar item, which its
+// guards take at the commit (going_copies_lock), since the deferred trigger that takes them runs
+// behind every other deferred trigger (person_nodes_settle) and each batch of their fill takes one
+// person's lock with no other.
 // A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
 // tries it, as a unit of a duty that tries it for its transaction alone does first
@@ -68,8 +69,8 @@ package advisorystore
 // (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, owner and rank locks (api.lockGitHubIssueLinks). A write
-// of the wait graph takes the deployment's dependency lock and then, before its owner and rank
-// locks, the locks of the issue trees that it reads and changes. A batch of the key fill or of the
+// of the wait graph takes the locks of the issue trees that it reads and changes before its owner and
+// rank locks. A batch of the key fill or of the
 // session tuples fill holds its turn's key first in its transaction, and only tries the migration
 // key, shared, after it (store's takeBatchTurn); a batch of the key fill then tries the first-use
 // keys of the sessions it fills (store's tryLockFirstUses); a session's first use takes its
@@ -123,7 +124,6 @@ var Order = []string{
 	IssueCreateExternal.Name,
 	ExternalLink.Name,
 	ProjectIssueDependencies.Name,
-	DeploymentIssueDependencies.Name,
 	DependencyTree.Name,
 	PersonMarks.Name,
 	MachineLoginApprovals.Name,

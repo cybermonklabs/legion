@@ -16,7 +16,6 @@ slack-channels|exclusive|transaction||advisory|4206866049|0|2|ExclusiveLock
 group-owner|exclusive|transaction|owner=alice|advisory|2568556172|791529341|2|ExclusiveLock
 agent-artifacts|exclusive|transaction|session=fixture-session|advisory|4294967295|3692894228|1|ExclusiveLock
 project-issue-dependencies|exclusive|transaction|project=ACME|advisory|3108714482|3154950384|2|ExclusiveLock
-deployment-issue-dependencies|exclusive|transaction||advisory|3008382501|0|2|ExclusiveLock
 issue-rank|exclusive|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
 spec-terms|exclusive|transaction|root=ACME-2|advisory|0|1373452210|1|ExclusiveLock
 person-marks|exclusive|transaction|login=alice|advisory|1296126539|791529341|2|ExclusiveLock
@@ -149,7 +148,6 @@ session-tie|exclusive|transaction|session=fixture-session|advisory|2412497753|29
 # captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)
 build-announce|tried|session||advisory|1145130574|1330990659|1|ExclusiveLock
 # captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)
-deployment-issue-dependencies|shared|transaction||advisory|3008382501|0|2|ShareLock
 # captured at 4a975a39f108 (standalone SQL capture on an isolated database)
 dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ExclusiveLock
 dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock

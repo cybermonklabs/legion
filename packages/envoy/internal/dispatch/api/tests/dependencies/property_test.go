@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -165,7 +165,9 @@ func (roles dependencyRoles) crossing(random *rand.Rand) []drawnWrite {
 
 func runTogether(t *testing.T, rig *dependencyRig, writes []drawnWrite) []*httptest.ResponseRecorder {
 	t.Helper()
-	holder := hold(t, rig.Database, issuekit.LockDeploymentIssueDependenciesForTest)
+	holder := hold(t, rig.Database, statement(`
+		select pg_advisory_xact_lock($1::int, hashtext(key)) from (select key from issues where parent_key is null order by hashtext(key)) roots`,
+		advisorystore.DependencyTreeLockNamespace))
 	running := make([]*writing, len(writes))
 	for i, write := range writes {
 		running[i] = startSettled(t, rig, write.request)
@@ -275,6 +277,7 @@ func TestConcurrentGraphWritesKeepItsInvariants(t *testing.T) {
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestAGraphWriteWithAWeakTreeClosesARing(t *testing.T) {
 	rig := newDependencyRig(t)
+	commitOnTheMarkAlone(t, rig.Database)
 	random := rand.New(rand.NewPCG(crossingSeed, 0))
 	roles := forest(random)(t, rig, "WEAK")
 	writes := roles.draws(random)

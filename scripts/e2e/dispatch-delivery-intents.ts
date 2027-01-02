@@ -765,8 +765,8 @@ const registeredLine = "dispatch: registered this server process";
 function addRefusingPeer(): string {
   return sql(
     "with peer as (insert into server_processes " +
-      "(instance, commit, signing_keys, heartbeat_at, owner_lock_protocol) " +
-      "values (gen_random_uuid(), 'dintents-refusing-peer', '{a-fingerprint-no-server-here-holds}', now(), 1) " +
+      "(instance, commit, signing_keys, heartbeat_at, owner_lock_protocol, schema_version) " +
+      "values (gen_random_uuid(), 'dintents-refusing-peer', '{a-fingerprint-no-server-here-holds}', now(), 1, 25) " +
       "returning instance) select instance from peer",
     "add a live server process that refuses the next server"
   );
