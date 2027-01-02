@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type standingDocument struct {
@@ -70,6 +73,22 @@ func (rig *openPageRig) requireOneDocument() {
 	}
 }
 
+func stepsByClient(service *Service) map[crdt.ClientID]int {
+	steps := map[crdt.ClientID]int{}
+	hook := func(_ string, txn *crdt.Transaction) func() {
+		before := txn.StateVector()
+		return func() {
+			for client, clock := range txn.StateVector() {
+				if before[client] != clock {
+					steps[client]++
+				}
+			}
+		}
+	}
+	service.commitHooks.inStep.Store(&hook)
+	return steps
+}
+
 // TestEachTryOfAnEditWritesAsAClientOfItsOwn ends the COMMIT of an edit in two ways, makes the same edit again, and
 // then others, one of which finds the document changed under it. No two tries may have a client id in common, since a
 // page or a server that holds the items of one would take those of the other for them. In the end the store, the open
@@ -87,19 +106,8 @@ func TestEachTryOfAnEditWritesAsAClientOfItsOwn(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newOpenPageRig(t, foxText)
-			tries := map[crdt.ClientID]int{}
+			tries := stepsByClient(rig.service)
 			tried := func(write *liveWrite) { tries[write.clientID]++ }
-			hook := func(_ string, txn *crdt.Transaction) func() {
-				before := txn.StateVector()
-				return func() {
-					for client, clock := range txn.StateVector() {
-						if before[client] != clock {
-							tries[client]++
-						}
-					}
-				}
-			}
-			rig.service.commitHooks.inStep.Store(&hook)
 
 			loaded, err := loadEdit(context.Background(), rig.service, rig.id)
 			if err != nil {
@@ -157,6 +165,35 @@ func TestEachTryOfAnEditWritesAsAClientOfItsOwn(t *testing.T) {
 			rig.requireOneDocument()
 		})
 	}
+}
+
+// TestAnEditThatRunsAgainWritesAsAnotherClient installs a block schema at the end of an edit's write, which runs again
+// under it in the same transaction. The client of the first run wrote nothing that stands, and the second has its own.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditThatRunsAgainWritesAsAnotherClient(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	rig := newOpenPageRig(t, foxText)
+	steps, installs := stepsByClient(rig.service), 0
+	rig.service.OnWriteSchemaCheckForTest(func() {
+		if installs++; installs > 1 {
+			return
+		}
+		if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, "note")); err != nil {
+			t.Errorf("install a block schema while the edit runs: %v", err)
+		}
+	})
+	testcleanup.Add(t, func() { rig.service.OnWriteSchemaCheckForTest(nil) })
+
+	if err := rig.edit(context.Background(), nil, []model.EditOp{replaced("red fox", "blue fox")}); err != nil {
+		t.Fatal(err)
+	}
+
+	if runs := slices.Sorted(maps.Values(steps)); !slices.Equal(runs, []int{1, 1}) {
+		t.Errorf("the clients of the edit wrote %v times, want two that wrote once each", runs)
+	}
+	rig.requireText(strings.Replace(foxText, "red fox", "blue fox", 1))
+	rig.requireOneDocument()
 }
 
 // TestAnEditThatEndsInTheMiddleOfItsWriteLeavesNothing ends the write of an edit by a panic, before its first change of
