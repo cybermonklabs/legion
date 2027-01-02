@@ -6,10 +6,10 @@
   the daemon's client writes on an issue of its project and on an issue of another, a comment on each and on the other a status and its step, rating, plan and role holder records, each accepted under `DPoP`;
   a write of it whose proof names an origin outside `DISPATCH_PROOF_ORIGINS` is refused 401 `BROKER_TOKEN_PROOF_INVALID`;
   `dispatch whoami`, in a role's environment read from the launch golden `pod-with-dispatch-broker.json`, acts for the role's person and names the project its token names, and without the setting both comments carry `Bearer` and whoami runs under the shared token;
-  with a role's token of its project every kind of write a role makes, through the command and through the plugin's client, three writes of the command on another project's issue, and with the daemon's token every method of the daemon's client, its replies made as the daemon's own session to a person's message and mention that the listener stand-in delivers to that session, is answered 2xx, but for its direct reply, which this Dispatch answers with its router's 404 `NO_ROUTE` under either token, since it serves no direct-reply route.
+  with a role's token of its project every kind of write a role makes, through the command and through the plugin's client, three writes of the command on another project's issue, and with the daemon's token every method of the daemon's client, its replies made as the daemon's own session to a person's message and mention that the listener stand-in delivers to that session and, at the direct-reply route, to a person's direct post to a session the stand-in names replaced by that session, is answered 2xx.
   With a token of another project (project Q, where the first is project P) each write on project P's objects is accepted too, but for the daemon script's step record, its rating, its experiment, its commits, its plan, its attestation and its design gates, refused 403 `STEP_WRITER`, and its role holders, refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token's session is no daemon's.
   Its clear of project P's controller is refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token is neither that project's daemon's nor a person's.
-  Its four replies are refused 403 `ACTOR_SESSION_MISMATCH`, since they name the daemon's session and that token proves another.
+  Its five replies are refused 403 `ACTOR_SESSION_MISMATCH`, since they name the daemon's session and that token proves another.
   `OutageJoin` and `OutageEnd` are refused 403 `PROJECT_SCOPE`: that project's outage endpoint takes that project's token.
   Its `PostNoticeComment`, whose text ends in the marker of an outbox row and which names an artifact refusal, is refused 403 `NOTICE_DAEMON_REQUIRED`, since that token's session is no daemon's.
   Task custody, launch execution, task waits, prepared-pull checks, run reports and workflow imports reject the control with 403 `RUN_REPORT_FORBIDDEN`.
@@ -23,7 +23,7 @@
   Each test the mode selects must print its own `--- PASS` line, which [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) reads, and a run whose go test exits 0 fails naming each test that printed none, since a skipped test and a `-run` that matches no test exit 0 too.
   go test's output is kept in a file under `TMPDIR`, whose path the run prints before go test starts.
   The Envoy listener and GitHub are stand-ins.
-  The listener names the daemon's own session as the holder of one role.
+  The listener names the daemon's own session as the holder of one role, and names one stopped session as replaced by the daemon's own session.
   When a delivery asks for any other session, the listener answers that the session is stopped, so Dispatch settles that delivery at its first try.
   The GitHub stand-in serves one repository and installation for the document-only close fixture.
   Its default branch points at the recorded result's commit.

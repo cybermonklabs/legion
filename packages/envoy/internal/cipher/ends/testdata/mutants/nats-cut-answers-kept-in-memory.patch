@@ -4,19 +4,18 @@
 # must fail: TestTodaysServersAloneFinishNothing/a_restart_in_between
 --- a/packages/envoy/internal/cipher/ends/ends.go
 +++ b/packages/envoy/internal/cipher/ends/ends.go
-@@ -135,17 +135,17 @@
+@@ -141,16 +141,16 @@
+ func (s Store) Open(ctx context.Context) ([]Row, error) {
  	asked := ""
  	if s.OtherServers {
- 		if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
--			where finished_at is null and answered_at is not null and found_at <= clock_timestamp() - $1::interval`, lastsElsewhere); err != nil {
-+			where finished_at is null and number = any($2) and found_at <= clock_timestamp() - $1::interval`, lastsElsewhere, answeredHere); err != nil {
+-		if err := s.setNewest(ctx, "finished_at", "answered_at is not null and found_at <= clock_timestamp() - $2::interval", lastsElsewhere); err != nil {
++		if err := s.setNewest(ctx, "finished_at", "number = any($3) and found_at <= clock_timestamp() - $2::interval", lastsElsewhere, answeredHere); err != nil {
  			return nil, fmt.Errorf("ends: finish the answered rows: %w", err)
  		}
 -		asked = " and answered_at is null"
 +		asked = " and not (number = any($1))"
  	}
- 	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set found_at = clock_timestamp()
- 		where finished_at is null and found_at is null`); err != nil {
+ 	if err := s.setNewest(ctx, "found_at", "found_at is null"); err != nil {
  		return nil, fmt.Errorf("ends: find the new rows: %w", err)
  	}
  	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at, answered_at is not null from `+s.table("nats_cuts")+`
@@ -25,7 +24,7 @@
  	if err != nil {
  		return nil, fmt.Errorf("ends: read the open rows: %w", err)
  	}
-@@ -160,11 +160,21 @@
+@@ -165,6 +165,15 @@
  	return open, nil
  }
  
@@ -38,7 +37,10 @@
 +	return []any{answeredHere}
 +}
 +
- // Finish closes those of the rows that are open. With OtherServers it writes down that they are answered.
+ func (s Store) setNewest(ctx context.Context, column, condition string, args ...any) error {
+ 	_, err := s.Pool.Exec(ctx, `with newest as materialized (select number from `+s.table("nats_cuts")+`
+ 		where finished_at is null and `+condition+` order by number desc limit $1 for no key update)
+@@ -179,7 +188,8 @@
  func (s Store) Finish(ctx context.Context, numbers []int64) error {
  	done := "finished_at"
  	if s.OtherServers {
@@ -46,5 +48,5 @@
 +		answeredHere = append(answeredHere, numbers...)
 +		return nil
  	}
- 	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set `+done+` = clock_timestamp()
- 		where number = any($1) and finished_at is null`, numbers); err != nil {
+ 	newest := slices.Sorted(slices.Values(numbers))
+ 	slices.Reverse(newest)
