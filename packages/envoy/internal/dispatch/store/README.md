@@ -291,11 +291,25 @@ In the same release as the code that depends on a migration, only add: a table, 
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
 It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
-It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
+It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
-One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
+One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
-A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
+A table that the migration drops does not count as busy.
+Such a migration may also drop tables that point to the busy one, because that drop locks both.
+It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+
+```sql
+set local lock_timeout = '500ms';
+lock table public.<busy> in access exclusive mode;
+lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
+```
+
+Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
+While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 500 ms for each try.
+Files that run one after another can hold back one request in turn, and then their waits add up: three of them take up to 1.5 s.
+
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
@@ -411,6 +425,11 @@ With `=`, PostgreSQL can sort the list and join it with the key's index on the s
 A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
 With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
+None of these forms helps where the table was analyzed after its first rows were written and before they were committed.
+Its statistics then say that it has pages and no row, so the plan kept for lists of every length expects one stored row and compares each row with each entry: 13,107 links took 22 s.
+So a `WriteBatch` queues such a statement with `QueueList`, and a batch of its own plans it with `QueueListPlan`: from 100 entries on, PostgreSQL makes a plan for that list, which knows its length.
+A statement that also writes a column of a foreign key ends its `where` with `EndListPlan`, because PostgreSQL would otherwise plan the check of the key again for each row.
+A read takes each entry's row in a `cross join lateral` with `limit 1` instead, as `respelledBlocks` does: every plan then looks each entry up by itself, by its key or, in a table of a few pages, in the whole table.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
@@ -640,7 +659,7 @@ Both functions take the pool from their caller, and a route gives them the syste
 A page's events are read in one transaction, whose viewer is fixed (`WithViewer`), and so is each snapshot of a Legion view.
 Whom the `thread_logins` of a page may name, the events that the server reads, which events the reader may see and what the events name are read by other statements.
 Positions, counts and the check for a gap stay on the system pool, because a hidden row is no gap.
-A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`).
+A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`, `OwnerJudgesChecks`).
 An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
@@ -1416,6 +1435,51 @@ Before you drop the message tables:
   The second one gives an error's text in `events` the projects of whoever wrote it, and without it people read that text who may not read the delivery.
   The key fill of a server that goes back to this build stops there for the missing table and opens nothing.
 
+## Document words
+
+`document_words` holds a row for each word of a document's newest version, with the places of the word there.
+A search at a past time that needs the places of a few words in thousands of documents reads the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+The index of `document_search` still finds the documents, for the whole question at once, and the rows give the places of its words in those documents only (`searchAsOfNewestDocuments`).
+A document that the search leaves out for its project, its author, its time or its issue's status is out before a row of it is read.
+Where every answer must hold a phrase, the rows of the phrase's words are read first, and those of the other words only for the documents that hold it.
+With several phrases it is the one with the fewest words, and a question with OR names none.
+A document whose rows do not count is answered with its own word list, so no answer waits for the background step.
+So is every document where the question also finds documents that hold none of its words, as `-quiet` and `keel OR -mast` do, because the rows name no document that lacks a word.
+
+The documents and the rows of their words come together in one aggregate by `no`, and not in a join.
+For words that often stand together, PostgreSQL expects one document where thousands hold them all.
+It would then join by reading the rows of all documents again for each one.
+
+- The rows of a document share a number, `no`, which `document_search.words_no` names.
+  `document_search.words_version` names the version that the rows were made from.
+  They count only while `words_version` is the document's newest version, `number`.
+  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
+
+- A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
+  The index is sorted by word and then by number, so a new row takes the room of an old one.
+  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
+
+- The table is closed to requests, because a row does not say whose document it belongs to.
+  A search at a past time reads it as the tables' owner, and reads only the rows of documents that its reader may see.
+
+- The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
+  A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
+  So where the stored words of a version change, the trigger `artifact_versions_changed_words` first deletes the rows by the old words.
+  A migration that makes the words of every stored version anew empties `document_words`, `words_no` and `words_version` first, in the same transaction, because the trigger would delete the rows one document at a time.
+  The first fill then starts again.
+
+- `StoreDocumentWords` and the function of the two triggers, `document_words_remove`, are the two writers.
+  Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
+  Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
+
+- The index `document_words_word` is not unique and holds `places`, because a search is fast only while it reads the index alone.
+  A row holds at most 64 places, and a word with more has several rows, so that an entry stays below the 2,704 bytes that a B-tree takes.
+  PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
+
+- `words_no` and `words_version` have no index.
+  `words_version` changes with each version, and `words_no` with the first rows of a document.
+  An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.
@@ -1816,51 +1880,6 @@ So once the page is read, such a search compares the partitions of its snapshot'
 A statement whose wait for a lock ends on another connection runs on that helper: an exclusive request queued behind one connection of the search, such as a plain `REINDEX`, would otherwise hold another connection of the same search behind it, a cycle that PostgreSQL cannot see.
 Send a statement's savepoint and `statement_timeout` in round trips before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 End the savepoint of a failed statement with `store.RollbackAndRelease`, because in one batch PostgreSQL refuses the release before the rollback runs.
-
-## Document words
-
-`document_words` holds a row for each word of a document's newest version, with the places of the word there.
-A search at a past time that needs the places of a few words in thousands of documents reads the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
-The index of `document_search` still finds the documents, for the whole question at once, and the rows give the places of its words in those documents only (`searchAsOfNewestDocuments`).
-A document that the search leaves out for its project, its author, its time or its issue's status is out before a row of it is read.
-Where every answer must hold a phrase, the rows of the phrase's words are read first, and those of the other words only for the documents that hold it.
-With several phrases it is the one with the fewest words, and a question with OR names none.
-A document whose rows do not count is answered with its own word list, so no answer waits for the background step.
-So is every document where the question also finds documents that hold none of its words, as `-quiet` and `keel OR -mast` do, because the rows name no document that lacks a word.
-
-The documents and the rows of their words come together in one aggregate by `no`, and not in a join.
-For words that often stand together, PostgreSQL expects one document where thousands hold them all.
-It would then join by reading the rows of all documents again for each one.
-
-- The rows of a document share a number, `no`, which `document_search.words_no` names.
-  `document_search.words_version` names the version that the rows were made from.
-  They count only while `words_version` is the document's newest version, `number`.
-  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
-
-- A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
-  The index is sorted by word and then by number, so a new row takes the room of an old one.
-  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
-
-- The table is closed to requests, because a row does not say whose document it belongs to.
-  A search at a past time reads it as the tables' owner, and reads only the rows of documents that its reader may see.
-
-- The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
-  A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
-  So where the stored words of a version change, the trigger `artifact_versions_changed_words` first deletes the rows by the old words.
-  A migration that makes the words of every stored version anew empties `document_words`, `words_no` and `words_version` first, in the same transaction, because the trigger would delete the rows one document at a time.
-  The first fill then starts again.
-
-- `StoreDocumentWords` and the function of the two triggers, `document_words_remove`, are the two writers.
-  Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
-  Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
-
-- The index `document_words_word` is not unique and holds `places`, because a search is fast only while it reads the index alone.
-  A row holds at most 64 places, and a word with more has several rows, so that an entry stays below the 2,704 bytes that a B-tree takes.
-  PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
-
-- `words_no` and `words_version` have no index.
-  `words_version` changes with each version, and `words_no` with the first rows of a document.
-  An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
 
 ## Event delivery state
 

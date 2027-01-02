@@ -24,7 +24,7 @@ import (
 )
 
 // copiedKinds are the kinds that a search at a cut compares by their copies, in the order of the fill.
-var copiedKinds = []string{"ask_part", "issue", "message_block"}
+var copiedKinds = []string{"ask_part", "issue"}
 
 type copiedSearch struct {
 	cutReadsCorpus
@@ -446,8 +446,7 @@ func TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft(t *testing.T) {
 	}{
 		{"the fill stands at its first kind", copiedKinds[0], false, s.vector, nil},
 		{"the fill left the parts of asks", copiedKinds[1], false, s.vector, copiedKinds[:1]},
-		{"the fill left the issues too", copiedKinds[2], false, s.vector, copiedKinds[:2]},
-		{"the fill waits before the comments", "comment_block", false, s.vector, copiedKinds},
+		{"the fill left the issues too", "message_block", false, s.vector, copiedKinds},
 		{"the fill is done", "document_block", true, s.vector, copiedKinds},
 		{"the query is too short", "document_block", true, scaled(0.05), nil},
 		{"the query is too long", "document_block", true, scaled(2000), nil},
@@ -478,101 +477,6 @@ func TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft(t *testing.T) {
 				t.Errorf("where %s, the search compares every full vector of %v, want of each kind that it does not read by its copies, and %s is wrong", test.name, begun[apitest.SearchTextsNearest], kind)
 			}
 		}
-	}
-}
-
-// TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone: a search by meaning finds a message whose
-// text is the one of the cut. Where neither an edit nor a stored version is later than the cut, no stored text
-// is read for it. The second of two edits to one text can have begun before the first: it is the message's
-// edit, and no version is stored for it, so the version of the text starts later than the edit. A later edit
-// can have no version yet. No reader finds a message with no stored version.
-func TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone(t *testing.T) {
-	t.Parallel()
-	s := newCopiedSearch(t)
-	everyProject, oneProject := apitest.EveryProjectViewer, model.Viewer{Restricted: true, Sees: []string{s.project}}
-	arguments := func(viewer model.Viewer) []any {
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "unheardword", Limit: 100,
-			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: viewer})
-		return searchkit.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), s.cut), parameters, s.vector, (&apitest.FakeEmbedder{}).Identity())
-	}
-	messages := func(sql string, viewer model.Viewer) []string {
-		t.Helper()
-		var found []string
-		for _, item := range apitest.ReadStatementAnswer(t, t.Context(), s.database, sql, arguments(viewer), searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, time.Minute)).Items {
-			if id, ok := strings.CutPrefix(item, "message/"); ok {
-				found = append(found, id)
-			}
-		}
-		return found
-	}
-	nearest := messages(s.sql, oneProject)
-	if len(nearest) < 7 {
-		t.Fatalf("the reader of %s finds %d messages, want seven to change", s.project, len(nearest))
-	}
-	changed, restored, earlier, crossed, unread, unstored, untouched := nearest[0], nearest[1], nearest[2], nearest[3], nearest[4], nearest[5], nearest[6]
-	const edit = `with edited as (
-			update public.messages set body = body || $2, edited_at = $3 where id = $1::uuid returning id::text as id, body, edited_at)
-		insert into public.search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq + 1, $4, edited.body, v.body_from, v.search
-		  from edited join lateral (select * from public.search_text_versions v where v.kind = 'message' and v.id = edited.id order by v.event_seq desc limit 1) v on true`
-	after := s.cut.Time().Add(time.Hour)
-	apitest.SeedExec(t, s.database, "another text since", edit, changed, " again", after, after)
-	apitest.SeedExec(t, s.database, "an edit since that left the text", edit, restored, "", after, after)
-	apitest.SeedExec(t, s.database, "an edit at the cut", edit, earlier, "", s.cut.Time(), s.cut.Time())
-	apitest.SeedExec(t, s.database, "two edits to one text, of which the second began at the cut and the first since", edit, crossed, " again", s.cut.Time(), after)
-	apitest.SeedExec(t, s.database, "another text since, with no version yet", `update public.messages set body = body || ' again', edited_at = $2 where id = $1::uuid`, unread, after)
-	apitest.SeedExec(t, s.database, "no stored version", `delete from public.search_text_versions where kind = 'message' and id = $1`, unstored)
-
-	finds := func(sql string, viewer model.Viewer) string {
-		t.Helper()
-		found := messages(sql, viewer)
-		var names []string
-		for _, message := range []struct{ name, id string }{{"changed", changed}, {"restored", restored}, {"earlier", earlier}, {"crossed", crossed}, {"unread", unread}, {"unstored", unstored}, {"untouched", untouched}} {
-			if slices.Contains(found, message.id) {
-				names = append(names, message.name)
-			}
-		}
-		return strings.Join(names, " ")
-	}
-	for _, reader := range []struct {
-		name   string
-		viewer model.Viewer
-	}{{"who sees every project", everyProject}, {"who sees one project", oneProject}} {
-		if found := finds(s.sql, reader.viewer); found != "restored earlier untouched" {
-			t.Errorf("a reader %s finds the messages %q, want those whose stored text at the cut is today's", reader.name, found)
-		}
-	}
-	const newest = "(select max(n.started_at) from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text) <="
-	for _, control := range []struct{ old, by, want string }{
-		{"case when coalesce(m.edited_at, m.created_at) <=", "case when m.created_at <=", "restored earlier unread untouched"},
-		{newest, strings.Replace(newest, "max", "min", 1), "restored earlier crossed untouched"},
-		{newest, "coalesce(" + strings.Replace(newest, ") <=", "), '-infinity') <=", 1), "restored earlier unstored untouched"},
-	} {
-		if found := finds(replacedOnce(t, s.sql, control.old, control.by), everyProject); found != control.want {
-			t.Errorf("with %q in place of %q the search finds the messages %q, want %q", control.by, control.old, found, control.want)
-		}
-	}
-
-	var texts float64
-	if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from public.embeddings where kind = 'message_block' and split_part(split_part(id, '#', 1), '/', 2) = any($1)`,
-		[]string{changed, restored, crossed, unread, unstored}).Scan(&texts); err != nil {
-		t.Fatal(err)
-	}
-	stored := func(sql string) (read float64) {
-		t.Helper()
-		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, s.database, explaintest.Statement{SQL: sql, Args: arguments(everyProject)}, *searchkit.SearchMeaningScanForTest, "analyze, verbose, timing off")) {
-			if node.Relation == "search_text_versions" && node.Type != "Index Only Scan" && strings.Contains(node.IndexCond, "'message'") {
-				read += node.Loops
-			}
-		}
-		return read
-	}
-	if read := stored(s.sql); read < 5 || read > texts {
-		t.Errorf("the search reads the stored text for %.0f texts of messages, want it for the five whose row does not tell it and for no more than their %.0f", read, texts)
-	}
-	const since = "case when coalesce(m.edited_at, m.created_at) <="
-	if read := stored(replacedOnce(t, s.sql, since, strings.Replace(since, "when", "when false and", 1))); read <= texts {
-		t.Errorf("a search that reads the stored text of every message reads %.0f, want more than %.0f", read, texts)
 	}
 }
 

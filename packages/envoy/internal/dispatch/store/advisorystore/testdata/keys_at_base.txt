@@ -211,9 +211,9 @@ search-coverage-issue|exclusive|transaction|issue=ACME-1|advisory|2868926685|540
 proven-sessions|tried|transaction|project=ACME|advisory|2159664430|3154950384|2|ExclusiveLock
 # captured at 072ce90e (internal/dispatch/githubsend/allowances.go:86-90)
 github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|4113170334|441462411|2|ExclusiveLock
-# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
-person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
-person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
 # captured at 977b19ca4d5 (standalone SQL capture on an isolated database)
 document-words|exclusive|transaction|document=00000000-0000-4000-8000-000000000001|advisory|1464816196|3631464925|2|ExclusiveLock
 document-words|tried|transaction|document=00000000-0000-4000-8000-000000000001|advisory|1464816196|3631464925|2|ExclusiveLock
+# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
+person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
+person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
