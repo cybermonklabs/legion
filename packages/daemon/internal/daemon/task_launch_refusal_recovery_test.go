@@ -467,13 +467,13 @@ func TestAReleaseEndsALaunchBoundToNoProcess(t *testing.T) {
 	t.Parallel()
 	for name, release := range map[string]func(*resumedLaunch, store.SavedTaskLaunch) error{
 		"of its task": func(r *resumedLaunch, bound store.SavedTaskLaunch) error {
-			return r.w.endReleasedTaskLaunch(r.ctx, bound)
+			return r.w.endReleasedTaskLaunch(r.ctx, bound, true)
 		},
 		"of its project": func(r *resumedLaunch, bound store.SavedTaskLaunch) error {
 			if err := r.w.recoverProjectTaskLocator(r.ctx, bound); err != nil {
 				return err
 			}
-			return r.w.endReleasedTaskLaunch(r.ctx, r.launch())
+			return r.w.endReleasedTaskLaunch(r.ctx, r.launch(), true)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

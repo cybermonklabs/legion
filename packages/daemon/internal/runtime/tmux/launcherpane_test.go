@@ -39,6 +39,7 @@ func TestTheOrderOfAnOhMyPiPane(t *testing.T) {
 			spec := testSpec()
 			spec.Backend, spec.AgentProgram, spec.Model = runtime.BackendOmp, shimwire.AgentProgramOhMyPi, "gateway/a-model"
 			spec.ResumeSession, spec.ResumeSessionFile, spec.ResumeSessionID = tc.resume, tc.resumeFile, tc.resumeID
+			spec.CutTurn, spec.StoppedGeneration = true, 4
 			launcher := NewOmpAgentLauncher([]string{"nice", "-n", "5"}, "mise x omp -- omp", "/opt/omp/bin/omp").(ompLauncher)
 			start, err := launcher.agentRun(spec, Host{StateDir: state}, paneRun{promptFile: prompt, workDir: "/work", providerEnvDir: "/keys", stateHome: tc.stateHome, sessionDatabase: tc.database})
 			if tc.environment == "" {
@@ -67,7 +68,7 @@ func TestTheOrderOfAnOhMyPiPane(t *testing.T) {
 			want := shimwire.LauncherAgentOrder{
 				Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
 				Directory: "/work", Conversation: tc.want, Executable: "/opt/omp/bin/omp", Model: "gateway/a-model", RoleTextFile: prompt,
-				ProviderEnvDir: "/keys", NewTries: start.Agent.NewTries,
+				ProviderEnvDir: "/keys", NewTries: start.Agent.NewTries, CutTurn: true, StoppedGeneration: 4,
 			}
 			if !reflect.DeepEqual(*start.Agent, want) || start.Agent.NewTries == 0 {
 				t.Errorf("the order is %+v, want %+v", *start.Agent, want)
@@ -93,6 +94,7 @@ func TestTheOrderOfAPaneNamesTheRoleWhoseSkillsItsAgentGets(t *testing.T) {
 		spec := testSpec()
 		spec.Role, spec.ServesAs = tc.role, tc.servesAs
 		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
+		spec.CutTurn, spec.StoppedGeneration = true, 4
 		launcher := claudeLauncher{launch: ClaudeLaunch{Binary: "/bin/true", PluginDir: state, Bun: "/bin/true", Adapter: []string{"/bin/true"}, SkillInstaller: "/bin/true"}}
 		start, err := launcher.agentRun(spec, Host{StateDir: state}, paneRun{promptFile: prompt, workDir: state})
 		if err != nil {
@@ -100,6 +102,10 @@ func TestTheOrderOfAPaneNamesTheRoleWhoseSkillsItsAgentGets(t *testing.T) {
 		}
 		if start.Agent.Role != string(tc.role) || start.Agent.RoleType != string(tc.skillsOf) {
 			t.Errorf("the order of %s names the role %q with the skills of %q, want the skills of %s", tc.role, start.Agent.Role, start.Agent.RoleType, tc.skillsOf)
+		}
+		if !start.Agent.CutTurn || start.Agent.StoppedGeneration != 4 {
+			t.Errorf("the order of %s says that a turn was cut off: %t, and that the work up to run %d was stopped; want true and 4",
+				tc.role, start.Agent.CutTurn, start.Agent.StoppedGeneration)
 		}
 	}
 }

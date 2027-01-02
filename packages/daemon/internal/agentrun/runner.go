@@ -389,6 +389,14 @@ func (r *runner) recover(ctx context.Context) error {
 		}
 		r.catchUp(ctx)
 	}
+	stopped := r.settings.Stopped != nil && r.settings.Stopped(r.journal.Run())
+	if stopped {
+		if err := r.failure(r.journal.StopWork()); err != nil {
+			return err
+		}
+		r.items = slices.DeleteFunc(r.items, func(it *item) bool { return it.cancelled || r.asksLater(it) })
+		r.anew, r.waiting = false, nil
+	}
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
 		r.owed, r.calls = debt.End.Turn, owedCalls(debt.Calls)
@@ -397,7 +405,7 @@ func (r *runner) recover(ctx context.Context) error {
 	}
 	if state, err := r.taskState(); err != nil {
 		r.log.Error("nobody knows which task the earlier run left", "file", launcherwire.TaskFile, "error", err)
-	} else if task, started := taskLaunch(state); started {
+	} else if task, started := taskLaunch(state); started && !stopped {
 		r.anew, r.left, r.newest[task.Attempt] = true, task, max(task.Number, r.newest[task.Attempt])
 	}
 	if err := rolefile.Remove(filepath.Join(r.settings.Saved, launcherwire.TaskFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -579,6 +587,9 @@ func (r *runner) announce() {
 		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
 		state.Stopped = r.turn.stopped
 	}
+	_, owed := r.journal.Owed()
+	asks := r.turn != nil && !state.Compacting && !state.Unasked && (r.turn.kind != journal.KindProgram || !r.journal.Halted())
+	state.OwesTurn = !state.Stopped && (asks || owed || r.cancelledWaits())
 	r.daemon.Changed(state)
 }
 

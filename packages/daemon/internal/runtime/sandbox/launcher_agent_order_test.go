@@ -63,10 +63,14 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 	spec := agentOrderSpec(t)
 	const keyCommand = "cat /etc/model-key"
 	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
+	spec.CutTurn, spec.StoppedGeneration = true, 4
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
 	if start.Agent == nil {
 		t.Fatal("the start of a run of the new way carries no agent order")
+	}
+	if !start.Agent.CutTurn || start.Agent.StoppedGeneration != 4 {
+		t.Errorf("the order says that a turn was cut off: %t, and that the work up to run %d was stopped; want true and 4", start.Agent.CutTurn, start.Agent.StoppedGeneration)
 	}
 	slot, _ := spec.Claim.Slot()
 	order := *start.Agent

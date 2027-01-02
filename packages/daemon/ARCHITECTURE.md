@@ -116,10 +116,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the agent program ends by itself, the runner returns only after each saved report and wait has its answer, however long that takes, and an order to end the run ends that wait.
   The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
-  A disk that ends with its pod takes the journal with it, so the daemon stores with the claim which process ran the turn that the agent owes (`SessionRun.OwedTurnGeneration`): it owes one from the turn's first request to the model, until that turn ends or somebody stops the turn, the claim or its work.
+  A disk that ends with its pod takes the journal with it, so the daemon stores with the claim which process ran the turn that the agent owes (`SessionRun.OwedTurnGeneration`): it owes one from the turn's first request to the model, until the end of that turn settles it or somebody stops the turn, the claim or its work.
+  Only the journal knows whether a turn that ended gets a new try, so the launcher says in each state whether the agent owes a turn (`owesTurn`), and its word replaces the stored one.
   A task that leaves its agent, such as a cancelled one, ends the owed turn of a process that served it, unless the agent still has another open task.
   A project release, a pause and the end of the pod leave the owed turn, and the start order of the next run says so (`cutTurn`).
   A journal that knows the conversation decides alone and ignores that word; one that does not, as on a new disk, goes on with the turn.
+  A journal does not hear of a stop that comes after its run has ended, or while no connection stands.
+  So the claim keeps which process was the last whose work somebody stopped (`SessionRun.StoppedGeneration`), and each start order names it (`stoppedGeneration`).
+  A journal whose last run is that one or an earlier one goes on with no turn of it, tries none again, asks about no open task and tells of no cancelled call.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 

@@ -173,7 +173,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 			t.Fatal(err)
 		}
 		rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-		if err := m.StopTaskProcess(ctx, initial.ProcessGeneration); err != nil {
+		if err := m.StopTaskProcess(ctx, initial.ProcessGeneration, true); err != nil {
 			t.Fatalf("observe the old worker gone through the ordinary stop path: %v", err)
 		}
 		worker, found, err := st.ReadClaim(ctx, initial.Claim)

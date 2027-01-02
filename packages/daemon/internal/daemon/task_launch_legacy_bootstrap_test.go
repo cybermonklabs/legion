@@ -79,7 +79,7 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 		t.Fatalf("the exact task's delivery remained queued after its receipt: %+v", p)
 	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	if err := machine.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
+	if err := machine.StopTaskProcess(ctx, launch.ProcessGeneration, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordTaskProcessExit(ctx, launch); err != nil {

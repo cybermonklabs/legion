@@ -65,6 +65,9 @@ const LauncherExitConversationUnknown = -4
 // that somebody stopped it or its work. The launcher goes on with that turn when its journal does not know the
 // conversation, as on a new disk. An older launcher ignores it.
 //
+// StoppedGeneration says that the work of each run up to this generation was stopped, such as by a cancel of its task. The
+// launcher goes on with no turn of such a run, whatever its journal has. An older launcher ignores it.
+//
 // Effort is how much the model thinks, in the program's own words, and is empty for the program's own
 // choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
 //
@@ -92,6 +95,8 @@ type LauncherAgentOrder struct {
 	CutTurn        bool                  `json:"cutTurn,omitempty"`
 	Beside         [][]string            `json:"beside,omitempty"`
 	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
+
+	StoppedGeneration uint64 `json:"stoppedGeneration,omitempty"`
 }
 
 // LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
@@ -132,6 +137,10 @@ type LauncherToolServer struct {
 // at the stop. When the process and its disk end before the turn does, the daemon then asks for no work of that turn. A
 // launcher from before this field leaves it out.
 //
+// OwesTurn says whether the agent would go on with a turn if the run ended now: a turn that asked the model is open, or one
+// before it was interrupted, failed with a new try to come or was cancelled for a call, and nobody stopped it. The launcher
+// says it in each state. A launcher from before this field leaves it out, and the daemon then keeps what it knows.
+//
 // LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
 // daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
 // before this field leaves it out.
@@ -149,6 +158,7 @@ type LauncherAgent struct {
 	Compacting   bool   `json:"compacting,omitempty"`
 	Unasked      bool   `json:"unasked,omitempty"`
 	Stopped      bool   `json:"stopped,omitempty"`
+	OwesTurn     *bool  `json:"owesTurn,omitempty"`
 	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`

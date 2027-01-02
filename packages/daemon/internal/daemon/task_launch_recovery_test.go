@@ -461,7 +461,7 @@ func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 			if tc.released {
 				look = func(w *workflowRuntime, _ dispatch.WorkflowSnapshot) error {
 					launch, _ := r.saved()
-					return w.endReleasedTaskLaunch(ctx, launch)
+					return w.endReleasedTaskLaunch(ctx, launch, true)
 				}
 			}
 			start := time.Now().UTC().Truncate(time.Second)
@@ -587,7 +587,7 @@ func TestTheTimeOfAnUnprovedEndStartsAgainAfterTheAgentRan(t *testing.T) {
 	launch, _ := r.saved()
 	for _, after := range []time.Duration{0, 10*time.Minute - time.Second, 10 * time.Minute} {
 		now = start.Add(time.Hour + after)
-		if err := w.endReleasedTaskLaunch(ctx, launch); err == nil {
+		if err := w.endReleasedTaskLaunch(ctx, launch, true); err == nil {
 			t.Fatal("control: the launcher proved the end of the agent")
 		}
 		want := 0

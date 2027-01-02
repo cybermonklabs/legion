@@ -422,7 +422,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: string(cmp.Or(l.spec.ServesAs, l.spec.Role)),
 		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
-		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries, CutTurn: l.spec.CutTurn,
+		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries, CutTurn: l.spec.CutTurn, StoppedGeneration: l.spec.StoppedGeneration,
 	}
 	switch {
 	case l.runsOMP():

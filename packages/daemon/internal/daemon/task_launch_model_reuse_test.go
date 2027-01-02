@@ -171,7 +171,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 			if tc.endsWhileConfirming {
-				if err := prior.StopTaskProcess(ctx, held.Generation); err != nil {
+				if err := prior.StopTaskProcess(ctx, held.Generation, true); err != nil {
 					t.Fatalf("observe the old worker's end while Dispatch holds confirmation: %v", err)
 				}
 			}

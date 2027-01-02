@@ -18,6 +18,7 @@ func samples() map[string][]Event {
 		"StreamHello":           {StreamHello{}},
 		"StreamTurnStart":       {StreamTurnStart{}},
 		"StreamTurnEnd":         {StreamTurnEnd{}},
+		"StreamTurnOwed":        {StreamTurnOwed{}},
 		"ProjectReleaseCleared": {ProjectReleaseCleared{}},
 		"StreamPromptResult":    {StreamPromptResult{}},
 		"StreamToolStep":        {StreamToolStep{}},
@@ -216,6 +217,8 @@ func fenced(ev Event, c Claim) Event {
 		return StreamTurnStart{Claim: c.Token}
 	case StreamTurnEnd:
 		return StreamTurnEnd{Claim: c.Token}
+	case StreamTurnOwed:
+		return StreamTurnOwed{Claim: c.Token, Generation: c.Generation}
 	case StreamPromptResult:
 		return StreamPromptResult{Claim: c.Token, DeliveryID: c.Pending.ID, AgentInvoked: true}
 	case StreamClosed:

@@ -437,6 +437,49 @@ func TestTheBootReadsTheIssueAgainWhenATurnCanHaveEndedAWait(t *testing.T) {
 	testwait.Receive(t, "the issue is read when the end of a turn is saved", reads)
 }
 
+func TestANewDaemonLearnsFromTheLauncherWhetherTheAgentOwesATurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		says *bool
+		owes bool
+	}{
+		"the turn before the compaction was interrupted":                  {says: new(true), owes: true},
+		"the turn before the compaction completed while no daemon ran":    {says: new(false)},
+		"the launcher is from before the word, so the stored value stays": {owes: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBootedRuns(t)
+			owes := func() bool { return r.machine.View().Claim.SessionRun.OwesTurn() }
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", OwesTurn: new(true)})
+			r.taken()
+			if !owes() {
+				t.Fatal("the agent owes no turn after its launcher said that it does")
+			}
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-2", Compacting: true, OwesTurn: tc.says})
+			r.taken()
+			if got := owes(); got != tc.owes {
+				t.Errorf("the agent owes a turn: %t, want %t", got, tc.owes)
+			}
+		})
+	}
+}
+
+func TestTheEndOfATurnThatTheStoppingDaemonCannotTakeIsSentAgain(t *testing.T) {
+	t.Parallel()
+	r := newBootedRuns(t)
+	r.told(1, shimwire.LauncherAgent{Turn: "turn-1"})
+	r.taken()
+	c := r.machine.View().Claim
+	r.sup.stop()
+	err := r.runs.TurnEnded(t.Context(), r.worker, r.pod, shimwire.LauncherTurnEnded{ID: "turn-1", Generation: c.Generation, Session: c.Session,
+		End: shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Now()}})
+	if err == nil {
+		t.Error("the daemon confirmed the end of a turn that no claim has taken, so the launcher never sends it again")
+	}
+}
+
 // The time since which an issue is quiet counts from the start of the last turn in which its agent worked. A person who looks
 // at an agent with a command that Claude Code answers itself moves nothing, and neither does a compaction.
 func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
