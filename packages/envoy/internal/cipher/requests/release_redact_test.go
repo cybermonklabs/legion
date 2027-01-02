@@ -413,26 +413,84 @@ func TestAStoredJSONValueIsRedactedLeafByLeaf(t *testing.T) {
 	}
 }
 
+// padded is readable words and then tail, n runes in all with a blank before tail: a text as long
+// as a cut leaves it, whose last word is tail.
+func padded(n int, tail string) string {
+	return strings.Repeat("the docs site ", n/14+1)[:n-len(tail)-1] + " " + tail
+}
+
+// pieceOf is the first run of n bytes of secret that text holds, "" for none.
+func pieceOf(text, secret string, n int) string {
+	for i := 0; i+n <= len(secret); i++ {
+		if strings.Contains(text, secret[i:i+n]) {
+			return secret[i : i+n]
+		}
+	}
+	return ""
+}
+
+// rawOf is v encoded as an audit row's detail, the keys of each object in sorted order.
+func rawOf(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("encode %v: %v", v, err)
+	}
+	return raw
+}
+
+// refusalOfTheJudge is the model judge's refusal of a request as the request's detail holds it, in
+// the judge's own words (judge.refusalOf), written out here so that a change to them fails here.
+func refusalOfTheJudge(reason string) string {
+	return "the model judge refused this request: " + reason + ". This request will not be granted. Tell whoever gave you this work."
+}
+
 // TestAGrantLogEventIsReadThroughTheDetector: the grant-log route's events have each credential in
 // their free text replaced with [redacted] (RedactedGrantLogEvent): the request's reason and
-// decision detail, and in the audit detail the reasons, the judge's answers at any depth and a
-// release's call reason and command, which is read as a release reads one. An event with nothing
-// to replace comes back as it was, its detail byte for byte in the order the database wrote it,
-// and Redacted says which it was. A changed detail is encoded again with its keys in sorted order,
-// and a number keeps its digits. Names, ids and decisions are left as stored. (The values are
+// decision detail, and in the audit detail the reasons, the decision's detail, the judge's answers,
+// errors and checks at any depth, why the judge wrote no decision, and a release's call reason and
+// command, which is read as a release reads one. An event with nothing to replace comes back as it
+// was, its detail byte for byte in the order the database wrote it, and Redacted says which it was;
+// a call reason the write already redacted reads as stored, with Redacted false. A changed detail
+// is encoded again with its keys in sorted order, and a number keeps its digits. The policy's denial
+// keeps each secret's name in both copies of its detail, while a person's detail of that shape is
+// read whole. A text exactly as long as a cut leaves one (400 runes for a reason, 2,000 for the
+// judge's answers and errors, and the reason inside the judge's refusal) loses its last word,
+// where the cut may have left a GitHub token 35 characters after its prefix, which no rule finds;
+// one rune shorter, it keeps it. Names, ids and decisions are left as stored. (The values are
 // fixtures.)
 func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
 	t.Parallel()
 	quoted := "auth=" + shaped("Xk29", "Lm7Qa4", "Zr81Vw") + ",mode=fast"
 	hidden := "auth=" + credentialform.Mark + ",mode=fast"
 	password := shaped("Zq81", "LmPw", "Hk3q")
+	token := credentialstest.SecretOf("a GitHub token")
+	cutToken := token[:len(token)-1]
+	cutOff := func(n int) string { return strings.TrimSuffix(padded(n, cutToken), cutToken) + credentialform.Mark }
+	judgeActor := record.JudgeActor(judgeModel)
 	judged := func(raw string, redacted bool) store.GrantLogEvent {
 		return store.GrantLogEvent{ID: 7, Kind: "request.judged", Actor: "broker", RequestID: "request-1", Raw: json.RawMessage(raw), Redacted: redacted}
 	}
 	used := func(raw string, redacted bool) store.GrantLogEvent {
 		return store.GrantLogEvent{ID: 8, Kind: "grant.used", Actor: "session:enrollment-1", GrantID: "grant-1", Person: "ada", Reason: "publish the docs site", Raw: json.RawMessage(raw), Redacted: redacted}
 	}
+	denied := func(actor, detail string, redacted bool) store.GrantLogEvent {
+		return store.GrantLogEvent{ID: 11, Kind: "request.denied", Actor: actor, RequestID: "request-4", State: "denied", DecidedBy: strings.TrimPrefix(actor, "human:"),
+			Detail: detail, Raw: rawOf(t, map[string]any{"detail": detail, "record_id": "record-4"}), Redacted: redacted}
+	}
 	clean := `{"calls": [{"key": "AUTO_TOKEN", "reason": "the docs site is its own", "verdict": "allow", "raw_answer": "ALLOW"}], "reason": "the request names its own repository", "verdict": "allow", "raw_answer": "ALLOW", "policy_revision": 12}`
+	errorsOf := func(text string) string {
+		return string(rawOf(t, map[string]any{
+			"verdict": "deny", "checks": []any{map[string]any{"check": "dispatch", "passed": false, "detail": "Dispatch answered " + text}},
+			"not_pending": "the request's state could not be read: " + text, "not_applied": "the decision was refused: " + text, "applied_unknown": "the read failed: " + text,
+		}))
+	}
+	cutRow := func(reason, answer string) string {
+		return string(rawOf(t, map[string]any{
+			"verdict": "deny", "reason": reason, "raw_answer": answer, "error": answer,
+			"calls": []any{map[string]any{"key": "AUTO_TOKEN", "verdict": "deny", "reason": reason, "raw_answer": answer}},
+		}))
+	}
 	for _, row := range []struct {
 		name        string
 		event, want store.GrantLogEvent
@@ -442,6 +500,7 @@ func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
 			judged(`{"verdict":"deny","reason":"asked for `+quoted+`","raw_answer":"DENY: it quotes `+quoted+`","calls":[{"key":"AUTO_TOKEN","verdict":"deny","raw_answer":"`+quoted+`","error":"read `+quoted+`"}],"policy_revision":123456789012345678901234567890}`, false),
 			judged(`{"calls":[{"error":"read `+hidden+`","key":"AUTO_TOKEN","raw_answer":"`+hidden+`","verdict":"deny"}],"policy_revision":123456789012345678901234567890,"raw_answer":"DENY: it quotes `+hidden+`","reason":"asked for `+hidden+`","verdict":"deny"}`, true),
 		},
+		{"a judged row whose errors and checks quote a credential", judged(errorsOf(quoted), false), judged(errorsOf(hidden), true)},
 		{"a clean judged row", judged(clean, false), judged(clean, false)},
 		{
 			"a release whose call reason and command hold credentials",
@@ -454,9 +513,44 @@ func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
 			used(`{"names": ["AUTO_TOKEN"], "reason": "publish the docs site", "command": ["make", "docs"], "policy_revision": 12}`, false),
 		},
 		{
-			"a denial's detail that names a secret whose name holds KEY",
-			store.GrantLogEvent{ID: 10, Kind: "request.created", RequestID: "request-3", Detail: "LISTED_KEY: requester-not-listed; " + unexplainedDenial},
-			store.GrantLogEvent{ID: 10, Kind: "request.created", RequestID: "request-3", Detail: "LISTED_KEY: requester-not-listed; " + unexplainedDenial},
+			"a call reason the write already redacted",
+			used(`{"names": ["AUTO_TOKEN"], "reason": "publish the docs site", "command": ["make", "docs"], "call_reason": "retry with [redacted]", "policy_revision": 12}`, false),
+			used(`{"names": ["AUTO_TOKEN"], "reason": "publish the docs site", "command": ["make", "docs"], "call_reason": "retry with [redacted]", "policy_revision": 12}`, false),
+		},
+		{
+			"a denial at creation whose detail names a secret whose name holds KEY",
+			store.GrantLogEvent{ID: 10, Kind: "request.created", RequestID: "request-3", State: "denied", Detail: "LISTED_KEY: requester-not-listed; " + unexplainedDenial},
+			store.GrantLogEvent{ID: 10, Kind: "request.created", RequestID: "request-3", State: "denied", Detail: "LISTED_KEY: requester-not-listed; " + unexplainedDenial},
+		},
+		{
+			"the policy's denial under an approval, in the decision's detail and in the row's",
+			denied(PolicyDeniedActor, "LISTED_KEY: requester-not-listed", false),
+			denied(PolicyDeniedActor, "LISTED_KEY: requester-not-listed", false),
+		},
+		{
+			"a person's refusal in the shape of the policy's denial",
+			denied("human:ada", "PASSWORD: "+password, false),
+			denied("human:ada", "PASSWORD: "+credentialform.Mark, true),
+		},
+		{
+			"the judge's refusal, in the decision's detail and in the row's",
+			denied(judgeActor, refusalOfTheJudge("the reason quotes "+quoted), false),
+			denied(judgeActor, refusalOfTheJudge("the reason quotes "+hidden), true),
+		},
+		{
+			"old judged texts a cut ended inside a credential",
+			judged(cutRow(padded(record.MaxReasonRunes, cutToken), padded(2000, cutToken)), false),
+			judged(cutRow(cutOff(record.MaxReasonRunes), cutOff(2000)), true),
+		},
+		{
+			"the judge's refusal of a reason a cut ended inside a credential",
+			denied(judgeActor, refusalOfTheJudge(padded(record.MaxReasonRunes, cutToken)), false),
+			denied(judgeActor, refusalOfTheJudge(cutOff(record.MaxReasonRunes)), true),
+		},
+		{
+			"texts one rune shorter than a cut",
+			judged(cutRow(padded(record.MaxReasonRunes-1, "docs"), padded(1999, "docs")), false),
+			judged(cutRow(padded(record.MaxReasonRunes-1, "docs"), padded(1999, "docs")), false),
 		},
 		{
 			"a request whose reason and detail quote a credential",
@@ -475,4 +569,96 @@ func TestAGrantLogEventIsReadThroughTheDetector(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheGrantLogReadsBothCopiesOfADecisionsDetail: a decision writes its detail twice, in the
+// request's decision_detail, which the grant log answers as detail, and in its request.denied row's
+// own detail, which it answers under raw. The judge's refusal of a request whose reason quotes a
+// credential (DenyJudged, as the judge's run calls it) answers the credential in neither copy nor
+// anywhere else in the log, and the audit row keeps it as written. The policy's denial under an
+// approval, after the requesters tag drops the session (ApplyDecision), keeps
+// "<NAME>: requester-not-listed" readable in both copies, with redacted false. (The credential is a
+// fixture.)
+func TestTheGrantLogReadsBothCopiesOfADecisionsDetail(t *testing.T) {
+	t.Parallel()
+	token := shaped("Xk29", "Lm7Qa4", "Zr81Vw")
+	quoted := "auth=" + token + ",mode=fast"
+	grantLogOf := func(t *testing.T, m *Machine) []store.GrantLogEvent {
+		t.Helper()
+		now := time.Now()
+		events, err := store.ReadGrantLog(t.Context(), m.Store.Pool, store.GrantLogQuery{Since: now.Add(-24 * time.Hour), Until: now.Add(24 * time.Hour), Limit: store.MaxGrantLogPage})
+		if err != nil {
+			t.Fatalf("ReadGrantLog: %v", err)
+		}
+		for i, ev := range events {
+			events[i] = RedactedGrantLogEvent(ev)
+		}
+		return events
+	}
+	deniedOf := func(t *testing.T, events []store.GrantLogEvent, requestID string) (store.GrantLogEvent, string) {
+		t.Helper()
+		for _, ev := range events {
+			if ev.Kind == "request.denied" && ev.RequestID == requestID {
+				var raw struct {
+					Detail string `json:"detail"`
+				}
+				if err := json.Unmarshal(ev.Raw, &raw); err != nil {
+					t.Fatalf("decode the request.denied row's detail %s: %v", ev.Raw, err)
+				}
+				return ev, raw.Detail
+			}
+		}
+		t.Fatalf("the grant log holds no request.denied event for request %s: %+v", requestID, events)
+		return store.GrantLogEvent{}, ""
+	}
+
+	t.Run("the judge's refusal", func(t *testing.T) {
+		t.Parallel()
+		m, enr, key := newJudgeFixture(t)
+		req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
+		why := refusalOfTheJudge("the reason quotes " + quoted)
+		judged := map[string]any{"verdict": "deny", "reason": "the reason quotes " + quoted}
+		if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, judged, why, m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict); err != nil {
+			t.Fatalf("DenyJudged: %v", err)
+		}
+		events := grantLogOf(t, m)
+		ev, rawDetail := deniedOf(t, events, req.ID)
+		want := refusalOfTheJudge("the reason quotes auth=" + credentialform.Mark + ",mode=fast")
+		if ev.Detail != want || rawDetail != want || !ev.Redacted {
+			t.Errorf("the refusal's event = detail %q, raw detail %q, redacted %t; want both %q and true", ev.Detail, rawDetail, ev.Redacted, want)
+		}
+		answer, err := json.Marshal(events)
+		if err != nil {
+			t.Fatalf("encode the grant log: %v", err)
+		}
+		if strings.Contains(string(answer), token) {
+			t.Errorf("the grant log answers the credential: %s", answer)
+		}
+		var kept string
+		if err := m.Store.Pool.QueryRow(t.Context(), `select detail->>'detail' from audit where request_id=$1 and kind='request.denied'`, req.ID).Scan(&kept); err != nil {
+			t.Fatalf("read the request.denied row: %v", err)
+		}
+		if kept != why {
+			t.Errorf("the audit row's detail = %q, want it as written, %q", kept, why)
+		}
+	})
+
+	t.Run("the policy's denial under an approval", func(t *testing.T) {
+		t.Parallel()
+		m, enr, key, approver := newFixture(t)
+		retag(t, m, listedSecret("LISTED_HUMAN_KEY", fixtureOperator, policy.TierHuman, fixtureOperator))
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequestFor(t, m, key, anHour, "LISTED_HUMAN_KEY"), "")
+		if err != nil || req.State != "pending" || req.RecordID == nil {
+			t.Fatalf("Create(LISTED_HUMAN_KEY) = %+v, %v; want it pending on its owner", req, err)
+		}
+		retag(t, m, listedSecret("LISTED_HUMAN_KEY", fixtureOperator, policy.TierHuman, otherPerson))
+		if decision, err := m.ApplyDecision(t.Context(), *req.RecordID, true, approver); err != nil || decision.State != "denied" {
+			t.Fatalf("ApplyDecision(approve) after the drop = %+v, %v; want it denied", decision, err)
+		}
+		ev, rawDetail := deniedOf(t, grantLogOf(t, m), req.ID)
+		const want = "LISTED_HUMAN_KEY: " + policy.ReasonRequesterNotListed
+		if ev.Detail != want || rawDetail != want || ev.Redacted {
+			t.Errorf("the policy's denial = detail %q, raw detail %q, redacted %t; want both %q and false", ev.Detail, rawDetail, ev.Redacted, want)
+		}
+	})
 }
