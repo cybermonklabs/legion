@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
@@ -26,29 +27,29 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=ACTR")
-	ctx, read, err := issues.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
+	ctx, read, err := lists.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer issues.IssueListReadReleaseForTest(read, ctx)
-	if err := issues.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
-		batch.Queue("declare "+issues.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
+	defer lists.IssueListReadReleaseForTest(read, ctx)
+	if err := lists.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
+		batch.Queue("declare "+lists.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	setIssueStreamBlocks(served, 2, 2)
 	setIssueStreamRun(served, 4)
-	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: issues.NewIssueBlockForTest(false)})
+	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: lists.NewIssueBlockForTest(false)})
 	for block := range 3 {
-		items, last, err := issues.IssueStreamNextForTest(&stream, t.Context(), read)
+		items, last, err := lists.IssueStreamNextForTest(&stream, t.Context(), read)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if last || len(items) != 2 {
 			t.Fatalf("block %d: last=%t items=%d, want 2 of a stream that goes on", block, last, len(items))
 		}
-		if len(issues.IssueBlockActorsForTest(issues.IssueStreamReaderForTest(&stream))) != 2 {
-			t.Errorf("block %d retains %d actors, want only this block's 2", block, len(issues.IssueBlockActorsForTest(issues.IssueStreamReaderForTest(&stream))))
+		if len(lists.IssueBlockActorsForTest(lists.IssueStreamReaderForTest(&stream))) != 2 {
+			t.Errorf("block %d retains %d actors, want only this block's 2", block, len(lists.IssueBlockActorsForTest(lists.IssueStreamReaderForTest(&stream))))
 		}
 		for _, item := range items {
 			if item.CreatedBy == nil || item.CreatedBy.ID != item.Key {
@@ -56,7 +57,7 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 			}
 		}
 	}
-	if items, last, err := issues.IssueStreamNextForTest(&stream, t.Context(), read); err != nil || !last || len(items) != 0 {
+	if items, last, err := lists.IssueStreamNextForTest(&stream, t.Context(), read); err != nil || !last || len(items) != 0 {
 		t.Fatalf("empty block: last=%t items=%d err=%v", last, len(items), err)
 	}
 }
@@ -65,31 +66,31 @@ func TestAStreamRetainsNoValuesOfTheBlocksItHasRead(t *testing.T) {
 	t.Parallel()
 	trace := &testserver.SpeedTrace{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: trace})
-	seedLongStreamIssues(t, database, "VALUES", issues.DefaultIssueStreamBlockSizeForTest+3*issues.IssueRunPartForTest)
+	seedLongStreamIssues(t, database, "VALUES", lists.DefaultIssueStreamBlockSizeForTest+3*lists.IssueRunPartForTest)
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=VALUES")
-	ctx, read, err := issues.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
+	ctx, read, err := lists.ServerTakeIssueListReadForTest(&issues.Server{Server: served.Server}, t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer issues.IssueListReadReleaseForTest(read, ctx)
-	if err := issues.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
-		batch.Queue("declare "+issues.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
+	defer lists.IssueListReadReleaseForTest(read, ctx)
+	if err := lists.IssueListReadBeginForTest(read, ctx, func(batch *pgx.Batch) {
+		batch.Queue("declare "+lists.IssueStreamCursorForTest+" no scroll cursor for "+statement.Sql, statement.Arguments...)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: issues.NewIssueBlockForTest(false)})
+	stream := *api.NewIssueStreamForTest(api.IssueStreamFieldsForTest{S: served, Reader: lists.NewIssueBlockForTest(false)})
 	ended, waiting := 0, 0
 	for last := false; !last; {
-		if _, last, err = issues.IssueStreamNextForTest(&stream, t.Context(), read); err != nil {
+		if _, last, err = lists.IssueStreamNextForTest(&stream, t.Context(), read); err != nil {
 			t.Fatal(err)
 		}
-		for part := range issues.IssueRunPartsForTest(issues.IssueStreamKeyedForTest(&stream)) {
-			held := len(issues.IssueFactRowsRowsForTest(&issues.IssueRunPartsForTest(issues.IssueStreamKeyedForTest(&stream))[part][issues.IssueFactResolvedForTest]))
+		for part := range lists.IssueRunPartsForTest(lists.IssueStreamKeyedForTest(&stream)) {
+			held := len(lists.IssueFactRowsRowsForTest(&lists.IssueRunPartsForTest(lists.IssueStreamKeyedForTest(&stream))[part][lists.IssueFactResolvedForTest]))
 			switch {
-			case part < (issues.IssueStreamReadForTest(&stream)+1)/issues.IssueRunPartForTest:
+			case part < (lists.IssueStreamReadForTest(&stream)+1)/lists.IssueRunPartForTest:
 				ended++
 				if held > 0 {
-					t.Errorf("after %d issues of a run, the stream holds the values of %d issues of part %d, all of them read", issues.IssueStreamReadForTest(&stream), held, part)
+					t.Errorf("after %d issues of a run, the stream holds the values of %d issues of part %d, all of them read", lists.IssueStreamReadForTest(&stream), held, part)
 				}
 			case held > 0:
 				waiting++

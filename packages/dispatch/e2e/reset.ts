@@ -66,7 +66,6 @@ const tables = [
   "ci_repair_passes",
   "ci_repair_turns",
   "ci_loss_recovery",
-  "ci_loss_interior_scan",
   "ci_head_evidence",
   "pull_request_event_window_checks",
   "pull_request_window_check_first_reads",
@@ -118,6 +117,9 @@ const tables = [
   "delivery_rank_project_revisions",
   "delivery_rank_order_wakes",
   "people",
+  "person_nodes",
+  "person_node_hours",
+  "person_node_notes",
   "priority_tuples",
   "priority_nodes",
   "workflow_tuples",
@@ -216,7 +218,6 @@ const tables = [
   "merge_window_passes",
   "merge_window_post_attempts",
   "check_run_post_attempts",
-  "merge_window_queues",
   "merge_window_readiness_check_runs",
   "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
@@ -224,7 +225,9 @@ const tables = [
   "merge_window_repositories",
   "repository_default_branches",
   "repository_default_branch_read_retries",
+  "workflow_task_pending_ci_failures",
   "workflow_task_readiness_base_tips",
+  "workflow_task_return_refusals",
   "merge_window_stack_lending",
   "merge_window_verdicts",
   "check_run_verdicts",
@@ -274,27 +277,19 @@ const tablesIfPresent = [
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
   "merge_bot_build_journal",
+  "merge_bot_first_readiness",
   "merge_bot_groups",
-  "merge_bot_judgements",
   "merge_bot_marks",
-  "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
-  "merge_bot_staging_prefixes",
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
   "merge_bot_target_report_chunks",
   "merge_bot_tells",
-  "merge_bot_staging_claims",
-  "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
-  "merge_bot_runner_event_failures",
-  "merge_bot_runner_events_parked",
-  "merge_bot_runner_events",
-  "merge_bot_runner_event_positions",
   "pull_request_commit_read_heads",
 ];
 
@@ -408,7 +403,7 @@ const kept: Readonly<Record<string, Kept>> = {
   event_delivery_rollout: {
     class: "restored",
     reason:
-      "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
+      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
   },
   server_processes: {
     class: "server",
@@ -655,7 +650,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/sightkit/session_use.go)",
   },
   key_fills: {
     class: "server",
@@ -986,6 +981,11 @@ export function exclusiveBlock(
         END LOOP;
         IF cardinality(ended) > 0 THEN
           RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
+        END IF;
+        -- A server that removes the older search upkeep's tables takes search_upkeep_switched in
+        -- EXCLUSIVE mode before any other table, so under this lock no table listed below goes.
+        IF to_regclass('public.search_upkeep_switched') IS NOT NULL THEN
+          LOCK TABLE public.search_upkeep_switched IN ROW SHARE MODE;
         END IF;
         ${parts.prelude}
         LOOP

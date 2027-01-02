@@ -31,7 +31,6 @@
 ["TestAV2PriorityListCarriesEachDescriptionsTree"]	300
 ["TestAVisibleNameWithFormatCharactersIsAcceptedForABearerAndAPerson"]	300
 ["TestAnInvalidProjectIsRefusedForABearerAndAPerson"]	300
-["TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped"]	300
 ["TestAnIssueResolvesToItsProjectsDefaultRepository"]	300
 ["TestArchitectureTreeCountsAttachedWork"]	300
 ["TestArchitectureTreeWithoutSource"]	300

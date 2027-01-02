@@ -71,13 +71,9 @@ func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 		{"group_sha": "group-8", "entries": [{"number": 8, "head": "head-8", "position": 2}, {"number": 10, "head": "head-10", "position": 3}]},
 		{"group_sha": "group-x", "entries": [{"position": 4}]},
 		{"entries": [{"number": 9, "head": "head-9", "position": 5}, {"number": 11, "head": "head-11", "position": 6}]}]`)
-	var queueReadAt time.Time
-	if err := r.pool.QueryRow(t.Context(), `select read_at from merge_window_queues where repo = 'acme/widgets'`).Scan(&queueReadAt); err != nil {
-		t.Fatal(err)
-	}
 	first := botQueueReads(t, r)
-	if len(first) != 1 || first[0].groups != want || !first[0].readAt.Equal(queueReadAt) {
-		t.Fatalf("the queue read recorded %+v; want one read begun at %s, the queue record's read, holding %s", first, queueReadAt, want)
+	if len(first) != 1 || first[0].groups != want {
+		t.Fatalf("the queue read recorded %+v; want one read holding %s", first, want)
 	}
 
 	fake.mu.Lock()
@@ -118,12 +114,6 @@ func TestAQueueReadDeletesItsRepositorysQueueReadsOlderThan30Days(t *testing.T) 
 	if strings.Join(kept, ", ") != strings.Join(want, ", ") {
 		t.Fatalf("the queue reads after a read are %v (repository, older than 28 days); want %v: the 30-day-old read of acme/widgets deleted, its 29-day-old read and acme/gadgets' kept, and the new read", kept, want)
 	}
-	var newest bool
-	if err := r.pool.QueryRow(t.Context(), `
-		select read_at = (select max(read_at) from merge_bot_queue_reads where repo = q.repo)
-		from merge_window_queues q where repo = 'acme/widgets'`).Scan(&newest); err != nil || !newest {
-		t.Errorf("merge_window_queues holds the newest read of acme/widgets = %t (%v), want true", newest, err)
-	}
 }
 
 func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
@@ -152,21 +142,17 @@ func TestAFailedQueueReadRecordsNoQueueRead(t *testing.T) {
 		if _, err := r.pool.Exec(t.Context(), `
 			create function fail_queue_read_commit() returns trigger language plpgsql as $$
 			begin raise exception '`+refusal+`'; end $$;
-			create constraint trigger fail_queue_read_commit after insert or update on merge_window_queues
+			create constraint trigger fail_queue_read_commit after insert or update on merge_bot_queue_reads
 				deferrable initially deferred for each row execute function fail_queue_read_commit()`); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Fatalf("Pass whose queue read fails at its commit = %v; want %q", err, refusal)
 		}
-		var records int
-		if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_queues where repo = 'acme/widgets'`).Scan(&records); err != nil || records != 0 {
-			t.Fatalf("the queue records after the failed commit = %d, %v; want none, the read's transaction undone", records, err)
-		}
 		if reads := botQueueReads(t, r); len(reads) != 0 {
 			t.Fatalf("a queue read that failed at its commit recorded %+v; want no read", reads)
 		}
-		if _, err := r.pool.Exec(t.Context(), `drop trigger fail_queue_read_commit on merge_window_queues`); err != nil {
+		if _, err := r.pool.Exec(t.Context(), `drop trigger fail_queue_read_commit on merge_bot_queue_reads`); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.Pass(t.Context()); err != nil {

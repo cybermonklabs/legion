@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In Dispatch's Inbox, Back from a document no longer takes the focus from a control the reader
+  chose while the list was still loading, such as the search field: the row the reader left
+  comes back with the focus only when the reader moved it nowhere meanwhile. After a reload of
+  the document, Back opens the list at its top, as before.
+time: 2027-01-01T22:13:10Z
+custom:
+  Issue: INFRA-9221

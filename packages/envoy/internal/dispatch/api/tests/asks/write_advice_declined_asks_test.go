@@ -177,7 +177,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 			t.Fatalf("the ask whose check is crowded: status=%d body=%s", crowded.Code, crowded.Body.String())
 		}
 		suggestions := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, crowded).Advice.Suggestions
-		if suggestions.Outcome != searchkit.RelatedFoundForTest || len(suggestions.Related) != searchkit.SuggestionRelatedCountForTest {
+		if suggestions.Outcome != searchkit.RelatedFound || len(suggestions.Related) != searchkit.SuggestionRelatedCountForTest {
 			t.Fatalf("suggestions = %+v, want all %d places filled by other items", suggestions, searchkit.SuggestionRelatedCountForTest)
 		}
 		testserver.RequireNamesTheDeclinedAsk(t, "the ask whose check filled every place", crowded.Body.String(), declined)
@@ -189,8 +189,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		if unchecked.Code != http.StatusCreated {
 			t.Fatalf("the ask whose check was not made: status=%d body=%s", unchecked.Code, unchecked.Body.String())
 		}
-		if outcome := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, unchecked).Advice.Suggestions.Outcome; outcome != searchkit.RelatedNotMadeForTest {
-			t.Fatalf("the check's outcome = %q, want %q", outcome, searchkit.RelatedNotMadeForTest)
+		if outcome := apitest.DecodeBody[apitest.TestAskWithSuggestions](t, unchecked).Advice.Suggestions.Outcome; outcome != searchkit.RelatedNotMade {
+			t.Fatalf("the check's outcome = %q, want %q", outcome, searchkit.RelatedNotMade)
 		}
 		testserver.RequireNamesTheDeclinedAsk(t, "the ask whose check was not made", unchecked.Body.String(), declined)
 	})

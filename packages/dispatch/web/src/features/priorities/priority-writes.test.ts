@@ -11,7 +11,9 @@ import { prioritiesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { PatchPriorityInput, PrioritiesV2, Priority } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { ofKind, type Write, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { ofKind } from "../writes/write-kind";
+import type { Write } from "../writes/write-rows";
 import type { WriteAnswer } from "./field-arrival";
 import { priorityTextWrite } from "./priority-write-kinds";
 import {

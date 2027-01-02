@@ -35,6 +35,14 @@ func issuesTourSteps() []TourStep {
 			return request
 		}
 	}
+	createMilestone := map[string]any{
+		"milestones": map[string]any{DriveMilestoneID: map[string]any{"name": "First evaluation"}},
+	}
+	seedMilestone := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, createMilestone, "alice")
+		apitest.WantStatus(t, "store a milestone", response, http.StatusOK)
+	}
 	onIssueCitingADocument := func(t *testing.T, tour *RouteTour) TourRequest {
 		issue, project := tour.Issue(t), tour.Project(t)
 		cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
@@ -139,7 +147,7 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues", Name: "an import of a reference already imported", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project, repo := tour.repository(t)
+				project, repo := tour.Project(t), "tour/imported-"+uuid.NewString()[:8]
 				body := map[string]any{"project": project, "external": repo + "#7", "title": "An issue the tour imports"}
 				imported := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", body, "alice")
 				if imported.Code != http.StatusCreated {
@@ -246,11 +254,32 @@ func issuesTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with its milestones", Status: http.StatusOK, Missing: issueMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				seedMilestone(t, tour, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{"include": {"milestones"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Status: http.StatusOK,
 			Setup: onIssue(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
 				return map[string]any{"title": "The tour renamed this issue", "labels_add": []string{"tour"}}
 			}),
 			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a milestone recorded", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
+			Setup: onIssue(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any { return createMilestone }),
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a milestone removed", Status: http.StatusOK, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
+			Setup: onIssue(nil, func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) any {
+				seedMilestone(t, tour, issue)
+				return map[string]any{"milestones": map[string]any{DriveMilestoneID: nil}}
+			}),
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "its design gates alone", Status: http.StatusOK,

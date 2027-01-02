@@ -25,6 +25,7 @@ var errNoPlace = errors.New("a slice of fan-out has no place in this log yet")
 
 type comparer interface {
 	Compare(ctx context.Context, store *stores.Store, session string) error
+	NameAgain(ctx context.Context, store *stores.Store, session string) error
 }
 
 // Comparison compares the list of every session: at once for a new log or new records and where the key of the duty
@@ -37,6 +38,10 @@ type comparer interface {
 // The sessions that the log or fan-out knows and that have no copy go first. Once each of them had its turn, the key
 // says so, and a new session need not wait for all others. Both groups go in the order of the log, several sessions at
 // once, so that the server loads each block of the log once.
+//
+// Records that came back from a backup also lack the names of the sessions that were replaced since. So the first run
+// for new records goes over the sessions once more before the key says that it is done, and gives each name back to the
+// session that reads for it. That comes after the lists, since a way can lead over several of them.
 //
 // A list that cannot be compared is tried again until it can, and its session is named in the key as open. All others
 // count as compared, so that one key that nobody can read does not keep each new session out. Where more than
@@ -83,6 +88,7 @@ type run struct {
 	sessions int
 	uncopied []string
 	left     []string
+	unnamed  []string
 	ordered  bool
 	failed   int
 }
@@ -121,7 +127,7 @@ func (r *run) look(ctx context.Context, store *stores.Store) error {
 	if err := r.compare(ctx, store); err != nil {
 		return err
 	}
-	left := len(r.uncopied) + len(r.left)
+	left := len(r.open())
 	r.held.settings.Open(left)
 	if err := r.note(ctx); err != nil {
 		return err
@@ -133,6 +139,19 @@ func (r *run) look(ctx context.Context, store *stores.Store) error {
 	r.going = false
 	r.held.settings.Logger.Info("catch-up has compared the lists", "sessions", r.sessions)
 	return r.answer(ctx, store)
+}
+
+func (r *run) open() []string {
+	open := slices.Concat(r.uncopied, r.left)
+	if len(open) > stores.DutyMaxOpen {
+		return open
+	}
+	for _, session := range r.unnamed {
+		if !slices.Contains(open, session) {
+			open = append(open, session)
+		}
+	}
+	return open
 }
 
 func (r *run) serves(ctx context.Context) error {
@@ -190,7 +209,10 @@ func (r *run) begin(ctx context.Context, store *stores.Store, now stores.Compare
 		}
 	}
 	r.stores, r.request, r.sessions, r.named, r.failed = now, request, len(uncopied)+len(left), named, 0
-	r.uncopied, r.left, r.ordered = uncopied, left, named
+	r.uncopied, r.left, r.ordered, r.unnamed = uncopied, left, named, slices.Clone(duty.Open)
+	if done == nil || done.RecordsID != now.RecordsID {
+		r.unnamed = slices.Concat(uncopied, left)
+	}
 	return true, nil
 }
 
@@ -284,7 +306,7 @@ func (r *run) byCopy(ctx context.Context, store *stores.Store, sessions []string
 }
 
 func (r *run) compare(ctx context.Context, store *stores.Store) error {
-	first, err := r.group(ctx, store, &r.uncopied)
+	first, err := r.group(ctx, store, &r.uncopied, r.keeper.Compare)
 	if err != nil {
 		return err
 	}
@@ -298,19 +320,42 @@ func (r *run) compare(ctx context.Context, store *stores.Store) error {
 		}
 		r.left, r.ordered = left, true
 	}
-	other, err := r.group(ctx, store, &r.left)
+	other, err := r.group(ctx, store, &r.left, r.keeper.Compare)
 	if err != nil {
 		return err
 	}
-	failed := len(r.uncopied) + len(r.left)
+	unnamed, err := r.nameAgain(ctx, store)
+	if err != nil {
+		return err
+	}
+	failed := len(r.open())
 	if failed > 0 && failed != r.failed {
-		r.held.settings.Logger.Warn("catch-up could not compare the lists of some sessions and tries again", "sessions", r.sessions, "failed", failed, "error", cmp.Or(first, other))
+		r.held.settings.Logger.Warn("catch-up could not compare the lists of some sessions and tries again", "sessions", r.sessions, "failed", failed, "error", cmp.Or(first, other, unnamed))
 	}
 	r.failed = failed
 	return nil
 }
 
-func (r *run) group(ctx context.Context, store *stores.Store, sessions *[]string) (failed, err error) {
+// nameAgain leaves out each session whose list is not compared yet, since its copy can be from before the handover.
+func (r *run) nameAgain(ctx context.Context, store *stores.Store) (failed, err error) {
+	uncompared := slices.Concat(r.uncopied, r.left)
+	if len(uncompared) > stores.DutyMaxOpen {
+		return nil, nil
+	}
+	var ready, waiting []string
+	for _, session := range r.unnamed {
+		if slices.Contains(uncompared, session) {
+			waiting = append(waiting, session)
+		} else {
+			ready = append(ready, session)
+		}
+	}
+	failed, err = r.group(ctx, store, &ready, r.keeper.NameAgain)
+	r.unnamed = append(ready, waiting...)
+	return failed, err
+}
+
+func (r *run) group(ctx context.Context, store *stores.Store, sessions *[]string, do func(context.Context, *stores.Store, string) error) (failed, err error) {
 	all := *sessions
 	going, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -321,7 +366,9 @@ func (r *run) group(ctx context.Context, store *stores.Store, sessions *[]string
 			stop(err)
 			return
 		}
-		err := r.compareOne(ctx, store, all[i])
+		limited, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
+		defer cancel()
+		err := do(limited, store, all[i])
 		if ctx.Err() != nil {
 			return
 		}
@@ -353,10 +400,15 @@ func (r *run) mark(ctx context.Context) error {
 			return err
 		}
 	}
-	if len(r.uncopied) > stores.DutyMaxOpen {
+	open := slices.Clone(r.uncopied)
+	for _, session := range duty.Open {
+		if slices.Contains(r.unnamed, session) && !slices.Contains(open, session) {
+			open = append(open, session)
+		}
+	}
+	if len(open) > stores.DutyMaxOpen {
 		return nil
 	}
-	open := slices.Clone(r.uncopied)
 	marked, err := naming(duty.UncopiedFor, stores.Compared{LogID: r.stores.LogID, RecordsID: r.stores.RecordsID})
 	if err != nil {
 		return err
@@ -364,15 +416,9 @@ func (r *run) mark(ctx context.Context) error {
 	return r.held.Note(ctx, func(d *stores.Duty) { d.UncopiedFor, d.Open = marked, open })
 }
 
-func (r *run) compareOne(ctx context.Context, store *stores.Store, session string) error {
-	ctx, cancel := clock.WithShownTimeout(r.clock, ctx, stepLimit)
-	defer cancel()
-	return r.keeper.Compare(ctx, store, session)
-}
-
 func (r *run) note(ctx context.Context) error {
 	duty := r.held.Duty()
-	open := slices.Concat(r.uncopied, r.left)
+	open := r.open()
 	if len(open) > stores.DutyMaxOpen || r.named && len(open) == len(duty.Open) {
 		return nil
 	}

@@ -2,8 +2,9 @@ import { useState } from "react";
 
 import type { WriteMethod } from "../../api/client";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { endedWithoutVerdict } from "../writes/keyed-write";
-import { type Attempt, plainWrite, type Writes } from "../writes/write-store";
+import { type Attempt, endedWithoutVerdict } from "../writes/keyed-write";
+import { plainWrite } from "../writes/write-kind";
+import type { Writes } from "../writes/write-store";
 
 export interface OfferRow {
   readonly id: string;

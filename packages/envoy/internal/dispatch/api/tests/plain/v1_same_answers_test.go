@@ -219,7 +219,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	state.Cut = cut.Time()
 	for _, staged := range []struct{ table, column string }{
 		{"agent_tokens", "last_used_at"}, {"agent_read_tokens", "last_used_at"},
-		{"merge_window_repositories", "read_at"}, {"merge_window_queues", "read_at"},
+		{"merge_window_repositories", "read_at"}, {"merge_bot_queue_reads", "read_at"},
 	} {
 		if _, err := world.Raw.Pool.Exec(t.Context(), "update "+staged.table+" set "+staged.column+" = $1", state.Cut.Add(30*24*time.Hour)); err != nil {
 			t.Fatalf("stage %s.%s: %v", staged.table, staged.column, err)
@@ -396,7 +396,6 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/me/replies":                                     {"state": "selected list"},
 	"/api/v1/search":                                         {"q": "search words"},
 	"/api/v1/search/results":                                 {"q": "search words"},
-	"/api/v1/projects/{key}/related":                         {"title": "search words", "text": "search words"},
 	"/api/v1/projects/{key}/results":                         {"commit": "commit of the selected project"},
 	"/api/v1/artifacts/{id}/spec-form":                       {"version": "version of the selected artifact"},
 	"/api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {"wait": "test hook wait"},

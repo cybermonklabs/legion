@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "work": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "work",
+    "count"
+  ],
+  "type": "object"
+}

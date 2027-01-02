@@ -156,7 +156,7 @@ func rewrittenRows(t *testing.T) [][]byte {
 			return err
 		}
 		marks.Set(txn, rewrittenComment, map[string]any{"kind": "comment", "text": "Is it quick?"})
-		_, err := markQuoteInTxn(txn, fragment, tree, rewrittenQuote, nil, nil,
+		_, err := markQuoteInTxn(txn, fragment, tree, rewrittenQuote, nil,
 			MarkSpec{Kind: MarkComment, ID: rewrittenComment, By: model.Actor{Kind: "user", ID: "alice"}})
 		return err
 	})
