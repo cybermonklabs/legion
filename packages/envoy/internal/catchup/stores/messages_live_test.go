@@ -4,10 +4,12 @@ package stores
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -36,6 +38,14 @@ func putList(t *testing.T, conn *nats.Conn, entry listentry.Entry) uint64 {
 	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), conn, bus.Stream, native.SessionListPrefix+"ses_a", body, header, entry.Before)
 	require.NoError(t, err)
 	return seq
+}
+
+// listContext bounds one list write of a live test. It leaves room for listPublishTime and the reread after it.
+func listContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*listPublishTime)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 func TestAListRetryRecognizesItsEarlierUnansweredWriting(t *testing.T) {
@@ -68,19 +78,44 @@ func TestAListWriteKeepsThePredecessorThatItsWriterBuiltOn(t *testing.T) {
 	newer := listValue(t, "33333333333333333333333333333333", 3, 1, first.Write)
 	relay := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], native.SessionListPrefix+"ses_a")
 	store := connectedStore(t, relay.URL())
+	// The answerer uses the relay's server, where the store's replies are subscribed, so no route decides when it lands.
+	answerer := testnats.Connect(t, cluster.URLs()[0])
+	t.Cleanup(answerer.Close)
 	release := make(chan struct{})
-	relay.HoldNext(release)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	got, err := store.WriteList(ctx, 100*time.Millisecond, "ses_a", "log-a", 1, old, false)
-	require.NoError(t, err)
-	require.Equal(t, Unknown, got.Operation)
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	caught := relay.HoldNextCaught(release)
+	type written struct {
+		got ListWrite
+		err error
+	}
+	ended := make(chan written, 1)
+	writing := listContext(t)
+	go func() {
+		got, err := store.WriteList(writing, listPublishTime, "ses_a", "log-a", 1, old, false)
+		ended <- written{got, err}
+	}()
+	select {
+	case reply := <-caught:
+		// The relay holds the entry. The store's flush makes the server take the store's reply subscription first. An
+		// answer that the writer cannot use tells it nothing about the entry, as no answer would, and ends its wait now.
+		require.NoError(t, store.conns.Log.FlushWithContext(writing))
+		require.NoError(t, answerer.Publish(reply, []byte("{}")))
+		require.NoError(t, answerer.Flush())
+	case w := <-ended:
+		t.Fatalf("the write ended before it sent its entry: %+v, %v", w.got, w.err)
+	}
+	w := <-ended
+	require.NoError(t, w.err)
+	require.ErrorIs(t, w.got.WriteError, jetstream.ErrInvalidJSAck)
+	require.Equal(t, Unknown, w.got.Operation)
 	require.Equal(t, 1, relay.Sent())
 	require.Equal(t, uint64(2), putList(t, admin, newer))
 	require.NoError(t, js.DeleteStream(bus.Stream))
 	createStream(t, cluster, config)
 	require.Equal(t, uint64(1), putList(t, admin, first))
-	close(release)
+	free()
 	testwait.Until(t, "the older held writing to take the lost entry's reused number", func() (string, bool) {
 		message, err := js.GetLastMsg(bus.Stream, native.SessionListPrefix+"ses_a")
 		if err != nil {
@@ -89,7 +124,7 @@ func TestAListWriteKeepsThePredecessorThatItsWriterBuiltOn(t *testing.T) {
 		return message.Header.Get(listentry.HeaderWrite), message.Sequence == 2 && message.Header.Get(listentry.HeaderWrite) == old.Write
 	})
 	renewal := listValue(t, "44444444444444444444444444444444", 4, 2, newer.Write)
-	got, err = store.WriteList(ctx, time.Second, "ses_a", "log-a", 2, renewal, false)
+	got, err := store.WriteList(listContext(t), listPublishTime, "ses_a", "log-a", 2, renewal, false)
 	require.NoError(t, err)
 	require.Equal(t, Stored, got.Operation)
 	message, err := js.GetMsg(bus.Stream, got.Revision)
@@ -189,7 +224,7 @@ func TestARestoredListUsesItsWritingLogIdentity(t *testing.T) {
 	info, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
 	require.Zero(t, info.State.LastSeq)
-	got, err := store.WriteList(testnats.Context(t), time.Second, "ses_a", resumed.Writing.LogID, resumed.Writing.After, entry, false)
+	got, err := store.WriteList(listContext(t), listPublishTime, "ses_a", resumed.Writing.LogID, resumed.Writing.After, entry, false)
 	require.NoError(t, err)
 	require.Equal(t, Stored, got.Operation)
 	require.Equal(t, "log-b", got.StoreID)
