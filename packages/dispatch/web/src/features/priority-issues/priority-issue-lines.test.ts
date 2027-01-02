@@ -362,7 +362,10 @@ test("a forecast that says late counts the milestone as likely late, in red; one
   expect(pieces[1]?.tone).toBeUndefined();
   expect(pieces[1]?.text).toEndWith(" or sooner");
   expect(lines[2]?.forecast).toEqual({ missing: "CORE-9 has unfinished tasks without a forecast" });
-  expect(pieces[2]).toBeUndefined();
+  expect(pieces[2]).toEqual({
+    text: "No forecast: CORE-9 has unfinished tasks without a forecast",
+    tone: "quiet",
+  });
   expect(lines[3]?.forecast).toBeUndefined();
   expect(pieces[3]).toBeUndefined();
 });

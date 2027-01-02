@@ -289,7 +289,7 @@ export function stateRisk(read: IssueMilestones): number {
 
 export interface StatePiece {
   readonly text: string;
-  readonly tone?: "blocked" | "late" | "you";
+  readonly tone?: "blocked" | "late" | "quiet" | "you";
 }
 
 export const PRIORITY_ISSUE_WORDS = {
@@ -466,15 +466,12 @@ export function sameForecasts(
   return true;
 }
 
-/**
- * The forecast words of a line, red when the forecast says late. None for a done line, nor for a
- * milestone that has no forecast: the table shows no reason, the issue page does.
- */
 export function forecastPiece(line: MilestoneLine): StatePiece | undefined {
   const forecast = line.forecast;
-  if (forecast === undefined || "missing" in forecast) return undefined;
+  if (forecast === undefined) return undefined;
   const text = milestoneForecastWords(forecast);
   if (text === undefined) return undefined;
+  if ("missing" in forecast) return { text, tone: "quiet" };
   return forecast.late ? { text, tone: "late" } : { text };
 }
 

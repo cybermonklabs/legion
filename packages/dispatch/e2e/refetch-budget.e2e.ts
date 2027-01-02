@@ -208,23 +208,41 @@ async function createIssues(
   return issues;
 }
 
-// SLOW(>=2s): the real issue page reads ten milestone rows with no plan document.
-test("milestone forecast: the outline timeline shows ten milestones without a plan document", async ({
+// SLOW(>=2s): two real pages read ten milestone rows and their linked work.
+test("milestone forecast: the outline timeline and priority table agree without a plan document", async ({
   browser,
 }) => {
   await createProject({ key: "MNP", name: "Milestones without a plan" });
-  const owner = await createIssue({ project: "MNP", title: "Deliver ten pieces" });
+  const owner = await createIssue({
+    project: "MNP",
+    title: "Deliver ten pieces",
+    labels: ["priority"],
+  });
   const members = await createIssues(10, (index) => ({
     project: "MNP",
     title: `Milestone member ${index + 1}`,
   }));
+  const [planned, unmeasured] = members;
+  if (planned === undefined || unmeasured === undefined)
+    throw new Error("The forecast fixture needs two member issues");
+  const plan = planFixture("plan-tasks-two-of-ten-hours-one-needing-the-other", planned.key);
+  const { artifact } = await createIssueArtifact(planned.key, {
+    name: "plan.md",
+    content: plan.markdown.replaceAll('size="600"', 'size="1440"'),
+  });
+  await putPlan(
+    planned.key,
+    plan.tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: ["implementer"] })),
+    artifact.id
+  );
+  const due = new Date(Date.now() + 24 * 60 * 60 * 1_000).toISOString().slice(0, 10);
   const milestones = Object.fromEntries(
     members.map(({ key }, index) => [
       `piece-${index + 1}`,
-      { name: `Piece ${index + 1}`, issues: [key] },
+      { name: `Piece ${index + 1}`, issues: [key], ...(index === 0 ? { due_date: due } : {}) },
     ])
   );
-  const alice = await asUser(browser, "alice");
+  const alice = await asUser(browser, "alice", { timezoneId: "UTC" });
   try {
     await withIssuePage(alice, "alice");
     const seeded = await alice.request.patch(`${baseUrl}/api/v2/issues/${owner.key}`, {
@@ -241,6 +259,31 @@ test("milestone forecast: the outline timeline shows ten milestones without a pl
     }
     const emptyPlan = page.getByText("This issue has no plan tasks yet.", { exact: true });
     await expect(emptyPlan).toHaveCount(0);
+    const date = timeline
+      .locator('[data-timeline-milestone="piece-1"]')
+      .getByText(/^At the speed so far:/u);
+    await expect(date).toHaveClass(/\btext-page-failed\b/u);
+    const forecastWords = (await date.innerText()).trim().replace(/\.$/u, "");
+    const missingWords = `No forecast: ${unmeasured.key} has no steps yet`;
+    await expect(timeline.locator('[data-timeline-milestone="piece-2"]')).toContainText(
+      `${missingWords}.`
+    );
+
+    await page.goto("/priority-issues");
+    const table = page.getByRole("region", { name: "Priority issues", exact: true });
+    const priorityRow = table.getByRole("row").filter({ hasText: owner.key });
+    await priorityRow.getByRole("button", { name: /^Show the milestones of /u }).click();
+    await expect(table.getByText("1 likely late", { exact: true })).toBeVisible();
+    const datedForecast = table.locator(
+      '[data-priority-issue-milestone="piece-1"] [data-priority-issue-forecast] > span'
+    );
+    await expect(datedForecast).toHaveText(forecastWords);
+    await expect(datedForecast).toHaveClass(/\btext-danger\b/u);
+    const missingForecast = table.locator(
+      '[data-priority-issue-milestone="piece-2"] [data-priority-issue-forecast] > span'
+    );
+    await expect(missingForecast).toHaveText(missingWords);
+    await expect(missingForecast).toHaveClass(/\btext-ink-muted\b/u);
   } finally {
     await alice.close();
   }
