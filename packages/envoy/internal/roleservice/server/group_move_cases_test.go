@@ -342,6 +342,13 @@ func (f *traffic) ends() {
 // sender. It ends at the first wrong message, or once nothing is left in the log that an agent can still get.
 func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	t.Helper()
+	defer func() {
+		for _, a := range m.agents {
+			if t.Failed() {
+				t.Logf("%s got, each with its place in the log: %s", a.identity, a.heardSoFar())
+			}
+		}
+	}()
 	sent := map[string]int64{}
 	for _, l := range f.lines {
 		sent[l.name] = l.accepted.Load()
@@ -378,6 +385,14 @@ func (f *traffic) wanted(a *agent) map[string]bool {
 
 // reading is what became of the messages that an agent had to get. Late are those behind a later one of their sender.
 type reading struct{ Missing, Twice, Late []string }
+
+func (a *agent) heardSoFar() string {
+	var heard strings.Builder
+	for _, frame := range a.mail() {
+		fmt.Fprintf(&heard, "%s@%s, ", strings.TrimPrefix(frame.item.PayloadSummary, "line "), frame.sequence)
+	}
+	return heard.String()
+}
 
 func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 	t.Helper()
