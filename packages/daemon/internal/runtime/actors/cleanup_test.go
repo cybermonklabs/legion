@@ -251,10 +251,96 @@ func TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway(t *testing.T) {
 	}
 }
 
+// The review's round-2 finding 3: a delete closes its actor's admission before it reads the actor,
+// and a delete that stopped halfway reads the actor again in full on its retry. While the first
+// delete reads the saved-report list, a role's hello is refused (refuseFenced); once the call ends
+// the admission opens again. That delete's DeleteActor fails before it reaches Agent Substrate, so
+// the record is intended deleted and the actor still runs. A report saved in that window holds the
+// retry, and so does an actor whose launcher is no longer connected: what cannot be read holds. The
+// control reads the actor before it closes any admission, and on a retry reads it only while its
+// launchers are connected: the role's hello is admitted during the reads, and the retry deletes
+// the actor it could not read.
+func TestADeleteClosesItsActorsAdmissionBeforeItReadsAndReadsAgainOnARetry(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := idle(t)
+	refusals := make(chan string, 1)
+	g.mu.Lock()
+	g.savedListing = func(actor substrate.Actor, token string) {
+		g.mu.Lock()
+		g.savedListing = nil
+		g.mu.Unlock()
+		conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(claim.RoleTester),
+			LauncherID: "role-tester-late-" + actor.UID, ActivationUID: actor.ActivationUID, CredentialWait: true})
+		if conn != nil {
+			// Admitted, as the control admits it: the hello plays the tester's launcher, with no child.
+			go func() {
+				_ = shimwire.NewWriter(conn).WriteFrame(shimwire.LauncherState{})
+				for reader := shimwire.NewReader(conn); ; {
+					if _, err := reader.ReadLine(); err != nil {
+						return
+					}
+				}
+			}()
+		}
+		refusals <- refusal
+	}
+	g.mu.Unlock()
+	g.ate.FailNext("DeleteActor", codes.Unavailable)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil || !strings.Contains(err.Error(), "injected DeleteActor failure") {
+		t.Fatalf("DeleteRescuedIssueActor whose DeleteActor failed = %v, want that failure", err)
+	}
+	select {
+	case refusal := <-refusals:
+		if refusal != refuseFenced {
+			t.Errorf("a role's hello while the delete read the saved-report list = refusal %q, want %q", refusal, refuseFenced)
+		}
+	default:
+		t.Fatal("the delete read no saved-report list")
+	}
+	if g.r.isFenced(owner.UID) {
+		t.Fatal("the actor's admission is still closed after the delete returned")
+	}
+	if _, held := g.actorState(owner); !held {
+		t.Fatal("Agent Substrate no longer holds the actor whose DeleteActor failed")
+	}
+	if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || !record.Deleting() {
+		t.Fatalf("the record of %s after the failed DeleteActor = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+	}
+
+	requireHeld := func(what, want string) {
+		t.Helper()
+		var held *runtime.ActorHeldError
+		err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue)
+		if !errors.As(err, &held) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the retried DeleteRescuedIssueActor with %s = %v, want an ActorHeldError naming %q", what, err, want)
+		}
+		if _, ok := g.actorState(owner); !ok {
+			t.Fatalf("after the retry with %s, Agent Substrate no longer holds actor %s, want it kept", what, owner.Name)
+		}
+		if _, err := os.Stat(paths.Volume); err != nil {
+			t.Fatalf("after the retry with %s, the actor's volume %s: %v, want it kept", what, paths.Volume, err)
+		}
+		if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || record.UID != owner.UID {
+			t.Fatalf("after the retry with %s, the record of %s = %+v (live %t, %v), want it live", what, testIssue, record, live, err)
+		}
+	}
+	g.answerSavedList(owner.UID, shimwire.LauncherSavedListResult{Holds: []shimwire.LauncherSavedHold{{Slot: "tester", Key: "turn-late", SavedAt: time.Now().UTC()}}})
+	requireHeld("a report saved after the failed DeleteActor", "tester/turn-late")
+
+	g.answerSavedList(owner.UID, shimwire.LauncherSavedListResult{})
+	link := g.r.links.Link(owner.UID, owner.UID)
+	if link == nil {
+		t.Fatal("the actor has no launcher link")
+	}
+	link.Close()
+	requireHeld("the actor's launcher no longer connected", "not connected")
+}
+
 // A delete whose reply was lost after Agent Substrate committed it leaves the record intended
-// deleted and the actor gone. The next DeleteRescuedIssueActor sends DeleteActor again, which
-// answers NotFound for the record's UID; the call closes the record all the same, so the issue's
-// next actor can be reserved.
+// deleted and the actor gone. The next DeleteRescuedIssueActor reads the actor again, whose
+// launchers here still answer (with none connected it would be held), and sends DeleteActor again,
+// which answers NotFound for the record's UID; the call closes the record all the same, so the
+// issue's next actor can be reserved.
 //
 // Control: a delete that leaves the record open when DeleteActor answers NotFound. The issue can
 // then never have an actor again, since each reserve answers ErrOwnerDeleting.

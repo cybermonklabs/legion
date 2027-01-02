@@ -54,7 +54,8 @@
     "TestTheReplayAtStartFinishesADeleteWhoseReplyWasLost",
     "TestAnOperatorsResumeReportsRunningOnlyFromALinkOfTheRecordedActivation",
     "TestARoleIsAdmittedOnlyOnceItsLauncherAnsweredAnAdoptionOnItsLiveConnection",
-    "TestADrainIsJudgedByTheOwnerRecordAndTakenUnaskedOnlyOnceItsAlertIsDelivered"
+    "TestADrainIsJudgedByTheOwnerRecordAndTakenUnaskedOnlyOnceItsAlertIsDelivered",
+    "TestADeleteClosesItsActorsAdmissionBeforeItReadsAndReadsAgainOnARetry"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

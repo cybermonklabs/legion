@@ -166,9 +166,11 @@ type rig struct {
 	adoptions map[string][]shimwire.LauncherAdopt
 	commands  map[claim.Token][]shimwire.Frame
 	holds     map[string]shimwire.LauncherSavedListResult
-	workspace map[string]shimwire.WorkspaceWorkResult
-	drains    map[string][]string
-	deleted   map[string]bool
+	// savedListing, when set, runs as an actor's PID 1 takes a saved-report list, before it answers.
+	savedListing func(actor substrate.Actor, token string)
+	workspace    map[string]shimwire.WorkspaceWorkResult
+	drains       map[string][]string
+	deleted      map[string]bool
 	// reads counts the GetActor and ListActors calls, reads of actor state, on the runtime's own
 	// connection (runtimeConn); the tests read on a connection of their own.
 	reads       atomic.Int64
@@ -464,6 +466,12 @@ func (g *rig) launch(actor substrate.Actor) {
 					close(rolesUp)
 				}
 			case shimwire.LauncherSavedList:
+				g.mu.Lock()
+				listing := g.savedListing
+				g.mu.Unlock()
+				if listing != nil {
+					listing(actor, token)
+				}
 				g.mu.Lock()
 				answer := g.holds[actor.UID]
 				g.mu.Unlock()

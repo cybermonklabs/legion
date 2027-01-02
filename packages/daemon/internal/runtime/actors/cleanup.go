@@ -64,12 +64,15 @@ func (r *Runtime) DeleteRescuedIssueActor(ctx context.Context, issue string) err
 }
 
 // deleteIssueActor deletes the owner's actor under its key lock. It reads the record again under
-// the lock. An actor that runs is read first: no role runs in it and its launchers hold no report
-// they have not sent, so no agent writes a saved report, then its saved reports and, for a cleanup,
-// its unpushed work; the record then takes the delete at once. From there no launcher's hello is
-// admitted and no role starts in it (ErrOwnerDeleting), so nothing writes on its volume, and a later
-// call reads it again only while its launcher is connected, and otherwise sends DeleteActor again.
-// The record closes on Agent Substrate's answer for the record's UID: DeleteActor succeeded, or
+// the lock, and finishes a transition the record holds. It then closes the actor's admission
+// (fence): no role's hello is admitted and, under the lock, no role starts, until the call ends.
+// Only then is the actor read: no role runs in it and its launchers hold no report they have not
+// sent, so no writer is left that could write a saved report, then its saved reports and, for a
+// cleanup, its unpushed work; the record then takes the delete at once. From there no launcher's
+// hello is admitted and no role starts in it (ErrOwnerDeleting). A later call, as after a delete
+// that stopped halfway, closes the admission and reads the actor again in full before it sends
+// DeleteActor again: an actor it cannot read, as one whose launcher is not connected, is held. The
+// record closes on Agent Substrate's answer for the record's UID: DeleteActor succeeded, or
 // answered NotFound for that UID. A record whose CreateActor never answered sends the same create,
 // with the same request ID, again (createRecorded): an actor that it binds never ran, so it is
 // deleted with nothing read, and a create that is refused closes the record with no actor.
@@ -99,7 +102,11 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 		}
 		owner = marked
 	case !owner.Deleting():
-		if err := r.deleteChecks(ctx, owner, reason); err != nil {
+		if err := r.settleForDelete(ctx, owner); err != nil {
+			return err
+		}
+		defer r.fence(owner.UID)()
+		if err := r.heldAlert(ctx, owner, r.holds(ctx, owner, reason == DeleteCleanup)); err != nil {
 			return err
 		}
 		current, _, err := r.owners.ByUID(ctx, owner.UID)
@@ -111,8 +118,9 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 			return fmt.Errorf("record the delete of actor %s: %w", owner.Name, err)
 		}
 		owner = marked
-	case r.readable(owner):
-		if err := r.holds(ctx, owner, owner.DeleteReason == DeleteCleanup); err != nil {
+	default:
+		defer r.fence(owner.UID)()
+		if err := r.heldAlert(ctx, owner, r.holds(ctx, owner, owner.DeleteReason == DeleteCleanup)); err != nil {
 			return err
 		}
 	}
@@ -148,44 +156,40 @@ func (r *Runtime) finishDelete(ctx context.Context, owner Owner, resend bool) er
 	return nil
 }
 
-// deleteChecks finishes a transition the owner's record holds and reads what holds its actor. A
-// transition that cannot finish, such as a rescue whose pod may remain, holds the actor too.
-func (r *Runtime) deleteChecks(ctx context.Context, owner Owner, reason DeleteReason) error {
-	held := func(err error) error {
-		var hold *runtime.ActorHeldError
-		if errors.As(err, &hold) {
-			r.alert(ctx, "actor-cleanup-held", owner.Key, "actor-cleanup-held/"+owner.UID, hold.Error())
-		}
-		return err
-	}
+// settleForDelete finishes a transition the owner's record holds. A transition that cannot finish, such as a rescue
+// whose pod may remain, holds the actor.
+func (r *Runtime) settleForDelete(ctx context.Context, owner Owner) error {
 	records, err := r.sleepRecords()
 	if err != nil {
 		return err
 	}
 	if _, _, err := r.settle(ctx, records, owner); err != nil {
-		return held(&runtime.ActorHeldError{Issue: owner.Key, Reason: err.Error()})
+		return r.heldAlert(ctx, owner, &runtime.ActorHeldError{Issue: owner.Key, Reason: err.Error()})
 	}
-	return held(r.holds(ctx, owner, reason == DeleteCleanup))
+	return nil
 }
 
-// readable says whether the actor's launcher and each role's launcher are connected, so that holds
-// can read them.
-func (r *Runtime) readable(owner Owner) bool {
-	link := r.links.Link(owner.UID, owner.UID)
-	if link == nil {
-		return false
+// heldAlert alerts naming the issue when err holds the owner's actor (*runtime.ActorHeldError), and returns err.
+func (r *Runtime) heldAlert(ctx context.Context, owner Owner, err error) error {
+	var hold *runtime.ActorHeldError
+	if errors.As(err, &hold) {
+		r.alert(ctx, "actor-cleanup-held", owner.Key, "actor-cleanup-held/"+owner.UID, hold.Error())
 	}
-	slots, served := r.roleSlots(owner, link)
-	for _, slot := range slots {
-		token, _, err := r.roleClaim(owner, slot, served)
-		if err != nil {
-			return false
-		}
-		if _, connected := r.launchers.State(token, owner.UID); !connected {
-			return false
-		}
-	}
-	return true
+	return err
+}
+
+// fence closes the admission of the actor uid until the returned func runs: the resolver admits no role's hello in
+// it (refuseFenced), and sends no adoption again until it opens (readopt). The caller holds the actor's key lock,
+// under which no role starts in it.
+func (r *Runtime) fence(uid string) func() {
+	r.fenced.Store(uid, struct{}{})
+	return func() { r.fenced.Delete(uid) }
+}
+
+// isFenced says whether a delete holds the actor uid's admission closed (fence).
+func (r *Runtime) isFenced(uid string) bool {
+	_, fenced := r.fenced.Load(uid)
+	return fenced
 }
 
 // roleSlots is each slot of the owner's actor whose launcher a delete reads, and the slots the actor's

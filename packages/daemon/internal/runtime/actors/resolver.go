@@ -33,7 +33,11 @@ const (
 	refuseActivation = "launcher role hello is of another activation than its actor's launcher link"
 	refuseRecorded   = "launcher role hello is not of the activation its actor's owner record holds"
 	refuseUnadopted  = "actor is not adopted on its launcher link"
+	refuseFenced     = "actor's admission is closed while its delete reads it"
 )
+
+// fencePoll is how often a readopt looks again whether a delete still reads the actor (fence).
+const fencePoll = 50 * time.Millisecond
 
 // LauncherResolver authenticates each launcher hello by its actor token, verified for the launcher
 // audience: the token proves the actor (its atespace, name and UID), never a role. The hello must
@@ -48,6 +52,8 @@ const (
 // A record that holds no activation while the link serves has the resume sent again for it
 // (activationFor), and the hello is judged by the record that answer leaves: one that still holds
 // none admits no role. Its claim is the record's: the issue's role, or the project's controller.
+// While a delete reads the actor (fence), no role hello is admitted, as none is once the record is
+// intended deleted.
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), helloBound)
@@ -83,6 +89,10 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 				go r.readopt(link, owner)
 			}
 			return link, ack, ""
+		}
+		if r.isFenced(owner.UID) {
+			r.log.Info("actor runtime: a role hello is refused: a delete of its actor reads it", "actor", actor.Name, "role", hello.Role)
+			return nil, shimwire.LauncherHelloAck{}, refuseFenced
 		}
 		slot := claim.Agent(hello.Role)
 		var served []string
@@ -124,6 +134,9 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			return nil, shimwire.LauncherHelloAck{}, refuseRecorded
 		case !r.awaitAdopted(ctx, link):
 			return nil, shimwire.LauncherHelloAck{}, refuseUnadopted
+		case r.isFenced(owner.UID):
+			r.log.Info("actor runtime: a role hello is refused: a delete of its actor reads it", "actor", actor.Name, "role", hello.Role)
+			return nil, shimwire.LauncherHelloAck{}, refuseFenced
 		}
 		return r.launchers.Accept(token, issue, owner.CreatedAt, hello), ack, ""
 	}
@@ -148,12 +161,20 @@ func adoptedOn(link *launcherconn.Link) bool {
 // the launcher serves, from the place this runtime last adopted the actor into, or, when it adopted nothing into it,
 // from the issue's repository and default branch (Options.IssueRepository); a controller's adoption names no place.
 // The launcher, whose workspace is provisioned, writes the adoption's files and runs no provision again. Nothing is
-// sent once an adoption on the link was answered, as a spawn's, or to a record that is intended deleted.
+// sent while a delete reads the actor (fence), which it waits out, once an adoption on the link was answered, as a
+// spawn's, or to a record that is intended deleted.
 func (r *Runtime) readopt(link *launcherconn.Link, owner Owner) {
 	ctx, cancel := context.WithTimeout(context.Background(), launchBound)
 	defer cancel()
 	if served, err := r.links.Await(ctx, owner.UID, owner.UID); err != nil || served != link || adoptedOn(link) {
 		return
+	}
+	for r.isFenced(owner.UID) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(fencePoll):
+		}
 	}
 	warn := func(msg string, err error) {
 		r.log.Warn("actor runtime: "+msg+"; the roles' hellos on the link wait for a spawn's adoption", "key", owner.Key, "actor", owner.Name, "uid", owner.UID, "error", err)
