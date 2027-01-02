@@ -95,8 +95,9 @@ func (s *Server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, artifact, _, _, ok := s.openArtifactWrite(w, r, true)
-	if !ok {
+	tx, artifact, _, _, err := s.openArtifactWrite(ctx, r.PathValue("id"), true)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()

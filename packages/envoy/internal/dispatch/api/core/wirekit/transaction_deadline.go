@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -102,20 +101,29 @@ func StoppedBeforeCommit(ctx context.Context, err error) bool {
 	return EndedAtBound(ctx, err)
 }
 
-func TransactionTimeoutError(r *http.Request, err error) error {
-	if r == nil || !UnderTransactionBound(r.Context()) {
-		return nil
-	}
+// StoppedAtBoundError is the error of a write whose transaction its bound stopped, with the refusal that says so.
+type StoppedAtBoundError struct {
+	Refusal error `json:"-" dispatch:"private"`
+	Err     error `json:"-" dispatch:"private"`
+}
+
+func (e *StoppedAtBoundError) Error() string { return e.Err.Error() }
+
+func (e *StoppedAtBoundError) Unwrap() error { return e.Err }
+
+// AtTransactionBound is err, an error of a write whose transaction ran on ctx, as the write's handler returns it: a
+// StoppedAtBoundError where the transaction's bound stopped the write, since nothing behind the handler sees ctx.
+func AtTransactionBound(ctx context.Context, err error) error {
 	var commit *CommitPastBoundError
 	switch {
 	case errors.As(err, &commit):
-		return Errorf(apicode.TransactionOutcomeUnknown,
+		return &StoppedAtBoundError{Err: err, Refusal: Errorf(apicode.TransactionOutcomeUnknown,
 			"the %s bound of one server transaction ended while the request's commit ran, so it may have been applied: a read shows whether it was, and sending it again is safe, since a second send makes no second change",
-			ServerTransactionBound)
-	case StoppedBeforeCommit(r.Context(), err):
-		return Errorf(apicode.TransactionTimeout,
+			ServerTransactionBound)}
+	case StoppedBeforeCommit(ctx, err):
+		return &StoppedAtBoundError{Err: err, Refusal: Errorf(apicode.TransactionTimeout,
 			"the request ran past the %s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe",
-			ServerTransactionBound)
+			ServerTransactionBound)}
 	}
-	return nil
+	return err
 }
