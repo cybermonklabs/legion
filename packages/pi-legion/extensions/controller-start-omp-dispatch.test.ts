@@ -32,7 +32,21 @@ const { dispatchListener, startCaseDispatch } = createDispatchFixture({
   server: () => dispatchServer(),
 });
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, COLD_PANE_GUARD_MS);
 const dispatchDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
@@ -70,7 +84,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
         environment: async (base) => {
           stack = await startCaseDispatch(dispatchDirectories, base);
           cleanup.push(() => running().stop());
-          await live.asPerson("POST", "/api/v1/projects", {
+          await live.asPerson("POST", "/api/v2/projects", {
             key: DISPATCH_PROJECT,
             name: "Legion controller messaging",
           });
@@ -170,7 +184,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     await settles("the peer card's turn to settle");
     const minted = await live.asPerson<{ readonly token: string }>(
       "POST",
-      "/api/v1/me/agent-tokens",
+      "/api/v2/me/agent-tokens",
       {
         name: "peer agent",
       }

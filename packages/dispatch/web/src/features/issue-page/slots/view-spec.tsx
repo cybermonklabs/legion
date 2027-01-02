@@ -4,9 +4,9 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useAddressTarget } from "../address-target";
-import { useOutlineEditing } from "../IssuePresetPanels";
+import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { briefCounts } from "../IssueThreeThings";
 import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
@@ -56,7 +56,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   return (
     <NoTooltips>
       {}
-      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto">
+      <div className="mx-auto flex w-full max-w-[1080px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto">
         <SpecFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           context={view.context}
@@ -75,7 +75,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
           view={view.root}
         />
       </div>
-      {panels}
+      <IssuePresetPanels {...panels} />
     </NoTooltips>
   );
 }

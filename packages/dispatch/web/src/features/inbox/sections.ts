@@ -1,4 +1,5 @@
-import type { AskTurn } from "../../api/types";
+import type { AskTurn } from "@legion/contracts";
+import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
 import { askTurn } from "./ask-turn";
 import { answeredWaitingOn, askWaitingOnPerson, type InboxListRow } from "./list-row";
 import { isSnoozed } from "./snooze";
@@ -21,9 +22,6 @@ export function isMine(row: InboxListRow, viewer: string): boolean {
 export function isUnassigned(row: InboxListRow): boolean {
   return row.kind === "ask" && askWaitingOnPerson(row.ask) === null;
 }
-
-export const UNASSIGNED_FILTER_VALUE = "unassigned";
-export const EVERYONE_FILTER_VALUE = "everyone";
 
 export function selectionKeepsThreads(selection: readonly string[], viewer: string): boolean {
   return selection.length === 0 || selection.includes(viewer);

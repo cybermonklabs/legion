@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -18,7 +18,7 @@ func TestTheKeywordFillReadsEveryEventOfTheSeededHistory(t *testing.T) {
 	fixture := Seed(t, database.Pool, Spec{Project: "LEGION", Trees: 4, Now: now, Unobserved: 2, Queued: true,
 		InBacklogOrIcebox: true, Merged: true, Filings: true})
 
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+	if err := filltest.ToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("the keyword fill refused the seeded history: %v", err)
 	}
 	var newest, comments, asks int64

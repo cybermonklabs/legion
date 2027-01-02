@@ -21,14 +21,14 @@
 # `packages/daemon/docker/worker.Dockerfile#ARG GH_SHA256`, because the image's tools stage
 # installs gh from those two,
 # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
-# docker provider plugin the envoy-infra live tests install,
+# docker provider plugin //packages/envoy/infra/provider:provider_automation_test installs,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
 # the `packages/envoy/alerts/test-rules.sh#PROMTOOL_VERSION=` and
 # `packages/envoy/alerts/test-rules.sh#PROMTOOL_SHA256=` lines for promtool, whose alert rules'
 # checks refuse a promtool that answers another version, the one Bazel fetches from the promtool row
 # among them, and off Bazel fetch the archive that digest pins where no installed promtool
-# answers that version; those checks, not .github/scripts/check-ci-tools.sh, hold the row's
+# answers that version; those checks hold the row's
 # version to that line, and nothing holds the row's digest to the other,
 # .bun-version for the three bun rows,
 # .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
@@ -42,13 +42,15 @@
 # Update the row, its platform variants and their version pins in one commit. If the tool
 # is also built into a container, update that Dockerfile and its upstream image digest.
 #
-# `ghcr-mirror` names an archive or binary already stored in the public package below.
-# Verify that a new digest is available from the tool's second source when updating its pin.
+# `ghcr-mirror` names an archive or binary stored in the public package below, under the row's
+# digest. .github/workflows/tool-mirrors.yaml stores it (.github/scripts/publish-tool-mirrors.py):
+# on the push to main that adds the row, or before that, for a pull request's head you reviewed,
+# with `gh workflow run tool-mirrors.yaml --ref main -f ref=<that head>`.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
-# uv's PyPI wheel and GitHub tarball contain the same binary. The row pins that binary
-# and separately verifies the GitHub tarball before unpacking it.
+# uv's PyPI wheel and GitHub tarball contain the same binary. The row pins that binary,
+# and each of the two archives by a digest of its own.
 # The docker provider plugin and the Pulumi CLI take get.pulumi.com and the GitHub release in
 # opposite orders. Pulumi serves each tarball byte for byte at both addresses, measured on
 # 2026-11-09: the plugin's 24184600 bytes and the CLI's 119816773 bytes each read one sha256
@@ -93,7 +95,7 @@
 # in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
 # bazel/ci_tools.bzl hold each to it before they take the member out.
 
-# Single-source entries document downloads that cannot use the two-source tool rows.
+# Single-source entries describe downloads that cannot use the two-source tool rows.
 #
 # The public package used for digest-addressed tool blobs, not for CI runner images.
 registry: ghcr.io/cybermonklabs/legion/ci
@@ -150,6 +152,39 @@ tools:
     mirror_from: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_arm64.tar.gz
     mirror_member: ""
 
+  # ORAS, the OCI client .github/scripts/publish-tool-mirrors.py pushes every ghcr-mirror copy with.
+  # .github/workflows/tool-mirrors.yaml installs it through .github/scripts/ci-tools.sh, and
+  # //:tool_mirrors_test runs it as a declared input. The digest is the one the release's
+  # oras_1.5.0_checksums.txt gives for this tarball.
+  - name: oras
+    version: 1.5.0
+    digest: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+    digest_of: the release tarball oras_1.5.0_linux_amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+    mirror_member: ""
+
+  # ORAS for an arm64 machine: the release of the row above, built for arm64.
+  - name: oras-aarch64
+    version: 1.5.0
+    digest: 26a0cc897d9237b828c997b767d096798cdb46184183e20765d623edaf3eba95
+    digest_of: the release tarball oras_1.5.0_linux_arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_arm64.tar.gz
+    mirror_member: ""
+
   # changie, which renders the changelog. .github/actions/install-changie installs it.
   - name: changie
     version: 1.26.0
@@ -179,6 +214,34 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  - name: golangci-lint
+    version: 2.15.0
+    digest: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+    digest_of: the release tarball golangci-lint-2.15.0-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-amd64.tar.gz
+    mirror_member: ""
+
+  - name: golangci-lint-aarch64
+    version: 2.15.0
+    digest: b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
+    digest_of: the release tarball golangci-lint-2.15.0-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/golangci/golangci-lint/releases/download/v2.15.0/golangci-lint-2.15.0-linux-arm64.tar.gz
     mirror_member: ""
 
   # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
@@ -524,6 +587,10 @@ tools:
     # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
     # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
     second_member: uv-0.13.5.data/scripts/uv
+    # For a row with a `second_member`: the sha256 of the whole archive `second_url` serves.
+    # bazel/ci_tools.bzl extracts that archive, so it holds the archive to this digest first and
+    # refuses such a row without one.
+    second_digest: fa8d26e08e34c29c0c4e820cf3181757086d547240b4f4d31ff1d8bd810ca946
 
   # gh, the GitHub CLI the worker image ships, pinned by
   # `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL` and
@@ -562,10 +629,11 @@ tools:
     mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
     mirror_member: gh_2.98.0_linux_arm64/bin/gh
 
-  # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
-  # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
-  # live programs pin. get.pulumi.com serves this tarball byte for byte, so the second source is
-  # that address and no copy.
+  # The docker provider plugin that //packages/envoy/infra/provider:provider_automation_test and
+  # its parts install. Its version is
+  # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`.
+  # get.pulumi.com serves this tarball byte for byte, so the second source is that address and no
+  # copy.
   - name: pulumi-docker
     version: 4.11.0
     digest: 4dbcd9defa0fb03999cdfeab50bd461451b7c65e8566927994f63ee956055ffe
@@ -578,6 +646,24 @@ tools:
     second_source: pulumi-releases
     max_time: 60
     second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
+    second_member: ""
+
+  # The Kubernetes provider for the chart-engine tests, matching the SDK in
+  # packages/envoy/infra/go.mod. The release's pulumi-kubernetes_4.35.0_checksums.txt gives
+  # this archive's digest; its GoReleaser configuration publishes the same archive to
+  # get.pulumi.com as well as GitHub.
+  - name: pulumi-kubernetes
+    version: 4.35.0
+    digest: c7e08268a4dc65b1f84bc4ab2dd0d5bf41e883a69bbe26d479019dcd5e454e55
+    digest_of: the release tarball pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/pulumi/pulumi-kubernetes/releases/download/v4.35.0/pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: pulumi-releases
+    max_time: 60
+    second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz
     second_member: ""
 
   # The Pulumi CLI .github/actions/install-pulumi installs. Its two sides are the plugin row's
@@ -738,7 +824,8 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
     mirror_member: ""
 
-  # The pinned bazel-diff release used by the pull request's affected-target selection.
+  # The pinned bazel-diff release that selects the affected targets on pushes to main and on the merge bot's
+  # staging pushes.
   - name: bazel-diff
     version: 81.1.0
     digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e
@@ -1236,6 +1323,34 @@ tools:
     mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
     mirror_member: ""
 
+  - name: lean-machcsl-r24
+    version: 4.36-r24-2a14131aee
+    digest: 10eae74a681e6349d2ac039cbee698002a3c8582449f9b6c405b7770f6e038b3
+    digest_of: the release tarball lean-v4.36-machcsl-r24-linux.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r24/lean-v4.36-machcsl-r24-linux.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r24/lean-v4.36-machcsl-r24-linux.tar.zst
+    mirror_member: ""
+
+  - name: lean-machcsl-r26
+    version: 4.36-r26-507b0038b9
+    digest: 3d8c498d00b68f7e2453d2fe004d9e420d72f8282a26f50bb1d9d1169d592308
+    digest_of: the release tarball lean-v4.36-machcsl-r26-linux.tar.zst, whole
+    primary_source: github-release
+    primary: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r26/lean-v4.36-machcsl-r26-linux.tar.zst
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/theorem-labs/lean4/releases/download/v4.36-machcsl-r26/lean-v4.36-machcsl-r26-linux.tar.zst
+    mirror_member: ""
+
   # The nats command used by the JetStream capture script.
   - name: natscli
     version: 0.5.2
@@ -1349,30 +1464,13 @@ tools:
     mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
     mirror_member: ""
 
-# Downloads pinned at their call sites that have no second source.
+# Downloads with no second source.
 no_second_source:
-  # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
-  # rules with before each of its seven writes to a public GitHub repository. The version is the one
-  # packages/daemon/go.mod holds for github.com/zricethezav/gitleaks/v8, so the binary that lane
-  # runs and the library the daemon links are one release.
-  - # The URL exactly as the file that fetches it writes it.
-    url: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-    digest: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-    pinned_in: .github/scripts/release-push.sh
-    why: >-
-      Nothing copies these bytes anywhere else today, and a copy alone would not be reachable
-      from the job that fetches them: that job is a publish job holding the release credentials,
-      and .github/scripts/check-release-credentials.sh lets such a job run no scripts/ program
-      but release-push.sh itself and no `uses:` outside its five-action allow-list, so it can
-      read neither .github/scripts/ci-tools.sh nor an install action, which is how every second
-      source in this manifest is read. release-push.sh fetches and checks these bytes itself,
-      with curl, sha256sum and tar, which are not dependency commands. A second source here is
-      therefore a ghcr copy and a way for a credentialed job to read it without the helper.
-
-  # Bazel and the worker image both fetch the archive named by .omp-pin. Update the worker
-  # Dockerfile's OMP_SHA256 and this digest when the pin changes.
-  - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
+  # Bazel loads the digest from this row without loading the Dockerfile. Release builds still
+  # use its ARG OMP_SHA256, so move both pins together when .omp-pin changes.
+  - name: omp
+    url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
+    digest: f3e8312ac6a7883b757bb94596a853af9cc50570f4007be5a29ccd4a9bf194df
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

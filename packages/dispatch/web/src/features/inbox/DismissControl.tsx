@@ -1,8 +1,7 @@
+import type { MyReplyRow } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
-
-import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadLine } from "./ThreadTitle";
@@ -16,10 +15,16 @@ export interface RowDismiss {
 
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
+const HEAD_LINE = "inline-flex shrink-0 items-center [&_button]:h-7 pointer-coarse:[&_button]:h-9";
+const ROW_LINE = "inline-flex min-h-11 items-center md:min-h-8";
+const ROW_LINE_AT_HAND = `${ROW_LINE} opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 any-pointer-coarse:opacity-100`;
+
 export function DismissControl({
+  inHead = false,
   shown = false,
   thread,
 }: {
+  inHead?: boolean;
   shown?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
@@ -33,25 +38,26 @@ export function DismissControl({
   const idleLabel = restoring ? "Move to Inbox" : "Dismiss";
   const label = live ? (restoring ? "Moving…" : "Dismissing…") : idleLabel;
   const press = heldPress(live, () => dismiss.dismiss(named));
+  const onClick: typeof press.onClick = (event) => {
+    if (event.detail <= 1) press.onClick(event);
+  };
   return (
     <ThreadLine thread={thread}>
-      {(line) => (
-        <button
-          aria-disabled={press["aria-disabled"]}
-          aria-label={`${label}: ${line ?? ""}`}
-          className={`min-h-11 shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-8 ${linkText} ${linkHoverText} ${
-            shown
-              ? ""
-              : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
-          }`}
-          data-inbox-dismiss={named.id}
-          onClick={(event) => {
-            if (event.detail <= 1) press.onClick(event);
-          }}
-          type="button"
+      {(title) => (
+        <span
+          className={inHead ? HEAD_LINE : shown ? ROW_LINE : ROW_LINE_AT_HAND}
+          data-head-dismiss={inHead ? "" : undefined}
         >
-          {label}
-        </button>
+          <Button
+            aria-label={`${label}: ${title ?? ""}`}
+            data-inbox-dismiss={named.id}
+            onClick={onClick}
+            pending={live}
+            variant="link"
+          >
+            {label}
+          </Button>
+        </span>
       )}
     </ThreadLine>
   );

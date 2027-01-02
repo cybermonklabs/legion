@@ -1,0 +1,15 @@
+# nats-level-second-census-limit: the command ends the census before its own bound does, so the refusal no longer names what the census waited for.
+# package: ./infra/cmd/envoy-infra/
+# must fail: TestTheBarrierReadCommandRunsTheRead
+# must fail: TestTheStepReadCommandRunsTheRead
+--- a/packages/envoy/infra/barrierread/command.go
++++ b/packages/envoy/infra/barrierread/command.go
+@@ -128,6 +128,8 @@
+ 		return refused(fmt.Errorf("%s: %w", reason.Message, cause))
+ 	}
+ 	request.HubNamespace, request.StatefulSetName, request.HoldID = in.Namespace, in.HubStatefulSet, holdID
++	ctx, cancelCensus := context.WithTimeout(ctx, 15*time.Minute)
++	defer cancelCensus()
+ 	stack, err := open(request.Kubeconfig)
+ 	if err != nil {
+ 		return refused(err)

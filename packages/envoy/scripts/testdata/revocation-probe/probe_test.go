@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -26,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestRevocationPhaseRejectsLateSend(t *testing.T) {
@@ -133,6 +136,35 @@ func TestBaselineRefusalRequiresActiveAnswerWithoutValidity(t *testing.T) {
 	}
 	if !baselineRefused(directAnswer{status: 200, active: true}, "broker_unreachable") {
 		t.Fatal("active answer without validity did not establish refusal")
+	}
+}
+
+func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.T) {
+	t.Parallel()
+	ranOut := fmt.Errorf("%w: %s", ciphertoken.ErrBrokerUnreachable, ranOutText)
+	otherCause := fmt.Errorf("%w: the introspection's context ended", ciphertoken.ErrBrokerUnreachable)
+	unwrapped := errors.New(ranOutText)
+	carried := flight{active: true, validFor: 8 * time.Second, hasValid: true}
+	bare := flight{active: true}
+	inactive := flight{validFor: 8 * time.Second, hasValid: true}
+	for _, row := range []struct {
+		name    string
+		flights []flight
+		errs    []error
+		passed  bool
+	}{
+		{"a ran-out refusal of each request after an answer that carried valid_for", []flight{carried}, []error{ranOut, ranOut, ranOut, ranOut}, true},
+		{"an answer with no valid_for, refused for another cause", []flight{bare}, []error{otherCause, otherCause, otherCause, otherCause}, false},
+		{"an answer with no valid_for, each request refused as run out", []flight{bare}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"an answer that carried valid_for, refused for another cause", []flight{carried}, []error{otherCause, otherCause, otherCause, otherCause}, false},
+		{"three ran-out refusals of four", []flight{carried}, []error{ranOut, ranOut, ranOut, nil}, false},
+		{"two introspections, each request refused as run out", []flight{carried, carried}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"an inactive answer, each request refused as run out", []flight{inactive}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"ran-out text on refusals that are not the broker unreachable", []flight{carried}, []error{unwrapped, unwrapped, unwrapped, unwrapped}, false},
+	} {
+		if got := exhaustedOf(row.flights, row.errs).passed(len(row.errs)); got != row.passed {
+			t.Errorf("%s: the exhausted row passed = %t, want %t", row.name, got, row.passed)
+		}
 	}
 }
 
@@ -708,6 +740,269 @@ func TestEdgeRowsFailEachControl(t *testing.T) {
 			defer stand.mu.Unlock()
 			if len(stand.faults) != 0 {
 				t.Errorf("the rows sent requests the edge rows never send: %v", stand.faults)
+			}
+		})
+	}
+}
+
+type observedRequestBody struct {
+	io.ReadCloser
+	reads int
+}
+
+func (b *observedRequestBody) Read(p []byte) (int, error) {
+	b.reads++
+	return b.ReadCloser.Read(p)
+}
+
+func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
+	t.Parallel()
+	tokens := []string{`first"token`, "second\\token", `first"token`}
+	transport := newHolderTransport()
+	transport.measure = newTransportMeasure()
+	for _, token := range tokens {
+		transport.track(token)
+	}
+	var observed []string
+	transport.inject = func(got []string) fault {
+		observed = slices.Clone(got)
+		return noFault
+	}
+	held := transport.hold(func(got []string) bool { return slices.Equal(got, tokens) })
+	close(held.release)
+	var body *observedRequestBody
+	transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		if body.reads != 0 {
+			t.Errorf("the harness read its own batch request %d times before the underlying transport", body.reads)
+		}
+		var sent struct {
+			Tokens []string `json:"tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(sent.Tokens, tokens) || !slices.Equal(observed, sent.Tokens) {
+			t.Fatalf("request tokens %q, observed %q, want %q in order with duplicates", sent.Tokens, observed, tokens)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}}]}`))}, nil
+	})
+	renewer := newRenewer("http://broker.example", "account", transport, tokens, newLedger())
+	renewer.client.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		body = &observedRequestBody{ReadCloser: r.Body}
+		r.Body = body
+		return transport.RoundTrip(r)
+	})
+	out := renewer.renew(t.Context(), 0)
+	if out.err != nil || out.live != 3 || out.positions != 3 {
+		t.Fatalf("batch renewal = %+v, want three live positions", out)
+	}
+	select {
+	case <-held.written:
+	default:
+		t.Error("the hold did not match the request's ordered tokens")
+	}
+	if len(transport.flights) != 3 {
+		t.Fatalf("recorded %d flights, want each of three positions", len(transport.flights))
+	}
+	for i, token := range tokens {
+		if transport.flights[i].token != tokenKey(token) {
+			t.Errorf("flight %d records another token", i)
+		}
+	}
+	if _, counts, _, _ := transport.measure.summary(); counts["6"] != 3 {
+		t.Errorf("validity observations = %v, want three positions", counts)
+	}
+}
+
+func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		transport := newHolderTransport()
+		transport.inject = func([]string) fault {
+			time.Sleep(30 * time.Millisecond)
+			return noFault
+		}
+		transport.setDelay(40 * time.Millisecond)
+		transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(50 * time.Millisecond)
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+				Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}}]}`))}, nil
+		})
+		renewer := newRenewer("http://broker.example", "account", transport, []string{"one"}, newLedger())
+		out := renewer.renew(t.Context(), 0)
+		if out.err != nil || out.live != 1 {
+			t.Fatalf("batch renewal = %+v, want one live position", out)
+		}
+		if out.beforeTransport != 30*time.Millisecond || out.roundTrip != 50*time.Millisecond || out.afterBody != 40*time.Millisecond {
+			t.Errorf("timings: pre-transport %s, transport %s, post-body %s; want 30 ms, 50 ms, 40 ms",
+				out.beforeTransport, out.roundTrip, out.afterBody)
+		}
+		if out.arrived.Sub(out.sent) != 120*time.Millisecond {
+			t.Errorf("send to decoded answers = %s, want 120 ms", out.arrived.Sub(out.sent))
+		}
+		if until := renewer.ledger.kept["one"].until; !until.Equal(out.sent.Add(6 * time.Second)) {
+			t.Errorf("answer deadline = %s after send, want 6 s", until.Sub(out.sent))
+		}
+	})
+}
+
+func TestBatchTransportRefusesMissingObservationTokens(t *testing.T) {
+	t.Parallel()
+	transport := newHolderTransport()
+	transport.base = roundtrip.Func(func(*http.Request) (*http.Response, error) {
+		t.Fatal("a batch without observation metadata reached the broker")
+		return nil, nil
+	})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://broker.example"+batchPath, strings.NewReader(`{"tokens":["one"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transport.RoundTrip(request); err == nil {
+		t.Error("a batch without observation metadata was not refused")
+	}
+}
+
+func TestTheReportFailsAWarmUpWithARefusalAndRenewalsWithoutADelay(t *testing.T) {
+	t.Parallel()
+	const warmUp, renewals = "tenfold.warmup", "tenfold.normal.batch.renewals"
+	for name, row := range map[string]struct {
+		refused, notHeld int
+		fails            string
+	}{
+		"every-check-admitted-and-seven-of-eight-answers-held": {refused: 0, notHeld: 1},
+		"one-check-of-the-warm-up-refused":                     {refused: 1, notHeld: 0, fails: warmUp},
+		"no-answer-held":                                       {refused: 0, notHeld: 8, fails: renewals},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "rows.jsonl")
+			rep, err := newReport("tenfold", "", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			begins := time.Now()
+			world := &tenfoldWorld{o: options{scalarCycle: 6 * time.Second}, rep: rep, unheldAt: map[string]int{"normal": 0}}
+			for i := range world.verifiers {
+				transport := newHolderTransport()
+				transport.measure = newTransportMeasure()
+				world.transports = append(world.transports, transport)
+				if world.verifiers[i], err = newVerifier("http://broker.example", "account", transport, tenfoldValidation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, phase := range []string{"warm-up", "normal", "failover"} {
+				world.stats = append(world.stats, &phaseStats{name: phase, start: begins.Add(time.Duration(i) * checkSteady), end: begins.Add(time.Duration(i+1) * checkSteady)})
+			}
+			world.stats[0].offered.Store(checkPopulation)
+			world.stats[0].succeeded.Store(int64(checkPopulation - row.refused))
+			for i := range 32 {
+				held := i%4 == 3
+				world.calls = append(world.calls, renewalCall{phase: 1, heldBelow: held, renewOutcome: renewOutcome{
+					sent: world.stats[1].start.Add(time.Second), status: http.StatusOK, positions: checkPopulation / 2, live: checkPopulation / 2,
+					holdPassed: held && i/4 < row.notHeld}})
+			}
+			world.report(map[string][2]map[int]int{}, 0, 0, make([][2]*sample, 2), 0, 0, 0, 0, 0, nil)
+			rep.close()
+			written, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			passes := map[string]bool{}
+			for line := range strings.Lines(string(written)) {
+				var got struct {
+					Row  string `json:"row"`
+					Pass bool   `json:"pass"`
+				}
+				if err := json.Unmarshal([]byte(line), &got); err != nil {
+					t.Fatal(err)
+				}
+				passes[got.Row] = got.Pass
+			}
+			for _, id := range []string{warmUp, renewals} {
+				if pass, reported := passes[id]; !reported || pass != (id != row.fails) {
+					t.Errorf("the row %s passes: %t (reported %t), want %t", id, pass, reported, id != row.fails)
+				}
+			}
+		})
+	}
+}
+
+func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
+	for cycle, inAPhase := range map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467} {
+		if warm := scheduledBefore(cycle, cycle, checkPopulation); warm != checkPopulation {
+			t.Errorf("a warm-up of %s schedules %d validations, want each of the %d tokens once", cycle, warm, checkPopulation)
+		}
+		for phase := range tenfoldPhases {
+			begins := cycle + time.Duration(phase)*checkSteady
+			if got := scheduledBefore(begins+checkSteady, cycle, checkPopulation) - scheduledBefore(begins, cycle, checkPopulation); got != inAPhase {
+				t.Errorf("at one validation every %s the %s phase schedules %d, want %d", cycle, tenfoldPhases[phase], got, inAPhase)
+			}
+		}
+	}
+	for tokens, want := range map[int]float64{checkPopulation: 2712.5, 43400: 5425, 200: 25} {
+		if rate := checkRate(defaultScalarCycle, tokens); rate != want {
+			t.Errorf("a run of %d tokens that names no interval offers %g validations a second, want %g", tokens, rate, want)
+		}
+	}
+}
+
+func TestTheReportTakesAPhaseThatPlacesItsWholeScheduleAlone(t *testing.T) {
+	const shortSteady = 56 * time.Second
+	for _, cycle := range checkCycles {
+		for _, tokens := range []int{checkPopulation, 43400, 200} {
+			for phase := range tenfoldPhases {
+				begins := cycle + time.Duration(phase)*checkSteady
+				whole := scheduledBefore(begins+checkSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)
+				short := scheduledBefore(begins+shortSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)
+				for scheduled, want := range map[int]bool{whole: true, whole - 2: false, whole + 2: false, short: false} {
+					if got := placesTheCheck(scheduled, cycle, tokens); got != want {
+						t.Errorf("%d tokens, each every %s: %d validations in the %s phase pass: %t, want %t (the check asks for %g)",
+							tokens, cycle, scheduled, tenfoldPhases[phase], got, want, checkValidations(cycle, tokens))
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestALossRowPassesOnlyWhenTheTokenEndsInTime(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	answers := func(from, until, passesUntil time.Duration, refusal string) []decision {
+		var seen []decision
+		for sent := from; sent <= until; sent += 100 * time.Millisecond {
+			d := decision{started: at.Add(sent), decided: at.Add(sent + time.Millisecond), admitted: sent <= passesUntil}
+			if !d.admitted {
+				d.why = refusal
+			}
+			seen = append(seen, d)
+		}
+		return seen
+	}
+	const before, watched = -time.Second, lossWatched
+	for name, row := range map[string]struct {
+		seen []decision
+		at   time.Time
+		last time.Duration
+		says string
+	}{
+		"in time":                {answers(before, watched, 9*time.Second, "401"), at, 9*time.Second + time.Millisecond, ""},
+		"a request passes late":  {answers(before, watched, 10*time.Second, "401"), at, 10*time.Second + time.Millisecond, "later than"},
+		"the token never ends":   {answers(before, watched, watched, "401"), at, watched + time.Millisecond, "later than"},
+		"another refusal":        {answers(before, watched, 9*time.Second, "503"), at, 9*time.Second + time.Millisecond, "neither 200 nor 401"},
+		"nothing passed before":  {answers(before, watched, before-time.Second, "401"), at, 0, "passed before the loss"},
+		"the requests end early": {answers(before, 9*time.Second, 5*time.Second, "401"), at, 5*time.Second + time.Millisecond, "no request was sent"},
+		"no loss":                {answers(before, watched, watched, "401"), time.Time{}, 0, "never committed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			last, wrong := lossJudged(row.seen, row.at)
+			if last != row.last {
+				t.Errorf("the last request passed %s after the loss, want %s", last, row.last)
+			}
+			if said := strings.Join(wrong, "; "); (row.says == "") != (said == "") || !strings.Contains(said, row.says) {
+				t.Errorf("the row fails with %q, want words with %q", said, row.says)
 			}
 		})
 	}

@@ -799,6 +799,12 @@ const dispatchFrameSchemaJSON = `{
               },
               "created_at": {
                 "type": "string"
+              },
+              "first_tried_at": {
+                "type": "string"
+              },
+              "stopped_at": {
+                "type": "string"
               }
             },
             "required": [
@@ -949,6 +955,12 @@ const dispatchFrameSchemaJSON = `{
         },
         "payload_omitted": {
           "type": "boolean"
+        },
+        "left_out": {
+          "type": "string"
+        },
+        "under": {
+          "type": "string"
         },
         "issue_key": {
           "anyOf": [

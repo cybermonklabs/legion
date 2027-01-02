@@ -147,7 +147,12 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 			t.Fatalf("Spawn under a pane user: %v", err)
 		}
 		command := f.paneCommand(t)
-		marker, after, cut := strings.Cut(command, " && ")
+		generation, launch, cut := strings.Cut(command, " && ")
+		wantGeneration := "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10)
+		if !cut || generation != wantGeneration {
+			t.Fatalf("the pane's command begins %q, want %q", generation, wantGeneration)
+		}
+		marker, after, cut := strings.Cut(launch, " && ")
 		if !cut || !strings.HasPrefix(marker, f.tmuxPath+" set-option -w -t \"$TMUX_PANE\" @legion_owner ") {
 			t.Fatalf("the pane's command begins %q, want the ownership marker run by the daemon's own tmux", command)
 		}
@@ -181,19 +186,24 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 			"TMPDIR=/run/user/4040/tmp", "MAIL=/var/mail/legion-daemon",
 			"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/4040/bus",
 			"SSH_AUTH_SOCK=/run/user/4040/keyring/ssh",
+			"GOCACHE=/home/legion-daemon/.cache/go-build", "GOMODCACHE=/home/legion-daemon/go/pkg/mod",
+			"BUN_INSTALL_CACHE_DIR=/home/legion-daemon/.bun/install/cache",
 			"LEDGER_ENDPOINT=https://ledger.example",
 		}
+		shared := "GOMODCACHE=/srv/cache/go/pkg/mod"
 		f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 			o.StateDir = stateDir
 			o.Environ = append(slices.Clone(o.Environ), daemonsOwn...)
 			o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, sudo)
+			name, value, _ := strings.Cut(shared, "=")
+			o.PaneEnv = map[string]string{name: value}
 		})
 		for name, want := range map[string]string{"HOME": account.Home, "USER": account.Name, "LOGNAME": account.Name} {
 			if got := f.paneEnv[name]; got != want {
 				t.Errorf("a pane's %s is %q, want the pane user's own %q", name, got, want)
 			}
 		}
-		for _, name := range []string{"XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK"} {
+		for _, name := range []string{"XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "TMPDIR", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR"} {
 			if got, carried := f.paneEnv[name]; carried {
 				t.Errorf("a pane carries the daemon account's own %s=%q", name, got)
 			}
@@ -222,6 +232,9 @@ func TestAPaneRunsAsTheUserRuntimeTmuxNames(t *testing.T) {
 		want := "LEGION_STATE_DIR=" + paneuser.PaneStateDir(stateDir)
 		if !slices.Contains(f.pairs(t), want) {
 			t.Errorf("the pane's pairs are %q, want %q among them: the pane user writes its own state directory and not the daemon's", f.pairs(t), want)
+		}
+		if !slices.Contains(f.pairs(t), shared) {
+			t.Errorf("the pane's pairs are %q, want pane_env's own %q among them: an operator keeps a shared cache there", f.pairs(t), shared)
 		}
 	})
 

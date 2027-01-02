@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -10,11 +11,11 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const takeOverLossOutage = 4 * takeOverFirstRetry
@@ -22,8 +23,9 @@ const takeOverLossOutage = 4 * takeOverFirstRetry
 func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
+	holdClock := fakeIntakeClock()
 	hold, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), "delivery-test-retry-held-loss", uuid.New(),
-		duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin})
+		duty.HoldOptions{TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Clock: holdClock})
 	if err != nil {
 		t.Fatalf("take the hold the row's step runs under: %v", err)
 	}
@@ -33,16 +35,16 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	replies := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(replies.Restore)
-	client, err := bus.ConnectOwningStream([]string{replies.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	client, err := envoybustest.ConnectOwningStream([]string{replies.URL()}, envoybustest.WithReplicas(1), envoybustest.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect through the reply hold: %v", err)
 	}
 	t.Cleanup(client.Close)
 	const durable = "retry-held-loss"
-	if _, err := client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create the durable the step deletes: %v", err)
 	}
-	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: clock.Real()}
+	d := &heldDurable{nats: client, name: durable, tuning: tuningFor(t), hold: hold, holdClock: holdClock}
 
 	var (
 		mu    sync.Mutex
@@ -50,7 +52,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 	)
 	conn := client.Connection()
 	js := client.JS()
-	held := replies.Hold("$JS.API.CONSUMER.DELETE." + bus.Stream + "." + durable)
+	held := replies.Hold("$JS.API.CONSUMER.DELETE." + testnatsstream.NotificationsStream + "." + durable)
 	finish, cancel := context.WithTimeout(context.Background(), takeOverFinishWithin)
 	defer cancel()
 	answered := make(chan error, 1)
@@ -59,7 +61,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 			mu.Lock()
 			tries = append(tries, conn.IsConnected())
 			mu.Unlock()
-			if err := js.DeleteConsumer(bus.Stream, durable, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			if err := js.DeleteConsumer(testnatsstream.NotificationsStream, durable, natsgo.Context(call)); err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 				return err
 			}
 			return nil
@@ -71,7 +73,17 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 		connected := conn.IsConnected()
 		return connected, !connected
 	})
-	time.Sleep(takeOverLossOutage)
+	now := holdClock.Now()
+	besidesTheRenewal := func(armed []time.Time) []time.Time {
+		return slices.DeleteFunc(slices.Clone(armed), now.Add(intakeHoldRenew).Equal)
+	}
+	waiting := besidesTheRenewal(holdClock.AwaitArmedWhere(t, "the step to wait beside its hold's deadline after the try the cut lost", func(armed []time.Time) bool {
+		return len(besidesTheRenewal(armed)) > 1 && !slices.ContainsFunc(armed, now.Add(takeOverCallTimeout).Equal)
+	}))
+	if !slices.EqualFunc(waiting, []time.Time{hold.Deadline(), hold.Deadline()}, time.Time.Equal) {
+		t.Fatalf("after the lost try the hold's deadline and the step's wait are armed for %v, want both for %s: a wait that ends before it tries the step again while the connection is down", waiting, hold.Deadline())
+	}
+	holdClock.Advance(takeOverLossOutage)
 	replies.Restore()
 
 	if err := testwait.Receive(t, "the step's answer once the connection was back", answered); err != nil {
@@ -90,7 +102,7 @@ func TestATakeOverStepLostWithItsConnectionWaitsForReconnectBeforeRetrying(t *te
 		t.Fatalf("the step was tried %d times, %d of them after the lost one while the connection was down, want 2 tries and none while down: the lost try, and one at once when the connection was back",
 			len(made), down)
 	}
-	if _, err := client.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+	if _, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("the durable's read after the step = %v, want nats.ErrConsumerNotFound: the step deleted it", err)
 	}
 }

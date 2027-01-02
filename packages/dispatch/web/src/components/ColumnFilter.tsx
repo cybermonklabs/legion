@@ -1,24 +1,11 @@
+import { Field, Input } from "@legion/design/ui";
 import type { Column } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
-import { borderDefault, surfaceBg } from "../theme/shell-classes";
-import { FUNNEL_PATH } from "./bar-look";
-import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
+import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
-
-function FunnelIcon(): ReactNode {
-  return (
-    <svg aria-hidden="true" className="size-3.5" fill="currentColor" viewBox="0 0 16 16">
-      <title>Filter</title>
-      <path d={FUNNEL_PATH} />
-    </svg>
-  );
-}
-
-const filterTrigger = (active: boolean, size: ControlSize) =>
-  `${glyphTarget[size]} rounded p-1 ${active ? tableFilterActive : `${textMutedOnCanvas} ${surfaceMutedHoverBg}`}`;
+import { RangeFilter } from "./RangeFilter";
 
 export interface ColumnFilterProps<TData> {
   readonly column: Column<TData, unknown>;
@@ -46,28 +33,40 @@ export function ColumnFilter<TData>({
   const meta = column.columnDef.meta;
   const name = String(column.columnDef.header);
   const named = `Filter ${name}${waits === undefined ? "" : ` ${waits}`}`;
+  if (meta?.range) {
+    return (
+      <RangeFilter
+        column={column}
+        label={named}
+        onOpenChange={onOpenChange}
+        open={open}
+        size={size}
+      />
+    );
+  }
   if (meta?.text) {
     const value = (column.getFilterValue() as string | undefined) ?? "";
     return (
       <PanelTrigger
         align="right"
-        appearance={{ className: filterTrigger(value !== "", size), kind: "class" }}
+        childrenAtOnce
+        appearance={{ kind: "bar", look: { icon: "funnel", tinted: value !== "" } }}
         control={CONTROL.columnFilter}
-        label={<FunnelIcon />}
+        label={named}
         onOpenChange={onOpenChange}
         open={open}
-        title={named}
+        size={size}
       >
         {() => (
-          <input
-            aria-label={`Filter ${name}`}
-            className={`m-1 rounded-md border px-2 py-1 text-sm ${borderDefault} ${surfaceBg}`}
-            // biome-ignore lint/a11y/noAutofocus: the panel opens to type a filter
-            autoFocus
-            onChange={(event) => column.setFilterValue(event.target.value || undefined)}
-            placeholder={`${name} contains…`}
-            value={value}
-          />
+          <div className="p-1">
+            <Field label={`Filter ${name}`} labelHidden>
+              <Input
+                onChange={(event) => column.setFilterValue(event.target.value || undefined)}
+                placeholder={`${name} contains…`}
+                value={value}
+              />
+            </Field>
+          </div>
         )}
       </PanelTrigger>
     );
@@ -103,7 +102,6 @@ export function ColumnFilter<TData>({
               : `${countOf(value)} ${countOf(value) === 1 ? noun.one : noun.many}`;
   return (
     <MultiSelect
-      chevron={false}
       control={CONTROL.columnFilter}
       emptyMessage="No matching value."
       label={name}
@@ -117,9 +115,7 @@ export function ColumnFilter<TData>({
       searchLabel={`Search ${name}`}
       selected={picks}
       triggerAriaLabel={picks.length === 0 ? named : `${named}: ${picks.length} picked`}
-      triggerClassName={filterTrigger(picks.length > 0, size)}
-    >
-      <FunnelIcon />
-    </MultiSelect>
+      triggerGlyph={{ icon: "funnel", size, tinted: picks.length > 0 }}
+    />
   );
 }

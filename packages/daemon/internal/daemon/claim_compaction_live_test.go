@@ -321,7 +321,7 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 
 	from := r.daemon.count()
 	compacted := r.legionClaims("compact", "--claim", string(token))
-	if compacted != "compacted; whatever task the claim owed has gone again" {
+	if compacted != "compacted; whatever task the claim owes goes again" {
 		t.Fatalf("`legion claims compact` printed %q, want the line a compacted session prints", compacted)
 	}
 	r.note("`legion claims compact --claim %s` printed %q", token, compacted)
@@ -460,11 +460,15 @@ func (r *claimCompactionLive) architectIsSentNothing() {
 	})
 	r.note("the controller's compaction of the same session answered 200 with compacted=false, reason %q", second.Reason)
 
-	time.Sleep(liveSettle)
-	if held := r.claim(token); held.Pending != nil {
-		t.Fatalf("%s was sent %+v after its compactions, and it owed nothing", token, held.Pending)
-	}
-	if turns := stand.turns(); turns != turnsBefore {
+	var held api.OperatorClaim
+	var turns int
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		held, turns = r.claim(token), stand.turns()
+		return held.Pending != nil || turns != turnsBefore
+	}) {
+		if held.Pending != nil {
+			t.Fatalf("%s was sent %+v after its compactions, and it owed nothing", token, held.Pending)
+		}
 		t.Fatalf("the root architect's stand-in answered %d turns across its two compactions, want the %d it had: an architect that owes nothing is sent nothing",
 			turns, turnsBefore)
 	}
@@ -499,25 +503,27 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 		return record.Message == "supervise: the claim's session is being compacted; it is busy until the compaction ends" &&
 			record.Attrs["claim"] == string(token)
 	})
-	time.Sleep(2 * r.cfg.WorkerRPCTimeout)
-	r.refusedThroughBothDoors("a fresh session asked for while the compaction runs", freshSessionDoors, token, r.refusing, claim.RoleTester,
-		http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, a fresh session would cut that turn off")
-	r.refusedThroughBothDoors("a second compaction while the first runs", compactDoors, token, r.refusing, claim.RoleTester,
-		http.StatusConflict, "CLAIM_IN_A_TURN", "is being compacted already")
+	early := testwait.Holds(2*r.cfg.WorkerRPCTimeout, 100*time.Millisecond, func() bool { return len(answered) > 0 })
+	if !early {
+		r.refusedThroughBothDoors("a fresh session asked for while the compaction runs", freshSessionDoors, token, r.refusing, claim.RoleTester,
+			http.StatusConflict, "CLAIM_IN_A_TURN", "is stored working: if a turn of it is running, a fresh session would cut that turn off")
+		r.refusedThroughBothDoors("a second compaction while the first runs", compactDoors, token, r.refusing, claim.RoleTester,
+			http.StatusConflict, "CLAIM_IN_A_TURN", "is being compacted already")
+	}
 
 	run := testwait.Receive(t, "the held compaction's answer", answered)
 	waited := time.Since(started)
 	if run.err != nil {
 		t.Fatalf("the held compaction failed after %s: %v\n%s", waited.Round(time.Second), run.err, run.out)
 	}
-	if run.out != "compacted; whatever task the claim owed has gone again" {
+	if run.out != "compacted; whatever task the claim owes goes again" {
 		t.Fatalf("the held compaction printed %q, want the line a compacted session prints", run.out)
 	}
 	r.awaitLogFrom("the daemon's record that the operator asked", from, time.Minute, func(record loggedRecord) bool {
 		return record.Message == "api: the operator compacted a claim's session" &&
 			record.Attrs["claim"] == string(token) && record.Attrs["compacted"] == true
 	})
-	if waited <= r.cfg.WorkerRPCTimeout || waited <= 30*time.Second {
+	if early || waited <= r.cfg.WorkerRPCTimeout || waited <= 30*time.Second {
 		t.Fatalf("the held compaction answered after %s, which is not past worker_rpc_timeout_seconds (%s) and 30 s",
 			waited.Round(time.Millisecond), r.cfg.WorkerRPCTimeout)
 	}
@@ -885,19 +891,18 @@ func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from 
 
 func (r *claimCompactionLive) retryFreshSession(token claim.Token) (api.OperatorClaim, string) {
 	r.t.Helper()
-	deadline := time.Now().Add(paneReady)
-	for {
-		before := r.claim(token)
-		out, err := r.legionClaimsTry("retry", "--claim", string(token), "--fresh-session")
-		if err == nil {
-			return before, out
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("`legion claims retry --fresh-session` on %s was refused for %s; it is %s and the last answer was %v:\n%s",
-				token, paneReady, before.State, err, out)
-		}
-		time.Sleep(time.Second)
+	var before api.OperatorClaim
+	var out string
+	var err error
+	if !testwait.Holds(paneReady, time.Second, func() bool {
+		before = r.claim(token)
+		out, err = r.legionClaimsTry("retry", "--claim", string(token), "--fresh-session")
+		return err == nil
+	}) {
+		r.t.Fatalf("`legion claims retry --fresh-session` on %s was refused for %s; it is %s and the last answer was %v:\n%s",
+			token, paneReady, before.State, err, out)
 	}
+	return before, out
 }
 
 type doorPair struct {

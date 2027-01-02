@@ -1,0 +1,13 @@
+# nats-fanout-liveness-widened: FANOUT also imports the stored-message get of the stream of the records of moves.
+# package: ./infra/core/
+# must fail: TestTheFanoutLivenessGetCrossesAlone/other-stream
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -393,6 +393,7 @@
+ 	for _, wake := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
+ 		b.service(holder(bus.Stream), FanoutAccount, wake, Response{})
+ 	}
++	b.service(holder(kvStream+native.TransfersBucket), FanoutAccount, jsAPI+"STREAM.MSG.GET."+kvStream+native.TransfersBucket, Response{})
+ 
+ 	for _, entry := range natsgrant.RoleStorage().Publish {
+ 		if stream := calledStream(entry); stream != "" {

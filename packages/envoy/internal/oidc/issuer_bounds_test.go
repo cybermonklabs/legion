@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -150,7 +151,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 			}
 		})
 	}
-	transport := NewArmedTransport(bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := NewArmedTransport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
 	}), later, TokenTimeout)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, answering.URL, nil)

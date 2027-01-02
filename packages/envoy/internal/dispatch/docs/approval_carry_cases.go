@@ -54,56 +54,37 @@ var checkMarksCase = carryCase{
 	},
 }
 
-// kept for one release: decisions-step
-var restoreCase = carryCase{
-	change: "the ask blocks its Decisions part holds again, which changed where they stand and not their words",
+// checkRunCase is a check's run: how the check is run, such as the name of the test it runs. The
+// body, negative_control, when, serves, surface and every other attribute of the check stay part of
+// what was approved, and so does each check added or removed.
+var checkRunCase = carryCase{
+	change: "the run of its check blocks, which says how a check is run and not what it asserts",
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
-		if !input.steps.restore {
-			return tree, false
-		}
-		tree, took := withoutBlocksFilled(tree, func(node *pmdoc.Node) bool {
-			return pmdoc.TypeWaitsOnPerson(node.Type) && input.restored[node.ID()]
-		})
-		restored, restoredTook := withoutDecisionsPartBlocks(tree, input.pointerLinesTaken(approved), !approved && input.stepsOwnHeading())
-		return restored, took || restoredTook
-	},
-}
-
-// kept for one release: decisions-step
-var conversionCase = carryCase{
-	change: "the decisions its Decisions part holds in place of the pointer line to the issue's decisions document, " +
-		"and the spec nodes its answered asks shaped, which an approval of a spec does not cover",
-	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
-		if !input.steps.conversion {
-			return tree, false
-		}
 		if approved {
-			return withoutDecisionsPartBlocks(tree, input.pointerLinesTaken(true), false)
+			return tree, false
 		}
-		tree, took := withoutAddedShapedPointers(tree, input.steps.shaped, input.decided)
-		converted, convertedTook := withoutDecisionsPartBlocks(tree, func(node *pmdoc.Node) bool {
-			return node.Type == decisionType && input.steps.decisions[node.ID()]
-		}, input.stepsOwnHeading())
-		return converted, took || convertedTook
+		return withApprovedCheckRuns(tree, input.approved)
 	},
 }
 
-// kept for one release: decisions-step
-func (input carryInput) stepsOwnHeading() bool {
-	return !hasDecisionsPart(input.approved) && (input.steps.headingAdded || len(input.steps.pointerLines) > 0)
+// movedProseCase is prose outside the typed blocks, such as a document's queue instructions, moved
+// to another place with its words unchanged. Prose added, removed or reworded is no move.
+var movedProseCase = carryCase{
+	change: "the place of its prose outside its blocks, moved with its words unchanged",
+	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
+		if approved {
+			return withoutProseOf(tree, input.version)
+		}
+		return withoutProseOf(tree, input.approved)
+	},
 }
 
-var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, restoreCase, conversionCase}
+// executionCarryCases are the edits of how a document's work runs. A parent architect's approval,
+// which no other case carries, carries over them too: editing only execution instructions needs no
+// new approval.
+var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
 
-// kept for one release: decisions-step
-type decisionStepCases struct {
-	restore, conversion bool
-	restored, decisions map[string]bool
-	restoredShaped      map[string]restoredShape
-	shaped              map[string][]string
-	headingAdded        bool
-	pointerLines        []string
-}
+var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
 
 type carryInput struct {
 	approved              *pmdoc.Node
@@ -113,37 +94,6 @@ type carryInput struct {
 	approverAnswered      map[string]bool
 	answered              map[string]bool
 	carriedTo             int
-	// kept for one release: decisions-step
-	decided map[string]bool
-	// kept for one release: decisions-step
-	restored map[string]bool
-	// kept for one release: decisions-step
-	steps decisionStepCases
-	// kept for one release: decisions-step
-	pointersLeft *[]string
-}
-
-// kept for one release: decisions-step
-func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool {
-	if !approved || input.pointersLeft == nil || len(*input.pointersLeft) == 0 {
-		return func(*pmdoc.Node) bool { return false }
-	}
-	left := input.pointersLeft
-	return func(node *pmdoc.Node) bool {
-		if node.Type != "paragraph" || len(*left) == 0 {
-			return false
-		}
-		markdown, err := blockMarkdown(node)
-		if err != nil {
-			return false
-		}
-		index := slices.Index(*left, markdown)
-		if index < 0 {
-			return false
-		}
-		*left = slices.Delete(*left, index, index+1)
-		return true
-	}
 }
 
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
@@ -178,6 +128,81 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 		}
 		return withoutNewCheckMarks(node, earlier)
 	})
+}
+
+type checkRun struct {
+	run  string
+	held bool
+}
+
+func checkRunOf(node *pmdoc.Node) checkRun {
+	run, held := pmdoc.CheckOf(node).Run()
+	return checkRun{run: run, held: held}
+}
+
+// withApprovedCheckRuns shows each check block of version that the approved tree also holds with
+// the approved block's run, so a version that changes only runs renders as the approved one.
+func withApprovedCheckRuns(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
+	runs := map[string]checkRun{}
+	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
+		if node.Type == "check" {
+			runs[node.ID()] = checkRunOf(node)
+		}
+		return true
+	})
+	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+		earlier, exists := runs[node.ID()]
+		if !exists || checkRunOf(node) == earlier {
+			return node, false
+		}
+		shown := *node
+		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+		view := pmdoc.CheckOf(&shown)
+		if earlier.held {
+			view.SetRun(earlier.run)
+		} else {
+			view.ClearRun()
+		}
+		return &shown, true
+	})
+}
+
+// withoutProseOf leaves out each top-level block of tree outside the typed blocks whose Markdown
+// other holds at its top level too, as many times as other holds it, so that prose moved to
+// another place leaves both trees and prose added, removed or reworded stays in one of them.
+func withoutProseOf(tree, other *pmdoc.Node) (*pmdoc.Node, bool) {
+	held := map[string]int{}
+	for _, child := range other.Children {
+		if markdown, prose := untypedBlockMarkdown(child); prose {
+			held[markdown]++
+		}
+	}
+	kept, took := make([]*pmdoc.Node, 0, len(tree.Children)), false
+	for _, child := range tree.Children {
+		if markdown, prose := untypedBlockMarkdown(child); prose && held[markdown] > 0 {
+			held[markdown]--
+			took = true
+			continue
+		}
+		kept = append(kept, child)
+	}
+	if !took {
+		return tree, false
+	}
+	if len(kept) == 0 {
+		kept = append(kept, &pmdoc.Node{Type: "paragraph"})
+	}
+	copied := *tree
+	copied.Children = kept
+	return &copied, true
+}
+
+func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
+	if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
+		return "", false
+	}
+	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+	return markdown, err == nil
 }
 
 // CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
@@ -236,18 +261,15 @@ func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
 	return blocks
 }
 
-func holdsCheckMark(tree *pmdoc.Node) bool {
+// holdsBlockOf reports whether tree holds a block of one of the named types, whose marks, run or
+// moved prose a carry can be over.
+func holdsBlockOf(tree *pmdoc.Node, types ...string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "check" && checkBlockMarked(node)
+		held = slices.Contains(types, node.Type)
 		return !held
 	})
 	return held
-}
-
-func checkBlockMarked(node *pmdoc.Node) bool {
-	marks := checkMarksOf(node)
-	return marks.subject || marks.program
 }
 
 func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, bool) {
@@ -282,15 +304,7 @@ func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, b
 	return &copied, true
 }
 
-func withoutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
-	return cutBlocks(tree, drop, false)
-}
-
 func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
-	return cutBlocks(tree, drop, true)
-}
-
-func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc.Node, bool) {
 	if tree.Type == "text" || len(tree.Children) == 0 {
 		return tree, false
 	}
@@ -304,7 +318,7 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 			took = true
 			continue
 		}
-		next, tookBelow := cutBlocks(child, drop, fill)
+		next, tookBelow := withoutBlocksFilled(child, drop)
 		if tookBelow && children == nil {
 			children = slices.Clone(tree.Children[:index])
 		}
@@ -316,16 +330,12 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 	if !took {
 		return tree, false
 	}
-	if fill && len(children) == 0 {
+	if len(children) == 0 {
 		children = append(children, &pmdoc.Node{Type: "paragraph"})
 	}
 	copied := *tree
 	copied.Children = children
 	return &copied, true
-}
-
-func carryVerdict(input carryInput) (string, bool, error) {
-	return carryVerdictOver(input, carryCases[:])
 }
 
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
@@ -367,8 +377,6 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 }
 
 func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, version *pmdoc.Node, took bool) {
-	left := slices.Clone(input.steps.pointerLines)
-	input.pointersLeft = &left
 	approved, version = input.approved, input.version
 	for index, carried := range cases {
 		if skipped[index] {
@@ -384,14 +392,16 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 
 var turnCases = []carryCase{attributeRemovalCase}
 
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
 		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
-		tree = parsed
+		tree, overtaken = parsed, false
+	} else if !provedByItsText(overtaken, stored.Text, tree) {
+		return false, nil
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
@@ -406,6 +416,18 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
+}
+
+func provedByItsText(overtaken bool, markdown string, tree *pmdoc.Node) bool {
+	if !overtaken {
+		return true
+	}
+	parsed, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		return false
+	}
+	same, err := renderSame(parsed, tree)
+	return err == nil && same
 }
 
 func renderSame(a, b *pmdoc.Node) (bool, error) {

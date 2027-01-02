@@ -7,26 +7,20 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { dsGhostControl, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import {
-  pageFailedText,
-  pagePaneBg,
-  secondaryButtonGroupDisabledText,
-  secondaryButtonGroupHoverBorder,
-} from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import {
   dangerText,
-  focusVisibleRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
-  secondaryButtonBorder,
-  secondaryButtonText,
+  pressClearance,
 } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
 import { priorityName } from "./priorities-model";
 import { priorityPath } from "./priority-routes";
@@ -53,7 +47,7 @@ export function savingPriorityTriggerName(
 }
 
 const PRIORITY_TRIGGER_AFTER_CHIP =
-  "max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2";
+  "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2";
 
 interface Draft {
   readonly ids: string[];
@@ -82,7 +76,7 @@ export function IssuePriorityLine({
     ...prioritiesQuery(),
     enabled: open || advances.length > 0,
   });
-  const rows = useMemo(() => priorities.data?.priorities ?? [], [priorities.data]);
+  const rows = useMemo(() => priorities.data?.items ?? [], [priorities.data]);
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   const labelOf = (id: string) => {
     const known = places.get(id);
@@ -142,14 +136,15 @@ export function IssuePriorityLine({
   const failed = page === null ? dangerText : pageFailedText;
   const notSaved =
     page?.ANSWER_LINES.priorities_not_saved ?? "Could not save what this issue advances.";
-  const stopped = endedStopped(write);
-  const saveFailure = stopped
-    ? stoppedWriteNote("what this issue advances", "saved", {
-        anew: "It is read again, and adding or removing a priority sends a new write.",
-      })
-    : apiErrorMessage(write.error, notSaved);
-  const failureIsPageWords = stopped || saveFailure === notSaved;
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
+  const doubted = doubtedNote(
+    write.error,
+    "what this issue advances",
+    "saved",
+    "It is read again, and adding or removing a priority sends a new write."
+  );
+  const saveFailure = doubted ?? apiErrorMessage(write.error, notSaved);
+  const failureIsPageWords = doubted !== undefined || saveFailure === notSaved;
+  useDetailsRefusal(write.error === null ? null : saveFailure, write.error);
   const addWords =
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
@@ -180,16 +175,12 @@ export function IssuePriorityLine({
       triggerAriaLabel={triggerName}
       triggerClassName={
         page === null
-          ? `group inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP} md:min-h-8 md:min-w-8 ${focusVisibleRing}`
-          : `inline-flex min-h-11 shrink-0 items-center rounded-full px-2 py-2 text-sm whitespace-nowrap outline-none ${pagePaneBg} ${pageMutedText} hover:text-page-ink md:min-h-7 md:py-1`
+          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
       }
     >
       {page === null ? (
-        <span
-          className={`inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonGroupHoverBorder} ${secondaryButtonGroupDisabledText}`}
-        >
-          +
-        </span>
+        <span>+</span>
       ) : (
         <span {...page.pageChrome}>
           {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
@@ -225,7 +216,7 @@ export function IssuePriorityLine({
       // biome-ignore lint/a11y/useSemanticElements: the chips are links and a picker's trigger, which no form's fieldset holds; the group names them for a screen reader, since no word on the row does.
       <div
         aria-label="Advances"
-        className="flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3"
+        className={`flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3 any-pointer-coarse:gap-x-6 ${pressClearance}`}
         data-testid="issue-advances"
         role="group"
       >
@@ -249,7 +240,7 @@ export function IssuePriorityLine({
     );
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${inDetails ? pageInkText : pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-2 text-sm any-pointer-coarse:gap-x-3 ${inDetails ? pageInkText : pageMutedText}`}
       data-testid={inDetails ? undefined : "issue-advances"}
     >
       {advances.length === 0 || inDetails ? null : (

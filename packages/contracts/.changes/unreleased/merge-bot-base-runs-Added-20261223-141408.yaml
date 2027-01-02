@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Each staging push in the Dispatch version 2 merge-bot response exposes
-  `base_runs`, the run and attempt numbers of the base evidence compared
-  while deciding the verdict. A push that used no base evidence has an empty list.
-time: 2026-12-23T14:14:08Z
-custom:
-  Issue: INFRA-7964

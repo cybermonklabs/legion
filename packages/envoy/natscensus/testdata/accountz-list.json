@@ -1,0 +1,24 @@
+{
+  "server": {
+    "name": "n-1",
+    "host": "127.0.0.1",
+    "id": "NBFSQOKJUU43LIE3MATDWX4JL4TTXWP6UOC7AZMXWIZIURJLIZGYHHNM",
+    "ver": "2.15.4",
+    "feature_flags": {
+      "js_ack_fc_v2": false,
+      "js_api_reply_v2": false,
+      "js_raft_delete_range": true,
+      "js_snapshot_sources": false
+    },
+    "jetstream": false,
+    "flags": 0,
+    "seq": 26,
+    "time": "2026-12-20T18:34:02.4693648Z"
+  },
+  "data": {
+    "server_id": "NBFSQOKJUU43LIE3MATDWX4JL4TTXWP6UOC7AZMXWIZIURJLIZGYHHNM",
+    "now": "2026-12-20T18:34:02.46936044Z",
+    "system_account": "SYS",
+    "accounts": ["SYS", "BETA", "ALPHA", "$G"]
+  }
+}

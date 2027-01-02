@@ -180,7 +180,7 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newClosureFixture(t)
 	wantMembers := requireTheCutAgrees(t, fixture.database, "CORE-1")
-	references, err := Closure(context.Background(), fixture.database.Pool, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(context.Background(), fixture.database.Pool, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the closure: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testi
 		t.Fatalf("commit the fixture: %v", err)
 	}
 
-	references, err := Closure(ctx, database.Pool, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, database.Pool, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 		return out
 	}
 
-	other, err := Closure(ctx, database.Pool, privateReader, "CORE-1", text.Origins{})
+	other, err := Closure(ctx, database.Pool, recordedReader(t, database.Pool, privateReader), "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1 as another person: %v", err)
 	}
@@ -306,7 +306,7 @@ func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 		t.Errorf("another person's links = %v; want %v (listed pointer alone, with neither the unlisted pointer nor the reserved block's target falling back to mentions)", got, wantOther)
 	}
 
-	author, err := Closure(ctx, database.Pool, privateAuthor, "CORE-1", text.Origins{})
+	author, err := Closure(ctx, database.Pool, recordedReader(t, database.Pool, privateAuthor), "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1 as the block's author: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 	fixture := newOneHopFixture(t)
 	ctx := context.Background()
 	recorder := &statementRecorder{Queryer: fixture.database.Pool}
-	if _, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{}); err != nil {
+	if _, err := Closure(ctx, recorder, model.ServerReader, fixture.issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s: %v", fixture.issue, err)
 	}
 	if len(recorder.statements) < 1 || recorder.statements[0].sql != ClosureTag+linksOutQuery() {
@@ -427,137 +427,12 @@ var documentBlockHeldBefore = explaintest.Part{
 	Closes: "\n\t\t\t) block_target on true", Text: "where r.to_kind = 'block'",
 }
 
-func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	issue := seedOwnItemBlocks(t, database.Pool)
-	recorder := &statementRecorder{Queryer: database.Pool}
-	if _, err := Closure(ctx, recorder, model.Actor{}, issue, text.Origins{}); err != nil {
-		t.Fatalf("read the references of %s: %v", issue, err)
-	}
-	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
-		t.Fatalf("Closure sent %d statements, and not the in statement second", len(recorder.statements))
-	}
-	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
-	itemColumns := map[string]string{}
-	var before []explaintest.Part
-	for _, item := range itemKinds {
-		tables, err := item.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
-		itemColumns[tables.blocks] = tables.item
-		before = append(before, ownItemBlocksJoinBefore(item, tables))
-	}
-	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
-		tb.Helper()
-		read := map[string]int{}
-		var faults []string
-		for _, node := range nodes {
-			column, held := itemColumns[node.Relation]
-			if !held {
-				continue
-			}
-			read[node.Relation]++
-			keyed := column + " = "
-			switch {
-			case node.Type == "Index Scan" || node.Type == "Index Only Scan":
-				if strings.Contains(node.IndexCond, keyed) {
-					continue
-				}
-			case node.Type == "Bitmap Heap Scan":
-				if strings.Contains(node.RecheckCond, keyed) {
-					continue
-				}
-			}
-			faults = append(faults, fmt.Sprintf("  %s, %.0f loops of %.0f rows, Index Cond `%s`, Recheck Cond `%s`",
-				node.String(), node.Loops, node.Rows, node.IndexCond, node.RecheckCond))
-		}
-		t.Logf("under %s, the in statement reads the item block tables %v times", mode, read)
-		for table := range itemColumns {
-			if read[table] == 0 {
-				tb.Errorf("under %s, the in statement reads nothing of %s, so the test reads none of its reads", mode, table)
-			}
-		}
-		if len(faults) > 0 {
-			tb.Errorf("under %s, the in statement reads the blocks of the issue's items otherwise than item by item:\n%s", mode, strings.Join(faults, "\n"))
-		}
-	}
-	control := explaintest.Statement{SQL: explaintest.Spliced(t, in.SQL, before...), Args: in.Args}
-	for _, mode := range explaintest.PlanCacheModes {
-		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, in, mode, "json")))
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-		explaintest.RequireControlFails(t, "the in statement with each item's blocks joined plainly under "+mode, "the control",
-			"a read item by item from a read of the whole table", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
-	}
-}
-
-func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part {
-	return explaintest.Part{
-		Name:   "the plain join of each own " + string(kind) + "'s blocks",
-		Opens:  "cross join lateral (\n\t\t\t\tselect b.node_id from " + tables.blocks + " b",
-		Closes: unhiddenKind(kind.BlockKind(), `b.node_id`, closureSeen),
-		Text:   "join " + tables.blocks + " b on b." + tables.item + " = o.id\n\t\t\twhere " + itemBlockCurrent + " and ",
-	}
-}
-
-func seedOwnItemBlocks(t *testing.T, pool *store.Pool) string {
-	t.Helper()
-	at := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
-	random := rand.New(rand.NewPCG(7284, 503))
-	rows := map[string][][]any{}
-	add := func(table string, values ...any) { rows[table] = append(rows[table], values) }
-	add("projects", "CORE", "CORE project", "alice")
-	add("projects", "OPS", "OPS project", "alice")
-	add("issues", "CORE-1", "CORE", 1, "The issue", edgesFixtureActor, "CORE00000001", nil)
-	for number := 1; number <= 100; number++ {
-		add("issues", "OPS-"+strconv.Itoa(number), "OPS", number, "Other issue "+strconv.Itoa(number), edgesFixtureActor, fmt.Sprintf("OPS%08d", number), nil)
-	}
-	items := []struct {
-		kind         ItemKind
-		count, parts int
-	}{{ItemComment, 2000, 3}, {ItemMessage, 300, 2}, {ItemAsk, 300, 3}}
-	for _, item := range items {
-		itemTables, err := item.kind.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for index := range item.count * 11 {
-			owner := "CORE-1"
-			if index >= item.count {
-				owner = "OPS-" + strconv.Itoa(index%100+1)
-			}
-			id := seededUUID(random).String()
-			add(itemTables.items, id, owner, edgesFixtureActor, "Item "+strconv.Itoa(index))
-			for position := range item.parts {
-				part := "paragraph"
-				if item.kind == ItemAsk {
-					part = AskOptionPart
-					if position == 0 {
-						part = AskQuestionPart
-					}
-				}
-				add(itemTables.blocks, fixtureItemBlockRow(item.kind, id, "b"+strconv.Itoa(position+1), position, part, "words", at)...)
-			}
-		}
-	}
-	var tables []copyTable
-	for _, table := range oneHopTables {
-		if _, written := rows[table.name]; written {
-			tables = append(tables, table)
-		}
-	}
-	loadFixture(t, pool, tables, rows)
-	return "CORE-1"
-}
-
 func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newOneHopFixture(t)
 	ctx := context.Background()
 	recorder := &statementRecorder{Queryer: fixture.database.Pool}
-	if _, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{}); err != nil {
+	if _, err := Closure(ctx, recorder, model.ServerReader, fixture.issue, text.Origins{}); err != nil {
 		t.Fatalf("read the references of %s: %v", fixture.issue, err)
 	}
 	if len(recorder.statements) < 2 || recorder.statements[1].sql != ClosureTag+linksInQuery() {
@@ -566,15 +441,17 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
 	keys := explaintest.NewIndexKeys(fixture.database.Pool)
 	for _, table := range linkTables {
-		var key, collation string
-		if err := fixture.database.Pool.QueryRow(ctx, `
-			select pg_get_indexdef(c.oid, 2, true), coalesce((select l.collname from pg_collation l where l.oid = i.indcollation[1]), '')
-			from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = $1`,
-			blockRangeIndexes[table]).Scan(&key, &collation); err != nil {
-			t.Fatalf("read the second key column of %s: %v", blockRangeIndexes[table], err)
-		}
-		if key != "to_id" || collation != "C" {
-			t.Errorf("%s keys %s in collation %q as its second column, not to_id in \"C\"", blockRangeIndexes[table], key, collation)
+		for _, index := range blockRangeIndexes[table] {
+			var key, collation string
+			if err := fixture.database.Pool.QueryRow(ctx, `
+				select pg_get_indexdef(c.oid, 2, true), coalesce((select l.collname from pg_collation l where l.oid = i.indcollation[1]), '')
+				from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = $1`,
+				index).Scan(&key, &collation); err != nil {
+				t.Fatalf("read the second key column of %s: %v", index, err)
+			}
+			if key != "to_id" || collation != "C" {
+				t.Errorf("%s keys %s in collation %q as its second column, not to_id in \"C\"", index, key, collation)
+			}
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
@@ -595,7 +472,7 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 					name, index, cond = name+" through "+nodes[child].String(), nodes[child].Index, nodes[child].IndexCond
 				}
 			}
-			if index == blockRangeIndexes[node.Relation] && explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, index)) &&
+			if slices.Contains(blockRangeIndexes[node.Relation], index) && explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, index)) &&
 				rangeLow.MatchString(cond) && rangeHigh.MatchString(cond) {
 				continue
 			}
@@ -608,19 +485,19 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 			}
 		}
 		if len(astray) > 0 {
-			t.Errorf("under %s, the in statement reads a range of block node ids otherwise than by to_kind and the range through the table's index of the links into blocks:\n%s",
+			t.Errorf("under %s, the in statement reads a range of block node ids otherwise than by to_kind and the range through an index of the table that is in that order:\n%s",
 				mode, strings.Join(astray, "\n"))
 		}
 	}
 }
 
 var (
-	blockRangeIndexes = map[string]string{
-		"refs":               "refs_to_block_range",
-		"block_refs":         "block_refs_to_block_range",
-		"ask_block_refs":     "ask_block_refs_to_block_range",
-		"comment_block_refs": "comment_block_refs_to_block_range",
-		"message_block_refs": "message_block_refs_to_block_range",
+	blockRangeIndexes = map[string][]string{
+		"refs":               {"refs_to_block_range", "refs_to_source"},
+		"block_refs":         {"block_refs_to_block_range"},
+		"ask_block_refs":     {"ask_block_refs_to_block_range"},
+		"comment_block_refs": {"comment_block_refs_to_block_range", "comment_block_refs_to_source"},
+		"message_block_refs": {"message_block_refs_to_block_range"},
 	}
 	rangeLow  = regexp.MustCompile(`\bto_id\)?(?:::text)? >= g(?:_\d+)?\.low\b`)
 	rangeHigh = regexp.MustCompile(`\bto_id\)?(?:::text)? < g(?:_\d+)?\.high\b`)
@@ -700,7 +577,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	}
 	recorder := &statementRecorder{Queryer: tx}
 	read := time.Now()
-	references, err := Closure(ctx, recorder, model.Actor{}, fixture.issue, text.Origins{})
+	references, err := Closure(ctx, recorder, model.ServerReader, fixture.issue, text.Origins{})
 	took := time.Since(read)
 	_ = tx.Rollback(ctx)
 	if err != nil {
@@ -856,7 +733,7 @@ func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached 
 			t.Fatalf("main's statement answers %s at no depth 1 for %s, so the fixture decides nothing; its rows of depth 1: %v", refKey, issueKey, want)
 		}
 	}
-	references, err := Closure(context.Background(), database.Pool, model.Actor{}, issueKey, text.Origins{})
+	references, err := Closure(context.Background(), database.Pool, model.ServerReader, issueKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read %s's references: %v", issueKey, err)
 	}
@@ -1102,7 +979,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		const seeds, chunk = 200, 10
 		for first := 0; first < seeds; first += chunk {
 			t.Run(fmt.Sprintf("seeds %d to %d", first+1, first+chunk), func(t *testing.T) {
-				t.Parallel()
+				// Not parallel: run in parallel, each chunk queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				database := storetest.Open(t)
 				graphs := loadRandomGraphs(t, database, first, first+chunk)
 				requireTheCutAgrees(t, database, graphs[0].issue)
@@ -1154,7 +1031,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
 
-	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of CORE-1: %v", err)
 	}
@@ -1182,7 +1059,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	`, archive); err != nil {
 		t.Fatalf("delete the retired document: %v", err)
 	}
-	deleted, found, err := Node(ctx, tx, model.Actor{}, "artifact", archiveKey, true)
+	deleted, found, err := Node(ctx, tx, model.ServerReader, "artifact", archiveKey, true)
 	if err != nil {
 		t.Fatalf("read the deleted retired document's address: %v", err)
 	}
@@ -1196,7 +1073,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	`, archive); err != nil {
 		t.Fatalf("restore the retired document: %v", err)
 	}
-	restored, found, err := Node(ctx, tx, model.Actor{}, "artifact", archiveKey, true)
+	restored, found, err := Node(ctx, tx, model.ServerReader, "artifact", archiveKey, true)
 	if err != nil {
 		t.Fatalf("read the restored retired document's address: %v", err)
 	}

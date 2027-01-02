@@ -6,7 +6,7 @@ import { markdownBody } from "./heavy-bodies-page";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { frontLiveView } from "./live-views";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
 async function seedSubjects(repeatedPiece = false) {
@@ -25,10 +25,21 @@ function references(line: Locator, key: string): Locator {
   return line.locator(`[data-dispatch-ref="dispatch://${key}"]`);
 }
 
-function summaryReads(traffic: ApiRequests, key: string) {
-  return traffic.requests.filter(
-    ({ method, path }) => method === "GET" && path === `/api/v1/issues/${key}/summary`
+function paneSubject(page: Page, root: string): Locator {
+  return inboxPane(page).locator(
+    `article[data-inbox-thread-card="${root}"] [data-inbox-thread-turn="${root}"]`
   );
+}
+
+function summaryReads(traffic: ApiRequests, key: string) {
+  const summary = `/api/v1/issues/${key}/summary`;
+  return traffic.requests.flatMap(({ method, path }) => {
+    if (method !== "GET") return [];
+    if (path === summary) return [path];
+    const sent = new URL(path, "http://subject-extent.test");
+    if (sent.pathname !== "/api/v1/reference-reads") return [];
+    return sent.searchParams.getAll("read").flatMap((read) => (read === summary ? [path] : []));
+  });
 }
 
 // SLOW(>=2s): real comment threads, both Inbox subjects selected, and a settled traffic window.
@@ -48,14 +59,15 @@ test("subject extent: Inbox titles and reading-pane subjects read only the whole
   await expect(references(whole, seeded.whole.key)).toHaveCount(1);
 
   await selectRow(page, replyRowId(seeded.pieceThread));
-  const subject = inboxPane(page).locator("[data-inbox-thread-subject]");
-  await expect(subject).toContainText("ships Friday.");
-  await expect(references(subject, seeded.piece.key)).toHaveCount(0);
+  const pieceSubject = paneSubject(page, seeded.pieceThread);
+  await expect(pieceSubject).toContainText("ships Friday.");
+  await expect(references(pieceSubject, seeded.piece.key)).toHaveCount(0);
   await selectRow(page, replyRowId(seeded.wholeThread));
-  await expect(subject).toContainText("ships Monday.");
+  const wholeSubject = paneSubject(page, seeded.wholeThread);
+  await expect(wholeSubject).toContainText("ships Monday.");
   await page.mouse.move(0, 0);
   await expectNothingLater(page, traffic, () =>
-    expect(references(subject, seeded.whole.key)).toHaveAttribute(
+    expect(references(wholeSubject, seeded.whole.key)).toHaveAttribute(
       "href",
       `/issues/${seeded.whole.key}`
     )
@@ -188,24 +200,25 @@ test("literal fallback extent: an unavailable engine links a whole subject's lea
     )
     .toHaveCount(1);
   await selectRow(page, replyRowId(seeded.pieceThread));
-  const subject = inboxPane(page).locator("[data-inbox-thread-subject]");
-  await expect(subject.locator("[data-markdown-fallback]")).toHaveCount(1);
-  await expect(references(subject, seeded.piece.key)).toHaveCount(1);
-  await expect(references(subject, seeded.piece.key)).toHaveAttribute(
+  const pieceSubject = paneSubject(page, seeded.pieceThread);
+  await expect(pieceSubject.locator("[data-markdown-fallback]")).toHaveCount(1);
+  await expect(references(pieceSubject, seeded.piece.key)).toHaveCount(1);
+  await expect(references(pieceSubject, seeded.piece.key)).toHaveAttribute(
     "href",
     `/issues/${seeded.piece.key}`
   );
   await selectRow(page, replyRowId(seeded.wholeThread));
-  await expect(subject.locator("[data-markdown-fallback]")).toHaveCount(1);
+  const wholeSubject = paneSubject(page, seeded.wholeThread);
+  await expect(wholeSubject.locator("[data-markdown-fallback]")).toHaveCount(1);
   await expect
     .soft(
-      references(subject, seeded.whole.key),
+      references(wholeSubject, seeded.whole.key),
       "the literal whole pane subject must link its leading key"
     )
     .toHaveAttribute("href", `/issues/${seeded.whole.key}`);
   await page.mouse.move(0, 0);
   await expectNothingLater(page, traffic, () =>
-    expect(subject.locator("[data-markdown-fallback]")).toHaveCount(1)
+    expect(wholeSubject.locator("[data-markdown-fallback]")).toHaveCount(1)
   );
   expect(
     summaryReads(traffic, seeded.piece.key).length,

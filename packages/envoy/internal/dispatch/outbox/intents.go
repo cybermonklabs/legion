@@ -19,13 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// intentSubjectPrefix prefixes the destination subject of a delivery intent inside an event's
-// destinations list, keeping each intent distinct from the session's other copies in
-// destinations.seen and in events.published_destinations.
 const intentSubjectPrefix = "intent:"
 
 // intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
@@ -51,6 +50,20 @@ func intentSubject(intentID string) string {
 	return intentSubjectPrefix + intentID
 }
 
+func sessionHoldsRole(deps Deps, key string) func(context.Context, string) bool {
+	sessionID, ok := subjectnames.AgentSession(key)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context, role string) bool {
+		res, err := resolveRole(ctx, deps, role)
+		if err != nil {
+			return true
+		}
+		return res.Holder == sessionID
+	}
+}
+
 // intentRole returns the role token if intent targets a role ("role:<name>"), or "".
 func intentRole(intent model.DeliveryIntent) string {
 	role, ok := strings.CutPrefix(intent.Target, "role:")
@@ -61,24 +74,22 @@ func intentRole(intent model.DeliveryIntent) string {
 }
 
 // intentKey is the ordering destination key of intent: the addressee's agent subject for a
-// session target, or the resolved holder's agent subject for a role target (falling back to the
-// role topic when no holder is named).
+// session target, or the resolved holder's agent subject for a role target (falling back to the old
+// form of the role's topic, which names no project, when no holder is named).
 func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 	if role := intentRole(intent); role != "" {
 		if roleHolder != "" {
 			return contracts.LegacyAgentSubject(roleHolder)
 		}
-		return contracts.RoleTopicPrefix + role
+		return contracts.RoleTopic(role)
 	}
 	return contracts.LegacyAgentSubject(intent.Addressee)
 }
 
-// intentSelectColumns are the delivery_intents columns scanIntent reads, in model.DeliveryIntent's
-// order.
 const intentSelectColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
 	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
 	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
-	created_at, settled_at`
+	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id) as event_created_at`
 
 // scanIntent reads one delivery_intents row selected by intentSelectColumns, and after it the
 // columns extra points at, which a reader that selects more of its own hands in (loadEventIntents).
@@ -89,17 +100,14 @@ func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 		&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
 		&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
 		&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
-		&intent.CreatedAt, &intent.SettledAt,
+		&intent.CreatedAt, &intent.SettledAt, &intent.EventCreatedAt,
 	}
 	return intent, row.Scan(append(into, extra...)...)
 }
 
-func scanIntentRow(row pgx.CollectableRow) (model.DeliveryIntent, error) {
-	return scanIntent(row)
-}
-
 // newerPendingIntentOf is D2's newest rule over the delivery_intents row named row: a newer
-// pending intent of the same (post_kind, post_id, target, dedupe_id) exists, so this one is held
+// pending intent of the same (post_kind, post_id, target) exists, and of the same dedupe_id for a
+// message or a broadcast copy, whose modes are deliveries of their own, so this one is held
 // behind it. The batch reads it to leave an older attempt out of its event's destinations
 // (loadEventIntents), and the pass to skip it (loadDuePassIntents) and to let an earlier intent
 // it holds hold back no lane (earlierUnreadIntentSQL); each reads it here so none can come to a
@@ -110,7 +118,7 @@ func newerPendingIntentOf(row string) string {
 		      where newer.post_kind = ` + row + `.post_kind
 		        and newer.post_id = ` + row + `.post_id
 		        and newer.target = ` + row + `.target
-		        and newer.dedupe_id = ` + row + `.dedupe_id
+		        and (newer.post_kind = 'comment' or newer.dedupe_id = ` + row + `.dedupe_id)
 		        and newer.state = 'pending'
 		        and newer.attempt > ` + row + `.attempt
 		  )`
@@ -119,6 +127,16 @@ func newerPendingIntentOf(row string) string {
 // newerPendingIntentSQL is D2's newest rule over the delivery_intents row named d
 // (newerPendingIntentOf).
 var newerPendingIntentSQL = newerPendingIntentOf("d")
+
+// overtakenIntentOf is whether the delivery_intents row named row is a mention's, and a later
+// attempt delivered that mention (model.MentionDeliveredAfterSQL). The relay settles such an
+// intent with no send, so it owes its addressee nothing: its back-off holds back no later post, in
+// the pass (earlierUnreadIntentSQL) or in its event's batch (loadEventIntents). A message's intent
+// is none: its attempt can be sent again after a later one was delivered.
+func overtakenIntentOf(row string) string {
+	return `(` + row + `.post_kind = 'comment' and ` +
+		model.MentionDeliveredAfterSQL(row+`.post_id`, row+`.target`, row+`.attempt`) + `)`
+}
 
 // earlierUnreadIntentSQL keeps the owner's order (R2) for the delivery_intents row named d, across
 // the intent pass's passes and across events recorded published out of their order: d waits while
@@ -141,11 +159,12 @@ var newerPendingIntentSQL = newerPendingIntentOf("d")
 // reads (event_seq, event_id, created_at, id). One this same pass reads holds nothing back: the
 // lane relays the two in its order, side by side (chainRelayWindow). That is also every earlier
 // intent past its bound (intentPastBoundOf), which the pass reads whatever its back-off or its
-// event and settles failed without a send, so an earlier intent that can never be sent holds its
-// lane back for model.IntentMaxRetryAge from its commit and no longer. An intent held behind a
-// newer pending attempt of its own delivery (newerPendingIntentOf) holds back nothing either: it
-// waits for that attempt, not for its back-off or its event, and a person's Retry, which comes
-// after it in that order, is sent at once beside it.
+// event. The relay confirms that bound from its claim before settling without a send, since an
+// unsent try may have cleared the first-try time. An intent held behind a newer pending attempt of its
+// own delivery (newerPendingIntentOf) holds back nothing either: it waits for that attempt, not
+// for its back-off or its event, and a person's Retry, which comes after it in that order, is
+// sent at once beside it. Nor does one whose mention a later attempt delivered (overtakenIntentOf),
+// which stays pending until its back-off ends.
 //
 // It compares targets, not the destination keys the pass splits its lanes by (intentKey): a role
 // target's key is its holder's, which the pass resolves after this read. So each target keeps its
@@ -154,46 +173,85 @@ var newerPendingIntentSQL = newerPendingIntentOf("d")
 // nor the lane split, which orders only the intents one pass read, holds one of them behind an
 // intent of the other that the pass cannot read. The candidates are the pending rows, which the
 // partial index delivery_intents_pending serves.
-func earlierUnreadIntentSQL(relayOnly bool) string {
+//
+// readsOn is whether the pass reads on behind a batch that settled nothing. An earlier intent at or
+// before that batch's last is then one it does not read again, though the event it waited for is
+// published or its back-off has ended since.
+func earlierUnreadIntentSQL(relayOnly, readsOn bool) string {
 	unread := `earlier.next_attempt_at > now()`
 	if !relayOnly {
-		unread = `(earlier.next_attempt_at > now() or not ` + intentPassEligibleOf("earlier") + `)`
+		unread += ` or not ` + intentPassEligibleOf("earlier")
+	}
+	if readsOn {
+		unread += ` or ` + intentPassPlaceOf("earlier") + ` <= ` + intentPassCursorSQL
 	}
 	return `exists (
 		      select 1 from delivery_intents earlier
 		      where earlier.state = 'pending'
-		        and ` + unread + `
+		        and (` + unread + `)
 		        and not ` + intentPastBoundOf("earlier") + `
+		        and not ` + model.LaterReleaseIntentSQL("earlier") + `
 		        and earlier.target = d.target
 		        and coalesce(earlier.event_owner, '') = coalesce(d.event_owner, '')
 		        and (coalesce(earlier.event_seq, 0), coalesce(earlier.event_id, 0), earlier.created_at, earlier.id)
 		          < (coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id)
 		        and not ` + newerPendingIntentOf("earlier") + `
+		        and not ` + overtakenIntentOf("earlier") + `
 		  )`
 }
 
-// intentPastBoundOf is whether the delivery_intents row named row is past the relay's bound: its
-// commit lies model.IntentMaxRetryAge or more behind the database's clock, whether or not the
-// relay ever tried it. The interval is written from that constant, which the relay's give-up on a
-// retried failure reads too (intentShouldRetry in internal/dispatch/api), so the two cannot
-// differ.
+// intentPassPlaceOf is the place of the delivery_intents row named row in the order the intent pass
+// reads in (loadDuePassIntents).
+func intentPassPlaceOf(row string) string {
+	return `(coalesce(` + row + `.event_owner, ''), coalesce(` + row + `.event_seq, 0), coalesce(` + row + `.event_id, 0), ` +
+		row + `.created_at, ` + row + `.id)`
+}
+
+// intentPassCursorSQL is the place of the last intent that the pass read, over the arguments
+// loadDuePassIntents passes from $2 on.
+const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
+
 func intentPastBoundOf(row string) string {
-	return `(` + row + `.created_at <= now() - interval '` +
-		strconv.FormatInt(int64(model.IntentMaxRetryAge/time.Second), 10) + ` seconds')`
+	retried := intervalOf(model.IntentMaxRetryAge)
+	return `coalesce(` + model.RoleTriesEndSQL(row) + ` <= now(), ` + intentPastWindowOf(row) + `
+			or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
+				and ` + row + `.created_at <= now() - ` + retried + `))`
+}
+
+func intentPastWindowOf(row string) string {
+	attemptCreated := `case when ` + row + `.post_kind = 'comment'
+		then (select a.created_at from comment_deliveries a
+			where a.comment_id = ` + row + `.post_id and a.target = ` + row + `.target and a.attempt = ` + row + `.attempt)
+		else (select a.created_at from message_deliveries a
+			where a.message_id = ` + row + `.post_id and a.attempt = ` + row + `.attempt) end`
+	return `(least(` + row + `.created_at, ` + attemptCreated + `) <= now() - ` + intervalOf(model.IntentSendWindow) + `)`
+}
+
+func intervalOf(bound time.Duration) string {
+	return `interval '` + strconv.FormatInt(int64(bound/time.Second), 10) + ` seconds'`
 }
 
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
-// and whether a newer pending intent shares the same (post_kind, post_id, target, dedupe_id).
+// and whether a later attempt has the place of each: a newer pending intent, which holds it back
+// (newerPendingIntentOf), or an attempt that delivered its mention (overtakenIntentOf).
 // An event's intents map is populated for every event_id that has at least one delivery_intents
-// row (pending or settled), so destinations.hasIntents distinguishes new-build events from
-// old-build events with no intents.
-func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
+// row (pending or settled), so an event with none is one of a build that wrote no intents, or one
+// that names nobody.
+//
+// It also reads which intents had a try whose answer nobody knows (eventIntent.answerLost). One that a
+// stopped process left looks in its row as one that is on its way. So the batch reads this before
+// its own tries, and an intent that relaying holds, which the intent pass sends now, counts as it was
+// before that send.
+func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
 	}
+	sending := map[string]model.DeliveryIntent{}
+	relaying.addTo(sending)
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
-		       `+newerPendingIntentSQL+` as waiting_on_newer, `+intentPastBoundOf("d")+` as past_bound
+		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound,
+		       `+model.LaterReleaseIntentSQL("d")+` as later_release
 		from delivery_intents d
 		where d.event_id = any($1::bigint[])
 		order by d.event_id, d.created_at, d.id
@@ -203,8 +261,8 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var waitingOnNewer, pastBound bool
-		intent, err := scanIntent(rows, &waitingOnNewer, &pastBound)
+		var leftToLater, pastBound, laterRelease bool
+		intent, err := scanIntent(rows, &leftToLater, &pastBound, &laterRelease)
 		if err != nil {
 			return fmt.Errorf("scan a delivery intent for the batch: %w", err)
 		}
@@ -214,18 +272,37 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 		}
 		eid := *intent.EventID
 		found.eventIntents[eid] = append(found.eventIntents[eid], eventIntent{
-			intent:         intent,
-			waitingOnNewer: waitingOnNewer,
+			intent:       intent,
+			leftToLater:  leftToLater,
+			laterRelease: laterRelease,
 		})
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	relaying.addTo(sending)
+	for _, id := range eventIDs {
+		for index := range found.eventIntents[id] {
+			one := &found.eventIntents[id][index]
+			before, sent := sending[one.intent.ID]
+			if !sent {
+				before = one.intent
+			}
+			one.answerLost = before.State == model.IntentPending && rolesend.EarlierCause(before) == rolesend.UnconfirmedCause
+		}
+	}
+	return nil
 }
 
-// eventIntent is one delivery_intents row loaded for an event in a batch, with whether D2's
-// newest rule currently holds it behind a newer pending intent of the same dedupe_id.
+// eventIntent is one delivery_intents row loaded for an event in a batch, with whether a later
+// attempt has its place, so that the batch sends nothing for it and the pass settles it.
 type eventIntent struct {
-	intent         model.DeliveryIntent
-	waitingOnNewer bool
+	intent       model.DeliveryIntent
+	leftToLater  bool
+	laterRelease bool
+	// answerLost is whether a try before this read may have arrived: its answer was lost, or the
+	// process stopped before it recorded one.
+	answerLost bool
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,
@@ -250,16 +327,14 @@ type intentLane struct {
 
 // relayDueIntents is the holder's intent pass (plan v9 W4), run beside the scan under the hold
 // (intentPasses) and as the only pass of the relay-only loop when Deps.Publisher == nil:
-//  1. Where adopt, it runs the W6 adoption hook (adoptOldBuildAttempts): the hold's first pass
-//     runs it, and so does the pass the adoption's own timer starts, and no other - an ordinary
-//     pass, one a notice or a batch woke, would read both attempt tables to find nothing
-//     (intentPasses).
+//  1. Where adopt, it runs the adoption (adoptOldBuildAttempts), which intentPasses asks for once
+//     in adoptEvery and not in every pass: it reads both attempt tables, mostly to find nothing.
 //  2. It relays each pending, due intent that is not its event's to send - or every pending, due
 //     intent when relayOnly (Deps.Publisher == nil) - read in (event_owner, event_seq, event_id)
 //     order, under D2's newest rule, behind every earlier pending intent of its owner and target
 //     that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
-//     under the copy rule (copyrule.Holder); and every pending intent past its bound
-//     (model.IntentMaxRetryAge from its commit), which settles failed without a send.
+//     under the copy rule (copyrule.Holder); and every pending intent read past its bound
+//     (intentPastBoundOf), whose relay confirms expiry from its claim before settling without a send.
 //
 // The intents it read are split into their lanes, one per (event_owner, destination key), and
 // the lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after
@@ -272,46 +347,66 @@ type intentLane struct {
 // The claims of pending intents are renewed by keepIntentClaimsRenewed on its own ticker and not
 // here: a pass waiting on a send would let them lapse.
 //
-// Returns full (more intents may be due at once), failed (a read or a relay failed), fenced (the
-// publisher hold was lost or its deadline passed) and adoption, what this pass's adoption did
-// (adoptionPass, the zero value where it did not run).
+// It reads batchSize intents at a time and, where none of them settled, reads on behind the last:
+// they can all wait for one event that stays unpublished, and an intent of another owner behind them
+// waits for none. An intent that an earlier read of the pass left pending holds back its lane's later
+// ones for the rest of the pass, whatever changed since (earlierUnreadIntentSQL). Once one settled,
+// the pass ends and is due again at once, since that may free an older intent that it held back (D2)
+// or the rest of its lane.
+//
+// Returns again (an intent settled, so the pass is due at once), failed (a read or a relay failed),
+// fenced (the publisher hold was lost or its deadline passed) and adopted, what its adoption did.
 func (o *Outbox) relayDueIntents(
 	ctx context.Context, hold fence, adopt bool,
-) (full, failed, fenced bool, adoption adoptionPass) {
+) (again, failed, fenced bool, adopted adoption) {
 	if o.deps.Intents == nil || ctx.Err() != nil {
-		return false, false, false, adoption
+		return false, false, false, adopted
 	}
 	if o.pastDeadline(hold) {
-		return false, false, true, adoption
+		return false, false, true, adopted
 	}
 
 	if adopt {
-		done, lost, err := o.adoptOldBuildAttempts(ctx, hold)
-		adoption = done
+		var lost bool
+		var err error
+		adopted.took, lost, err = o.adoptOldBuildAttempts(ctx, hold)
 		if err != nil {
+			adopted.failed = true
 			if ctx.Err() == nil {
 				slog.Error("dispatch outbox: adopt old-build delivery attempts", "instance", o.instance, "error", err)
 			}
-			return false, true, false, adoption
+			return false, true, false, adopted
 		}
 		if lost {
-			return false, false, true, adoption
+			return false, false, true, adopted
 		}
 	}
 
 	relayOnly := o.deps.Publisher == nil
-	intents, err := o.loadDuePassIntents(ctx, relayOnly)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Error("dispatch outbox: read due delivery intents", "instance", o.instance, "error", err)
+	var last *model.DeliveryIntent
+	for {
+		intents, err := o.loadDuePassIntents(ctx, relayOnly, last)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("dispatch outbox: read due delivery intents", "instance", o.instance, "error", err)
+			}
+			return false, true, false, adopted
 		}
-		return false, true, false, adoption
+		settled, readFailed, lost := o.relayPassIntents(ctx, hold, intents, relayOnly)
+		failed = failed || readFailed
+		if lost || settled || len(intents) < batchSize || ctx.Err() != nil {
+			return settled && !lost, failed, lost, adopted
+		}
+		last = &intents[len(intents)-1]
 	}
-	if len(intents) == 0 {
-		return false, false, false, adoption
-	}
+}
 
-	// One resolution of the roles this pass's intents name, which their destination keys and
+// relayPassIntents relays the intents one read of the intent pass answered, in their lanes, and
+// reports whether one settled, whether a relay failed and whether the hold was lost.
+func (o *Outbox) relayPassIntents(
+	ctx context.Context, hold fence, intents []model.DeliveryIntent, relayOnly bool,
+) (settledAny, failed, fenced bool) {
+	// One resolution of the roles these intents name, which their destination keys and
 	// their copy-rule reads share.
 	roleHolders := o.resolveIntentPassRoles(ctx, intents)
 	var lanes []intentLane
@@ -332,13 +427,11 @@ func (o *Outbox) relayDueIntents(
 	}
 
 	passDeps := o.deps
-	passDeps.afterIntentSend = o.afterIntentSend
-	passDeps.afterIntentSettle = o.afterIntentSettle
+	passDeps.holdDeadline = hold.Deadline
 	workers, stopWorkers := context.WithCancel(ctx)
 	defer stopWorkers()
 	queue := make(chan intentLane)
 	var mu sync.Mutex
-	settledAny := false
 	var wg sync.WaitGroup
 	for range min(intentPassWorkers, len(lanes)) {
 		wg.Go(func() {
@@ -365,12 +458,7 @@ func (o *Outbox) relayDueIntents(
 	}
 	close(queue)
 	wg.Wait()
-	if fenced {
-		return false, failed, true, adoption
-	}
-	// A pass that filled its batch, or settled an intent that may free an older one of the same
-	// dedupe_id (D2) or the rest of its lane, is due again at once.
-	return len(intents) >= batchSize || settledAny, failed, false, adoption
+	return settledAny, failed, fenced
 }
 
 // relayIntentLane relays one lane's intents in the lane's order, up to chainRelayWindow of them at
@@ -383,8 +471,9 @@ func (o *Outbox) relayDueIntents(
 // still due, and none of the lane's later intents while it, or any earlier pending intent of the
 // lane's owner and target, is one the pass cannot read - waiting out a back-off, or an attempt-1
 // intent whose event is not published yet (loadDuePassIntents, earlierUnreadIntentSQL), unless
-// that intent is past its bound. An expired intent is launched without the copy rule's read,
-// since it settles failed without a send; its turn then lets the lane's later intents go on.
+// that intent is past its selected bound. It is launched without the copy rule's read and the relay
+// confirms expiry from its claim. A settled failure lets the lane continue; a stale bound leaves the
+// intent pending and stops the lane.
 // An intent already relaying behind one that did not settle is stopped by its turn before its send
 // and leaves its intent pending, with no try counted. The answers are
 // read in the lane's order: a settled intent sets settledAny, a relay error or a failed copy-rule
@@ -418,17 +507,7 @@ func (o *Outbox) relayIntentLane(
 			// which writes nothing the rule reads. An expired intent sends nothing, so the rule,
 			// which orders sends, does not hold it.
 			if !relayOnly && intent.EventID != nil && !intent.GivesUp() {
-				var holds func(context.Context, string) bool
-				if sessionID, ok := strings.CutPrefix(lane.key, contracts.AgentTopicPrefix); ok {
-					holds = func(ctx context.Context, role string) bool {
-						res, rErr := resolveRole(ctx, o.deps, role)
-						if rErr != nil {
-							return true
-						}
-						return res.Holder == sessionID
-					}
-				}
-				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, holds)
+				by, err := copyrule.Holder(ctx, o.deps.intentStore().Pool, *intent.EventID, lane.key, sessionHoldsRole(o.deps, lane.key))
 				if err != nil {
 					if ctx.Err() == nil {
 						slog.Error("dispatch outbox: read copy rule for delivery intent",
@@ -491,23 +570,11 @@ func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.De
 	return answer
 }
 
-// intentPassEligibleOf keeps the pass off the intents an event's own batch sends, over the
-// delivery_intents row named row: it takes a Retry's intent (attempt > 1) whatever its event's
-// state, an adopted one (no event), and one whose event is published or gone. An attempt-1 intent
-// of an unpublished event is its batch's to send, on the chain that keeps its owner's order. The
-// pass asks it of each intent it reads (intentPassEligibleSQL), and of the earlier pending intents
-// of that intent's lane: an earlier one the rule keeps the pass off leaves the later one unread
-// too (earlierUnreadIntentSQL).
-//
-// The event's state is read as a scalar subquery, one probe of events_pkey per row asked: no
-// event row (gone) reads null, which counts as published. A not-exists test in its place, inside
-// the or, is one the planner may answer from a hashed set of every unpublished event, which it
-// builds by reading the whole events table (a parallel seq scan of 300k events in the pass's read).
 func intentPassEligibleOf(row string) string {
 	return `(
 		      ` + row + `.attempt > 1
 		      or ` + row + `.event_id is null
-		      or coalesce((select e.published_at is not null from events e where e.id = ` + row + `.event_id), true)
+		      or coalesce((select e.published_at is not null from event_delivery e where e.id = ` + row + `.event_id), true)
 		  )`
 }
 
@@ -517,14 +584,13 @@ func intentPassEligibleOf(row string) string {
 var intentPassEligibleSQL = intentPassEligibleOf("d")
 
 // loadDuePassIntents reads up to batchSize pending delivery_intents for the intent pass, in
-// (event_owner, event_seq, event_id) order: every intent past its bound, and the due intents
-// eligible for the pass.
-//   - the bound (intentPastBoundOf): an intent whose commit lies model.IntentMaxRetryAge or more
-//     behind the database's clock is read whatever its back-off, its event's state, D2's newest
-//     rule or the intents ahead of it in its lane, and carries PastBound: the relay settles it
-//     failed with no send, and the lane's later intents go on behind it;
-//   - D2's newest rule: skips any other intent while a newer pending intent of the same
-//     (post_kind, post_id, target, dedupe_id) exists;
+// (event_owner, event_seq, event_id) order, from the first behind last on, or from the first of all
+// where last is nil: every intent past its bound, and the due intents eligible for the pass.
+//   - the bound (intentPastBoundOf): an intent past it is read whatever its back-off, its event's
+//     state, D2's newest rule or the intents ahead of it in its lane, and carries PastBound.
+//     The relay confirms the bound from its claim, since an unsent try may have cleared the first-try time;
+//   - D2's newest rule: skips any other intent while a newer pending intent has its place
+//     (newerPendingIntentOf);
 //   - the owner's order across passes and across events recorded published out of their order:
 //     skips any other intent while an earlier pending intent of its owner and target, inside its
 //     bound, is one this read leaves out - one waiting out a back-off, or, when relayOnly is
@@ -540,11 +606,17 @@ var intentPassEligibleSQL = intentPassEligibleOf("d")
 // (delivery_intents_pending), the second reading the past-bound rows the first leaves out. Written
 // as an or beside the first's not-exists tests, the bound would keep the planner from turning
 // them into anti-joins, and each would run again for every pending row.
-func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool) ([]model.DeliveryIntent, error) {
+func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool, last *model.DeliveryIntent) ([]model.DeliveryIntent, error) {
 	eligibility := ""
 	if !relayOnly {
 		eligibility = `
 		      and ` + intentPassEligibleSQL
+	}
+	behind, args := "", []any{batchSize}
+	if last != nil {
+		behind = `
+		where ` + intentPassPlaceOf("d") + ` > ` + intentPassCursorSQL
+		args = append(args, last.EventOwner, last.EventSeq, last.EventID, last.CreatedAt, last.ID)
 	}
 	rows, err := o.deps.intentStore().Pool.Query(ctx, `
 		select `+intentSelectColumns+`, past_bound
@@ -553,17 +625,19 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly bool) ([]mode
 		    from delivery_intents d
 		    where d.state = 'pending'
 		      and not `+intentPastBoundOf("d")+`
+		      and not `+model.LaterReleaseIntentSQL("d")+`
 		      and (d.next_attempt_at is null or d.next_attempt_at <= now())
 		      and not `+newerPendingIntentSQL+`
-		      and not `+earlierUnreadIntentSQL(relayOnly)+eligibility+`
+		      and not `+earlierUnreadIntentSQL(relayOnly, last != nil)+eligibility+`
 		    union all
 		    select d.*, true
 		    from delivery_intents d
 		    where d.state = 'pending' and `+intentPastBoundOf("d")+`
-		) d
-		order by coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), coalesce(d.event_id, 0), d.created_at, d.id
+		      and not `+model.LaterReleaseIntentSQL("d")+`
+		) d`+behind+`
+		order by `+intentPassPlaceOf("d")+`
 		limit $1
-	`, batchSize)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -595,25 +669,16 @@ func (o *Outbox) resolveIntentPassRoles(ctx context.Context, intents []model.Del
 	return holders
 }
 
-// intentPassDue is when the holder's intent pass is next worth running, as nextIntentPass reads
-// it: relay, the wait until the back-off of the earliest pending intent the pass can take runs
-// out, and adopt, the wait until the earliest attempt an older build left becomes one the
-// adoption can take. Each is set only while something waits on it, and the pass arms a timer of
-// its own for each, so the pass the adoption's moment starts is the one that adopts
-// (intentPasses).
+// intentPassDue is how long until the back-off of the earliest pending intent the intent pass can
+// take runs out, as nextIntentPass reads it. relaying is false while no intent waits on one.
 type intentPassDue struct {
 	relay    time.Duration
 	relaying bool
-	adopt    time.Duration
-	adopting bool
 }
 
-// nextIntentPass reads, in one statement on the database's clock, the two moments nothing
-// notifies the intent pass of: the earliest back-off of a pending delivery intent the pass can
-// take, and the earliest attempt an older build left becoming one the adoption can take, which
-// is its sender's claim lapsing (nextAdoptableAttemptSQL, R3: the relay finishes once each
-// attempt an old build left). A pass that failed is tried again retry.BaseDelay later and reads
-// neither.
+// nextIntentPass reads, on the database's clock, the moment nothing notifies the intent pass of:
+// the earliest back-off of a pending delivery intent the pass can take. A pass that failed is
+// tried again retry.BaseDelay later and does not read it.
 //
 // A back-off already past is no wait at all, and the pass arms retry.BaseDelay for it instead: a
 // pass reads those intents and may settle none of them - an attempt another sender holds, a key
@@ -621,18 +686,10 @@ type intentPassDue struct {
 // pass armed for the moment it just read would run again at once, and again, over the same rows
 // until something else moved.
 //
-// An attempt that is adoptable already is read against adoptedSince, the database's clock as
-// this pass's own adoption began (the zero time where it ran none): one owed after that moment
-// is still waiting to be taken - an ordinary pass found it, or its claim lapsed while this
-// pass's adoption was reading - and the next pass is armed retry.BaseDelay out to take it; one
-// owed before it has been read by that adoption and passed over under the full rule, and
-// nothing is armed for it, or every pass would run the adoption again over a row it will never
-// take.
-//
 // The claims' renewal is no part of it: keepIntentClaimsRenewed renews on a ticker of its own,
 // and an intent whose claim cannot be renewed - its attempt answered by a reply, settled by a
 // delete, or taken by another sender - would be read here as due at once, pass after pass.
-func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince time.Time) intentPassDue {
+func (o *Outbox) nextIntentPass(ctx context.Context, failed bool) intentPassDue {
 	if failed {
 		return intentPassDue{relay: retry.BaseDelay, relaying: true}
 	}
@@ -641,20 +698,15 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
 		eligibility = `
 			  and ` + intentPassEligibleSQL
 	}
-	var since *time.Time
-	if !adoptedSince.IsZero() {
-		since = &adoptedSince
-	}
-	var relayMicros, adoptMicros *int64
+	var relayMicros *int64
 	if err := o.deps.intentStore().Pool.QueryRow(ctx, `
 		select
 			(extract(epoch from (
 				select min(d.next_attempt_at) from delivery_intents d
-				where d.state = 'pending' and d.next_attempt_at is not null`+eligibility+`
-			) - now()) * 1000000)::bigint,
-			(extract(epoch from (`+nextAdoptableAttemptSQL+`
+				where d.state = 'pending' and d.next_attempt_at is not null
+				  and not `+model.LaterReleaseIntentSQL("d")+eligibility+`
 			) - now()) * 1000000)::bigint
-	`, since).Scan(&relayMicros, &adoptMicros); err != nil {
+	`).Scan(&relayMicros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read when the intent pass is next due", "instance", o.instance, "error", err)
 		}
@@ -667,31 +719,38 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, adoptedSince t
 			due.relay = retry.BaseDelay
 		}
 	}
-	if adoptMicros != nil {
-		due.adopting = true
-		if due.adopt = time.Duration(*adoptMicros) * time.Microsecond; due.adopt <= 0 {
-			due.adopt = retry.BaseDelay
-		}
-	}
 	return due
+}
+
+// adoptEvery is how often the intent pass runs the adoption. A claim that was live at one adoption
+// and whose sender is gone has lapsed by the next.
+const adoptEvery = model.DeliveryClaimLapse
+
+// adoptRetry is how long after an adoption failed the next one runs. A pass whose adoption fails
+// relays nothing, so the wait counts from the end of that pass, however long the failure took, and
+// leaves room for one that only relays (nextIntentPass, after retry.BaseDelay).
+const adoptRetry = 2 * retry.BaseDelay
+
+// adoption is what the adoption of one pass did: how many attempts it took, and whether it failed.
+// It is the zero value where the pass ran none.
+type adoption struct {
+	took   int
+	failed bool
 }
 
 // intentPasses runs the intent pass beside the holder's scan, under the same hold, until ctx ends
 // or the hold is lost (publish starts it for either loop, and stops it before the hold goes
 // back). A pass at once, then one on each wake - a dispatch_delivery_intents notice, every batch
-// that got as far as its record, a new LISTEN connection (Outbox.signalIntents) - and one on
-// each of its own two timers, armed to the moments nothing notifies it of (nextIntentPass): a
-// pending intent's back-off running out, and an attempt an older build left becoming one the
-// adoption can take. It is a goroutine of its own so that a send a listener holds for its window
-// delays no event publish, and no scan delays a direct message's or a Retry's relay, which a
-// person's request waits a second for (spec R5).
+// that got as far as its record, a new LISTEN connection (Outbox.signalIntents) - and one when
+// its own timer ends: at the earliest back-off of a pending intent (nextIntentPass), or when the
+// next adoption is due. It is a goroutine of its own so that a send a listener holds for its
+// window delays no event publish, and no scan delays a direct message's or a Retry's relay, which
+// a person's request waits a second for (spec R5).
 //
-// The adoption runs in the pass of this hold's first turn, where what an older build left is
-// already there to be found, and in the pass its own timer starts - the moment an attempt
-// becomes one it can take, or retry.BaseDelay after an ordinary pass read one already waiting -
-// and in no other. A pass a notice or a batch woke runs it not at all: its read goes over the
-// pending rows of both attempt tables and the posts behind them, and a write of this build
-// leaves nothing for it to find (relayDueIntents, adoptOldBuildAttempts, nextIntentPass).
+// The first pass adopts, and so does each pass that starts adoptEvery or more after the last one
+// that did, whatever started it: neither steady wakes nor passes that settle can put the adoption off.
+// An adoption that took an attempt is followed by another at once, since its batch is bounded, and
+// one that failed by another after adoptRetry.
 //
 // A pass whose fence was refused closes lost, which the holder's loop answers by giving the hold
 // up (serve, serveRelayOnly).
@@ -703,23 +762,25 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 	// statements run on the relay's own pool (store.OnRelayPool), the pool each relay the pass
 	// calls writes on, so neither the pass's reads nor its adoptions wait behind a request.
 	ctx = store.OnRelayPool(poolguard.ForConcurrentWorker(ctx))
-	var relayTimer, adoptTimer clock.Timer
-	var relayDue, adoptDue <-chan time.Time
-	stopTimers := func() {
-		if relayTimer != nil {
-			relayTimer.Stop()
-			relayTimer, relayDue = nil, nil
-		}
-		if adoptTimer != nil {
-			adoptTimer.Stop()
-			adoptTimer, adoptDue = nil, nil
+	var timer clock.Timer
+	var elapsed <-chan time.Time
+	stopTimer := func() {
+		if timer != nil {
+			timer.Stop()
+			timer, elapsed = nil, nil
 		}
 	}
-	defer stopTimers()
-	due, adopt := true, true
+	defer stopTimer()
+	due := true
+	var adoptAt time.Time
 	for {
 		if due {
-			full, failedPass, fenced, adoption := o.relayDueIntents(ctx, hold, adopt)
+			now := o.clock.Now()
+			adopt := !now.Before(adoptAt)
+			if adopt {
+				adoptAt = now.Add(adoptEvery)
+			}
+			again, failedPass, fenced, adopted := o.relayDueIntents(ctx, hold, adopt)
 			if ctx.Err() != nil {
 				return
 			}
@@ -727,27 +788,26 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 				close(lost)
 				return
 			}
-			// An adoption that took one attempt may have left more behind its batch.
-			adopt = adoption.took > 0
-			due = full || adopt
-			stopTimers()
+			switch {
+			case adopted.took > 0:
+				adoptAt = time.Time{}
+			case adopted.failed:
+				adoptAt = o.clock.Now().Add(adoptRetry)
+			}
+			due = again || adopted.took > 0
+			stopTimer()
 			if due {
-				// More is due at once: what it is next due for is read when nothing is, so a
-				// pass that read a full batch costs no statement to say so.
+				// More may be due at once: what the pass is next due for is read when nothing is.
 				continue
 			}
-			next := o.nextIntentPass(ctx, failedPass, adoption.at)
+			next := o.nextIntentPass(ctx, failedPass)
+			wait := adoptAt.Sub(o.clock.Now())
 			if next.relaying {
-				relayTimer = o.clock.NewTimer(next.relay)
-				relayDue = relayTimer.C()
-				if o.afterIntentPassArmed != nil {
-					o.afterIntentPassArmed(next.relay)
-				}
+				wait = min(wait, next.relay)
 			}
-			if next.adopting {
-				adoptTimer = o.clock.NewTimer(next.adopt)
-				adoptDue = adoptTimer.C()
-			}
+			timer = o.clock.NewTimer(wait)
+			elapsed = timer.C()
+			o.runAfterIntentPassArmed(next)
 			continue
 		}
 		select {
@@ -757,12 +817,9 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 			return
 		case <-o.intentWake:
 			due = true
-		case <-relayDue:
-			relayTimer, relayDue = nil, nil
+		case <-elapsed:
+			timer, elapsed = nil, nil
 			due = true
-		case <-adoptDue:
-			adoptTimer, adoptDue = nil, nil
-			due, adopt = true, true
 		}
 	}
 }
@@ -771,13 +828,10 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 // NATS"): the intent pass that publish runs beside it is the whole of this hold's work, so this
 // loop holds the hold and waits for its end - the process stopping, the hold lost or found
 // another's, or the pass's fence refused - and publishes no event. It takes the wakes an event's
-// insert gives, which nothing here reads, so that a reading of the holder at rest
-// (afterServeWait) is not left behind by a wake nobody took.
+// insert gives, which nothing here reads, so that no wake nobody took is left behind.
 func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	for {
-		if o.afterServeWait != nil {
-			o.afterServeWait()
-		}
+		o.runBeforeServeWait()
 		select {
 		case <-ctx.Done():
 			return stopping

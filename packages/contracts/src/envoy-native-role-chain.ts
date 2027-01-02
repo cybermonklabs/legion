@@ -1,4 +1,4 @@
-import { formatNatsTimeStamp, JSON_SEQUENCE_MAX, parseNatsTimeStamp } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { RecordReader } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import { pageTake, wholeNumberText } from "./envoy-native-text";
@@ -39,7 +39,6 @@ export interface RoleChainRequest {
 export interface RoleChainRow {
   readonly successor: string;
   readonly predecessor: string;
-  readonly effective_end: bigint;
   readonly state: RoleChainState;
 }
 
@@ -119,14 +118,9 @@ export function encodeRoleChainRequest(request: RoleChainRequest): string {
 }
 
 function readRow(reader: RecordReader): RoleChainRow {
-  const successor = reader.session("successor");
-  const predecessor = reader.session("predecessor");
-  const end = parseNatsTimeStamp(reader.string("effective_end"));
-  if (end === undefined) reader.fail("effective_end is not a Nats-Time-Stamp");
   return {
-    successor,
-    predecessor,
-    effective_end: end,
+    successor: reader.session("successor"),
+    predecessor: reader.session("predecessor"),
     state: reader.oneOf("state", ROLE_CHAIN_STATES),
   };
 }
@@ -139,15 +133,15 @@ function checkPage(
 ): void {
   if (request === null) reader.fail("a page answers no request");
   if (continuation !== null && rows.length === 0) reader.fail("a continuation beside no row");
-  const named = new Set<string>();
+  const named = new Set([request.session]);
   rows.forEach((row, i) => {
-    if (i === 0) {
-      if (request.continuation === null && row.successor !== request.session) {
-        reader.fail(`the first row's successor ${row.successor} is not the request's session`);
+    if (!named.has(row.successor)) {
+      if (request.continuation === null) {
+        reader.fail(
+          `row ${i} goes on from ${row.successor}, which neither the request nor an earlier row names`
+        );
       }
       named.add(row.successor);
-    } else if (row.successor !== rows[i - 1]?.predecessor) {
-      reader.fail(`row ${i} does not continue the row before it`);
     }
     if (named.has(row.predecessor)) reader.fail(`row ${i} names ${row.predecessor} again`);
     named.add(row.predecessor);
@@ -199,7 +193,7 @@ function rowText(row: RoleChainRow): string {
   if (!ROLE_CHAIN_STATES.includes(row.state)) {
     throw new TypeError(`${ANSWER}: unknown state ${JSON.stringify(row.state)}`);
   }
-  return `{"successor":"${row.successor}","predecessor":"${row.predecessor}","effective_end":"${formatNatsTimeStamp(row.effective_end)}","state":"${row.state}"}`;
+  return `{"successor":"${row.successor}","predecessor":"${row.predecessor}","state":"${row.state}"}`;
 }
 
 export function encodeRoleChainAnswer(

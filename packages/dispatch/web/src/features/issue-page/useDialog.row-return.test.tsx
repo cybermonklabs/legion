@@ -110,10 +110,10 @@ async function closeAfterTheActWent({
     ).toHaveFocus()
   );
   expect(
-    screen.queryByRole("button", { name: "Copy reference" }),
+    screen.queryByText("Copy reference"),
     `the act stayed drawn once the row lost the focus to the palette${field ? "'s box" : ""}`
   ).toBeNull();
-  const rowFocus = spyOn(screen.getByRole("treeitem"), "focus");
+  const rowFocus = spyOn(screen.getByRole("treeitem", { hidden: true }), "focus");
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();
   return { rowFocus, unmount: () => view.unmount() };
@@ -174,14 +174,11 @@ test("a dialog that the act's dialog hands its target to gives the focus to the 
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.getByRole("button", { name: "Open search" })).toHaveFocus());
     expect(
-      screen.queryByRole("button", { name: "Menu" }),
+      screen.queryByText("Menu"),
       "the act stayed drawn once the row lost the focus to the sheet"
     ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Open search" }));
-    expect(
-      screen.queryByRole("dialog", { name: "Sheet" }),
-      "Open search left the sheet open"
-    ).toBeNull();
+    expect(screen.queryByLabelText("Sheet"), "Open search left the sheet open").toBeNull();
     await waitFor(() => expect(screen.getByRole("button", { name: "Search" })).toHaveFocus());
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();

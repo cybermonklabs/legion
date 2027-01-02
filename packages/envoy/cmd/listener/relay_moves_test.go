@@ -58,6 +58,10 @@ type relayHeldAtRegistered struct {
 	done  bool
 }
 
+func (r *relayHeldAtRegistered) pathChanged(string) {}
+
+func (r *relayHeldAtRegistered) cameBack(string, bool) {}
+
 func (r *relayHeldAtRegistered) registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor) {
 	if !r.done {
 		r.done = true
@@ -77,7 +81,7 @@ func TestAMoveMarkSetBeforeTheEntryWriteReachesARunTheWatchStarted(t *testing.T)
 	t.Parallel()
 	rig := newOutcomeRig(t)
 	gate := newLoopGate(t, rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_move_machine"
 	startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	registeredElsewhere(t, rig, sessionID)
@@ -171,7 +175,7 @@ func TestARefusedRegistrationClearsItsOwnMoveMark(t *testing.T) {
 		if mark, marked := moveMarkOf(rig, sessionID); !marked || !mark.stamped || mark.epoch != 0 {
 			t.Fatalf("after the refusal the mark of %s is %+v (%t), want the landed write's cache mark, stamped with the first bind epoch, 0", sessionID, mark, marked)
 		}
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		rig.awaitStarted(t, sessionID)
 		requireCounts(t, rig.met, outcomeCounts{moveSeries(moveMachine): 1, moveSeries(moveBinding): 0})
 		if move := moveOf(t, rig, sessionID); move.kind != moveMachine {

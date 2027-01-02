@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "receipt": {
+      "$ref": "#/components/schemas/Receipt"
+    },
+    "result": {
+      "enum": [
+        "checkout_mismatch",
+        "repository_corrected"
+      ],
+      "type": "string"
+    },
+    "retired": {
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "type": "object"
+}

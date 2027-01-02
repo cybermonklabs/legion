@@ -9,7 +9,7 @@ const alicePodService = "person-alice";
 
 const alicePod: FakeLauncherCredential = {
   approved_by: "",
-  credential_id: "cred-alice-pod",
+  credential_id: "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5",
   dispatch_scopes: null,
   expired: false,
   expires_at: "2026-11-18T13:00:00Z",
@@ -54,7 +54,7 @@ test("the machine logins section shows a person's pod login as that person's own
     await setLauncherCredentials([alicePod, daemon]);
 
     await page.goto("/credentials/machine");
-    const section = page.getByRole("region", { name: "Machine logins" });
+    const section = page.getByRole("region", { name: "Live logins" });
     const podRow = section.getByRole("row").filter({ hasText: alicePod.credential_id });
     const daemonRow = section.getByRole("row").filter({ hasText: daemon.credential_id });
     await expect(podRow).toHaveCount(1);
@@ -86,5 +86,14 @@ test("the machine logins section shows a person's pod login as that person's own
 
     await expect(podRow).toHaveCount(1);
     await expect(daemonRow).toHaveCount(1);
+
+    page.once("dialog", (dialog) => void dialog.accept());
+    await podRow.getByRole("button", { name: "Revoke" }).click();
+    await expect(podRow).toHaveCount(0);
+    await expect(daemonRow).toHaveCount(1);
+
+    await page.reload();
+    await expect(daemonRow).toHaveCount(1);
+    await expect(podRow).toHaveCount(0);
   });
 });

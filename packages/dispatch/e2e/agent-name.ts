@@ -11,8 +11,7 @@ import {
   mintAgentToken,
   patchIssue,
 } from "./api";
-import { marginCard } from "./editor";
-import { clickWithRendererDiagnosis } from "./settled";
+import { marginCard, openMarginCard } from "./editor";
 
 export const runId = "e2e-run-agent";
 export const stopId = "e2e-stop-agent";
@@ -128,14 +127,24 @@ export function agentIn(scope: Locator, id: string): Locator {
   return scope.locator(`[data-agent-name="${id}"]`).first();
 }
 
+export async function expectAgentNamed(
+  scope: Locator,
+  id: string,
+  name: string,
+  what = "the agent's name"
+): Promise<void> {
+  const agent = agentIn(scope, id);
+  await expect(agent, what).toBeVisible();
+  await expect(agent, what).toContainText(name);
+}
+
 export async function expectAgent(
   scope: Locator,
   id: string,
   shown: { name: string; hidden?: string; running: boolean; link?: "name" | "beside" }
 ): Promise<void> {
   const agent = agentIn(scope, id);
-  await expect(agent).toBeVisible();
-  await expect(agent).toContainText(shown.name);
+  await expectAgentNamed(scope, id, shown.name);
   if (shown.hidden !== undefined) {
     await expect(agent).not.toContainText(shown.hidden);
   }
@@ -158,9 +167,6 @@ export function messageTurn(page: Page, id: string): Locator {
 
 export async function openMarginThread(page: Page, commentId: string): Promise<Locator> {
   const card = marginCard(page, commentId);
-  await clickWithRendererDiagnosis(
-    "the margin thread",
-    card.locator('button[aria-expanded="false"]').first()
-  );
-  return card;
+  await expect(card.locator('button[aria-expanded="false"]').first()).toBeVisible();
+  return openMarginCard(page, commentId);
 }

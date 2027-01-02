@@ -8,17 +8,17 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -149,10 +149,11 @@
+@@ -215,10 +215,11 @@
  	defer w.mu.Unlock()
  	w.seq++
  	call.joined = w.seq
--	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+-	call.presented = s.joinLocked(now, admitted.presented, presented.GrantID, info.password, presented.Operator, call)
 +	// MUTANT: one watch entry for each carried call, which reads its grant for that call alone.
-+	call.presented = s.joinLocked(now, presented.GrantID+"\x00"+id, info.password, presented.Operator, call)
++	call.presented = s.joinLocked(now, admitted.presented, presented.GrantID+"\x00"+id, info.password, presented.Operator, call)
  	call.handled = call.presented
  	if info.handledBy != "" {
--		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
-+		call.handled = s.joinLocked(now, info.grant.GrantID+"\x00"+id, info.handledBy, info.grant.Operator, call)
+-		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
++		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID+"\x00"+id, info.handledBy, info.grant.Operator, call)
  	}
- 	call.handled.carrying++
- 	w.open++
+ 	if info.takesValue() {
+ 		call.handled.carrying++

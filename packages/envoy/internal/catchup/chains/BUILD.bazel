@@ -1,0 +1,61 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "chains",
+    srcs = [
+        "fetch.go",
+        "index.go",
+        "old.go",
+        "page.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/chains",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/copies",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "chains_test",
+    size = "small",
+    srcs = [
+        "index_test.go",
+        "old_test.go",
+        "page_test.go",
+        "reads_live_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":chains"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/copies",
+        "//packages/envoy/internal/catchup/mailrules",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "chains_natslive_test",
+    size = "small",
+    of = "chains_test",
+    args = ["-test.parallel=4"],
+    deadline = 60,
+    tag = "natslive",
+)

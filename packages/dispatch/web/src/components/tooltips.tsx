@@ -1,3 +1,4 @@
+import { PaletteScope, TooltipsOff } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 
 type Words<Key extends string> = { readonly [key in Key]: string };
@@ -52,7 +53,7 @@ export interface PageWords {
     | "version"
   >;
   readonly PROPERTY_LABELS: Words<"advances" | "claim" | "components" | "priority" | "repository">;
-  readonly STATE_LINES: Words<"advances_at_cap" | "github_unreadable" | "subscription_wider">;
+  readonly STATE_LINES: Words<"advances_at_cap" | "closed" | "github_unreadable">;
   readonly issueStatusWord: (token: string) => string;
   readonly pageChrome: Readonly<Record<string, string>>;
   readonly authorText: Readonly<Record<string, string>>;
@@ -71,11 +72,19 @@ export function PageWordsProvider({
   children: ReactNode;
   words: PageWords;
 }): ReactNode {
-  return <SurfaceContext.Provider value={words}>{children}</SurfaceContext.Provider>;
+  return (
+    <SurfaceContext.Provider value={words}>
+      <TooltipsOff>{children}</TooltipsOff>
+    </SurfaceContext.Provider>
+  );
 }
 
 export function useTooltips(): boolean {
   return useContext(SurfaceContext) === null;
+}
+
+export function PagePalette({ children }: { readonly children: ReactNode }): ReactNode {
+  return <PaletteScope name={useTooltips() ? null : "page"}>{children}</PaletteScope>;
 }
 
 export function usePageWords(): PageWords | null {

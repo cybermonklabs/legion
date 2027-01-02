@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type Backend string
@@ -13,18 +14,22 @@ type Backend string
 const (
 	BackendOmp    Backend = "omp"
 	BackendClaude Backend = "claude"
+	BackendCodex  Backend = "codex"
 )
 
+// BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it where
+// acp_roles names the role, and is empty for a backend that the launcher does not run.
 type BackendInfo struct {
-	Name       string
-	Roles      []claim.Role
-	Why        string
-	Runtimes   []string
-	PromptPart string
+	Name         string
+	Roles        []claim.Role
+	Why          string
+	Runtimes     []string
+	PromptPart   string
+	AgentProgram string
 }
 
 var Backends = map[Backend]BackendInfo{
-	BackendOmp: {Name: "OMP", Runtimes: []string{"tmux", "kubernetes"}},
+	BackendOmp: {Name: "OMP", Runtimes: []string{"tmux", "kubernetes"}, AgentProgram: shimwire.AgentProgramOhMyPi},
 	BackendClaude: {
 		Name:  "Claude Code",
 		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
@@ -32,6 +37,15 @@ var Backends = map[Backend]BackendInfo{
 			"Legion's live proofs cover the phase workers' loops on Claude Code",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
+
+		AgentProgram: shimwire.AgentProgramClaudeCode,
+	},
+	BackendCodex: {
+		Name:       "Codex",
+		Roles:      []claim.Role{claim.RoleImplementer},
+		Why:        "native Codex is enabled for the built-in implementation phase",
+		Runtimes:   []string{"tmux", "kubernetes"},
+		PromptPart: "codex-mechanics.md",
 	},
 }
 
@@ -40,6 +54,12 @@ func Of(backend Backend) Backend {
 		return BackendOmp
 	}
 	return backend
+}
+
+func TmuxDispatchUsesOnlyBroker(backends []Backend) bool {
+	return slices.Contains(backends, BackendCodex) && !slices.ContainsFunc(backends, func(backend Backend) bool {
+		return Of(backend) != BackendOmp && backend != BackendCodex
+	})
 }
 
 func BackendNames() []string {

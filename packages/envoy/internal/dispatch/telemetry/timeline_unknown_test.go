@@ -1,7 +1,6 @@
 package telemetry_test
 
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +20,11 @@ const (
 	// unknownSegmentsQuery is TL-2's segments from 10:30 to 11:30 in a view of the timeline's columns.
 	unknownSegmentsQuery = "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, state, detail " +
 		"FROM %s WHERE project = 'TL' AND issue_key = 'TL-2' AND from_at >= '2026-12-11 10:30:00' AND to_at <= '2026-12-11 11:30:00' ORDER BY from_at"
+	unknownHoleSegments = "10:30\t10:32\tstage\timplementer\tqueued\t1\n" +
+		"10:32\t10:40\tstage\timplementer\tworking\t1\n" +
+		"10:40\t11:00\tunknown\tunknown\t\thole\n" +
+		"11:00\t11:20\tstage\timplementer\tworking\t1\n" +
+		"11:20\t11:30\tstage\timplementer\tidle\t1"
 	// unknownClaim is the text of events.issue_intervals' claim of an unknown interval, which the
 	// controls change.
 	unknownClaim = "CAST((h.1, h.2, 0, 'unknown'"
@@ -74,15 +78,8 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	if spans, visits, _ := issueReads(t, store, "TL-2"); spans != spansBefore || visits != visitsBefore {
 		t.Errorf("TL-2's state spans or stage visits changed with the interval:\nspans %s\nwant  %s\nvisits %s\nwant   %s", spans, spansBefore, visits, visitsBefore)
 	}
-	wantSegments := strings.Join([]string{
-		"10:30\t10:32\tstage\timplementer\tqueued\t1",
-		"10:32\t10:40\tstage\timplementer\tworking\t1",
-		"10:40\t11:00\tunknown\tunknown\t\thole",
-		"11:00\t11:20\tstage\timplementer\tworking\t1",
-		"11:20\t11:30\tstage\timplementer\tidle\t1",
-	}, "\n")
-	if got := timelineRows(t, store, live); got != wantSegments {
-		t.Errorf("events.issue_intervals of TL-2:\n got %s\nwant %s", got, wantSegments)
+	if got := timelineRows(t, store, live); got != unknownHoleSegments {
+		t.Errorf("events.issue_intervals of TL-2:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 
 	// The row's insert, with the feed, marks TL-2 changed, so a refresh stores the same segments.
@@ -90,8 +87,8 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 		t.Fatal(err)
 	}
 	refreshTimeline(t, store)
-	if got := timelineRows(t, store, stored); got != wantSegments {
-		t.Errorf("events.issue_timeline of TL-2 after the refresh:\n got %s\nwant %s", got, wantSegments)
+	if got := timelineRows(t, store, stored); got != unknownHoleSegments {
+		t.Errorf("events.issue_timeline of TL-2 after the refresh:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 
 	// Control: events.issue_intervals as the migration before this one makes it reads through the hole.
@@ -207,7 +204,7 @@ const unknownVersion = 20261222150227
 func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, unknownVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), schema, unknownVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", unknownVersion, err)
 	}
 	store.StartReader(t)
@@ -216,20 +213,18 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), unknownHole); err != nil {
 		t.Fatal(err)
 	}
-	settleTimeline(t, store)
+	backdateTimelineChanges(t, store)
+	refreshUntilStored(t, store)
 	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
 	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)
-	before := store.Query(t, telemetrytest.Admin, stored)
-	if strings.Contains(before, "unknown") {
-		t.Fatalf("the release before the migration stores TL-2's hole as unknown:\n%s", before)
-	}
-	wantSegments := strings.Join([]string{
+	wantBefore := strings.Join([]string{
 		"10:30\t10:32\tstage\timplementer\tqueued\t1",
-		"10:32\t10:40\tstage\timplementer\tworking\t1",
-		"10:40\t11:00\tunknown\tunknown\t\thole",
-		"11:00\t11:20\tstage\timplementer\tworking\t1",
+		"10:32\t11:20\tstage\timplementer\tworking\t1",
 		"11:20\t11:30\tstage\timplementer\tidle\t1",
 	}, "\n")
+	if got := store.Query(t, telemetrytest.Admin, stored); got != wantBefore {
+		t.Fatalf("the stored timeline of TL-2 on the release before the migration:\n got %s\nwant %s", got, wantBefore)
+	}
 
 	// Control: the migration with no marks.
 	statements, err := telemetry.Statements(statementFile(t, unknownVersion))
@@ -249,21 +244,19 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	if marks != 1 {
 		t.Fatalf("control: the migration holds %d statements that mark issues changed, want 1", marks)
 	}
-	if got := store.Query(t, telemetrytest.Admin, live); got != wantSegments {
-		t.Fatalf("control: the live timeline of TL-2 after the copy:\n got %s\nwant %s", got, wantSegments)
+	if got := store.Query(t, telemetrytest.Admin, live); got != unknownHoleSegments {
+		t.Fatalf("control: the live timeline of TL-2 after the copy:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 	refreshTimeline(t, store)
-	if got := store.Query(t, telemetrytest.Admin, stored); got != before {
-		t.Errorf("control: with no marks, the stored timeline of TL-2 changed after a refresh:\n got %s\nwant %s", got, before)
+	if got := store.Query(t, telemetrytest.Admin, stored); got != wantBefore {
+		t.Errorf("control: with no marks, the stored timeline of TL-2 changed after a refresh:\n got %s\nwant %s", got, wantBefore)
 	}
 
 	// The migration as the runner applies it, every statement of it again, the marks among them.
-	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
-		t.Fatalf("apply the migration %d: %v", unknownVersion, err)
-	}
+	migrateThrough(t, store, unknownVersion)
 	refreshTimeline(t, store)
-	if got := store.Query(t, telemetrytest.Admin, stored); got != wantSegments {
-		t.Errorf("the stored timeline of TL-2 after the migration and one refresh:\n got %s\nwant %s", got, wantSegments)
+	if got := store.Query(t, telemetrytest.Admin, stored); got != unknownHoleSegments {
+		t.Errorf("the stored timeline of TL-2 after the migration and one refresh:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 }
 

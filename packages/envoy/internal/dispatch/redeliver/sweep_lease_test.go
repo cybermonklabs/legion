@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,7 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -39,10 +41,13 @@ func startSweep(t *testing.T, sweeper *redeliver.Sweeper, interval time.Duration
 		defer close(done)
 		sweeper.Run(ctx, interval, leases)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the running sweep to return after cancellation", done)
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the running sweep to return after cancellation", done)
+		})
+	}
 	t.Cleanup(stop)
 	return stop
 }
@@ -83,10 +88,15 @@ func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
 	testwait.Receive(t, "the other caller to take the webhook-redelivery lease", taken)
 
 	github := &countingGitHub{}
-	sweeper := &redeliver.Sweeper{GitHub: github, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	state := openState(t)
+	sweeper := &redeliver.Sweeper{
+		GitHub: github,
+		Open:   func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
+		Logger: slog.New(slog.DiscardHandler),
+	}
 	stop := startSweep(t, sweeper, time.Hour, leases)
-	testwait.Until(t, "the running sweep to report skipping the "+webhookRedeliveryLease+" lease", func() (*lockedBuffer, bool) {
-		return logs, logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease) > 0
+	line := testwait.Next(t, "the running sweep to try the "+webhookRedeliveryLease+" lease", logs.Stream(), func(line string) bool {
+		return strings.Contains(line, " lease="+webhookRedeliveryLease+" ") || strings.HasSuffix(line, " lease="+webhookRedeliveryLease)
 	})
 	stop()
 	releaseHolder()
@@ -95,6 +105,9 @@ func TestARunningSweepWhoseLeaseIsHeldElsewhereListsNothing(t *testing.T) {
 	}
 	if calls := github.calls.Load(); calls != 0 {
 		t.Fatalf("the sweep made %d GitHub calls under a lease held elsewhere; want none", calls)
+	}
+	if !strings.Contains(line, `msg="dispatch duty: leased pass skipped"`) {
+		t.Fatalf("the running sweep did not report skipping the held %s lease:\n%s", webhookRedeliveryLease, logs)
 	}
 }
 
@@ -122,18 +135,6 @@ func (e *sweepEvents) list() []string {
 	return slices.Clone(e.events)
 }
 
-func (e *sweepEvents) count(name string) int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	n := 0
-	for _, event := range e.events {
-		if event == name {
-			n++
-		}
-	}
-	return n
-}
-
 type recordingGitHub struct{ events *sweepEvents }
 
 func (g recordingGitHub) DeliveryPage(context.Context, string) (githubapp.DeliveryPage, error) {
@@ -148,6 +149,7 @@ var errNoStateInABubble = errors.New("the schedule's test opens no state")
 const sweepTime = 10 * time.Second
 
 type sweepLease struct {
+	sweep   func()
 	mu      sync.Mutex
 	took    []time.Time
 	gave    []time.Time
@@ -164,7 +166,7 @@ func (l *sweepLease) exclusive(ctx context.Context, _ *slog.Logger, _ duty.Lease
 	l.periods = append(l.periods, period)
 	l.mu.Unlock()
 	pass(ctx)
-	time.Sleep(sweepTime)
+	l.sweep()
 	l.mu.Lock()
 	l.gave = append(l.gave, time.Now())
 	l.mu.Unlock()
@@ -217,9 +219,11 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 			redeliver.FixJitter(t, draws.draw)
 			synctest.Test(t, func(t *testing.T) {
 				logs := &lockedBuffer{}
-				lease := &sweepLease{}
+				lease := &sweepLease{sweep: func() { time.Sleep(sweepTime) }}
 				sweeper := &redeliver.Sweeper{
-					Open:   func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNoStateInABubble },
+					Open: func(context.Context) (envoybustest.KeyValue, error) {
+						return envoybustest.KeyValue{}, errNoStateInABubble
+					},
 					Logger: slog.New(slog.NewTextHandler(logs, nil)),
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -280,6 +284,83 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 	}
 }
 
+//nolint:paralleltest // it replaces the default logger (captureDefaultLogs), where the lease logs.
+func TestAPassThatSpentItsRequestsIsFollowedAtOnceUnderTheLease(t *testing.T) {
+	leases := redeliverTestLeases(t)
+	logs := captureDefaultLogs(t)
+	h := newHarnessWithoutRateStore(t)
+	h.clock.Set(h.clock.Now().Truncate(redeliver.Interval))
+	h.sweptUpToNow()
+	for i := range 5 {
+		h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
+	}
+	const pace = time.Minute
+	sweeper := h.sweeper()
+	sweeper.MaxRequests, sweeper.Pace = 2, pace
+	start := h.clock.Now()
+	stop := startSweep(t, sweeper, redeliver.Interval, leases)
+	for request := 1; request <= 5; request++ {
+		h.clock.AwaitArmedAt(t, fmt.Sprintf("the pause after request %d", request), h.clock.Now().Add(pace))
+		if got := len(h.requests()); got != request {
+			t.Fatalf("%s after the first request %d were sent, want %d: one each minute, across the passes", h.clock.Now().Sub(start), got, request)
+		}
+		h.clock.Advance(pace)
+	}
+	testwait.Next(t, "the third pass to end", h.logs.Stream(), func(line string) bool {
+		return strings.Contains(line, `msg="webhook redelivery sweep"`) && strings.Contains(line, " capped=false")
+	})
+	h.clock.AwaitArmed(t, "the wait after a pass with requests to spare", 1)
+	stop()
+	if got := h.logs.count("webhook redelivery sweep", " capped=true"); got != 2 {
+		t.Errorf("%d passes ended at their cap, want 2:\n%s", got, h.logs)
+	}
+	if skipped := logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease); skipped != 0 {
+		t.Errorf("%d passes were skipped, want none: each pass that spent its requests lasts longer than the lease's period\n%s", skipped, logs)
+	}
+}
+
+func TestACappedPassWaitsAnIntervalWhereAnotherProcessTookTheLease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		listed func(*harness)
+	}{
+		{"after a pass that read the whole list", func(*harness) {}},
+		{"after a pass whose listing failed", func(h *harness) { h.webhook.FailListingAfter(0, http.StatusBadGateway) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessWithoutRateStore(t)
+			h.sweptUpToNow()
+			for i := range 3 {
+				h.due(fmt.Sprintf("guid-%d", i), "push", http.StatusServiceUnavailable, 0, time.Hour)
+			}
+			tc.listed(h)
+			sweeper := h.sweeper()
+			sweeper.MaxRequests = 1
+			var tries atomic.Int64
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				sweeper.RunUnderLease(ctx, redeliver.Interval, func(ctx context.Context, _ *slog.Logger, _ duty.Leases, _ string, _ time.Time, _ time.Duration, pass func(context.Context)) bool {
+					if tries.Add(1) == 2 {
+						return false
+					}
+					pass(ctx)
+					return true
+				})
+			}()
+			h.clock.AwaitArmed(t, "the wait of the process that lost the lease", 1)
+			if got, asked := tries.Load(), len(h.requests()); got != 2 || asked != 1 {
+				t.Errorf("before its wait the process tried the lease %d times and sent %d requests, want 2 and 1: one capped pass, one try the other process won, then the wait", got, asked)
+			}
+			cancel()
+			testwait.Receive(t, "the running sweep to return after cancellation", done)
+		})
+	}
+}
+
 //nolint:paralleltest // it writes the package variable jittered (redeliver.FixJitter) and replaces the default logger (captureDefaultLogs).
 func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	const sweeps = 4
@@ -297,21 +378,21 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 	swept := &lockedBuffer{}
 	sweeper := &redeliver.Sweeper{
 		GitHub: recordingGitHub{events: events},
-		Open:   func(context.Context) (bus.KeyValue, error) { return state, nil },
+		Open:   func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		Logger: slog.New(slog.NewTextHandler(io.MultiWriter(events, swept), nil)),
 		Clock:  fake,
 	}
 	stop := startSweep(t, sweeper, redeliver.Interval, leases)
 	for sweep := 1; sweep <= sweeps; sweep++ {
-		testwait.Until(t, fmt.Sprintf("sweep %d to end", sweep), func() (string, bool) {
-			if skipped := logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease); skipped != 0 {
-				t.Fatalf("sweep %d was skipped: a wait longer than the lease period should reach the next period\n%s", sweep, logs)
-			}
-			return fmt.Sprintf("events %q; lease log:\n%s; sweep log:\n%s", events.list(), logs, swept), events.count("end") >= sweep
-		})
+		due = due.Add(wait)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the running sweep to arm its wait after pass %d", sweep), due)
+		if skipped := logs.count("dispatch duty: leased pass skipped", "lease="+webhookRedeliveryLease); skipped != 0 {
+			t.Fatalf("sweep %d was skipped: a wait longer than the lease period should reach the next period\n%s", sweep, logs)
+		}
+		if completed := swept.count("webhook redelivery sweep"); completed != sweep {
+			t.Fatalf("after sweep %d, got %d completed sweeps\nlease log:\n%s\nsweep log:\n%s", sweep, completed, logs, swept)
+		}
 		if sweep < sweeps {
-			due = due.Add(wait)
-			fake.AwaitArmedAt(t, "the running sweep to arm the next wait", due)
 			fake.Advance(wait)
 		}
 	}
@@ -329,13 +410,10 @@ func TestNoSweepOfALoneProcessIsSkippedAsAPeriodAlreadyServed(t *testing.T) {
 		t.Errorf("%d sweeps were skipped, want none: a wait longer than the lease's period of 0.9 of an interval reaches the next period\n%s", skipped, logs)
 	}
 	var want []string
-	for sweep := 1; sweep <= sweeps; sweep++ {
-		if sweep > 1 {
-			want = append(want, "wait")
-		}
-		want = append(want, "list", "end")
+	for range sweeps {
+		want = append(want, "list", "end", "wait")
 	}
-	if got := events.list(); len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
-		t.Errorf("the running sweep did %q, want %q first", got, want)
+	if got := events.list(); !slices.Equal(got, want) {
+		t.Errorf("the running sweep did %q, want %q", got, want)
 	}
 }

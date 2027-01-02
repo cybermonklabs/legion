@@ -31,13 +31,11 @@ func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, er
 		if recorded[migration.Version] {
 			continue
 		}
-		ran, err := p.applyMigration(ctx, migration)
+		added, err := p.applyMigration(ctx, migration)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
 		}
-		if ran {
-			applied++
-		}
+		applied += added
 	}
 	return applied, nil
 }
@@ -62,36 +60,55 @@ func recordedVersions(ctx context.Context, tx pgx.Tx) (map[int]bool, error) {
 	return recorded, nil
 }
 
-func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migration) (bool, error) {
+func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migration) (int, error) {
 	session, err := p.Session(ctx)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	defer session.release(ctx, migration.Name)
-	ran := false
-	err = session.Migrate(ctx, func(ctx context.Context, tx *MigrationTx) error {
+	var added int
+	err = session.MigrateUngated(ctx, func(ctx context.Context, tx *MigrationTx) error {
 		recorded, err := versionRecorded(ctx, tx, migration.Version)
 		if err != nil || recorded {
 			return err
 		}
+		if migration.Version == migrations.RetainedTaskHistory {
+			if _, err := tx.Exec(ctx, `select set_config('legion.migrating_project', $1, true)`, p.GateProject()); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
 		}
-		if migration.Version > math.MaxInt32 {
+		if migration.Version > math.MaxInt32 || migration.SatisfiesVersion > math.MaxInt32 {
 			if err := widenSchemaVersion(ctx, tx); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version); err != nil {
-			return fmt.Errorf("record version %d: %w", migration.Version, err)
+		added, err = recordVersion(ctx, tx, migration.Version)
+		if err != nil || migration.SatisfiesVersion == 0 {
+			return err
 		}
-		ran = true
-		return nil
+		recorded, err = versionRecorded(ctx, tx, migration.SatisfiesVersion)
+		if err != nil || recorded {
+			return err
+		}
+		satisfied, err := recordVersion(ctx, tx, migration.SatisfiesVersion)
+		added += satisfied
+		return err
 	})
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	return ran, nil
+	return added, nil
+}
+
+func recordVersion(ctx context.Context, tx *MigrationTx, version int) (int, error) {
+	tag, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", version)
+	if err != nil {
+		return 0, fmt.Errorf("record version %d: %w", version, err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 type MigrationTx struct{ tx pgx.Tx }
@@ -108,7 +125,7 @@ func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return t.tx.QueryRow(ctx, sql, storableArgs(args)...)
 }
 
-func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
+func (s *Session) MigrateUngated(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
 	s.reset = true
 	return pgx.BeginTxFunc(ctx, s.conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {

@@ -89,6 +89,7 @@ func TestThePodUpdateAnswersTheDaemonsRoundOrItsRefusal(t *testing.T) {
 		"LEGION-215": {&PodUpdateRefused{Refusal: PodUpdateNotRecorded, Message: "no claim of LEGION-215 recorded the update round within 30s"}, http.StatusServiceUnavailable, "POD_UPDATE_NOT_RECORDED", ""},
 		"LEGION-216": {&PodUpdateRefused{Refusal: PodUpdateBusy, Message: "a sweep of this daemon's update rounds held its walk over the project's issues until the request for LEGION-216 ended", RetryAfter: time.Minute},
 			http.StatusServiceUnavailable, "POD_UPDATE_BUSY", "60"},
+		"LEGION-217": {&PodUpdateRefused{Refusal: PodUpdateDiskIncompatible, Message: "LEGION-217 keeps its pod and retained disk until the storage settings match"}, http.StatusConflict, "POD_UPDATE_DISK_INCOMPATIBLE", ""},
 	}
 	h, _, logs := podUpdateHarness(t, func(issue string) (PodUpdateResponse, error) {
 		if row, refused := refusals[issue]; refused {

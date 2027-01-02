@@ -205,9 +205,8 @@ export async function forwardIssues(
       item.key === world.issue || item.key === world.parent || item.key === world.rootIssue
         ? ["legion"]
         : undefined;
-    let status = item.status;
-    if (world.moment === "child-status" && item.key === world.child?.issue) status = "backlog";
-    if (world.moment === "retro-closed" && item.key === world.issue) status = "in_progress";
+    const status =
+      world.moment === "retro-closed" && item.key === world.issue ? "in_progress" : item.status;
     await patchIssue(item.key, { status, labels }, person);
   }
   if (input?.kind === "envoy") {

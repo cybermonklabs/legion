@@ -28,7 +28,7 @@ select 'transaction_events' as section,
        array_to_string(e.published_destinations, ' ') as published_destinations,
        coalesce(e.refused_destinations::text, '') as refused_destinations
 from created c
-join events e
+join event_delivery e
   on e.created_at = c.created_at
  and (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id or e.project_key = c.project_key)
 order by e.seq;
@@ -64,7 +64,7 @@ with target as (
     left join artifacts ar on ar.id = c.artifact_id
     left join lateral (
         select ev.published_at, ev.created_at
-        from events ev
+        from event_delivery ev
         where ev.type = 'comment.created' and ev.payload ->> 'id' = c.id::text
         order by ev.id
         limit 1
@@ -105,7 +105,7 @@ cross join lateral (
 
 -- thread: the thread the comment is in, oldest first - the ask and every reply under it for an ask
 -- thread, else the root comment and every reply to it. The ask's state is the one its node holds,
--- as every read of an ask shows it (asks.NodeStateOf): the answer_state value that stands on
+-- as every read of an ask shows it (asks/rows.NodeStateOf): the answer_state value that stands on
 -- the node where the row names one, open where the node holds none, and the row's own state where
 -- the row names no node.
 with this as (

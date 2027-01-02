@@ -4,7 +4,24 @@
     "key": {
       "type": "string"
     },
+    "plan_needed_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "title": {

@@ -87,6 +87,94 @@ func TestCookieRequestRecordsLastRequestOnlyWithoutAConfirmer(t *testing.T) {
 	}
 }
 
+func TestRequestIdentityForReusesWarmCookieIdentityRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	keys := auth.SingleSigningKey("test-cookie-key")
+	const login = "warm-cookie@example.test"
+	seedPeople := peoplestore.NewPgPeopleStore(database.Pool, keys, nil)
+	seedSessions := peoplestore.NewPgSessionStore(database.Pool)
+	if err := seedPeople.SignIn(ctx, login, "test-refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := seedSessions.EnsureSession(ctx, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, keys, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		boot   bootConfig
+		signIn *oidc.CodeFlow
+	}{
+		{
+			name:   "sign-in issuer with membership confirmer",
+			boot:   bootConfig{SignInIssuer: "https://id.example"},
+			signIn: &oidc.CodeFlow{},
+		},
+		{
+			name: "dev sign-in without membership confirmer",
+			boot: bootConfig{DevSignIn: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := &storetest.SentStatements{}
+			recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
+			people := peoplestore.NewPgPeopleStore(recorded.Pool, keys, nil)
+			sessions := peoplestore.NewPgSessionStore(recorded.Pool)
+			fake := clocktest.New(time.Now())
+			cache := identity.NewCache(fake)
+			id := requestIdentityFor(tc.boot, keys, people, sessions, tc.signIn, cache)
+
+			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/", nil)
+			request.AddCookie(cookie)
+
+			statementsSince := func(from int) []storetest.SentStatement {
+				t.Helper()
+				if blind := sent.Blind(); len(blind) != 0 {
+					t.Fatalf("the statement recorder could not read %v", blind)
+				}
+				var out []storetest.SentStatement
+				for _, st := range sent.Statements()[from:] {
+					if st.SQL != storetest.PoolPing {
+						out = append(out, st)
+					}
+				}
+				return out
+			}
+
+			beforeCold := len(sent.Statements())
+			if got, err := id.Login(request); got != login || err != nil {
+				t.Fatalf("cold cookie login = %q, %v; want %q, nil", got, err, login)
+			}
+			if coldStatements := statementsSince(beforeCold); len(coldStatements) == 0 {
+				t.Fatalf("cold cookie login sent no statements; warm-reuse assertion would be vacuous")
+			}
+
+			beforeWarm := len(sent.Statements())
+			if got, err := id.Login(request); got != login || err != nil {
+				t.Fatalf("warm cookie login = %q, %v; want %q, nil", got, err, login)
+			}
+			if warmStatements := statementsSince(beforeWarm); len(warmStatements) != 0 {
+				t.Fatalf("warm cookie login sent %d statement(s), want 0: %+v", len(warmStatements), warmStatements)
+			}
+
+			fake.Advance(identity.IdentityCacheTTL)
+			beforeExpired := len(sent.Statements())
+			if got, err := id.Login(request); got != login || err != nil {
+				t.Fatalf("expired cookie login = %q, %v; want %q, nil", got, err, login)
+			}
+			if expiredStatements := statementsSince(beforeExpired); len(expiredStatements) == 0 {
+				t.Fatalf("expired cookie login after %s sent no statements; want a fresh identity read", identity.IdentityCacheTTL)
+			}
+		})
+	}
+}
+
 func retirePlainRefreshTokensJob(t *testing.T) bootRepairJob {
 	t.Helper()
 	const name = "retire-plain-refresh-tokens"

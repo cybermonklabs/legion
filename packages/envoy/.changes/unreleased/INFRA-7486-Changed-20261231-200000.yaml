@@ -1,0 +1,8 @@
+kind: Changed
+body: |
+  The code that the Dispatch API's subjects share compiles in one package for each of documents,
+  conversations, Legion, checks, requests, search, the graph and issues, beside a smaller core. The
+  routes, requests and answers do not change.
+time: 2026-12-31T20:00:00Z
+custom:
+    Issue: INFRA-7486

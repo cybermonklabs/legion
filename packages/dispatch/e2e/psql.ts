@@ -4,7 +4,7 @@ import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
 import { stackValue } from "./harness-ports";
-import { splitDatabaseUrl } from "./pg-url";
+import { DatabaseUrlRefused, splitDatabaseUrl } from "./pg-url";
 
 const execFileAsync = promisify(execFile);
 
@@ -19,12 +19,19 @@ function psqlCommand(
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
   );
-  if (split.password !== undefined) env.PGPASSWORD = split.password;
+  if (split.password !== undefined) {
+    if (env.PGSERVICE !== undefined) {
+      throw new DatabaseUrlRefused(
+        "refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)"
+      );
+    }
+    env.PGPASSWORD = split.password;
+  }
   env.PGAPPNAME = applicationName;
   return { args: [split.url, ...rest], env };
 }
 
-function databaseUrl(): string {
+export function databaseUrl(): string {
   const deployed = process.env.PLAYWRIGHT_BASE_URL
     ? process.env.PLAYWRIGHT_DATABASE_URL
     : undefined;
@@ -98,13 +105,20 @@ function markedStream(stream: Readable): MarkedStream {
 
 const messageLine = /^(?:WARNING|NOTICE): /;
 
-function forwardMessages(stream: Readable, muted: () => boolean): void {
+function forwardMessages(
+  stream: Readable,
+  muted: () => boolean,
+  heard: () => ((line: string) => void) | undefined
+): void {
   let partial = "";
   stream.on("data", (chunk: string) => {
     const lines = `${partial}${chunk}`.split("\n");
     partial = lines.pop() ?? "";
     for (const line of lines) {
-      if (!muted() && messageLine.test(line)) process.stderr.write(`${line}\n`);
+      if (!muted() && messageLine.test(line)) {
+        process.stderr.write(`${line}\n`);
+        heard()?.(line);
+      }
     }
   });
 }
@@ -114,13 +128,14 @@ type Session = {
   out: MarkedStream;
   errors: MarkedStream;
   rollingBack: boolean;
+  heard?: (line: string) => void;
 };
 
 let session: Session | null = null;
 process.once("exit", () => session?.child.kill());
 
-function startSession(url: string): Session {
-  const command = psqlCommand(url, ["-X", "-v", "VERBOSITY=verbose", "-tA"]);
+function startSession(url: string, applicationName = harnessApplicationName): Session {
+  const command = psqlCommand(url, ["-X", "-v", "VERBOSITY=verbose", "-tA"], applicationName);
   const child = spawn("psql", command.args, { env: command.env });
   const started: Session = {
     child,
@@ -128,7 +143,11 @@ function startSession(url: string): Session {
     errors: markedStream(child.stderr),
     rollingBack: false,
   };
-  forwardMessages(child.stderr, () => started.rollingBack);
+  forwardMessages(
+    child.stderr,
+    () => started.rollingBack,
+    () => started.heard
+  );
   const lose = (error: Error): void => {
     if (session === started) session = null;
     started.out.fail(error);
@@ -191,12 +210,28 @@ async function runStatements(open: Session, statements: readonly string[]): Prom
 let busy = false;
 
 export async function sql(...statements: string[]): Promise<string> {
-  if (busy) return sqlAt(databaseUrl(), statements);
+  return sqlHeard(undefined, ...statements);
+}
+
+export async function sqlHeard(
+  heard: ((line: string) => void) | undefined,
+  ...statements: string[]
+): Promise<string> {
+  if (busy) {
+    const { stdout, stderr } = await sqlAtHeard(databaseUrl(), statements);
+    if (heard !== undefined) {
+      for (const line of stderr.split("\n")) if (messageLine.test(line)) heard(line);
+    }
+    return stdout;
+  }
+  session ??= startSession(databaseUrl());
+  const open = session;
+  open.heard = heard;
   busy = true;
   try {
-    session ??= startSession(databaseUrl());
-    return await runStatements(session, statements);
+    return await runStatements(open, statements);
   } finally {
+    open.heard = undefined;
     busy = false;
   }
 }
@@ -206,8 +241,8 @@ export interface PsqlConnection {
   close(): void;
 }
 
-export function openPsql(url: string): PsqlConnection {
-  const open = startSession(url);
+export function openPsql(url: string, applicationName?: string): PsqlConnection {
+  const open = startSession(url, applicationName);
   return {
     query: (...statements: string[]) => runStatements(open, statements),
     close: () => {
@@ -216,11 +251,24 @@ export function openPsql(url: string): PsqlConnection {
   };
 }
 
+export function resetSession(): void {
+  session?.child.kill();
+  session = null;
+}
+
 export async function sqlAt(
   url: string,
   statements: readonly string[],
   signal?: AbortSignal
 ): Promise<string> {
+  return (await sqlAtHeard(url, statements, signal)).stdout;
+}
+
+async function sqlAtHeard(
+  url: string,
+  statements: readonly string[],
+  signal?: AbortSignal
+): Promise<{ stdout: string; stderr: string }> {
   const command = psqlCommand(url, [
     "-X",
     "-v",
@@ -230,8 +278,53 @@ export async function sqlAt(
     "-tA",
     ...statements.flatMap((statement) => ["-c", statement]),
   ]);
-  const { stdout } = await execFileAsync("psql", command.args, { env: command.env, signal });
-  return stdout.trim();
+  const { stdout, stderr } = await execFileAsync("psql", command.args, {
+    env: command.env,
+    signal,
+  });
+  return { stdout: stdout.trim(), stderr };
+}
+
+/** The database that a stack's own servers use. */
+export const stackDatabaseName = "dispatch_e2e";
+
+/** The migrated copy of it in the harness's template clusters. It takes no connection, since one would block a copy. */
+export const migratedDatabaseName = "dispatch_e2e_migrated";
+
+/** Makes a database for a server of a test's own, already migrated where the stack's Postgres can copy one. */
+export async function createServerDatabase(server: string, name: string): Promise<void> {
+  const migrated = await sqlAt(server, [
+    `select datname from pg_database where datname = '${migratedDatabaseName}'`,
+  ]);
+  if (migrated === "") {
+    console.error(
+      `e2e/psql.ts: this Postgres holds no ${migratedDatabaseName}, so ${name} starts empty and its server migrates it`
+    );
+    await sqlAt(server, [`create database ${name}`]);
+    return;
+  }
+  // Postgres keeps a database's settings outside it: a copy has none of those a migration made,
+  // and the copy records that migration as applied.
+  await sqlAt(server, [
+    `create database ${name} template ${migratedDatabaseName}`,
+    `do $$
+    declare statement text;
+    begin
+      for statement in
+        select format('alter %sdatabase %I set %s = %L',
+          case when owner.rolname is null then '' else format('role %I in ', owner.rolname) end,
+          '${name}', split_part(setting, '=', 1), substr(setting, strpos(setting, '=') + 1))
+        from pg_db_role_setting
+        join pg_database on pg_database.oid = setdatabase
+        left join pg_roles owner on owner.oid = setrole,
+        unnest(setconfig) setting
+        where datname = '${stackDatabaseName}'
+      loop
+        execute statement;
+      end loop;
+    end
+    $$`,
+  ]);
 }
 
 export async function dropDatabase(server: string, name: string): Promise<void> {

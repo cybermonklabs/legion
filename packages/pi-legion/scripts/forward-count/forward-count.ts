@@ -2,14 +2,12 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type {
-  Comment,
-  IssueCoverage,
-  IssueSteps,
-  MessageRead,
-  StepRecord,
-} from "@legion/contracts";
+import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/contracts";
+import type { PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { everyRow } from "@legion/contracts/whole-list";
 import { bearerCredential } from "@legion/envoy-client/bearer";
+import { listMoved } from "@legion/envoy-client/dispatch-http";
 import {
   mapLimit,
   ProductionDispatch,
@@ -19,6 +17,11 @@ import {
 
 const DAY_MS = 86_400_000;
 const STORE_RESULT_BYTES = 40_000;
+
+const COMMIT_ID = COMMIT_ID_PATTERN.source.slice(1, -1);
+const MATCH_HEAD_COMMIT = new RegExp(String.raw`--match-head-commit[= ]+(${COMMIT_ID})\b`);
+const HEAD_REF_OID = new RegExp(String.raw`"headRefOid"\s*:\s*"(${COMMIT_ID})"`);
+const HEAD_SHA = new RegExp(String.raw`"head"\s*:\s*\{[^}]*"sha"\s*:\s*"(${COMMIT_ID})"`);
 
 type Phase = "retro" | "merge";
 type ReadState = "read" | "unread";
@@ -311,7 +314,7 @@ function githubRead(
     const after = words.slice(1);
     if (after[0] === "api") return { place: "gh api", merge: null };
     if (after[0] === "pr" && after[1] === "merge") {
-      const head = /--match-head-commit[= ]+([0-9a-f]{40})/.exec(command)?.[1] ?? null;
+      const head = MATCH_HEAD_COMMIT.exec(command)?.[1] ?? null;
       return { place: "gh pr merge --match-head-commit", merge: head };
     }
     if (after[0] === "pr" && after[1] !== undefined)
@@ -334,10 +337,7 @@ function answerOfPayload(text: string): { value: AnswerValue; head: string | nul
     /"mergeStateStatus"\s*:\s*"([A-Za-z_]+)"/.exec(text)?.[1] ??
     /"mergeable_state"\s*:\s*"([A-Za-z_]+)"/.exec(text)?.[1];
   if (mergeable === undefined && status === undefined) return null;
-  const head =
-    /"headRefOid"\s*:\s*"([0-9a-f]{40})"/.exec(text)?.[1] ??
-    /"head"\s*:\s*\{[^}]*"sha"\s*:\s*"([0-9a-f]{40})"/.exec(text)?.[1] ??
-    null;
+  const head = HEAD_REF_OID.exec(text)?.[1] ?? HEAD_SHA.exec(text)?.[1] ?? null;
   const state = (status ?? "").toUpperCase();
   const merge = (mergeable ?? "").toUpperCase();
   const blocked =
@@ -1199,7 +1199,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     const phaseSteps = new Map<string, { issue: string; task: string; record: StepRecord }>();
     const reads = await mapLimit(issues, 8, async (issue) => {
       try {
-        return await dispatch.get<IssueSteps>(`/api/v1/issues/${issue.key}/steps`);
+        return { issue: issue.key, tasks: await issueStepTasks(dispatch, issue.key) };
       } catch (error) {
         cannotRead(project, `the steps of ${issue.key} did not answer: ${messageOf(error)}`);
         return null;
@@ -1207,7 +1207,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     });
     for (const read of reads) {
       if (read === null) continue;
-      for (const task of read.tasks ?? []) {
+      for (const task of read.tasks) {
         const steps = task.steps ?? [];
         for (const record of steps) {
           if (record.kind !== "retro" && record.kind !== "merge") continue;
@@ -1463,6 +1463,16 @@ export function buildReturnLine(
   };
 }
 
+function issueStepTasks(dispatch: DispatchReader, issue: string): Promise<StepTask[]> {
+  const route = ["api", "v2", "issues", issue, "step-tasks"];
+  return everyRow<StepTask>(
+    ({ limit, offset }) =>
+      dispatch.get<PageOfStepTask>(`/${route.join("/")}?limit=${limit}&offset=${offset}`),
+    ({ task }) => task,
+    listMoved(route)
+  );
+}
+
 async function issueEvents(dispatch: DispatchReader, issue: string): Promise<EventRead[]> {
   const events: EventRead[] = [];
   const limit = 200;
@@ -1514,9 +1524,10 @@ export async function headOf(
 ): Promise<string | null> {
   if (record.report !== null && record.report !== "") {
     try {
-      const handoff = await dispatch.get<{ body: string }>(`/api/v1/handoffs/${record.report}`);
-      const head = /"head"\s*:\s*"([0-9a-f]{40})"/.exec(handoff.body)?.[1];
-      if (head !== undefined) return head;
+      const handoff = await dispatch.get<{ body: string }>(`/api/v2/handoffs/${record.report}`);
+      const report: unknown = JSON.parse(handoff.body);
+      const head = isObject(report) ? report.head : undefined;
+      if (typeof head === "string" && COMMIT_ID_PATTERN.test(head)) return head;
     } catch {}
   }
   if (pull === null) return null;

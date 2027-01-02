@@ -208,7 +208,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			}
 			marked := storedRoleClaim(t, reg, role)
 			want := stored
-			want.HandedBack, want.Revision = true, marked.Revision
+			want.HandedBack, want.Revision, want.Created = true, marked.Revision, marked.Created
 			if marked.Revision == stored.Revision || !reflect.DeepEqual(marked, want) {
 				t.Fatalf("the claim after the hand-back is %+v, want %+v marked handed back and nothing else changed", marked, stored)
 			}
@@ -219,7 +219,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
 			racing := raceFirstMarkWith(reg, func() {
-				if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, "", 0, roleEpochStatement{}); err != nil {
+				if _, err := reg.renewRoleClaim(context.Background(), role, holder, "", 0, roleEpochStatement{}); err != nil {
 					t.Errorf("the holder's renewal that wins the race: %v", err)
 				}
 			})
@@ -242,7 +242,7 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 			reg, advance, stored := storeEarlierClaim(t, "")
 			advance(beat)
 			racing := raceFirstMarkWith(reg, func() {
-				if _, _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
+				if _, err := reg.renewRoleClaim(context.Background(), role, holder, roleClaimInstance, 0, roleEpochStatement{}); err != nil {
 					t.Errorf("the first heartbeat that adopts the claim: %v", err)
 				}
 			})

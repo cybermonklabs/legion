@@ -9,10 +9,11 @@ This package has no `AGENTS.md` or `README.md`.
 
 - The exchange: presents a subject token, proves a key of its own, and renews the token in hand.
 
-- Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
+- Identity sources: a pod's projected token, an OIDC token a file holds (a JWT that one of the broker's configured OIDC issuers signs), a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
 
 - The token file: the session runtime alone exchanges and renews the token.
   The client opens the file at each use and proves the session key, so it observes a replacement made with rename and never trades for a missing or expired token.
+  It reads the session's mail path, its problem and how often the path was changed from the file where the runtime wrote them there, and a file without them still reads.
 
 - Sign-ins: where a person's sign-in on this machine lives, which person a session acts for, the sign-in client that renews it, which the environment names or else the machine's settings file `~/.config/agent-secrets/config` (`src/settings-file.ts`), read as `agent-secrets` reads it, and when a sign-in this machine cannot renew is passed over for the machine's own identity.
 
@@ -52,6 +53,25 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
   On a machine whose name lookups stall for minutes, half a life leaves the retry loop the other half to renew in, where the renewal at five minutes before the expiry left it five minutes.
   While that token is live, the loop's waits are at most half of what is left of it and at least a second, unless a 503's `Retry-After` asks for longer: after a failed trade, the next lands before the token lapses where that wait and a trade the broker answers both fit in what the token has left (`#retried`).
 
+- The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
+  So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.
+
+- This client keeps the error of its last failed trade until a trade brings a token (`whyNone`), since a host without a path names it to its agent.
+
+- An answer with the problem `another_list` also says in which parts the token's list of projects differs from the one that another connection of its session holds (`envoy_list_differs`).
+  The hub admits that same token once the other list is free, so this client renews it at half its life, as any other.
+  A connection's keeper trades once more at the hub's second refusal of it, as for any other token too.
+  A token file hands on both fields.
+  This client takes from `envoy_list_differs` only the words `projects`, `access` and `identity`, since hosts show them to a person and to an agent.
+
+- A client whose host names mail paths also asks for the word `member` in its token's rights (`envoy_member`): `full` for a person who sees every public project, `limited` for one who sees only the projects that name them.
+  It has no option of its own, since only the services of the new mail path read the word.
+  A host that names no path does not ask for it, because a role service that does not know the word refuses rights that have it.
+  The client hands the word on and never acts on it.
+
+- Each trade names the sessions that its session replaces until the hub has admitted a connection of the session.
+  This client opens no connection, so its host calls `admitted()`.
+
 - The retry loop's trade sends its form as a stream of the form's bytes, framed by their length, because Bun reads a stream body only once the connection is open and the request's headers are written.
   The stream pulls only when read, so a trade that runs out of time says whether the runtime began reading its body, and names an answer that never came back only where it did.
 
@@ -59,6 +79,7 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 It is private and never published, and has no build of its own: the plugins inline it in their bundles.
 `bun run test` runs its suite under the row-deadline preload; Bazel gives it the Go corpora it replays (`BUILD.bazel`).
+Bazel runs the device-login and renewal-cycle cases in separate small targets so that their local brokers do not add to the general suite's deadline.
 
 ## Where to start
 

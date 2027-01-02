@@ -6,17 +6,17 @@ import type {
   IssueAskRow,
   MessageWithTrees,
   ReferenceTarget,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { LINE_FEED } from "../../decision-card/stored-reading";
 import { isBlockItemKind } from "../../refs/block-reference";
+import { edgeCase } from "../../refs/edge-names";
 import { listItemNumber } from "../../refs/markdown-engine";
 import { isPartyRoute } from "../../refs/party-references";
 import { citesPost } from "../../refs/post-citation";
-import type { DispatchReferenceRoute, PartyRoute } from "../../refs/routes";
 import { firstWordedBlock, wordsOf } from "../../refs/tree-fragment";
 import { drawnLine, firstLineOf } from "../first-line";
+import { kindWord } from "../node-row-chip";
 import type { LineNames } from "../one-line";
-import { NODE_REFERENCES_WORDS } from "../page-words";
 import {
   knownIssueKeys,
   plainReferenceWords,
@@ -120,7 +120,7 @@ export function referenceRows(
       at: held?.at ?? edge.created_at,
       code: line.code,
       key,
-      kind: edge.kind,
+      kind: edgeCase(edge.kind, edge.node.kind),
       nodeKind,
       ref: item?.ref ?? edge.node.ref,
       source: edge.node.issue_key ?? edge.node.project,
@@ -191,30 +191,11 @@ function namedWords(
   for (const one of found) {
     written += whole.slice(at, one.start);
     if ((names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
-      written += unnamedWords(one.route);
+      written += kindWord(one.route, issue);
     } else {
       written += plainReferenceWords(one, { edited: known.edited, names }, issue);
     }
     at = one.end;
   }
   return `${written}${whole.slice(at)}`;
-}
-
-function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): string {
-  switch (route.kind) {
-    case "ask":
-    case "comment":
-    case "message":
-      return NODE_REFERENCES_WORDS.kinds[route.kind];
-    case "document":
-      return NODE_REFERENCES_WORDS.kinds[route.item?.kind ?? "artifact"];
-    case "agent-artifact":
-    case "artifact":
-    case "spec":
-      return NODE_REFERENCES_WORDS.kinds.artifact;
-    case "component":
-      return NODE_REFERENCES_WORDS.kinds.component;
-    default:
-      return route.key;
-  }
 }

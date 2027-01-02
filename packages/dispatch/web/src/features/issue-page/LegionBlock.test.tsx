@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { LegionIssueResponse, LegionIssueState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -13,7 +13,6 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { LegionIssueResponse, LegionIssueState } from "../../api/types";
 import { LegionBlock } from "./LegionBlock";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";

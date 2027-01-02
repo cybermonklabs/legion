@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the table `search_items`, its index
+  by words and its long texts into the memory of the database's machine once after each start of the
+  database, so that the first searches with quotes after a restart do not wait for the disk. The first
+  process of this release does so too. It needs the extension `pg_prewarm`, and reads no more than
+  `effective_cache_size`. It logs the bytes and the seconds. It needs no migration and no setting, and
+  with `kinds`, the default, nothing changes.
+time: 2027-01-01T10:40:00Z
+custom:
+  Issue: INFRA-7302

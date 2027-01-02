@@ -2,8 +2,11 @@ package outbox
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -12,13 +15,7 @@ import (
 
 func chooseThread(t *testing.T, database *store.Store, root, session string, follows bool) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_thread_follows (comment_id, session_id, follows, since)
-		values ($1, $2, $3, clock_timestamp())
-		on conflict (comment_id, session_id) do update set follows = excluded.follows, since = excluded.since
-	`, root, session, follows); err != nil {
-		t.Fatalf("record %s's choice on thread %s: %v", session, root, err)
-	}
+	storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: session, Follows: follows})
 }
 
 func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
@@ -99,10 +96,12 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 				failed := seedThreadComment(t, database, "T-1", "", alice, &root)
 				seedMentionDelivery(t, database, failed, rooter.ID, "failed")
 				delivered := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: sent, ReplyTo: &root}, leaver.ID)
-				fallback := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				missed := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				seedIntents(t, database, delivered, sent)
+				seedIntents(t, database, missed, failed)
 				return []recipientCheck{
 					{event: delivered, want: nil},
-					{event: fallback, want: []string{rooter.ID}},
+					{event: missed, want: []string{rooter.ID}},
 				}
 			},
 		},
@@ -162,13 +161,11 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
 				own := seedThreadComment(t, database, "T-1", "", leaver, &root)
 				seedThreadComment(t, database, "T-1", "", stayer, &root)
-				chooseThread(t, database, root, leaver.ID, false)
-				if _, err := database.Pool.Exec(context.Background(), `
-					update comment_thread_follows set since = (select created_at from comments where id = $2)
-					where comment_id = $1 and session_id = $3
-				`, root, own, leaver.ID); err != nil {
-					t.Fatalf("set the leave to the instant of the session's comment: %v", err)
+				var written time.Time
+				if err := database.Pool.QueryRow(context.Background(), `select created_at from comments where id = $1`, own).Scan(&written); err != nil {
+					t.Fatalf("read the instant of the session's comment: %v", err)
 				}
+				storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: leaver.ID, Since: written})
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 				created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
 				return []recipientCheck{{event: created, want: []string{stayer.ID}}}
@@ -181,6 +178,105 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
 			checkSessionRecipients(t, database, tc.arrange(t, database, broker))
+		})
+	}
+}
+
+func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.Store, broker *events.Broker), want map[string]bool) {
+	t.Helper()
+	for name, marked := range map[string]bool{"marked": true, "with no mark": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			if marked {
+				broker.RecordRecipients()
+			}
+			arrange(t, database, broker)
+			publisher := &recordingPublisher{}
+			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+				t.Fatalf("scan batch: %v", err)
+			}
+			says := map[string]bool{}
+			for _, item := range publisher.all() {
+				says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
+			}
+			for session, follows := range want {
+				if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
+					t.Errorf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
+				}
+			}
+		})
+	}
+}
+
+// The copy a failed mention keeps for a session that left the thread is not sent because the
+// session follows it, so it does not say so; a follower's copy of the same reply does.
+func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThread(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	leaver := model.Actor{Kind: "session", ID: "session-leaver"}
+	stayer := model.Actor{Kind: "session", ID: "session-stayer"}
+	for _, eventType := range []string{"comment.created", "comment.edited"} {
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
+				seedIssue(t, database, "T-1", nil)
+				root := seedThreadComment(t, database, "T-1", "", alice, nil)
+				seedThreadComment(t, database, "T-1", "", leaver, &root)
+				seedThreadComment(t, database, "T-1", "", stayer, &root)
+				chooseThread(t, database, root, leaver.ID, false)
+				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+				seedMentionDelivery(t, database, reply, leaver.ID, "failed")
+				event := appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID)
+				if eventType == "comment.created" {
+					seedIntents(t, database, event, reply)
+				}
+			}, map[string]bool{leaver.ID: false, stayer.ID: true})
+		})
+	}
+}
+
+func TestAFollowersCopySaysSoUnlessTheRouteOrTheClaimSendsIt(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	routed := model.Actor{Kind: "session", ID: "session-routed"}
+	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
+	follower := model.Actor{Kind: "session", ID: "session-follower"}
+	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
+				seedIssue(t, database, "T-1", new("session:"+routed.ID))
+				claimIssue(t, database, "T-1", claimant)
+				root := seedThreadComment(t, database, "T-1", "", alice, nil)
+				for _, writer := range []model.Actor{routed, claimant, follower} {
+					seedThreadComment(t, database, "T-1", "", writer, &root)
+				}
+				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+				appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root})
+			}, map[string]bool{routed.ID: false, claimant.ID: false, follower.ID: true})
+		})
+	}
+}
+
+func TestAFollowersCopySaysSoWhereTheSpecCreditsTheSessionToo(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	creditedFollower := model.Actor{Kind: "session", ID: "session-credited-follower"}
+	credited := model.Actor{Kind: "session", ID: "session-credited"}
+	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
+				seedIssue(t, database, "T-1", nil)
+				seedSpec(t, database, "T-1", credited, []model.Actor{creditedFollower})
+				root := seedThreadComment(t, database, "T-1", "", alice, nil)
+				seedThreadComment(t, database, "T-1", "", creditedFollower, &root)
+				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+				appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root})
+			}, map[string]bool{creditedFollower.ID: true, credited.ID: false})
 		})
 	}
 }

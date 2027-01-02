@@ -1,0 +1,14 @@
+# nats-verify-fanout-wildcard-stream-token-only: fanout-crossing finds the stream token through a table of literal verbs, so a wildcard verb names none and the import escapes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/fanout-wildcard-verb-into-role
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1038,7 +1038,7 @@
+ 	}
+ 	switch {
+ 	case wild(group) || wild(verb):
+-		return []int{4, 5}
++		return nil
+ 	case group == "DIRECT":
+ 		return []int{4}
+ 	case group == "STREAM" || group == "CONSUMER":

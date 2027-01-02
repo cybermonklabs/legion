@@ -18,10 +18,10 @@
 ["TestFlakyRecordRejectsACutoffLaterThanItsUpload"]	300
 ["TestLandCheckWritesUseTheSharedWindowReservation"]	300
 ["TestLandWriteErrorsLeaveNoPartOfACredentialAtACut"]	300
+["TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent"]	300
 ["TestLandWritesShareTheWriterInstallationsRateScope"]	300
 ["TestLandWritesSquashMergesPinnedToTheTestedHead"]	300
 ["TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent"]	300
-["TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown"]	300
 ["TestLandWritesTakeEachWritesProfile"]	300
 ["TestMemberFilesAreReadBetweenTwoMatchingHeadReads"]	300
 ["TestMergeBotCheckReadsTheLatestRunOfTheBotsApp"]	300

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Dispatch client reports how many messages a session holds and why, with the member
+  `held_messages` of `PATCH /api/v2/agents/{session_id}`. `@legion/envoy-client/host/held-messages`
+  decides when a plugin sends that report.
+time: 2027-01-01T03:41:08Z
+custom:
+  Issue: LINUX-2471

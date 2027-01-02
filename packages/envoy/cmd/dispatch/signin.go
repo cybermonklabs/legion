@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -20,8 +19,6 @@ import (
 )
 
 const googleIssuer = "https://accounts.google.com"
-
-var iapAudienceShape = regexp.MustCompile(`^/projects/[0-9]+/\S+$`)
 
 func signInClientSettings(boot bootConfig) []struct{ name, value string } {
 	return []struct{ name, value string }{
@@ -202,18 +199,20 @@ func collectServedOrigins(boot bootConfig, serverURL string, problems *settingPr
 		problems.group("conflict", fmt.Errorf("%s must be unset with DISPATCH_DEV_SIGNIN=1, which answers every Host but DISPATCH_SERVER_URL's 421 HOST_MISMATCH, so Dispatch could serve no other address", strings.Join(set, " and ")), set...)
 		return
 	}
-	if problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
-		return
-	}
-	canonical, err := url.Parse(serverURL)
-	if err != nil || canonical.Hostname() == "" {
-		for _, name := range set {
-			problems.add(name, "conflict", fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", name))
-		}
-		return
-	}
 	const ownHost = "each address of Dispatch's must be on a host name of its own"
-	held := []taken{{canonical, "DISPATCH_SERVER_URL's", ownHost}}
+	var held []taken
+	if problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
+		serverURL = ""
+	} else {
+		canonical, err := url.Parse(serverURL)
+		if err != nil || canonical.Hostname() == "" {
+			for _, name := range set {
+				problems.add(name, "conflict", fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", name))
+			}
+			return
+		}
+		held = append(held, taken{canonical, "DISPATCH_SERVER_URL's", ownHost})
+	}
 	var proofs []taken
 	for _, origin := range proofOrigins(serverURL, boot.ProofOrigins)[1:] {
 		parsed, _ := url.Parse(origin)
@@ -288,7 +287,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot.OIDCGiveUp))),
+			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL, oidcGiveUp(boot)...)),
 			Rule:     signInRule(boot),
 			People:   people,
 			Cache:    cache,
@@ -302,7 +301,7 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
+		cookieIdentity.Membership = &identity.Membership{People: people, SignIn: signIn, Rule: signInRule(boot), Cache: cache, Clock: oidcGiveUpClock(boot)}
 	} else if recorded, ok := people.(interface {
 		RecordRequest(context.Context, string) error
 	}); ok {

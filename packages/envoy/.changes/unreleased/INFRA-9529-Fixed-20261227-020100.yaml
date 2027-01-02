@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A role send whose forward was stored late no longer stores a second forward when it cannot read what
+  holds that forward's withdrawal: it answers 503 `maybe_stored` with `Retry-After: 1`, and the sender's
+  retry settles it. A Dispatch direct message first stored on a session's agent subject now reaches
+  that session's successor under the private-project and edge rules too.
+time: 2026-12-27T02:01:00Z
+custom:
+    Issue: INFRA-9529

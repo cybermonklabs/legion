@@ -59,12 +59,14 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bo
 		return err
 	}
 	var over bool
-	err := m.write(ctx, func(ctx context.Context) (err error) {
+	ctx = m.withOwedTaskStartRefusal(ctx)
+	err := m.write(ctx, m.withPauseOwed(func(ctx context.Context) (err error) {
 		over, err = call(ctx)
 		return err
-	})
+	}))
 	if err == nil {
 		m.claim.Over = over
+		m.claim.BootRelaunchCancelled = false
 	}
 	return err
 }
@@ -115,10 +117,14 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	}
 	m.refusal = nil
 	m.giveBackHeld()
-	m.reread(ctx, refusal.store)
+	hold := m.deps.Timeouts.Probe
+	if supersededBy(refusal.err) != nil {
+		hold = 0
+	}
+	m.reread(ctx, refusal.store, hold)
 }
 
-func (m *Machine) reread(ctx context.Context, store string) {
+func (m *Machine) reread(ctx context.Context, store string, hold time.Duration) {
 	reading, cancel := m.bounded(ctx)
 	row, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
 	cancel()
@@ -133,7 +139,9 @@ func (m *Machine) reread(ctx context.Context, store string) {
 	m.rereadOwed, m.rereadDropped = "", nil
 	advance := m.rereadWork(&row)
 	m.rebuild(ctx, row)
-	m.writesWaitUntil = m.deps.Clock.Now().Add(probe)
+	if hold > 0 {
+		m.writesWaitUntil = m.deps.Clock.Now().Add(hold)
+	}
 	m.workAdvance = advance
 	if len(advance.IDs) > 0 {
 		m.oweWrite("WorkRevision", errWorkRevisionPending)
@@ -155,12 +163,21 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		if pass, err := m.fence(ctx, ev); !pass {
 			return err
 		}
-		m.reread(ctx, m.rereadOwed)
+		m.reread(ctx, m.rereadOwed, m.deps.Timeouts.Probe)
 		return nil
 	}
 	_, request := requestName(ev)
-	if _, ending := ev.(CompactEnded); request || ending {
+	switch ev.(type) {
+	case CompactEnded, ReportSettled:
+		request = true
+	}
+	if end, numbered := ev.(StreamTurnEnd); request || (numbered && end.Number != 0) {
 		return m.rereadWait()
+	}
+	if hello, ok := ev.(StreamHello); ok && hello.Generation == m.claim.Generation {
+		// The hello decides nothing until the read, but what it says of its shim stays: its shim
+		// says hello once per connection, and the rebuild keeps it where the row records the process.
+		m.unnumberedShim = !hello.TurnEnds
 	}
 	if m.rereadDropped == nil {
 		m.rereadDropped = map[eventKind]int{}
@@ -240,5 +257,6 @@ func (m *Machine) keepRowsProcess(row Claim) {
 	}
 	if last == nil || !records(last.Incarnation) {
 		m.enrollmentSent = false
+		m.unnumberedShim = false
 	}
 }

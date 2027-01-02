@@ -17,6 +17,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 export const REWRITE_DEFINE_MODEL = "stand-in-rewrite-define";
 
@@ -39,8 +40,7 @@ export const QUESTION = "Should the flip audit run before the ledger moves?";
 export const REWRITTEN = "Run the flip audit first, or move the ledger first and audit after?";
 export const RUN_LINK = "https://ci.example.test/runs/7";
 export const REF_LINE = `Ref: dispatch://${PROJECT}-1`;
-export const PICTURE_URL = "https://ci.example.test/flip-rate.png";
-export const PICTURE_LINE = `![Flip rate](${PICTURE_URL})`;
+export const PICTURE_LINE = `![Flip rate](data:image/png;base64,${ONE_PIXEL_PNG})`;
 
 export function fixtureQuestion(question = QUESTION): string {
   return [FIRST_LINE, question, `The run that found it: ${RUN_LINK}`, REF_LINE, PICTURE_LINE].join(
@@ -267,7 +267,12 @@ export function badgeOf(frame: Locator): Locator {
   return frame.locator("[data-ask-rewrite]");
 }
 
+export function badgeTipOf(frame: Locator): Locator {
+  return badgeOf(frame).locator("[title]");
+}
+
 export async function selectWords(scope: Locator, words: string): Promise<void> {
+  await expect(scope).toContainText(words);
   await scope.evaluate((root, wanted) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -284,6 +289,26 @@ export async function selectWords(scope: Locator, words: string): Promise<void> 
     }
     throw new Error(`no text under the scope holds ${JSON.stringify(wanted)}`);
   }, words);
+}
+
+export async function tapWords(scope: Locator, words: string): Promise<void> {
+  await expect(scope).toContainText(words);
+  const position = await scope.evaluate((root, wanted) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const at = node.textContent?.indexOf(wanted) ?? -1;
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + wanted.length);
+      const [line] = range.getClientRects();
+      if (line === undefined) break;
+      const box = root.getBoundingClientRect();
+      return { x: line.left + line.width / 2 - box.left, y: line.top + line.height / 2 - box.top };
+    }
+    throw new Error(`no drawn text under the scope holds ${JSON.stringify(wanted)}`);
+  }, words);
+  await scope.tap({ position });
 }
 
 export async function selectJoinedWords(scope: Locator, words: string): Promise<void> {
@@ -502,4 +527,19 @@ export async function askBack(card: Locator, text: string): Promise<void> {
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await card.locator('[data-control="panel-trigger"]').click();
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
+}
+
+export async function openCardRecipients(card: Locator): Promise<Locator> {
+  const reaches = card.locator("[data-ask-reaches]");
+  await reaches.click();
+  await expect(reaches).toHaveAttribute("aria-expanded", "true");
+  return card.getByRole("region", { name: "Recipients" });
+}
+
+export async function shownCardRecipients(card: Locator): Promise<Locator> {
+  const reaches = card.locator("[data-ask-reaches]");
+  if ((await reaches.getAttribute("aria-expanded")) === "true") {
+    return card.getByRole("region", { name: "Recipients" });
+  }
+  return openCardRecipients(card);
 }

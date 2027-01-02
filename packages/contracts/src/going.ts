@@ -1,3 +1,5 @@
+import type { DisplayTree } from "./dispatch-api-core";
+
 export const GOING_EVENT_TEXT = "text";
 
 export const GOING_EVENT_ITEM = "item";
@@ -31,6 +33,8 @@ export const GOING_ERROR_ANSWER_SUPERSEDED = "ANSWER_SUPERSEDED";
 export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
 
 export const GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN = "ANSWER_WITHDRAWN_BY_RUN";
+
+export const GOING_ERROR_SEARCH_FAILED = "SEARCH_FAILED";
 
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 export const GOING_ERROR_SERVER_RESTARTED = "SERVER_RESTARTED";
@@ -95,12 +99,16 @@ export interface GoingWaitEvent {
 
 export interface GoingEndEvent {
   readonly event: typeof GOING_EVENT_END;
-  readonly data: { readonly words: number; readonly items: number };
+  readonly data: {
+    readonly words: number;
+    readonly items: number;
+    readonly text_tree?: DisplayTree;
+  };
 }
 
 export interface GoingErrorEvent {
   readonly event: typeof GOING_EVENT_ERROR;
-  readonly data: { readonly code: string };
+  readonly data: { readonly code: string; readonly text_tree?: DisplayTree };
 }
 
 export type GoingBlockKind =

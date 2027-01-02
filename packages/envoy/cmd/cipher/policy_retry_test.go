@@ -14,18 +14,8 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type policyRetryBroker http.HandlerFunc
-
-func (b policyRetryBroker) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Body != nil {
-		defer req.Body.Close()
-	}
-	w := httptest.NewRecorder()
-	b(w, req)
-	return w.Result(), nil
-}
 
 // If this test fails because it is brittle, delete it.
 func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
@@ -45,7 +35,7 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 				var began time.Time
 				proofs := map[string]bool{}
 				c := newClient(cipheraddr.New(broker))
-				c.http.Transport = policyRetryBroker(func(w http.ResponseWriter, r *http.Request) {
+				c.http.Transport = roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					signed := r.Header.Get("Proof")
 					if signed == "" || proofs[signed] {
 						t.Fatal("missing or repeated session proof")
@@ -78,12 +68,12 @@ func TestPolicyStaleAgentGrantRecoversAfter130Seconds(t *testing.T) {
 					} else {
 						fmt.Fprint(w, `{"airlock":{"proxy_password":"fixture-pass","names":{"PROFILE":{"value":"fixture-placeholder"}}}}`)
 					}
-				})
+				}))
 				var request RequestResult
 				if tc.replaces == "" {
 					request, _, err = c.CreateRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil)
 				} else {
-					request, _, err = c.createRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil, tc.replaces)
+					request, _, err = c.createRequest(t.Context(), signer, []string{"PROFILE"}, "test a broker rollout", nil, "", nil, createRequestBody{Replaces: tc.replaces})
 				}
 				if err != nil || request.GrantID == nil {
 					t.Fatalf("create during a 130 s rollout: %v, want a grant", err)
@@ -106,7 +96,7 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 	key := newProofKey(t)
 	var creates, releases atomic.Int32
 	var broker *httptest.Server
-	broker = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	broker = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.UserAgent(); got != "legion-cipher/9.9.9" {
 			t.Errorf("%s %s User-Agent = %q, want legion-cipher/9.9.9", r.Method, r.URL.Path, got)
 		}
@@ -139,6 +129,7 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 		}
 		fmt.Fprint(w, response)
 	}))
+	broker.Start()
 	t.Cleanup(broker.Close)
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, key.keyDir, nil,
 		"PROFILE", "--", "sh", "-c", `test "$PROFILE" = fixture-value && echo ran`)
@@ -147,5 +138,35 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 	}
 	if creates.Load() != 2 || releases.Load() != 2 || strings.Count(stderr, "retrying after HTTP 503 POLICY_STALE") != 2 {
 		t.Fatalf("expected one retry and one log per operation, got %d creates, %d releases, stderr %q", creates.Load(), releases.Load(), stderr)
+	}
+}
+
+func TestAgentCommandPrintsAccountTokenConflictAndExitsOne(t *testing.T) {
+	t.Parallel()
+	binary := buildStampedAgentSecrets(t)
+	key := newProofKey(t)
+	var releases atomic.Int32
+	expiry := time.Now().UTC().Add(20 * time.Minute).Format(time.RFC3339)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/settings":
+			fmt.Fprint(w, `{"store":"memory"}`)
+		case "POST /v1/requests":
+			fmt.Fprint(w, `{"request_id":"request","state":"granted","grant_id":"grant"}`)
+		case "POST /v1/grants/grant/values":
+			releases.Add(1)
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code": "ACCOUNT_TOKEN_LIVE", "error": "a token for this Google service account is live until " + expiry,
+			})
+		default:
+			t.Errorf("unexpected broker call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(broker.Close)
+	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, key.keyDir, nil, "PROFILE", "--", "sh", "-c", "echo ran")
+	if exit != 1 || stdout != "" || !strings.Contains(stderr, "ACCOUNT_TOKEN_LIVE") || !strings.Contains(stderr, expiry) || releases.Load() != 1 {
+		t.Fatalf("agent-secrets exited %d, stdout %q, stderr %q, release calls %d; want exit 1, the conflict and no child or retry", exit, stdout, stderr, releases.Load())
 	}
 }

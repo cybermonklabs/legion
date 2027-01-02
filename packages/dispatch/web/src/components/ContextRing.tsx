@@ -1,3 +1,4 @@
+import { TextButton } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
 import {
@@ -7,12 +8,11 @@ import {
   textPrimaryOnSurface,
 } from "../theme/classes";
 import {
-  card,
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
-import { usePanelDismiss } from "./usePanelDismiss";
+import { PanelPopover } from "./PanelPopover";
 
 export interface ContextUsage {
   readonly contextWindow: number;
@@ -50,9 +50,6 @@ export interface ContextRingProps {
 export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): ReactNode {
   const share = contextShare(usage);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-
-  usePanelDismiss({ onOpenChange, open, panelRef, triggerRef });
 
   if ((usage === undefined || share === undefined) && !open) return null;
   const reading = usage === undefined || share === undefined ? undefined : { share, usage };
@@ -65,8 +62,9 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
       : `${count.format(reading.usage.tokens)} of ${count.format(reading.usage.contextWindow)} tokens`;
   const filled = reading === undefined ? 0 : (CIRCUMFERENCE * reading.share) / 100;
   return (
-    <span className="relative shrink-0">
-      <button
+    <span className="flex shrink-0">
+      <TextButton
+        aria-description={figures}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={
@@ -74,77 +72,88 @@ export function ContextRing({ onOpenChange, open, usage }: ContextRingProps): Re
             ? "Context window, no reading"
             : `Context window, ${reading.share} percent used`
         }
-        className={`flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-xs font-medium tabular-nums ${shareText} ${surfaceMutedHoverBg}`}
+        corner="lg"
         data-testid="agent-context-ring"
         onClick={() => onOpenChange(!open)}
         ref={triggerRef}
         title={figures}
-        type="button"
+        tone="inherit"
+        wrap
       >
-        <svg aria-hidden="true" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 16 16">
-          <circle
-            cx="8"
-            cy="8"
-            r={RADIUS}
-            stroke="currentColor"
-            strokeOpacity="0.25"
-            strokeWidth="2.5"
-          />
-          {reading === undefined ? null : (
+        <span
+          className={`flex min-h-8 items-center gap-1 rounded-lg px-1 text-xs font-medium tabular-nums ${shareText} ${surfaceMutedHoverBg}`}
+        >
+          <svg aria-hidden="true" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 16 16">
             <circle
               cx="8"
               cy="8"
               r={RADIUS}
               stroke="currentColor"
-              strokeDasharray={`${filled.toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`}
-              strokeLinecap="round"
+              strokeOpacity="0.25"
               strokeWidth="2.5"
-              transform="rotate(-90 8 8)"
             />
-          )}
-        </svg>
-        <span className="whitespace-nowrap" data-testid="agent-context-share">
-          {reading === undefined ? (
-            "No reading"
-          ) : (
-            <>
-              {reading.share}%<span className="hidden sm:inline"> of the window</span>
-            </>
-          )}
+            {reading === undefined ? null : (
+              <circle
+                cx="8"
+                cy="8"
+                r={RADIUS}
+                stroke="currentColor"
+                strokeDasharray={`${filled.toFixed(2)} ${CIRCUMFERENCE.toFixed(2)}`}
+                strokeLinecap="round"
+                strokeWidth="2.5"
+                transform="rotate(-90 8 8)"
+              />
+            )}
+          </svg>
+          <span className="whitespace-nowrap" data-testid="agent-context-share">
+            {reading === undefined ? (
+              "No reading"
+            ) : (
+              <>
+                {reading.share}%<span className="hidden sm:inline"> of the window</span>
+              </>
+            )}
+          </span>
         </span>
-      </button>
-      {open ? (
-        <div
-          aria-label="Context window"
-          className={`absolute right-0 bottom-full z-10 mb-2 w-80 max-w-[calc(100vw-1rem)] rounded-lg border p-3 shadow-lg ${card}`}
-          data-testid="agent-context-popover"
-          ref={panelRef}
-          role="dialog"
-        >
-          <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>Context window</p>
-          {reading === undefined ? (
-            <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>{NO_READING_TEXT}</p>
-          ) : (
-            <>
-              <p className={`mt-1 text-xs tabular-nums ${textMutedOnSurface}`}>
-                {figures} · {reading.share}%
-              </p>
+      </TextButton>
+      <PanelPopover
+        align="right"
+        anchorRef={triggerRef}
+        className="w-80 p-3"
+        data-testid="agent-context-popover"
+        escapeAnywhere
+        focusOnOpen={false}
+        label="Context window"
+        makesRoom={false}
+        onOpenChange={onOpenChange}
+        open={open}
+        side="top"
+        sideOffset={8}
+        tabLeavesTo="next"
+      >
+        <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>Context window</p>
+        {reading === undefined ? (
+          <p className={`mt-1 text-xs ${textSecondaryOnSurface}`}>{NO_READING_TEXT}</p>
+        ) : (
+          <>
+            <p className={`mt-1 text-xs tabular-nums ${textMutedOnSurface}`}>
+              {figures} · {reading.share}%
+            </p>
+            <span
+              aria-hidden="true"
+              className={`mt-2 block h-1.5 w-full overflow-hidden rounded-full ${progressTrack}`}
+            >
               <span
-                aria-hidden="true"
-                className={`mt-2 block h-1.5 w-full overflow-hidden rounded-full ${progressTrack}`}
-              >
-                <span
-                  className={`block h-full rounded-full bg-current ${shareText}`}
-                  style={{ width: `${reading.share}%` }}
-                />
-              </span>
-              <p className={`mt-2 text-xs ${textSecondaryOnSurface}`}>
-                {near ? NEARLY_FULL_TEXT : FILLING_TEXT}
-              </p>
-            </>
-          )}
-        </div>
-      ) : null}
+                className={`block h-full rounded-full bg-current ${shareText}`}
+                style={{ width: `${reading.share}%` }}
+              />
+            </span>
+            <p className={`mt-2 text-xs ${textSecondaryOnSurface}`}>
+              {near ? NEARLY_FULL_TEXT : FILLING_TEXT}
+            </p>
+          </>
+        )}
+      </PanelPopover>
     </span>
   );
 }

@@ -1,23 +1,34 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
+import { signOutItem } from "./__tests__/account-menu";
+import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
-import { answerIssuePatches } from "./__tests__/send-answers";
+import { answerRegistry } from "./__tests__/registry-states";
+import { answerAgentStates, answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
-import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
+import { readContext } from "./api/read-purpose";
 import { AuthGate } from "./app";
-import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
+import {
+  actionWriteBegins,
+  endPressOnLeaving,
+  pressIsArmedOwn,
+  pressOfWrite,
+  pressWriteOut,
+} from "./components/focus-place";
+import { heldPress } from "./components/held-press";
+import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
@@ -29,9 +40,10 @@ import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
-import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { SendStoppedError } from "./features/writes/keyed-write";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-kind";
+import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
 
@@ -120,7 +132,7 @@ test("signing out shows the sign-in page without a reload and ends the event fee
     const { sub } = socket.subscribed("events");
     expect(socket.closedWith).toBeUndefined();
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
 
     await waitFor(() => expect(logout).toHaveBeenCalled());
     await screen.findByRole("link", { name: "Sign in with Google" });
@@ -178,11 +190,11 @@ test("a sign-in from another tab drops every write of the person before, stops i
   jest.useFakeTimers();
   const sockets = installFakeLiveSockets();
   let login = "alice";
-  const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => ({
-    event_head: "0",
-    kind: "user",
-    login,
-  }));
+  const purposes: string[] = [];
+  const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => {
+    purposes.push(readContext().purpose);
+    return { event_head: "0", kind: "user", login };
+  });
   const spies = [
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -226,8 +238,10 @@ test("a sign-in from another tab drops every write of the person before, stops i
     expect(await refused).toBeInstanceOf(ApiError);
 
     login = "bob";
+    purposes.splice(0);
     act(() => otherTab.postMessage("bob"));
     await screen.findByText(wholeText("Signed in as bob"));
+    expect(purposes[0]).not.toBe("background");
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
@@ -236,6 +250,14 @@ test("a sign-in from another tab drops every write of the person before, stops i
     expect(attempts).toHaveLength(made);
     expect(attempts.every((attempted) => attempted === "alice")).toBe(true);
     expect(whoAmI.mock.calls.length).toBeGreaterThan(1);
+
+    purposes.splice(0);
+    act(() => {
+      otherTab.postMessage({ signingOut: "alice", tab: "closing" });
+      otherTab.postMessage({ gone: true, tab: "closing" });
+    });
+    await waitFor(() => expect(purposes).toHaveLength(2));
+    expect(purposes).not.toContain("background");
   } finally {
     realClock();
     otherTab.close();
@@ -418,7 +440,7 @@ test("signing out asks first, then drops every write here and tells every other 
     expect(keptWrites()).toHaveLength(2);
     expect(asksBeforeLeaving()).toBe(true);
 
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await user.click(await signOutItem(user));
     await waitFor(() => expect(asked).toHaveLength(1));
     expect(asked).toEqual([
       "Sign out and discard 2 unsent changes?\n\n• CORE-1 set to done\n• CORE-2 set to done",
@@ -429,8 +451,9 @@ test("signing out asks first, then drops every write here and tells every other 
     expect(keptWrites()).toHaveLength(2);
 
     answer = true;
-    await waitFor(() => expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    const signOut = await signOutItem(user);
+    await waitFor(() => expect(signOut).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(signOut);
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
     await screen.findByRole("link", { name: "Sign in with Google" });
     expect(logout).toHaveBeenCalledTimes(1);
@@ -609,7 +632,12 @@ test("project routes render the project page and a project document route", asyn
       proven_sessions: false,
     },
   ]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const listProjectArchitectureSources = spyOn(
     api,
     "listProjectArchitectureSources"
@@ -643,7 +671,7 @@ test("project routes render the project page and a project document route", asyn
     versions: [],
   };
   const documentReads = [
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "",
       token: "sha256:design-notes",
@@ -653,12 +681,13 @@ test("project routes render the project page and a project document route", asyn
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listArtifactComments").mockResolvedValue([]),
     spyOn(api, "listArtifactAsks").mockResolvedValue([]),
-    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "artifact-1", kind: "artifact" }),
     }),
   ];
+  const done = answerDoneReads({ issues: [doneIssue(1)] });
   const renderRoute = (path: string) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
@@ -681,6 +710,17 @@ test("project routes render the project page and a project document route", asyn
     expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
     documents.unmount();
 
+    const finished = renderRoute("/projects/CORE/finished");
+    const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
+    expect(heading).toHaveTextContent("Core");
+    await screen.findByRole("table", { name: "Done issues table" });
+    expect(await screen.findByRole("tab", { name: "Done 1" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(pagesWithFacts(done)).toHaveLength(1);
+    finished.unmount();
+
     const document = renderRoute("/projects/CORE/documents/design-notes");
     await screen.findByTestId("artifact-header");
     expect(screen.getByRole("link", { name: "Project CORE" })).toHaveAttribute(
@@ -702,9 +742,11 @@ test("project routes render the project page and a project document route", asyn
   }
 });
 
-const routerAddress = { pathname: "" };
+const routerAddress = { key: "", pathname: "" };
 function RouterAddress(): null {
-  routerAddress.pathname = useLocation().pathname;
+  const location = useLocation();
+  routerAddress.pathname = location.pathname;
+  routerAddress.key = location.key;
   return null;
 }
 
@@ -781,7 +823,7 @@ test("the credentials alias renders and times the Inbox, but not machine login",
       )
     ).toBeTruthy();
     expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
-    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 }, expect.any(AbortSignal));
     answers.unmount();
 
     const machinePath = "/credentials/machine";
@@ -1063,7 +1105,7 @@ function loadOwnedCommentUnderAnotherKey() {
       people: [],
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: OWNER_ISSUE.key, tasks: [] }),
@@ -1303,7 +1345,7 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   }
 });
 
-async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
+async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "/") {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -1320,12 +1362,29 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     spyOn(api, "whoAmI").mockImplementation(whoAmI),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listProjectArtifacts").mockResolvedValue({
+      items: [],
+      limit: 200,
+      offset: 0,
+      total: 0,
+    }),
+    spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
+    spyOn(api, "listAgentTokens").mockResolvedValue([]),
+    spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    }),
+    spyOn(api, "getCredentialGrants").mockResolvedValue([]),
+    spyOn(api, "getSignIns").mockResolvedValue([]),
+    spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={[path]}>
+      <RouterAddress />
       <QueryClientProvider client={queryClient}>
         <AuthGate />
       </QueryClientProvider>
@@ -1338,6 +1397,64 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     for (const spy of spies) spy.mockRestore();
     window.matchMedia = originalMatchMedia;
   };
+}
+
+for (const held of [true, false]) {
+  test(`go shortcuts respect a ${held ? "held" : "settled"} press on the current and next route`, async () => {
+    const sockets = installFakeLiveSockets();
+    const teardown = await renderSignedIn(
+      async () => ({ event_head: "0", kind: "user", login: "alice" }),
+      "/projects/CORE/issues"
+    );
+    const user = userEvent.setup();
+    let settleWrite = () => {};
+    const action = render(
+      <button
+        type="button"
+        {...heldPress(false, () => {
+          const press = pressOfWrite();
+          actionWriteBegins(press);
+          settleWrite = pressWriteOut(press);
+        })}
+      >
+        Save draft
+      </button>
+    );
+    try {
+      const control = action.getByRole("button", { name: "Save draft" });
+      for (const [keys, path] of [
+        ["gd", "/projects/CORE/documents"],
+        ["ga", "/agents"],
+        ["gs", "/settings"],
+        ["gi", "/"],
+      ] as const) {
+        for (const same of [false, true]) {
+          expect(routerAddress.pathname === path).toBe(same);
+          const previous = routerAddress.key;
+          await user.click(control);
+          expect(pressIsArmedOwn(control)).toBe(true);
+          if (!held) {
+            settleWrite();
+            await waitFor(() => expect(pressIsArmedOwn(control)).toBe(false));
+          }
+          expect(pressIsArmedOwn(control)).toBe(held);
+          await user.keyboard(keys);
+          await waitFor(() => expect(routerAddress.key).not.toBe(previous));
+          expect(routerAddress.pathname).toBe(path);
+          expect(pressIsArmedOwn(control)).toBe(same && held);
+          if (held) {
+            settleWrite();
+            await waitFor(() => expect(pressIsArmedOwn(control)).toBe(false));
+          }
+        }
+      }
+    } finally {
+      endPressOnLeaving();
+      action.unmount();
+      teardown();
+      sockets.restore();
+    }
+  });
 }
 
 test("the connection pill follows the live socket: none while it connects, Reconnecting… once lost, and a Reload once two minutes pass", async () => {
@@ -1457,5 +1574,95 @@ test("a live socket refused once the person is signed out takes the page to sign
   } finally {
     teardown();
     sockets.restore();
+  }
+});
+
+test("a live view stays mounted when the route changes", async () => {
+  const session = "01a0e090-4848-7473-acc5-fc96e6a646d3";
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const sockets = installFakeLiveSockets();
+  const { listAgentStates, listAgents } = answerRegistry([
+    {
+      capabilities: ["aside", "btw", "steer"],
+      dir: "/workspaces/legion",
+      host: "planner-host",
+      last_activity: null,
+      last_seen: Date.now(),
+      machine_id: "planner-host",
+      open_asks: 0,
+      roles: [],
+      session_id: session,
+      state: "running",
+      title: "Planner",
+    },
+  ]);
+  const reads = [
+    listAgents,
+    listAgentStates,
+    answerAgentStates(),
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "getMyAgentState").mockResolvedValue({}),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+        <RouterNavigate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const live = await screen.findByTestId("agent-live-view");
+    expect(live.getAttribute("data-session-id")).toBe(session);
+    await waitFor(() => expect(live.getAttribute("data-front")).toBe("true"));
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const watches = () =>
+      socket
+        .subscribes()
+        .filter((frame) => frame.view.kind === "agent" && frame.view.session_id === session);
+    await waitFor(() => expect(watches()).toHaveLength(1));
+    const watch = watches()[0]?.sub;
+
+    await act(async () => {
+      await router.navigate?.("/agents");
+    });
+    await waitFor(() => expect(routerAddress.pathname).toBe("/agents"));
+    await waitFor(() => expect(live.getAttribute("data-front")).toBe("false"));
+    expect(live.isConnected).toBe(true);
+
+    await act(async () => {
+      await router.navigate?.(-1);
+    });
+    await waitFor(() => expect(routerAddress.pathname).toBe(`/agents/${session}/live`));
+    await waitFor(() => expect(live.getAttribute("data-front")).toBe("true"));
+    expect(screen.getAllByTestId("agent-live-view")).toEqual([live]);
+    expect(sockets.sockets).toEqual([socket]);
+    expect(watches().map((frame) => frame.sub)).toEqual([watch]);
+    expect(socket.unsubscribes().filter((frame) => frame.sub === watch)).toEqual([]);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    for (const read of reads) read.mockRestore();
+    window.matchMedia = originalMatchMedia;
   }
 });

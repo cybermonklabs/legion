@@ -196,8 +196,8 @@ func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T
 			t.Fatalf("earlier release's reviewed_head = %q, %v; want second", head, err)
 		}
 	}
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("roll-forward applied %d migrations, %v; want this migration alone", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("roll-forward applied %d migrations, %v; want plan roles and retained task history", applied, err)
 	}
 	row = phaseRowOf(t, st, row.Issue, row.Role)
 	if row.Entry != 7 || row.Reviews != nil || row.ReviewedHead != "second" {

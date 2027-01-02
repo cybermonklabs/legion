@@ -1,12 +1,18 @@
 import type { WhoamiResponse } from "@legion/contracts";
 import type { AsOfRead } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
-import { type DispatchToolResult, optionalString, type SessionContext } from "./context";
+import {
+  type DispatchToolResult,
+  optionalString,
+  type SessionContext,
+  withLineAbove,
+} from "./context";
 
 export const LEFT_OUT = {
   graph: "the reference graph now",
   issueReferences: "the issue's references now",
   coverage: "the spec's coverage now",
+  legion: "what Legion does with the issue now",
   liveness: "whether a session runs now",
   unreadThreads: "unread threads",
   credentialRequests: "credential requests",
@@ -14,6 +20,7 @@ export const LEFT_OUT = {
   blockPin: "the block at its pinned version",
   postBlock: "where the block starts and ends in its post",
   snoozes: "snoozes",
+  checkIn: "the issue's check-in now",
 } as const;
 
 export type LeftOutPart = (typeof LEFT_OUT)[keyof typeof LEFT_OUT];
@@ -53,7 +60,26 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   claim_liveness: "the liveness of the claim's holder now",
   design_gates: "the design gates",
   pull_request: "the pull request",
+  plan_needs: "what the issue's plan needs of other issues",
+  "children/*/plan_needs": "what each child's plan needs of other issues",
+  plan_needed_by: "the tasks of other issues that need the issue",
+  "/holders": "the role holders",
+  "/holders_revision": "the revision of the role holders",
+  "runs/*/agent": "the agent of each run",
+  "runs/*/session": "the session of each run",
+  "runs/*/model": "the model of each run",
+  "runs/*/type": "the type of each run's role",
+  "runs/*/repo": "the repository of each run",
+  "runs/*/start_commit": "the start commit of each run",
+  "runs/*/end_commit": "the end commit of each run",
+  "runs/*/ended_at": "the end of each run",
+  "runs/*/result": "the result of each run",
+  "runs/*/report": "the handoff of each run's report",
+  "runs/*/rating": "the plan rating of each run",
+  "runs/*/rating_reason": "the reason of each run's plan rating",
   referenced_by_count: "how many nodes reference each item now",
+  conversation_nodes: "whether the issue's conversation holds a requirement or a check",
+  last_event_id: "the id of each issue's last event",
   "components/ids": "the component ids",
   "components/unknown": "the unknown components",
   revision: "the revision of each ask's parts",
@@ -108,9 +134,10 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   compared_nothing: "why a check is compared with nothing",
   pass_stands: "whether a pass stands now",
   ci: "the CI result of each check",
+  ci_unread: "whether the CI of each check could be read",
   commit_stands: "where the commit of each result stands now",
   currency: "the GitHub currency of each result",
-  not_counted: "why a result counts for nothing against the program's deploy now",
+  not_counted: "why a result counts for nothing against the current deploy or workflow",
   "checks/*/version": "the document version of each check",
   sha256: "the digest of the words of each check",
   check_words_moved: "whether the words of a check moved after each result",
@@ -211,5 +238,5 @@ export function withLeftOut(
   const line = cut.line();
   return wholeJson
     ? { ...result, warnings: [...(result.warnings ?? []), line] }
-    : { ...result, text: `${line}\n${result.text}` };
+    : withLineAbove(line, result);
 }

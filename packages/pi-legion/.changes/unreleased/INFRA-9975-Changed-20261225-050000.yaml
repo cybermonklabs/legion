@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  label-comments.ts labels comments on claude-sonnet-5-6 in place of claude-sonnet-5-5. That model
+  refuses `thinking: {type: "between_tools"}` with a 400, so the labeller now asks for adaptive
+  thinking at effort `low`. The labeller thinks differently, so its labels can differ from those of
+  a run on claude-sonnet-5-5, and a label run from before this change is not directly comparable
+  with one after it. score.ts's forward cell also accepts a run on claude-opus-5-6, and the
+  forward-only batch in the skill-scenarios README runs its claude half on claude-opus-5-6.
+time: 2026-12-25T05:00:00Z
+custom:
+    Issue: INFRA-9975

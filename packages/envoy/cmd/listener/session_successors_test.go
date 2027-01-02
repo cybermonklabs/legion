@@ -58,13 +58,7 @@ func successorsRequest(ctx context.Context, session, identity string) *http.Requ
 func registerAs(t *testing.T, known *session.KnownSessions, principal string, sessionIDs ...string) {
 	t.Helper()
 	for _, sessionID := range sessionIDs {
-		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
-		if err != nil {
-			t.Fatalf("admit %s's registration as %q: %v", sessionID, principal, err)
-		}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal}, nil); err != nil {
-			t.Fatalf("record %s's registration as %q: %v", sessionID, principal, err)
-		}
+		recordKnown(t, known, session.KnownSession{SessionID: sessionID, Principal: principal})
 	}
 }
 
@@ -267,6 +261,41 @@ func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	if body := recorder.Body.String(); !strings.Contains(body, busUnansweredPrefix) || strings.Contains(body, `"successors"`) {
 		t.Errorf("the 503's body is %s, want the bus-unavailable answer and no list", body)
 	}
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || refusal.Code != listenerwire.CodeBusUnanswered {
+		t.Errorf("the 503's body %s decodes with code %q (%v), want the code %s", recorder.Body.String(), refusal.Code, err, listenerwire.CodeBusUnanswered)
+	}
+}
+
+// A known-session record the bus holds but this build cannot decode is a malformed record, not a
+// bus that did not answer: the successors route answers 503 malformed_record, keeping the
+// bus-unavailable words and Retry-After that deployed clients read.
+func TestTheSuccessorsRouteNamesAKnownSessionRecordItCannotDecode(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	const id = "ses_successors_malformed"
+	registerAs(t, known, "", id)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client, known: known}, "test-machine", logging.New("test"))
+	_, control := readSuccessors(t, mux, id)
+	requireStatus(t, control, http.StatusOK, "control: the successors of "+id+" while its record decodes")
+
+	bucket, err := client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.KnownSessionBucket, err)
+	}
+	if _, err := bucket.Put(id, []byte("malformed")); err != nil {
+		t.Fatalf("store a record of %s that does not decode: %v", id, err)
+	}
+	_, recorder := readSuccessors(t, mux, id)
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusServiceUnavailable ||
+		recorder.Header().Get("Retry-After") != "1" || refusal.Code != listenerwire.CodeMalformedRecord ||
+		!strings.HasPrefix(refusal.Error, busUnansweredPrefix+": ") || !strings.Contains(refusal.Error, "decode the known-session record of "+id) {
+		t.Fatalf("the successors of %s whose record does not decode answered %d (Retry-After %q) %s, want 503, Retry-After 1, code %s and the bus-unavailable words naming the decode",
+			id, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), listenerwire.CodeMalformedRecord)
+	}
 }
 
 func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
@@ -289,7 +318,8 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 		bus.HandoverSubject("legion-infra-infra-2-tester", replaced, infra),
 	)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
-	registerAs(t, rig.deps.known, "example-fleet", replaced, priv, infra)
+	registerScoped(t, rig.deps.known, "example-fleet", []string{"PRIV"}, replaced)
+	registerAs(t, rig.deps.known, "example-fleet", priv, infra)
 
 	if control, recorder := readSuccessors(t, rig.mux, replaced); recorder.Code != http.StatusOK || !slices.Equal(control.Successors, []string{infra, priv}) {
 		t.Fatalf("control: the successors of %s with no edge hold: status %d %s, want [%s %s]", replaced, recorder.Code, recorder.Body.String(), infra, priv)

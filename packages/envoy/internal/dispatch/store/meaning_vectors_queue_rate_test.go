@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMeaningVectorOwnerWritesQueueOnlyProjectChanges(t *testing.T) {
 	t.Parallel()
-	db := openLabelTestStore(t)
+	db := openProjectMoveTestStore(t)
 	ctx := context.Background()
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -31,9 +33,9 @@ func TestMeaningVectorOwnerWritesQueueOnlyProjectChanges(t *testing.T) {
 	exec(`update comments set body='edited',author=author where id=$1::uuid`, comment)
 	exec(`update messages set body='edited',author=author where id=$1::uuid`, message)
 	exec(`update asks set question='edited',author=author where id=$1::uuid`, ask)
-	exec(`update comments set issue_key='LABL-7' where id=$1::uuid`, comment)
+	facts.ExecItems(t, db.Pool, `update comments set issue_key='LABL-7' where id=$1::uuid`, comment)
 	exec(`update messages set issue_key='LABL-7' where id=$1::uuid`, message)
-	exec(`update asks set issue_key='LABL-7' where id=$1::uuid`, ask)
+	facts.ExecItems(t, db.Pool, `update asks set issue_key='LABL-7' where id=$1::uuid`, ask)
 	var count int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&count); err != nil {
 		t.Fatal(err)
@@ -47,7 +49,11 @@ func TestMeaningVectorOwnerWritesQueueOnlyProjectChanges(t *testing.T) {
 		t.Fatalf("project-move control queued %d, error=%v; want one", count, err)
 	}
 	exec(`update comments set deleted_at=clock_timestamp() where id=$1::uuid`, comment)
+	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='comment_block' and owner_id=$1`, "comment/"+comment).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("the soft delete queued %d, error=%v; want none", count, err)
+	}
+	exec(`update comments set deleted_at=null where id=$1::uuid`, comment)
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='comment_block' and owner_id=$1`, "comment/"+comment).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("soft-delete control queued %d, error=%v; want one", count, err)
+		t.Fatalf("undelete control queued %d, error=%v; want one", count, err)
 	}
 }

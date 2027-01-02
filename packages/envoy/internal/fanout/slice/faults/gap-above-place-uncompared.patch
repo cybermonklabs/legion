@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/reads.go b/packages/envoy/internal/fanout/slice/reads.go
+--- a/packages/envoy/internal/fanout/slice/reads.go
++++ b/packages/envoy/internal/fanout/slice/reads.go
+@@ -108,7 +108,7 @@
+ 	}
+ 	named := readMessage{Known: look.Known{LogID: logID, Seq: r.Header.LogSeq, StoredAt: r.Header.LogTime}}
+ 	if r.Header.Kind == native.SessionLiveGap {
+-		named.Seq, named.StoredAt = r.Gap.LogSeq, r.Gap.LogTime
++		return nil
+ 	} else if text, err := native.DecodeCopyBody(r.Header.Kind, body); err == nil {
+ 		named.digest = text.PublicationDigest
+ 	}

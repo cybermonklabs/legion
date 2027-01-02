@@ -1,0 +1,6 @@
+INVALID_ATTRIBUTE_VALUE node state or visibility outside its values
+INVALID_POINTER pointer outside the rule of its kind
+NODE_GONE written node or its parent gone
+NOT_FOUND reference node missing
+RISK_INPUT risk input invalid
+VISIBILITY_WIDER_THAN_PARENT visibility wider than the lens

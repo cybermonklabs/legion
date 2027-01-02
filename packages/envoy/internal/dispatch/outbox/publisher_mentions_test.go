@@ -2,40 +2,23 @@ package outbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
-	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-func mentionsOf(sessionIDs ...string) []any {
-	mentions := make([]any, 0, len(sessionIDs))
-	for _, sessionID := range sessionIDs {
-		mentions = append(mentions, map[string]any{
-			"target": "session:" + sessionID, "delivery": "steer", "session_id": sessionID,
-		})
-	}
-	return mentions
-}
 
 func seedMentionDelivery(t *testing.T, database *store.Store, commentID, sessionID, outcome string) {
 	t.Helper()
@@ -56,10 +39,6 @@ func seedDelivery(t *testing.T, database *store.Store, commentID, target, sessio
 		claimAge = age
 	case "queued":
 		state, age, claimed = "pending", -stagedAhead, false
-	case "backlogged", "abandoned":
-		state, age, claimed = "pending", model.MentionSweepWindow+time.Minute, false
-	case "held":
-		state, age = "pending", model.MentionSweepWindow+time.Minute
 	}
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -86,6 +65,53 @@ func seedDelivery(t *testing.T, database *store.Store, commentID, target, sessio
 	}
 }
 
+// seedIntents gives each stored attempt of a comment the delivery intent that the comment's write
+// commits beside it, on the comment's event and in the attempt's own state, so the outbox decides
+// the comment's copies by its mentions.
+func seedIntents(t *testing.T, database *store.Store, event model.Event, commentID string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
+			addressee, reason, delivery, dedupe_id, state, settled_at)
+		select 'comment', d.comment_id, d.target, d.attempt, $1, 'issue:' || c.issue_key, $2,
+		       coalesce(d.session_id, split_part(d.target, ':', 2)), 'mention', d.delivery,
+		       d.comment_id::text || ':' || d.target || ':' || m.delivery
+		           || case when d.attempt > 1 then ':' || d.attempt else '' end, d.state,
+		       case when d.state <> 'pending' then now() end
+		from comment_deliveries d
+		join comments c on c.id = d.comment_id
+		join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+		where d.comment_id = $3
+	`, event.ID, event.Seq, commentID); err != nil {
+		t.Fatalf("give comment %s its intents: %v", commentID, err)
+	}
+}
+
+// seedRetriedDelivery seeds a mention whose first attempt is still pending beside its Retry's. A
+// batch relays the intent of neither, so a copy bound for the mention's session finds the mention
+// still being sent.
+func seedRetriedDelivery(t *testing.T, database *store.Store, commentID, target, sessionID string) {
+	t.Helper()
+	seedDelivery(t, database, commentID, target, sessionID, "pending")
+	seedDelivery(t, database, commentID, target, sessionID, "pending")
+}
+
+// settleMentions settles every pending attempt of a comment, and its intent, in state.
+func settleMentions(t *testing.T, database *store.Store, commentID, state string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		update comment_deliveries set state = $2 where comment_id = $1 and state = 'pending'
+	`, commentID, state); err != nil {
+		t.Fatalf("settle the attempts of comment %s %s: %v", commentID, state, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update delivery_intents set state = $2, settled_at = now() where post_id = $1 and state = 'pending'
+	`, commentID, state); err != nil {
+		t.Fatalf("settle the intents of comment %s %s: %v", commentID, state, err)
+	}
+}
+
 func databaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var moment time.Time
@@ -101,25 +127,21 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "mentioned"}, "Root comment", nil)
-	routeSuppression := func(id string) map[string]any {
-		return map[string]any{
-			"id":                          id,
-			"mentions":                    mentionsOf("mentioned"),
-			"suppress_route":              true,
-			"suppressed_route":            "session:mentioned",
-			"suppressed_route_session_id": "mentioned",
+	routeSuppression := func(id string) model.CommentEventPayload {
+		return model.CommentEventPayload{
+			Comment:                  model.Comment{ID: id, Mentions: mentionOf("mentioned")},
+			SuppressRoute:            true,
+			SuppressedRoute:          "session:mentioned",
+			SuppressedRouteSessionID: new("mentioned"),
 		}
 	}
-	authorSuppression := func(id string) map[string]any {
-		return map[string]any{
-			"id": id, "reply_to": rootID,
-			"mentions": mentionsOf("mentioned"),
-		}
+	authorSuppression := func(id string) model.CommentEventPayload {
+		return model.CommentEventPayload{Comment: model.Comment{ID: id, ReplyTo: &rootID, Mentions: mentionOf("mentioned")}}
 	}
-	for _, tc := range []struct {
+	for index, tc := range []struct {
 		name       string
 		route      *string
-		payload    map[string]any
+		payload    model.CommentEventPayload
 		delivery   string
 		wantTopics []string
 		wantErr    error
@@ -129,7 +151,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			route:      new("session:mentioned"),
 			payload:    routeSuppression("00000000-0000-0000-0000-000000000001"),
 			delivery:   "sent",
-			wantTopics: []string{"notifications.dispatch.issue.T-1.comment.created"},
+			wantTopics: []string{"notifications.dispatch.issue.TT.T-1.comment.created"},
 		},
 		{
 			name:     "owner route whose mention failed",
@@ -137,7 +159,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			payload:  routeSuppression("00000000-0000-0000-0000-000000000006"),
 			delivery: "failed",
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.comment.created",
+				"notifications.dispatch.issue.TT.T-1.comment.created",
 				"notifications.agent.mentioned",
 			},
 		},
@@ -146,7 +168,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			route:      new("session:mentioned"),
 			payload:    routeSuppression("00000000-0000-0000-0000-000000000007"),
 			delivery:   "pending",
-			wantTopics: []string{"notifications.dispatch.issue.T-1.comment.created"},
+			wantTopics: []string{"notifications.dispatch.issue.TT.T-1.comment.created"},
 			wantErr:    errMentionPending,
 		},
 		{
@@ -154,7 +176,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			route:      new("session:someone-else"),
 			payload:    authorSuppression("00000000-0000-0000-0000-000000000002"),
 			delivery:   "sent",
-			wantTopics: []string{"notifications.dispatch.issue.T-1.comment.created", "notifications.agent.someone-else"},
+			wantTopics: []string{"notifications.dispatch.issue.TT.T-1.comment.created", "notifications.agent.someone-else"},
 		},
 		{
 			name:     "author route whose mention failed",
@@ -162,7 +184,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 			payload:  authorSuppression("00000000-0000-0000-0000-000000000008"),
 			delivery: "failed",
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.comment.created",
+				"notifications.dispatch.issue.TT.T-1.comment.created",
 				"notifications.agent.someone-else",
 				"notifications.agent.mentioned",
 			},
@@ -170,28 +192,30 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 		{
 			name:  "unmentioned owner still receives route",
 			route: new("session:someone-else"),
-			payload: map[string]any{
-				"id": "00000000-0000-0000-0000-000000000003", "reply_to": rootID,
-			},
+			payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: "00000000-0000-0000-0000-000000000003", ReplyTo: &rootID,
+			}},
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.comment.created",
+				"notifications.dispatch.issue.TT.T-1.comment.created",
 				"notifications.agent.someone-else",
 				"notifications.agent.mentioned",
 			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seedMentionDelivery(t, database, tc.payload["id"].(string), "mentioned", tc.delivery)
+			seedMentionDelivery(t, database, tc.payload.ID, "mentioned", tc.delivery)
 			publisher := &recordingPublisher{}
 			event := model.Event{
-				ID:        100,
+				ID:        int64(100 + index),
 				IssueKey:  new("T-1"),
+				Project:   "TT",
 				Type:      "comment.created",
 				Actor:     model.Actor{Kind: "user", ID: "alice"},
 				Payload:   tc.payload,
 				Notify:    true,
 				CreatedAt: fixtureTime,
 			}
+			seedIntents(t, database, event, tc.payload.ID)
 			err := publish(ctx, Deps{Store: database, Publisher: publisher}, event, "", routing{route: tc.route}, map[string]struct{}{})
 			if tc.wantErr == nil && err != nil {
 				t.Fatalf("publish comment with mention flags: %v", err)
@@ -214,19 +238,20 @@ func TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute(t *testing.T) {
 	event := model.Event{
 		ID:        101,
 		IssueKey:  new("T-1"),
+		Project:   "TT",
 		Type:      "comment.created",
 		Actor:     model.Actor{Kind: "user", ID: "alice"},
 		Notify:    true,
 		CreatedAt: fixtureTime,
-		Payload: map[string]any{
-			"id":                          "00000000-0000-0000-0000-000000000004",
-			"mentions":                    mentionsOf("old-holder"),
-			"suppress_route":              true,
-			"suppressed_route":            "session:old-holder",
-			"suppressed_route_session_id": "old-holder",
+		Payload: model.CommentEventPayload{
+			Comment:                  model.Comment{ID: "00000000-0000-0000-0000-000000000004", Mentions: mentionOf("old-holder")},
+			SuppressRoute:            true,
+			SuppressedRoute:          "session:old-holder",
+			SuppressedRouteSessionID: new("old-holder"),
 		},
 	}
 	seedMentionDelivery(t, database, "00000000-0000-0000-0000-000000000004", "old-holder", "sent")
+	seedIntents(t, database, event, "00000000-0000-0000-0000-000000000004")
 	if err := publish(
 		context.Background(),
 		Deps{Store: database, Publisher: publisher},
@@ -238,7 +263,7 @@ func TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute(t *testing.T) {
 		t.Fatalf("publish route-changed comment: %v", err)
 	}
 	if got, want := topicsOf(publisher.all()), []string{
-		"notifications.dispatch.issue.T-1.comment.created",
+		"notifications.dispatch.issue.TT.T-1.comment.created",
 		"notifications.agent.new-holder",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("route-changed publications = %#v, want %#v", got, want)
@@ -253,19 +278,20 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 	event := model.Event{
 		ID:        102,
 		IssueKey:  new("T-1"),
+		Project:   "TT",
 		Type:      "comment.created",
 		Actor:     model.Actor{Kind: "user", ID: "alice"},
 		Notify:    true,
 		CreatedAt: fixtureTime,
-		Payload: map[string]any{
-			"id":                          "00000000-0000-0000-0000-000000000005",
-			"mentions":                    mentionsOf("s1"),
-			"suppress_route":              true,
-			"suppressed_route":            "role:reviewer",
-			"suppressed_route_session_id": "s1",
+		Payload: model.CommentEventPayload{
+			Comment:                  model.Comment{ID: "00000000-0000-0000-0000-000000000005", Mentions: mentionOf("s1")},
+			SuppressRoute:            true,
+			SuppressedRoute:          "role:reviewer",
+			SuppressedRouteSessionID: new("s1"),
 		},
 	}
 	seedMentionDelivery(t, database, "00000000-0000-0000-0000-000000000005", "s1", "sent")
+	seedIntents(t, database, event, "00000000-0000-0000-0000-000000000005")
 	if err := publish(
 		context.Background(),
 		Deps{Store: database, Publisher: publisher},
@@ -276,7 +302,7 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 	); err != nil {
 		t.Fatalf("publish role-to-session route change: %v", err)
 	}
-	if got, want := topicsOf(publisher.all()), []string{"notifications.dispatch.issue.T-1.comment.created"}; !reflect.DeepEqual(got, want) {
+	if got, want := topicsOf(publisher.all()), []string{"notifications.dispatch.issue.TT.T-1.comment.created"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("role-to-session publications = %#v, want %#v", got, want)
 	}
 }
@@ -284,15 +310,15 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-		s1Topic    = "notifications.agent.s1"
-		routeTopic = "notifications.role.reviewer"
+		issueTopic  = "notifications.dispatch.issue.TT.T-1.comment.created"
+		holderTopic = "notifications.agent." + roleHolder
 	)
+	routeTopic := subjectnamestest.RoleTopic("reviewer")
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "s1"}, "Root comment", nil)
-	unpinned := []any{map[string]any{"target": "session:s1", "delivery": "steer", "session_id": nil}}
+	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: roleHolder}, "Root comment", nil)
+	unpinned := []model.Mention{{Target: "session:" + roleHolder, Delivery: "steer"}}
 	commentNumber := 0
 	for _, tc := range []struct {
 		copy     string
@@ -303,8 +329,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 		{copy: "author", delivery: "pending", want: []string{issueTopic}, wantErr: errMentionPending},
 		{copy: "author", delivery: "queued", want: []string{issueTopic}, wantErr: errMentionPending},
 		{copy: "author", delivery: "sent", want: []string{issueTopic}},
-		{copy: "author", delivery: "failed", want: []string{issueTopic, s1Topic}},
-		{copy: "author", delivery: "backlogged", want: []string{issueTopic, s1Topic}},
+		{copy: "author", delivery: "failed", want: []string{issueTopic, holderTopic}},
 		{copy: "route", delivery: "pending", want: []string{issueTopic}, wantErr: errMentionPending},
 		{copy: "route", delivery: "sent", want: []string{issueTopic}},
 		{copy: "route", delivery: "failed", want: []string{issueTopic, routeTopic}},
@@ -312,23 +337,22 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 		t.Run(tc.copy+" "+tc.delivery, func(t *testing.T) {
 			commentNumber++
 			commentID := fmt.Sprintf("00000000-0000-0000-0001-%012d", commentNumber)
-			payload := map[string]any{"id": commentID, "mentions": unpinned}
+			payload := model.CommentEventPayload{Comment: model.Comment{ID: commentID, Mentions: unpinned}}
 			var route *string
 			if tc.copy == "author" {
-				payload["reply_to"] = rootID
+				payload.ReplyTo = &rootID
 			} else {
 				route = new("role:reviewer")
-				payload["suppress_route"] = true
-				payload["suppressed_route"] = "role:reviewer"
-				payload["suppressed_route_session_id"] = "s1"
 			}
-			seedDelivery(t, database, commentID, "session:s1", "", tc.delivery)
+			seedDelivery(t, database, commentID, "session:"+roleHolder, "", tc.delivery)
 			publisher := &recordingPublisher{}
 			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
-			err := publish(ctx, deps, model.Event{
-				ID: 103, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			event := model.Event{
+				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
-			}, "", routing{route: route}, map[string]struct{}{})
+			}
+			seedIntents(t, database, event, commentID)
+			err := publish(ctx, deps, event, "", routing{route: route}, map[string]struct{}{})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("publish returned %v, want %v", err, tc.wantErr)
 			}
@@ -342,9 +366,9 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-		routeTopic = "notifications.role.reviewer"
+		issueTopic = "notifications.dispatch.issue.TT.T-1.comment.created"
 	)
+	routeTopic := subjectnamestest.RoleTopic("reviewer")
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -358,7 +382,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 		{route: "role:reviewer", delivery: "pending", want: []string{issueTopic}, wantErr: errMentionPending},
 		{route: "role:reviewer", delivery: "sent", want: []string{issueTopic}},
 		{route: "role:reviewer", delivery: "failed", want: []string{issueTopic, routeTopic}},
-		{route: "session:s1", delivery: "sent", want: []string{issueTopic}},
+		{route: "session:" + roleHolder, delivery: "sent", want: []string{issueTopic}},
 		{route: "session:s2", delivery: "sent", want: []string{issueTopic, "notifications.agent.s2"}},
 	} {
 		t.Run(tc.route+" "+tc.delivery, func(t *testing.T) {
@@ -366,20 +390,17 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 			commentID := fmt.Sprintf("00000000-0000-0000-0002-%012d", commentNumber)
 			sessionID := ""
 			if tc.delivery != "pending" {
-				sessionID = "s1"
+				sessionID = roleHolder
 			}
 			seedDelivery(t, database, commentID, "role:reviewer", sessionID, tc.delivery)
 			publisher := &recordingPublisher{}
-			err := publish(ctx, withHeldRoles(Deps{Store: database, Publisher: publisher}), model.Event{
-				ID: 104, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{
-					"id":               commentID,
-					"mentions":         []any{map[string]any{"target": "role:reviewer", "delivery": "steer", "session_id": nil}},
-					"suppress_route":   true,
-					"suppressed_route": "role:reviewer",
-				},
-				Notify: true, CreatedAt: fixtureTime,
-			}, "", routing{route: new(tc.route)}, map[string]struct{}{})
+			event := model.Event{
+				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Mentions: []model.Mention{{Target: "role:reviewer", Delivery: "steer"}}}, SuppressRoute: true, SuppressedRoute: "role:reviewer"},
+				Notify:  true, CreatedAt: fixtureTime,
+			}
+			seedIntents(t, database, event, commentID)
+			err := publish(ctx, withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: new(tc.route)}, map[string]struct{}{})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("publish returned %v, want %v", err, tc.wantErr)
 			}
@@ -393,7 +414,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 func nextAttempt(t *testing.T, database *store.Store, eventID int64) (attempts int, due *time.Time) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, next_attempt_at from events where id = $1
+		select attempt_count, next_attempt_at from event_delivery where id = $1
 	`, eventID).Scan(&attempts, &due); err != nil {
 		t.Fatalf("read the event's next attempt: %v", err)
 	}
@@ -407,17 +428,16 @@ func waitsFromScan(due *time.Time, before, after time.Time) bool {
 func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.comment.created"
-		projectTopic  = "notifications.dispatch.issue.TT.T-1.comment.created"
+		issueTopic    = "notifications.dispatch.issue.TT.T-1.comment.created"
 		claimantTopic = "notifications.agent.session-claimant"
 	)
 	for _, tc := range []struct {
 		settled string
 		want    []string
 	}{
-		{settled: "failed", want: []string{issueTopic, projectTopic, claimantTopic}},
-		{settled: "sent", want: []string{issueTopic, projectTopic}},
-		{settled: "queued", want: []string{issueTopic, projectTopic}},
+		{settled: "failed", want: []string{issueTopic, claimantTopic}},
+		{settled: "sent", want: []string{issueTopic}},
+		{settled: "queued", want: []string{issueTopic}},
 	} {
 		t.Run(tc.settled, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -434,15 +454,16 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 					Mentions: mentionOf("session-claimant"),
 				}},
 			})
-			seedMentionDelivery(t, database, commentID, "session-claimant", "pending")
+			seedRetriedDelivery(t, database, commentID, "session:session-claimant", "session-claimant")
+			seedIntents(t, database, event, commentID)
 			publisher := &recordingPublisher{}
 			outbox := holding(t, Deps{Store: database, Publisher: publisher})
 
 			before := databaseNow(t, database)
 			outbox.scan(ctx, unfenced{})
 			after := databaseNow(t, database)
-			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, []string{issueTopic, projectTopic}) {
-				t.Fatalf("topics while the mention is pending = %#v, want the issue subjects alone", got)
+			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, []string{issueTopic}) {
+				t.Fatalf("topics while the mention is pending = %#v, want the issue subject alone", got)
 			}
 			if at := publishedAt(t, database, event.ID); at != nil {
 				t.Fatalf("published_at = %v while the claimant copy waits on the mention", at)
@@ -454,16 +475,12 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 			if !waitsFromScan(due, before, after) {
 				t.Fatalf("next_attempt_at = %v, want mentionPendingDelay = %v from the scan", due, mentionPendingDelay)
 			}
-			if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic}) {
-				t.Fatalf("published_destinations = %#v, want the issue subjects alone", destinations)
+			if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic}) {
+				t.Fatalf("published_destinations = %#v, want the issue subject alone", destinations)
 			}
 
-			if _, err := database.Pool.Exec(ctx, `
-				update comment_deliveries set state = $2 where comment_id = $1
-			`, commentID, tc.settled); err != nil {
-				t.Fatalf("settle the mention: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			settleMentions(t, database, commentID, tc.settled)
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the event due: %v", err)
 			}
 			outbox.scan(ctx, unfenced{})
@@ -480,127 +497,11 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 	}
 }
 
-func TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue(t *testing.T) {
-	t.Parallel()
-	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.comment.created"
-		claimantTopic = "notifications.agent.session-claimant"
-	)
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
-	claimIssue(t, database, "T-1", claimant)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
-	commentID := seedThreadComment(t, database, "T-1", notes, alice, nil)
-	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
-		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
-	}, writer.ID)
-	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
-
-	publisher := &recordingPublisher{}
-	outbox := holding(t, Deps{Store: database, Publisher: publisher})
-	before := databaseNow(t, database)
-	outbox.scan(ctx, unfenced{})
-	after := databaseNow(t, database)
-
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", event.Type)
-	want := []string{issueTopic, claimantTopic, projectTopic}
-	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("topics = %#v, want %#v: the writer's own copy waits for the mention being sent to it", got, want)
-	}
-	if at := publishedAt(t, database, event.ID); at != nil {
-		t.Fatalf("published_at = %v while the writer's copy waits on its mention", at)
-	}
-	attempts, due := nextAttempt(t, database, event.ID)
-	if attempts != 0 {
-		t.Fatalf("attempt_count = %d after a deferral, want 0", attempts)
-	}
-	if !waitsFromScan(due, before, after) {
-		t.Fatalf("next_attempt_at = %v, want mentionPendingDelay = %v from the scan", due, mentionPendingDelay)
-	}
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic}) {
-		t.Fatalf("published_destinations = %#v, want both issue subjects and the claimant", destinations)
-	}
-	if rows := heldDestinations(t, database, commentID); len(rows) != 0 {
-		t.Fatalf("the comment holds fallback rows %v, want none: a live mention's copy waits in the list, it is not kept as a row", rows)
-	}
-}
-
-func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *testing.T) {
-	t.Parallel()
-	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.comment.created"
-		projectTopic  = "notifications.dispatch.issue.TT.T-1.comment.created"
-		claimantTopic = "notifications.agent.session-claimant"
-		writerTopic   = "notifications.agent.session-writer"
-	)
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writer := model.Actor{Kind: "session", ID: "session-writer"}
-	notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer})
-	commentID := seedThreadComment(t, database, "T-1", notes, alice, nil)
-	event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{
-		ID: commentID, Anchor: &model.Anchor{ArtifactID: notes}, Body: "@session-writer look at this.",
-	}, writer.ID)
-	seedMentionDelivery(t, database, commentID, writer.ID, "pending")
-
-	publisher := &recordingPublisher{}
-	outbox := holding(t, Deps{Store: database, Publisher: publisher})
-	outbox.scan(ctx, unfenced{})
-
-	held := []string{issueTopic, claimantTopic, projectTopic}
-	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, held) {
-		t.Fatalf("topics while the mention is being sent = %#v, want %#v", got, held)
-	}
-	if at := publishedAt(t, database, event.ID); at != nil {
-		t.Fatalf("published_at = %v while the writer's copy waits on its mention", at)
-	}
-
-	if _, err := database.Pool.Exec(ctx, `
-		update comment_deliveries set state = 'failed' where comment_id = $1
-	`, commentID); err != nil {
-		t.Fatalf("fail the mention: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
-		t.Fatalf("make the event due: %v", err)
-	}
-	outbox.scan(ctx, unfenced{})
-
-	want := append(held, writerTopic)
-	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("topics after the mention failed = %#v, want %#v: the session the comment names takes the copy its mention never delivered", got, want)
-	}
-	wantKey := contracts.AgentSendDedupeKey(writer.ID,
-		model.CommentMentionIdempotencyKey(commentID, "session:"+writer.ID, "steer"))
-	copies := publisher.all()
-	if got := copies[len(copies)-1].DedupeKey; got != wantKey {
-		t.Fatalf("the writer's copy is keyed %q, want the failed mention's key %q: a host the send reached before it failed drops the copy", got, wantKey)
-	}
-	if publishedAt(t, database, event.ID) == nil {
-		t.Fatalf("published_at is null after the mention failed and every copy went out")
-	}
-	if attempts, _ := nextAttempt(t, database, event.ID); attempts != 0 {
-		t.Fatalf("attempt_count = %d after the deferral resolved, want 0", attempts)
-	}
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic, writerTopic}) {
-		t.Fatalf("published_destinations = %#v, want both issue subjects, the claimant, and the writer", destinations)
-	}
-}
-
 func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
-		projectTopic = "notifications.dispatch.issue.TT.T-1.comment.created"
-		authorTopic  = "notifications.agent.writer"
+		issueTopic  = "notifications.dispatch.issue.TT.T-1.comment.created"
+		authorTopic = "notifications.agent.writer"
 	)
 	for _, tc := range []struct {
 		name       string
@@ -612,13 +513,13 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 			name:       "a denied role route backs the event off",
 			failTopics: map[string]error{roleTopic: denial(roleTopic)},
 			state:      backedOff,
-			reached:    []string{issueTopic, projectTopic, authorTopic},
+			reached:    []string{issueTopic, authorTopic},
 		},
 		{
 			name:       "an unavailable connection releases the event",
-			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", bus.ErrUnavailable)},
+			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", envoybustest.ErrUnavailable)},
 			state:      released,
-			reached:    []string{issueTopic, projectTopic, roleTopic},
+			reached:    []string{issueTopic, roleTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -638,7 +539,8 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 					Mentions: mentionOf("session-claimant"),
 				}},
 			})
-			seedMentionDelivery(t, database, commentID, "session-claimant", "pending")
+			seedRetriedDelivery(t, database, commentID, "session:session-claimant", "session-claimant")
+			seedIntents(t, database, event, commentID)
 			publisher := &countingPublisher{failTopics: tc.failTopics}
 
 			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
@@ -647,7 +549,7 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 				t.Fatalf("scan the attempt's batch: %v", err)
 			}
 			after := databaseNow(t, database)
-			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, roleTopic, authorTopic, projectTopic}) {
+			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, roleTopic, authorTopic}) {
 				t.Fatalf("topics sent = %#v, want every destination but the held-back claimant copy", got)
 			}
 			if at := publishedAt(t, database, event.ID); at != nil {
@@ -677,8 +579,7 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 
 func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 	t.Parallel()
-	const issueTopic = "notifications.dispatch.issue.T-1.message.created"
-	const projectTopic = "notifications.dispatch.issue.TT.T-1.message.created"
+	const issueTopic = "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, tc := range []struct {
 		name  string
 		moved model.Actor
@@ -687,12 +588,12 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 		{
 			name:  "the claim moved to another session",
 			moved: model.Actor{Kind: "session", ID: "session-new"},
-			want:  []string{issueTopic, projectTopic, "notifications.agent.session-new"},
+			want:  []string{issueTopic, "notifications.agent.session-new"},
 		},
 		{
 			name:  "the claim moved to a person",
 			moved: model.Actor{Kind: "user", ID: "bob"},
-			want:  []string{issueTopic, projectTopic},
+			want:  []string{issueTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -708,6 +609,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 					ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Ship it.",
 				}},
 			})
+			unmark(t, database, event.ID)
 			publisher := &recordingPublisher{failTopic: "notifications.agent.session-old"}
 			deps := Deps{Store: database, Publisher: publisher}
 			holder := holding(t, deps).instance
@@ -720,7 +622,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 
 			claimIssue(t, database, "T-1", tc.moved)
 			publisher.setFailTopic("")
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the retry due: %v", err)
 			}
 			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
@@ -736,773 +638,10 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 	}
 }
 
-func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t *testing.T) {
-	t.Parallel()
-	const (
-		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-		routeTopic = "notifications.agent.s1"
-	)
-	for _, tc := range []struct {
-		name       string
-		seeded     string
-		claimFirst bool
-		wantTopics []string
-		wantHeld   []string
-		wantErr    error
-		wantState  string
-	}{
-		{name: "the outbox acts first", seeded: "abandoned", wantTopics: []string{issueTopic, routeTopic}, wantState: "failed"},
-		{
-			name: "a claim commits first", seeded: "abandoned", claimFirst: true,
-			wantTopics: []string{issueTopic}, wantHeld: []string{routeTopic}, wantState: "pending",
-		},
-		{
-			name: "a claim lapsed with its sender", seeded: "resumed",
-			wantTopics: []string{issueTopic}, wantHeld: []string{routeTopic}, wantState: "pending",
-		},
-		{
-			name: "a sender holds its claim", seeded: "held",
-			wantTopics: []string{issueTopic}, wantHeld: []string{routeTopic}, wantState: "pending",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := poolguard.WithTransactionTracking(context.Background())
-			database := storetest.Open(t)
-			seedIssue(t, database, "T-1", nil)
-			commentID := "00000000-0000-0000-0003-000000000001"
-			seedMentionDelivery(t, database, commentID, "s1", tc.seeded)
-			event := model.Event{
-				ID: 105, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{
-					"id":                          commentID,
-					"mentions":                    mentionsOf("s1"),
-					"suppress_route":              true,
-					"suppressed_route":            "session:s1",
-					"suppressed_route_session_id": "s1",
-				},
-				Notify: true, CreatedAt: fixtureTime,
-			}
-			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-			publishing := func(through *store.Store) error {
-				on := deps
-				on.Store = through
-				return publish(ctx, on, event, "", routing{route: new("session:s1")}, map[string]struct{}{})
-			}
-
-			var err error
-			if tc.claimFirst {
-				claim, beginErr := database.Pool.Begin(context.Background())
-				if beginErr != nil {
-					t.Fatalf("begin the claim: %v", beginErr)
-				}
-				defer claim.Rollback(context.Background())
-				if err := store.LockOwner(context.Background(), claim, store.IssueOwner("T-1")); err != nil {
-					t.Fatalf("take the comment's owner lock: %v", err)
-				}
-				if _, err := claim.Exec(context.Background(), `
-					update comment_deliveries set claimed_at = now() + $2::interval where comment_id = $1
-				`, commentID, stagedAhead); err != nil {
-					t.Fatalf("claim the attempt: %v", err)
-				}
-				through := storetest.SingleConnection(t, database)
-				var pid uint32
-				if err := through.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-					t.Fatalf("read the publisher's backend: %v", err)
-				}
-				published := make(chan error, 1)
-				go func() { published <- publishing(through) }()
-				if early, answered := storetest.WaitForQueuedBehind(t, claim, pid, published); answered {
-					t.Fatalf("the publish answered %v while the claim held the comment's owner lock", early)
-				}
-				var holdingXid bool
-				if err := database.Pool.QueryRow(t.Context(),
-					`select backend_xid is not null from pg_stat_activity where pid = $1`, pid).Scan(&holdingXid); err != nil {
-					t.Fatalf("read the blocked publisher's transaction ID: %v", err)
-				}
-				if holdingXid {
-					t.Fatalf("the outbox waits on the comment's owner lock with a transaction id already open: it " +
-						"settled the attempt before it took that lock")
-				}
-				if err := claim.Commit(context.Background()); err != nil {
-					t.Fatalf("commit the claim: %v", err)
-				}
-				err = testwait.Receive(t, "the publish to return once the claim committed", published)
-			} else {
-				err = publishing(database)
-			}
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("publish returned %v, want %v", err, tc.wantErr)
-			}
-			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.wantTopics) {
-				t.Fatalf("published topics = %#v, want %#v", got, tc.wantTopics)
-			}
-			heldRows, err := database.Pool.Query(ctx, `
-				select destination from comment_fallback_copies where comment_id = $1 order by destination
-			`, commentID)
-			if err != nil {
-				t.Fatalf("read the fallback copies: %v", err)
-			}
-			held, err := pgx.CollectRows(heldRows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("decode the fallback copies: %v", err)
-			}
-			if !slices.Equal(held, tc.wantHeld) {
-				t.Fatalf("the fallback copies hold %#v, want %#v", held, tc.wantHeld)
-			}
-
-			var state string
-			var failure *string
-			if err := database.Pool.QueryRow(ctx, `
-				select state, error from comment_deliveries where comment_id = $1
-			`, commentID).Scan(&state, &failure); err != nil {
-				t.Fatalf("read the attempt: %v", err)
-			}
-			if state != tc.wantState {
-				t.Fatalf("attempt state = %q, want %q", state, tc.wantState)
-			}
-			rows, err := database.Pool.Query(ctx, `
-				select actor, payload from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1
-			`, commentID)
-			if err != nil {
-				t.Fatalf("read the attempt's receipts: %v", err)
-			}
-			type receipt struct {
-				actor   model.Actor
-				payload model.CommentDeliveryEventPayload
-			}
-			receipts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (receipt, error) {
-				var actor, payload []byte
-				if err := row.Scan(&actor, &payload); err != nil {
-					return receipt{}, err
-				}
-				var r receipt
-				if err := json.Unmarshal(actor, &r.actor); err != nil {
-					return receipt{}, err
-				}
-				return r, json.Unmarshal(payload, &r.payload)
-			})
-			if err != nil {
-				t.Fatalf("decode the attempt's receipts: %v", err)
-			}
-			if tc.wantState == "failed" {
-				if failure == nil || *failure != mentionAbandonedError {
-					t.Fatalf("attempt error = %v, want %q", failure, mentionAbandonedError)
-				}
-				want := receipt{actor: event.Actor, payload: model.CommentDeliveryEventPayload{
-					CommentID: commentID, Target: "session:s1", Attempt: 1, Delivery: "steer",
-					SessionID: new("s1"), State: "failed", Error: mentionAbandonedError,
-				}}
-				if len(receipts) != 1 || !reflect.DeepEqual(receipts[0], want) {
-					t.Fatalf("receipts = %#v, want %#v", receipts, want)
-				}
-				return
-			}
-			if failure != nil {
-				t.Fatalf("attempt error = %q, want none: the sender that claimed it owns its outcome", *failure)
-			}
-			if len(receipts) != 0 {
-				t.Fatalf("receipts = %#v, want none for an attempt the outbox did not settle", receipts)
-			}
-		})
-	}
-}
-
-func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
-	t.Parallel()
-	const (
-		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
-		sessionTopic = "notifications.agent.s1"
-	)
-	for _, tc := range []struct {
-		name     string
-		resend   string
-		wantCopy bool
-	}{
-		{name: "the resend fails", resend: "failed", wantCopy: true},
-		{name: "the resend is sent", resend: "sent"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := poolguard.WithTransactionTracking(context.Background())
-			database := storetest.Open(t)
-			broker := events.NewBroker()
-			route := "session:s1"
-			seedIssue(t, database, "T-1", &route)
-			alice := model.Actor{Kind: "user", ID: "alice"}
-			commentID := seedComment(t, database, "T-1", alice, "@s1 are you there?", nil)
-			event := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-				Payload: model.CommentEventPayload{
-					Comment: model.Comment{
-						ID: commentID, IssueKey: new("T-1"), Body: "@s1 are you there?", Mentions: mentionOf("s1"),
-					},
-					SuppressRoute: true, SuppressedRoute: route, SuppressedRouteSessionID: new("s1"),
-				},
-			})
-			seedMentionDelivery(t, database, commentID, "s1", "resumed")
-			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
-
-			holding(t, deps).scan(ctx, unfenced{})
-			wantTopics := []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created"}
-			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, wantTopics) {
-				t.Fatalf("the scan published %#v, want only %v: s1's copy is the resend's", got, wantTopics)
-			}
-			publishedBefore := publishedAt(t, database, event.ID)
-			if publishedBefore == nil {
-				t.Fatal("published_at is null after the scan left s1's copy to the resend")
-			}
-			destinationsBefore, attemptsBefore := publishedDestinations(t, database, event.ID)
-
-			if _, err := database.Pool.Exec(ctx, `update comment_deliveries set state = $2 where comment_id = $1`,
-				commentID, tc.resend); err != nil {
-				t.Fatalf("settle the resend %s: %v", tc.resend, err)
-			}
-			var decoded model.Event
-			raw, err := json.Marshal(event)
-			if err != nil {
-				t.Fatalf("encode the event: %v", err)
-			}
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				t.Fatalf("decode the event: %v", err)
-			}
-			if err := publish(ctx, deps, decoded, "", routing{route: &route}, publishedDestinationSet(destinationsBefore)); err != nil {
-				t.Fatalf("publish the event again: %v", err)
-			}
-			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, wantTopics) {
-				t.Fatalf("published %#v in all, want only %v: the event's publish never sends a held copy", got, wantTopics)
-			}
-
-			bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-			bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-			copies := publisher.all()[len(wantTopics):]
-			if tc.wantCopy {
-				wantKey := contracts.AgentSendDedupeKey("s1", model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer"))
-				if len(copies) != 1 || copies[0].Topic != sessionTopic || copies[0].DedupeKey != wantKey ||
-					copies[0].EventID != fmt.Sprintf("dispatch-%d", event.ID) {
-					t.Fatalf("the fallback passes published %#v, want one copy to %s keyed %q", copies, sessionTopic, wantKey)
-				}
-			} else if len(copies) != 0 {
-				t.Fatalf("the fallback passes published %#v, want nothing: the resend delivered the comment", copies)
-			}
-
-			if at := publishedAt(t, database, event.ID); at == nil || !at.Equal(*publishedBefore) {
-				t.Fatalf("published_at = %v after the fallback pass, want it as the scan left it: %v", at, *publishedBefore)
-			}
-			destinations, attempts := publishedDestinations(t, database, event.ID)
-			if !reflect.DeepEqual(destinations, destinationsBefore) || attempts != attemptsBefore {
-				t.Fatalf("published_destinations = %#v and attempt_count = %d after the fallback pass, want %#v and %d",
-					destinations, attempts, destinationsBefore, attemptsBefore)
-			}
-			var settled, published bool
-			if err := database.Pool.QueryRow(ctx, `
-				select settled_at is not null, published from comment_fallback_copies where comment_id = $1 and destination = $2
-			`, commentID, sessionTopic).Scan(&settled, &published); err != nil {
-				t.Fatalf("read the held copy: %v", err)
-			}
-			if !settled || published != tc.wantCopy {
-				t.Fatalf("held copy settled=%v published=%v, want settled and published=%v", settled, published, tc.wantCopy)
-			}
-		})
-	}
-}
-
-func TestRunDoesNotQueueAFallbackForAnInvalidStoredSession(t *testing.T) {
-	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	const session = "TT.victim"
-	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: session})
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedComment(t, database, "T-1", alice, "Which day?", nil)
-	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-		Payload: model.CommentEventPayload{Comment: model.Comment{
-			ID: commentID, IssueKey: new("T-1"), Body: "Which day?", Mentions: mentionOf(session),
-		}},
-	})
-	seedMentionDelivery(t, database, commentID, session, "resumed")
-	publisher := &recordingPublisher{}
-	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
-
-	if publishedAt(t, database, event.ID) == nil {
-		t.Fatal("the issue copy did not settle")
-	}
-	var copies int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from comment_fallback_copies where comment_id = $1`, commentID).Scan(&copies); err != nil {
-		t.Fatal(err)
-	}
-	if copies != 0 {
-		t.Fatalf("queued %d fallback copies for the invalid claimant, want none", copies)
-	}
-}
-
-func TestFallbackPassSettlesAnInvalidStoredSubjectWithoutSending(t *testing.T) {
-	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(t.Context())
-	database := storetest.Open(t)
-	publisher := &recordingPublisher{}
-	var logged lockedBuffer
-	deps := Deps{
-		Store: database, Publisher: publisher, Broker: events.NewBroker(),
-		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
-	}
-	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	const invalid = "notifications.agent.TT.victim"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
-		select comment_id, $2, event_id, session_id
-		from comment_fallback_copies where comment_id = $1 and destination = 'notifications.agent.s1'
-	`, commentID, invalid); err != nil {
-		t.Fatal(err)
-	}
-	before := len(publisher.all())
-	atRecord := commitAtStatementContaining("update comment_fallback_copies c set")
-	deps.Store = storetest.TracedStore(t, database, atRecord)
-	atRecord.Arm(func() {
-		if _, err := database.Pool.Exec(ctx, `
-			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-			where comment_id = $1 and destination = $2
-		`, commentID, invalid); err != nil {
-			t.Fatal(err)
-		}
-	})
-	out := bareOutbox(deps, holdingProcess(t, database))
-	out.publishFallbackCopies(ctx, unfenced{})
-	if !atRecord.Fired() || readHeldCopy(t, database, commentID, invalid).settled {
-		t.Fatal("the superseded claim did not prevent the first pass from settling the invalid copy")
-	}
-	if strings.Contains(logged.String(), `msg="dispatch outbox: invalid direct session fallback"`) {
-		t.Error("the pass warned for an invalid fallback it did not settle")
-	}
-	out.publishFallbackCopies(ctx, unfenced{})
-
-	if got := topicsOf(publisher.all()[before:]); !slices.Equal(got, []string{"notifications.agent.s1"}) {
-		t.Errorf("fallbacks published to %v, want only the valid session", got)
-	}
-	if row := readHeldCopy(t, database, commentID, invalid); !row.settled || row.published || row.attempts != 0 {
-		t.Errorf("invalid fallback: %+v, want settled without publishing or retry", row)
-	}
-	if count := strings.Count(logged.String(), `msg="dispatch outbox: invalid direct session fallback"`); count != 1 {
-		t.Errorf("logged %d invalid fallback refusals, want one", count)
-	}
-}
-
-type failingPublisher struct {
-	publishOnly
-	mu       sync.Mutex
-	topic    string
-	answer   error
-	accepted []contracts.Envelope
-	failures int
-}
-
-func (p *failingPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-
-func (p *failingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if item.Topic == p.topic {
-		p.failures++
-		return answered(fmt.Errorf("publish %s: %w", item.Topic, p.answer))
-	}
-	p.accepted = append(p.accepted, item)
-	return answered(nil)
-}
-
-func (p *failingPublisher) allow() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.topic = ""
-}
-
-func (p *failingPublisher) seen() (int, []string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.failures, topicsOf(p.accepted)
-}
-
-func (p *failingPublisher) all() []contracts.Envelope {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]contracts.Envelope(nil), p.accepted...)
-}
-
-func seedHeldFallbackCopy(ctx context.Context, t *testing.T, deps Deps) string {
-	t.Helper()
-	route := "session:s1"
-	seedIssue(t, deps.Store, "T-1", &route)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	commentID := seedComment(t, deps.Store, "T-1", alice, "@s1 are you there?", nil)
-	appendEvent(t, deps.Store, deps.Broker, model.Event{
-		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-		Payload: model.CommentEventPayload{
-			Comment: model.Comment{
-				ID: commentID, IssueKey: new("T-1"), Body: "@s1 are you there?", Mentions: mentionOf("s1"),
-			},
-			SuppressRoute: true, SuppressedRoute: route, SuppressedRouteSessionID: new("s1"),
-		},
-	})
-	seedMentionDelivery(t, deps.Store, commentID, "s1", "resumed")
-	holding(t, deps).scan(ctx, unfenced{})
-	if _, err := deps.Store.Pool.Exec(ctx, `update comment_deliveries set state = 'failed' where comment_id = $1`, commentID); err != nil {
-		t.Fatalf("fail the resend: %v", err)
-	}
-	return commentID
-}
-
-type heldCopyRow struct {
-	attempts  int
-	settled   bool
-	published bool
-	due       *time.Time
-}
-
-func readHeldCopy(t *testing.T, database *store.Store, commentID, destination string) heldCopyRow {
-	t.Helper()
-	var row heldCopyRow
-	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, settled_at is not null, published, next_attempt_at
-		from comment_fallback_copies where comment_id = $1 and destination = $2
-	`, commentID, destination).Scan(&row.attempts, &row.settled, &row.published, &row.due); err != nil {
-		t.Fatalf("read the held copy: %v", err)
-	}
-	return row
-}
-
-func TestAFallbackCopyWhoseMentionIsStillBeingSentIsClaimedAgainOnlyOnceItsWaitHasPassed(t *testing.T) {
-	t.Parallel()
-	const (
-		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
-		sessionTopic = "notifications.agent.s1"
-	)
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	if _, err := database.Pool.Exec(ctx, `
-		update comment_deliveries set state = 'pending', claimed_at = now() where comment_id = $1
-	`, commentID); err != nil {
-		t.Fatalf("put the mention back in flight: %v", err)
-	}
-
-	before := databaseNow(t, database)
-	bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-	after := databaseNow(t, database)
-	row := readHeldCopy(t, database, commentID, sessionTopic)
-	if row.attempts != 0 || row.settled || row.published || row.due == nil {
-		t.Fatalf("the held copy has attempts=%d settled=%v published=%v next_attempt_at=%v, want no attempt "+
-			"counted, unsettled, unpublished and due again", row.attempts, row.settled, row.published, row.due)
-	}
-	if row.due.Before(before.Add(mentionPendingDelay)) || row.due.After(after.Add(mentionPendingDelay)) {
-		t.Fatalf("the held copy is due at %v, want mentionPendingDelay = %v from the pass, not at once",
-			*row.due, mentionPendingDelay)
-	}
-
-	var waiting time.Time
-	if err := database.Pool.QueryRow(ctx, `
-		update comment_fallback_copies set next_attempt_at = next_attempt_at + interval '1 hour'
-		where comment_id = $1 and destination = $2 returning next_attempt_at
-	`, commentID, sessionTopic).Scan(&waiting); err != nil {
-		t.Fatalf("hold the held copy's wait open past this test: %v", err)
-	}
-	bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-	if again := readHeldCopy(t, database, commentID, sessionTopic); again.attempts != 0 || again.due == nil ||
-		!again.due.Equal(waiting) {
-		t.Fatalf("a pass inside the wait left the held copy attempts=%d next_attempt_at=%v, want 0 and %v: "+
-			"a row that is not due is not claimed", again.attempts, again.due, waiting)
-	}
-	if published := topicsOf(publisher.all()); !reflect.DeepEqual(published, []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created"}) {
-		t.Fatalf("the passes published %#v, want only the scan's two issue subjects while the mention is in flight", published)
-	}
-
-	if _, err := database.Pool.Exec(ctx, `
-		update comment_deliveries set state = 'failed' where comment_id = $1
-	`, commentID); err != nil {
-		t.Fatalf("fail the mention: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-		where comment_id = $1 and settled_at is null
-	`, commentID); err != nil {
-		t.Fatalf("pass the held copy's wait: %v", err)
-	}
-	bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-	if settled := readHeldCopy(t, database, commentID, sessionTopic); settled.attempts != 0 || !settled.settled ||
-		!settled.published {
-		t.Fatalf("once the wait had passed the held copy has attempts=%d settled=%v published=%v, want no attempt "+
-			"counted by the wait, settled and published", settled.attempts, settled.settled, settled.published)
-	}
-	if published := topicsOf(publisher.all()); !reflect.DeepEqual(published, []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created", sessionTopic}) {
-		t.Fatalf("the passes published %#v, want the scan's two issue subjects and s1's copy once", published)
-	}
-}
-
-func TestAFallbackCopyNATSDeniesIsRetriedPastTheDeadLetterThresholdUntilItIsPublished(t *testing.T) {
-	const (
-		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
-		sessionTopic = "notifications.agent.s1"
-		deadLetter   = `level=ERROR msg="dispatch outbox: fallback copy reached dead-letter threshold"`
-	)
-	var logged lockedBuffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrPublishDenied}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	pass := func() {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `
-			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-			where comment_id = $1 and settled_at is null and next_attempt_at is not null
-		`, commentID); err != nil {
-			t.Fatalf("pass the held copy's backoff: %v", err)
-		}
-		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-	}
-
-	denied := retry.DeadLetterAttempts + 2
-	for want := 1; want <= denied; want++ {
-		before := databaseNow(t, database)
-		if want == 1 {
-			bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-		} else {
-			pass()
-		}
-		after := databaseNow(t, database)
-		row := readHeldCopy(t, database, commentID, sessionTopic)
-		if row.attempts != want || row.settled || row.published || row.due == nil {
-			t.Fatalf("after %d denied passes the held copy has attempts=%d settled=%v published=%v next_attempt_at=%v, "+
-				"want %d attempts, unsettled and due again", want, row.attempts, row.settled, row.published, row.due, want)
-		}
-		if row.due.Before(before.Add(retry.Delay(want))) || row.due.After(after.Add(retry.Delay(want))) {
-			t.Fatalf("after %d denied passes the held copy is due at %v, want retry.Delay(%d) = %v from the pass",
-				want, *row.due, want, retry.Delay(want))
-		}
-		if want == 1 {
-			backoff := notDueAhead(t, database, commentID, sessionTopic)
-			bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-			if again := readHeldCopy(t, database, commentID, sessionTopic); again.attempts != 1 || again.due == nil || !again.due.Equal(backoff) {
-				t.Fatalf("a pass inside the backoff left the held copy attempts=%d next_attempt_at=%v, want 1 and %v",
-					again.attempts, again.due, backoff)
-			}
-		}
-	}
-	var lines []string
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		if strings.Contains(line, deadLetter) {
-			lines = append(lines, line)
-		}
-	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "destination="+sessionTopic) ||
-		!strings.Contains(lines[0], fmt.Sprintf("attempts=%d", retry.DeadLetterAttempts)) {
-		t.Fatalf("the dead-letter lines = %q, want one naming %s at %d attempts; log:\n%s",
-			lines, sessionTopic, retry.DeadLetterAttempts, logged.String())
-	}
-	if denials, accepted := publisher.seen(); denials != denied || !reflect.DeepEqual(accepted, []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created"}) {
-		t.Fatalf("NATS saw %d denied publishes and accepted %#v, want %d denials and only the issue subjects",
-			denials, accepted, denied)
-	}
-
-	publisher.allow()
-	pass()
-	pass()
-	if row := readHeldCopy(t, database, commentID, sessionTopic); row.attempts != denied || !row.settled || !row.published {
-		t.Fatalf("once NATS accepted it the held copy has attempts=%d settled=%v published=%v, want %d attempts, settled and published",
-			row.attempts, row.settled, row.published, denied)
-	}
-	if denials, accepted := publisher.seen(); denials != denied || !reflect.DeepEqual(accepted, []string{issueTopic, "notifications.dispatch.issue.TT.T-1.comment.created", sessionTopic}) {
-		t.Fatalf("NATS saw %d denied publishes and accepted %#v, want %d denials and both issue subjects, then the copy once",
-			denials, accepted, denied)
-	}
-}
-
-func notDueAhead(t *testing.T, database *store.Store, commentID, destination string) time.Time {
-	t.Helper()
-	var due time.Time
-	if err := database.Pool.QueryRow(testwait.Context(t), `
-		update comment_fallback_copies set next_attempt_at = now() + $3::interval
-		where comment_id = $1 and destination = $2 and settled_at is null
-		returning next_attempt_at
-	`, commentID, destination, stagedAhead).Scan(&due); err != nil {
-		t.Fatalf("stage the fallback copy's retry ahead: %v", err)
-	}
-	return due
-}
-
-func TestAFallbackCopyOutlivesANATSOutageLongerThanTheDeadLetterThreshold(t *testing.T) {
-	const (
-		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
-		projectTopic = "notifications.dispatch.issue.TT.T-1.comment.created"
-		sessionTopic = "notifications.agent.s1"
-		deadLetter   = `level=ERROR msg="dispatch outbox: fallback copy reached dead-letter threshold"`
-	)
-	var logged lockedBuffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrUnavailable}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	pass := func() {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `
-			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-			where comment_id = $1 and settled_at is null and next_attempt_at is not null
-		`, commentID); err != nil {
-			t.Fatalf("pass the held copy's backoff: %v", err)
-		}
-		bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-	}
-
-	outage := retry.DeadLetterAttempts + 2
-	for down := 1; down <= outage; down++ {
-		before := databaseNow(t, database)
-		pass()
-		after := databaseNow(t, database)
-		row := readHeldCopy(t, database, commentID, sessionTopic)
-		if row.attempts != 0 || row.settled || row.published || row.due == nil {
-			t.Fatalf("after %d passes with NATS unreachable the held copy has attempts=%d settled=%v published=%v "+
-				"next_attempt_at=%v, want no attempt counted, unsettled, unpublished and due again",
-				down, row.attempts, row.settled, row.published, row.due)
-		}
-		if row.due.Before(before.Add(retry.BaseDelay)) || row.due.After(after.Add(retry.BaseDelay)) {
-			t.Fatalf("after %d passes with NATS unreachable the held copy is due at %v, want retry.BaseDelay = %v "+
-				"from the pass, not at once", down, *row.due, retry.BaseDelay)
-		}
-	}
-	if unreachable, accepted := publisher.seen(); unreachable != outage || !reflect.DeepEqual(accepted, []string{issueTopic, projectTopic}) {
-		t.Fatalf("NATS could not take %d publishes and accepted %#v, want one try a pass, %d in all, and only the issue subjects",
-			unreachable, accepted, outage)
-	}
-	if logged := logged.String(); strings.Contains(logged, deadLetter) {
-		t.Fatalf("a pass logged the dead-letter line during the outage, want none: an unreachable NATS counts no attempt; log:\n%s",
-			logged)
-	}
-
-	publisher.allow()
-	pass()
-	if row := readHeldCopy(t, database, commentID, sessionTopic); row.attempts != 0 || !row.settled || !row.published {
-		t.Fatalf("once NATS was back the held copy has attempts=%d settled=%v published=%v, "+
-			"want no attempt counted by the outage, settled and published", row.attempts, row.settled, row.published)
-	}
-	pass()
-	wantKey := contracts.AgentSendDedupeKey("s1", model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer"))
-	copies := publisher.all()[2:]
-	if len(copies) != 1 || copies[0].Topic != sessionTopic || copies[0].DedupeKey != wantKey {
-		t.Fatalf("the passes after the outage published %#v, want s1's copy once, to %s keyed %q",
-			copies, sessionTopic, wantKey)
-	}
-}
-
-type takeoverPublisher struct {
-	publishOnly
-	topic    string
-	answer   error
-	takeOver func()
-}
-
-func (p *takeoverPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
-
-func (p *takeoverPublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	if item.Topic != p.topic {
-		return answered(nil)
-	}
-	p.takeOver()
-	return answered(p.answer)
-}
-
-func TestAFallbackPassWritesNothingToARowClaimedSinceItsClaim(t *testing.T) {
-	t.Parallel()
-	const sessionTopic = "notifications.agent.s1"
-	for _, tc := range []struct {
-		name   string
-		answer error
-	}{
-		{name: "the copy is published", answer: nil},
-		{name: "the copy is denied", answer: fmt.Errorf("publish %s: %w", sessionTopic, bus.ErrPublishDenied)},
-		{name: "NATS is unreachable", answer: fmt.Errorf("publish %s: %w", sessionTopic, bus.ErrUnavailable)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := poolguard.WithTransactionTracking(context.Background())
-			database := storetest.Open(t)
-			publisher := &takeoverPublisher{topic: sessionTopic, answer: tc.answer}
-			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-			commentID := seedHeldFallbackCopy(ctx, t, deps)
-			var secondClaim time.Time
-			publisher.takeOver = func() {
-				if err := database.Pool.QueryRow(ctx, `
-					update comment_fallback_copies set next_attempt_at = now() + interval '1 hour'
-					where comment_id = $1 and destination = $2
-					returning next_attempt_at
-				`, commentID, sessionTopic).Scan(&secondClaim); err != nil {
-					t.Errorf("claim the held copy for a second process: %v", err)
-				}
-			}
-
-			bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(ctx, unfenced{})
-			if secondClaim.IsZero() {
-				t.Fatal("the pass published no copy, so no second process claimed the row")
-			}
-			row := readHeldCopy(t, database, commentID, sessionTopic)
-			if row.attempts != 0 || row.settled || row.published || row.due == nil || !row.due.Equal(secondClaim) {
-				t.Fatalf("the held copy has attempts=%d settled=%v published=%v next_attempt_at=%v, "+
-					"want it as the second claim left it: 0 attempts, unsettled, unpublished, due at %v",
-					row.attempts, row.settled, row.published, row.due, secondClaim)
-			}
-		})
-	}
-}
-
-func TestAFallbackPassThatIsStoppingClaimsNoRow(t *testing.T) {
-	const sessionTopic = "notifications.agent.s1"
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	commentID := seedHeldFallbackCopy(ctx, t, deps)
-	var due time.Time
-	if err := database.Pool.QueryRow(ctx, `
-		update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-		where comment_id = $1 and destination = $2
-		returning next_attempt_at
-	`, commentID, sessionTopic).Scan(&due); err != nil {
-		t.Fatalf("let the held copy's wait pass: %v", err)
-	}
-	published := len(publisher.all())
-	var logged lockedBuffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-
-	stopping, stop := context.WithCancel(ctx)
-	stop()
-	bareOutbox(deps, holdingProcess(t, deps.Store)).publishFallbackCopies(stopping, unfenced{})
-
-	row := readHeldCopy(t, database, commentID, sessionTopic)
-	if row.attempts != 0 || row.settled || row.published || row.due == nil || !row.due.Equal(due) {
-		t.Fatalf("the held copy has attempts=%d settled=%v published=%v next_attempt_at=%v, want it as the "+
-			"stopping pass found it: no attempt counted, unsettled, unpublished and still due at %v",
-			row.attempts, row.settled, row.published, row.due, due)
-	}
-	if now := len(publisher.all()); now != published {
-		t.Fatalf("the stopping pass published %d envelopes, want none: it claimed no row", now-published)
-	}
-	if logs := logged.String(); strings.Contains(logs, "level=ERROR") {
-		t.Fatalf("the stopping pass logged %q, want nothing at Error: it claimed no row, so it read no "+
-			"event of one and gave none back", logs)
-	}
-}
-
 func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic     = "notifications.dispatch.issue.T-1.comment.created"
+		issueTopic     = "notifications.dispatch.issue.TT.T-1.comment.created"
 		mentionedTopic = "notifications.agent.mentioned"
 		otherTopic     = "notifications.agent.someone-else"
 		eventKey       = "dispatch-106"
@@ -1512,6 +651,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 		commentID string
 		viaRoute  bool
 		seed      func(t *testing.T, database *store.Store, commentID string)
+		stored    func(t *testing.T, database *store.Store, commentID string)
 		wantKey   string
 	}{
 		{
@@ -1545,16 +685,55 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 					t.Fatalf("retry the mention in another mode: %v", err)
 				}
 			},
-			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000003:session:mentioned:steer",
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000003:session:mentioned:steer:2",
 		},
 		{
-			name:      "abandoned, settled failed by the outbox",
+			name:      "a failed attempt 2 that an older build keyed as the first",
 			commentID: "00000000-0000-0000-0004-000000000004",
-			viaRoute:  true,
 			seed: func(t *testing.T, database *store.Store, commentID string) {
-				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "abandoned")
+				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
+				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the key an older build gave each attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.CommentMentionIdempotencyKey(commentID, "session:mentioned", "steer", 1))
 			},
 			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000004:session:mentioned:steer",
+		},
+		{
+			// The message that the later release carried may have reached the session under that key,
+			// with the text before the edit that mentions the role.
+			name:      "a failed attempt that the later release keyed as the message it carried",
+			commentID: "00000000-0000-0000-0004-000000000005",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the key the later release gave the attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.MessageIdempotencyKey(commentID, "steer"))
+			},
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000005:role:reviewer:steer",
+		},
+		{
+			// Neither the sweep nor the adoption takes the first attempt any more, so nothing settles it.
+			name:      "an older build's attempt past the window, beside another session's failed Retry",
+			commentID: "00000000-0000-0000-0004-000000000006",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "pending")
+				seedDelivery(t, database, commentID, "role:reviewer", "new-holder", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the age of the older build's attempt", `
+					update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = now() - interval '73 hours'
+					where comment_id = $1 and attempt = 1
+				`, commentID)
+				laterExec(t, database, "the intent that build did not write", `
+					delete from delivery_intents where post_id = $1 and attempt = 1
+				`, commentID)
+			},
+			wantKey: eventKey,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1562,22 +741,26 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
 			tc.seed(t, database, tc.commentID)
-			payload := map[string]any{
-				"id": tc.commentID,
-				"mentions": append(mentionsOf("mentioned"), map[string]any{
-					"target": "role:reviewer", "delivery": "steer", "session_id": "mentioned",
+			payload := model.CommentEventPayload{Comment: model.Comment{
+				ID: tc.commentID,
+				Mentions: append(mentionOf("mentioned"), model.Mention{
+					Target: "role:reviewer", Delivery: "steer", SessionID: new("mentioned"),
 				}),
-			}
+			}}
 			route, claimant := "session:someone-else", "mentioned"
 			if tc.viaRoute {
 				route, claimant = "session:mentioned", "someone-else"
-				payload["suppress_route"] = true
-				payload["suppressed_route"] = "session:mentioned"
-				payload["suppressed_route_session_id"] = "mentioned"
+				payload.SuppressRoute = true
+				payload.SuppressedRoute = "session:mentioned"
+				payload.SuppressedRouteSessionID = new("mentioned")
 			}
 			event := model.Event{
-				ID: 106, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: 106, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
+			}
+			seedIntents(t, database, event, tc.commentID)
+			if tc.stored != nil {
+				tc.stored(t, database, tc.commentID)
 			}
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -1615,18 +798,16 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 		{
 			name: "plain comment reply",
 			event: model.Event{
-				ID: 1, IssueKey: new("T-1"), Type: "comment.answered", CreatedAt: fixtureTime,
-				Payload: map[string]any{"reply_to": "00000000-0000-0000-0000-000000000010"},
+				ID: 1, IssueKey: new("T-1"), Project: "TT", Type: "comment.answered", CreatedAt: fixtureTime,
+				Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new("00000000-0000-0000-0000-000000000010")}},
 			},
 			wantRef: "00000000-0000-0000-0000-000000000010",
 		},
 		{
 			name: "ask reply wins over comment parent",
 			event: model.Event{
-				ID: 2, IssueKey: new("T-1"), Type: "comment.created", CreatedAt: fixtureTime,
-				Payload: map[string]any{
-					"reply_to": "00000000-0000-0000-0000-000000000010", "ask_id": "00000000-0000-0000-0000-000000000020",
-				},
+				ID: 2, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", CreatedAt: fixtureTime,
+				Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new("00000000-0000-0000-0000-000000000010"), AskID: new("00000000-0000-0000-0000-000000000020")}},
 			},
 			wantRef: "00000000-0000-0000-0000-000000000020",
 		},

@@ -145,7 +145,7 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	controller := claim.ControllerToken("legion")
 	notice := func(t *testing.T, runner *outbox) record.OutboxRow {
 		return leasedOutboxRow(t, runner.pool, runner.records,
-			mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
+			mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
 	}
 	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
 		t.Parallel()
@@ -191,14 +191,16 @@ type fakeRoleListener struct {
 	holders map[string]string
 }
 
-func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (string, string, error) {
+func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (notify.Holder, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if session, ok := l.holders[role]; ok {
-		return session, notify.StateLive, nil
+		return notify.Holder{Session: session, State: notify.StateLive, Side: notify.Listener}, nil
 	}
-	return "", "", nil
+	return notify.Holder{}, nil
 }
+
+func (l *fakeRoleListener) WaitsForAnswer() bool { return false }
 
 func (l *fakeRoleListener) holds(role, session string) {
 	l.mu.Lock()
@@ -217,7 +219,7 @@ func (l *fakeRoleListener) free(role string) {
 
 type heldTopicsOptions struct {
 	launched          bool
-	roleHolder        func(ctx context.Context, role string) (string, string, error)
+	roleHolder        func(ctx context.Context, role string) (notify.Holder, error)
 	log               *slog.Logger
 	controllerSession string
 }

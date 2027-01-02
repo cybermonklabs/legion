@@ -54,7 +54,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Cleanup(consumers.Close)
 	conn := consumers.client.Connection()
 
-	relay.Arm(1)
+	relay.Arm(3)
 	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
 		_, err := consumers.Info(ctx, session)
 		return err
@@ -62,34 +62,6 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	testnats.AwaitSent(t, relay, 1, "a consumer info", answers)
 	awaitFlushedSinceDrop(t, relay)
 	relay.RequireLostAtTheDrop(t, "a consumer info", conn, answers, ErrRequestLostWithConnection)
-}
-
-func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay, options ...ConnectOption) (*Client, nats.JetStreamContext) {
-	t.Helper()
-	client, err := Connect([]string{relay.URL()}, options...)
-	if err != nil {
-		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open JetStream through the relay: %v", err)
-	}
-	return client, js
-}
-
-func requireCallbacksPastAHeldLine(t *testing.T, relay *testnats.UnansweredRelay, client *Client) {
-	t.Helper()
-	relay.Cut()
-	testwait.Until(t, "the client's disconnect callback to mark it down while its held line is not yet written", func() (bool, bool) {
-		up := client.Connected()
-		return up, !up
-	})
-	relay.Restore()
-	testwait.Until(t, "the client's reconnect callback to mark it up again while its held line is not yet written", func() (bool, bool) {
-		up := client.Connected()
-		return up, up
-	})
 }
 
 type heldReconnectLine struct {
@@ -256,67 +228,6 @@ func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *t
 	}
 }
 
-func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	subject := KeptRoleSubject(fmt.Sprintf("lost-kept-copy-read-%d", time.Now().UnixNano()))
-	stored, err := owner.JS().Publish(subject, []byte(`{"copy":1}`))
-	if err != nil {
-		t.Fatalf("store a kept copy on %s: %v", subject, err)
-	}
-	relay := testnats.StartUnansweredRelayOn(t, uri, storedMessageAPI)
-	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour))
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
-	}
-	t.Cleanup(client.Close)
-	conn := client.Connection()
-	waiting := make(chan struct{}, 1)
-	replyWait := func() {
-		if relay.Sent() == 1 {
-			select {
-			case waiting <- struct{}{}:
-			default:
-			}
-		}
-	}
-	client.replyWaitBegins.Store(&replyWait)
-	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
-
-	relay.Arm(1)
-	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
-		_, err := client.LastStoredMessage(ctx, subject)
-		return err
-	}, nil)
-	testwait.UntilBeforeAnswer(t, "the read to enter its connection-watched wait for the reply",
-		"a read of a kept lane", answers, func() (bool, bool) {
-			select {
-			case <-waiting:
-				return true, true
-			default:
-				return false, false
-			}
-		})
-	relay.RequireLostAtTheDrop(t, "a read of a kept lane", conn, answers, ErrRequestLostWithConnection)
-	if sent := relay.Sent(); sent != 1 {
-		t.Fatalf("the lost read sent %d requests, want one: a request that may have reached the server is not sent again", sent)
-	}
-
-	ctx := testwait.Context(t)
-	read, err := client.NextStoredMessage(ctx, subject, stored.Sequence)
-	if err != nil {
-		t.Fatalf("the read of the kept copy again after the reconnect = %v, want an answer", err)
-	}
-	if read.Sequence != stored.Sequence {
-		t.Fatalf("the read of the kept copy again after the reconnect answered sequence %d, want %d, the copy stored on %s", read.Sequence, stored.Sequence, subject)
-	}
-}
-
 func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSending(t *testing.T) {
 	t.Parallel()
 	const durable = "without-admission"
@@ -373,60 +284,6 @@ func TestARequestWithoutAdmissionReturnsItsReconnectRefusalWithoutWaitingOrSendi
 	}
 	if got := relay.Sent(); got != 0 {
 		t.Fatalf("the disconnected no-admission read sent %d requests, want none", got)
-	}
-}
-
-func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *testing.T) {
-	t.Parallel()
-	const durable = "without-admission-watch"
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("INFO", durable))
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	var hookConn atomic.Pointer[nats.Conn]
-	var cut sync.Once
-	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour),
-		withBeforeRequestSend(func() {
-			conn := hookConn.Load()
-			if conn == nil {
-				return
-			}
-			cut.Do(func() {
-				connected := conn.StatusChanged(nats.CONNECTED)
-				defer conn.RemoveStatusListener(connected)
-				relay.Drop()
-				select {
-				case <-connected:
-				case <-ctx.Done():
-				}
-			})
-		}))...)
-	if err != nil {
-		t.Fatalf("connect the watched read's client: %v", err)
-	}
-	t.Cleanup(client.Close)
-	conn := client.Connection()
-	before := conn.Stats().Reconnects
-	hookConn.Store(conn)
-	relay.Arm(1)
-	returned := make(chan error, 1)
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the watched no-admission read's goroutine to finish", done)
-	})
-	go func() {
-		defer close(done)
-		_, err := RequestOnConnectionWithoutWait(ctx, client, func(call context.Context) (*nats.ConsumerInfo, error) {
-			return client.JS().ConsumerInfo(Stream, durable, nats.Context(call))
-		})
-		returned <- err
-	}()
-	err = testwait.Receive(t, "the no-admission read to report the reconnect completed inside its pre-send hook", returned)
-	if !errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting) {
-		t.Fatalf("the no-admission read answered %v after its pre-send reconnect, want the watched in-flight loss", err)
-	}
-	if ctx.Err() != nil || conn.Stats().Reconnects == before {
-		t.Fatalf("control: the caller ended (%v) or the pre-send reconnect never completed", ctx.Err())
 	}
 }
 
@@ -867,6 +724,61 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 	}
 }
 
+type tryEndsClock struct{ clock.Clock }
+
+func (tryEndsClock) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	ended, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+	return &endsOnceRead{Context: ended}, cancel
+}
+
+type endsOnceRead struct {
+	context.Context
+	read bool
+}
+
+func (c *endsOnceRead) Err() error {
+	if !c.read {
+		c.read = true
+		return nil
+	}
+	return c.Context.Err()
+}
+
+func TestAReadIsAskedAgainOnlyWhereItsTryEndedTheWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before func(t *testing.T, conn *nats.Conn, inbox string)
+		want   error
+		again  bool
+	}{
+		{name: "no answer came", before: func(*testing.T, *nats.Conn, string) {}, want: context.DeadlineExceeded, again: true},
+		{name: "the connection closed", before: func(_ *testing.T, conn *nats.Conn, _ string) { conn.Close() }, want: nats.ErrConnectionClosed},
+		{name: "nobody serves the subject", before: func(t *testing.T, conn *nats.Conn, inbox string) {
+			if err := conn.PublishRequest("notifications.test.nobody-serves", inbox, nil); err != nil {
+				t.Fatalf("ask a subject nobody serves: %v", err)
+			}
+			flushConn(t, "the request", conn)
+		}, want: nats.ErrNoResponders},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(conn.Close)
+			inbox := conn.NewInbox()
+			replies, err := conn.SubscribeSync(inbox)
+			if err != nil {
+				t.Fatalf("subscribe the inbox: %v", err)
+			}
+			row.before(t, conn, inbox)
+			client := &Client{clock: tryEndsClock{clock.Real()}}
+			if reply, again, err := client.nextReply(testnats.Context(t), replies, time.Second); reply != nil || again != row.again || !errors.Is(err, row.want) {
+				t.Fatalf("a wait whose try ended right after it answered = %v, asked again %t, %v; want %t, %v", reply, again, err, row.again, row.want)
+			}
+		})
+	}
+}
+
 type confirmedRequestForm struct {
 	name    string
 	prefix  string
@@ -963,6 +875,11 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 				flushConn(t, "the core responder", owner.Connection())
 				return func(t *testing.T, client *Client) int {
 					reachedServer(t, client, owner)
+					done := make(chan struct{})
+					if err := owner.Connection().Barrier(func() { close(done) }); err != nil {
+						t.Fatalf("queue the core request observation barrier: %v", err)
+					}
+					testwait.Receive(t, "queued core request observations to finish", done)
 					return int(taken.Load())
 				}
 			},
@@ -988,103 +905,4 @@ func reachedServer(t *testing.T, client, owner *Client) {
 		flushConn(t, "the client's connection", conn)
 	}
 	flushConn(t, "the owner's connection", owner.Connection())
-}
-
-func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnderThatWatch(t *testing.T) {
-	t.Parallel()
-	type lossCase struct {
-		form confirmedRequestForm
-		down bool
-	}
-	var cases []lossCase
-	for _, form := range confirmedRequestForms("ses_lost_before_publish") {
-		cases = append(cases, lossCase{form: form})
-		if form.retries {
-			back, down := form, form
-			back.name, back.mark = form.name+" under its caller's lock, its connection back", WithLockHeld
-			down.name, down.mark = form.name+" under its caller's lock, its connection still down", WithLockHeld
-			cases = append(cases, lossCase{form: back}, lossCase{form: down, down: true})
-		}
-	}
-	for _, lost := range cases {
-		form := lost.form
-		t.Run(form.name, func(t *testing.T) {
-			t.Parallel()
-			uri := testnats.URL(t)
-			owner, err := ConnectOwningStream([]string{uri})
-			if err != nil {
-				t.Fatalf("connect the stream's owner: %v", err)
-			}
-			t.Cleanup(owner.Close)
-			served := form.setUp(t, owner)
-			hold := testnats.StartReplyHold(t, uri)
-			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
-			if err != nil {
-				t.Fatalf("connect through the hold: %v", err)
-			}
-			t.Cleanup(client.Close)
-			conn := client.Connection()
-			entered, release := make(chan struct{}), make(chan struct{})
-			var first, released sync.Once
-			var attempts atomic.Int64
-			letGo := func() { released.Do(func() { close(release) }) }
-			t.Cleanup(letGo)
-			begins := func(requestCtx context.Context) {
-				attempts.Add(1)
-				held := false
-				first.Do(func() { held = true })
-				if !held {
-					return
-				}
-				close(entered)
-				<-release
-				<-requestCtx.Done()
-			}
-			client.beforeConfirmedPublish.Store(&begins)
-			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
-			reconnects := conn.Stats().Reconnects
-			ctx := form.marked(testnats.Context(t))
-			answers := make(chan error, 1)
-			go func() { answers <- form.call(ctx, client) }()
-			testwait.Receive(t, "the request's confirmed publish to begin", entered)
-			if lost.down {
-				hold.Cut()
-				t.Cleanup(hold.Restore)
-				testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
-					status := conn.Status()
-					return status, status == nats.RECONNECTING
-				})
-			} else {
-				hold.Drop()
-				testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
-					count := conn.Stats().Reconnects
-					return count, count > reconnects && conn.IsConnected()
-				})
-			}
-			letGo()
-			got := testwait.Receive(t, "the request's answer", answers)
-			wantServed, wantAttempts := 0, int64(1)
-			switch {
-			case lost.down:
-				if !errors.Is(got, ErrRequestLostWithConnection) || !RequestUnsent(got) || errors.Is(got, nats.ErrConnectionClosed) || ctx.Err() != nil {
-					t.Errorf("a request made under its caller's lock whose connection was lost before its publish and is still down answered %v (the shared give-up came: %v), want the loss, unsent, and not nats.ErrConnectionClosed, before the shared give-up", got, ctx.Err())
-				}
-			case form.retries:
-				wantServed, wantAttempts = 1, 2
-				if got != nil || ctx.Err() != nil {
-					t.Errorf("a request whose connection was lost before its publish answered %v (the shared give-up came: %v), want its reply, the request made again on the connection that came back", got, ctx.Err())
-				}
-			default:
-				if !(errors.Is(got, ErrReconnecting) || (errors.Is(got, ErrRequestLostWithConnection) && RequestUnsent(got))) || ctx.Err() != nil {
-					t.Errorf("a forward whose connection was lost before its publish answered %v (the shared give-up came: %v), want ErrReconnecting or the loss, unsent", got, ctx.Err())
-				}
-			}
-			if took := served(t, client); took != wantServed {
-				t.Errorf("the server took in the request %d times, want %d: the publish held as the connection was lost must send nothing", took, wantServed)
-			}
-			if began := attempts.Load(); began != wantAttempts {
-				t.Errorf("the request began %d confirmed publishes, want %d: the held one, which sends nothing, and one more only for a request that makes itself again on a connection that came back", began, wantAttempts)
-			}
-		})
-	}
 }

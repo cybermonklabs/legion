@@ -10,18 +10,26 @@ go_library(
         "legacy.go",
         "remaining.go",
         "run.go",
+        "skip_children.go",
         "stacks.go",
         "stall.go",
         "testwait.go",
+        "waited.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testwait",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/testwait"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/testwait",
+    ],
 )
 
 go_test(
     name = "testwait_test",
     size = "small",
-    srcs = ["idle_test.go"],
+    srcs = [
+        "idle_test.go",
+        "margin_test.go",
+    ],
     embed = [":testwait"],
 )

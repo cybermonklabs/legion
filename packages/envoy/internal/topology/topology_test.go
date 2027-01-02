@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -454,6 +455,14 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 	for _, store := range topology.Declared() {
 		declared := streamAsCreated(store.Config())
 		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
+		if store.CarriesStreamID() {
+			identity := h.stream(t, store.Name()).Metadata[bus.StreamIDMetadataKey]
+			if identity == "" {
+				t.Errorf("%s holds no identity", describe(store.Name(), ""))
+			}
+			declared.Metadata = bus.OwnMetadata(declared.Metadata, 1)
+			declared.Metadata[bus.StreamIDMetadataKey] = identity
+		}
 		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
 		for _, consumer := range store.Consumers {
 			config := consumerAsCreated(consumer.Config)
@@ -689,6 +698,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
 		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
+		{"discard new per subject", updated(tasks, func(c *nats.StreamConfig) { c.DiscardNewPerSubject = true }), tasks, "", "discard_new_per_subject", true},
 		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
@@ -1093,6 +1103,16 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 		{"a planted republish", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			made := rowNamed(t, measure).Config()
 			made.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
+			h.cluster.CreateStream(t, made)
+			return 0
+		}, []changeKey{{measure, "", "republish"}}},
+		{"a declared republish to another place", func(t *testing.T) topology.Store {
+			return withStream(rowNamed(t, measure), func(c *nats.StreamConfig) {
+				c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
+			})
+		}, false, func(t *testing.T, h *hub) uint64 {
+			made := rowNamed(t, measure).Config()
+			made.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "elsewhere.>"}
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "republish"}}},
@@ -1501,9 +1521,10 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	}
 }
 
-// Topology must leave an existing ENVOY_CI_REVISIONS stream alone. Apply makes the declared
-// stores beside it. Check reports no difference, and a second apply sends no writes. The old
-// stream keeps its configuration, messages and durable.
+// Apply and Check must leave an existing ENVOY_CI_REVISIONS stream alone; ClearLeftover alone
+// deletes one that was never used. Apply makes the declared stores beside it. Check reports no
+// difference, and a second apply sends no writes. The old stream keeps its configuration, messages
+// and durable.
 func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	t.Parallel()
 	const stored = 3

@@ -1,0 +1,607 @@
+// Package acpview shows an agent that Legion's launcher runs on the page that Dispatch has for every
+// agent. It joins the agent over the Agent Client Protocol, as a client that only watches, and turns the
+// lines of the conversation into the frames of the live stream. An agent that nobody serves over ACP
+// keeps the stream that its Envoy plugin publishes.
+package acpview
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"golang.org/x/sync/singleflight"
+
+	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/legionacp"
+)
+
+const (
+	dialTimeout    = 5 * time.Second
+	dialsMost      = 4
+	joinTimeout    = 10 * time.Second
+	readTimeout    = time.Minute
+	pictureCharsIn = (contracts.AgentStreamHistoryBytes - 1024) / 4 * 4
+)
+
+// Dial opens a connection on which the agent of a session answers ACP, one JSON object on each line. Its
+// error is agentstream.ErrNoResponder when nobody serves the session.
+type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
+
+// Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
+// answers. It dials a session only when the plugins' stream gave no answer for it, so a fault on
+// the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down, the plugins'
+// stream cannot say that nobody serves a terminal, and each request of one costs a dial that finds it answers no
+// ACP.
+type Source struct {
+	dial   Dial
+	others agentstream.Source
+	clock  clock.Clock
+	ctx    context.Context
+	end    context.CancelFunc
+	rows   int
+
+	longRead int
+	long     chan struct{}
+
+	mu    sync.Mutex
+	views map[string]*view
+	reads map[string]*agentReads
+}
+
+// New returns a Source. Close ends its connections.
+func New(dial Dial, others agentstream.Source, clk clock.Clock) *Source {
+	ctx, end := context.WithCancel(context.Background())
+	return &Source{
+		dial: dial, others: others, clock: clk, ctx: ctx, end: end,
+		rows: contracts.AgentStreamHistoryMessages, longRead: longRead, long: make(chan struct{}, longReads),
+		views: map[string]*view{}, reads: map[string]*agentReads{},
+	}
+}
+
+// Close ends every connection to an agent.
+func (s *Source) Close() {
+	s.end()
+	s.mu.Lock()
+	views := s.views
+	s.views = map[string]*view{}
+	s.mu.Unlock()
+	for _, v := range views {
+		v.close()
+	}
+}
+
+// Subscribe delivers the frames of the session, and nil when the view must start again.
+func (s *Source) Subscribe(sessionID string, deliver func(agentstream.Frame)) (func(), error) {
+	stop, err := s.others.Subscribe(sessionID, deliver)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.views[sessionID]
+	if v == nil {
+		v = &view{source: s, sessionID: sessionID, pages: map[int]func(agentstream.Frame){}}
+		s.views[sessionID] = v
+	}
+	id := v.addPage(deliver)
+	return func() {
+		stop()
+		s.leave(v, id)
+	}, nil
+}
+
+func (s *Source) leave(v *view, id int) {
+	s.mu.Lock()
+	last := v.removePage(id)
+	if last && s.views[v.sessionID] == v {
+		delete(s.views, v.sessionID)
+	}
+	s.mu.Unlock()
+	if last {
+		v.close()
+	}
+}
+
+func (s *Source) view(sessionID string) *view {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.views[sessionID]
+}
+
+// Replay answers the newest rows and all that is shown beside them. The page takes the to-do list and the
+// subagents from live frames alone, so those two follow the answer as such, as the plugins send them.
+func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
+	v := s.view(sessionID)
+	var plugins error
+	if v == nil || v.joined() == nil {
+		answer, err := s.others.Replay(ctx, sessionID)
+		if v == nil || !mayDial(err) {
+			return answer, err
+		}
+		plugins = err
+	}
+	if err := v.join(ctx); err != nil {
+		return nil, nobodyEither(plugins, err)
+	}
+	answer, lists := v.replay()
+	for _, frame := range lists {
+		v.deliver(agentstream.Frame(frame))
+	}
+	return answer, nil
+}
+
+// Interrupt asks the agent to stop its turn. The plugins' stream alone can do that so far.
+func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID string) (agentstream.Frame, error) {
+	if v := s.view(sessionID); v != nil && v.joined() != nil {
+		return agentstream.Frame(encode(map[string]any{
+			"v": contracts.AgentStreamProtocol, "outcome": agentstream.CannotStop, "reason": cannotStopText,
+		})), nil
+	}
+	return s.others.Interrupt(send, reply, sessionID, turnID)
+}
+
+// Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
+func (s *Source) Watch(sessionID string) error { return s.others.Watch(sessionID) }
+
+// Disconnected closes when the connection that the plugins' stream of the session uses is lost.
+func (s *Source) Disconnected(sessionID string) <-chan struct{} {
+	return s.others.Disconnected(sessionID)
+}
+
+// History answers the page before a place, a piece of a picture, or whether there are pages at all.
+func (s *Source) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
+	at, ours := readCursor(before)
+	probe := before == contracts.AgentStreamHistoryProbe
+	var c *client
+	if v := s.view(sessionID); v != nil {
+		c = v.joined()
+	}
+	var plugins error
+	if known := ours || probe; c == nil || !known {
+		answer, err := s.others.History(ctx, sessionID, before)
+		if !known || !mayDial(err) {
+			return answer, err
+		}
+		plugins = err
+	}
+	if !ours || at.picture != noPicture {
+		answer, err := s.history(ctx, c, sessionID, at, ours)
+		return answer, nobodyEither(plugins, err)
+	}
+	answer, err := s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
+	return answer, nobodyEither(plugins, err)
+}
+
+func mayDial(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+func nobodyEither(plugins, dialed error) error {
+	if plugins != nil && !errors.Is(plugins, agentstream.ErrNoResponder) && errors.Is(dialed, agentstream.ErrNoResponder) {
+		return plugins
+	}
+	return dialed
+}
+
+func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {
+	if c == nil {
+		var err error
+		if c, err = s.join(ctx, sessionID, func(line) {}); err != nil {
+			return nil, err
+		}
+		defer func() { _ = c.conn.Close() }()
+	}
+	answer := historyPage{V: contracts.AgentStreamProtocol, Kind: "history", SessionID: sessionID, Frames: []json.RawMessage{}}
+	if !ours {
+		return agentstream.Frame(encode(answer)), nil
+	}
+	if at.log != c.log.name {
+		return nil, fmt.Errorf("the program started again since this place was given: %w", agentstream.ErrNoResponder)
+	}
+	if at.picture != noPicture {
+		if err := c.picture(ctx, at, &answer); err != nil {
+			return nil, err
+		}
+		return agentstream.Frame(encode(answer)), nil
+	}
+	_, read, err := s.read(ctx, c, c.wanted(at), contracts.AgentStreamHistoryBytes-2)
+	if err != nil {
+		return nil, err
+	}
+	answer.Frames = append(answer.Frames, read.frames...)
+	if !read.start {
+		answer.Earlier = read.earlier(c.log.name, at.session)
+	}
+	return agentstream.Frame(encode(answer)), nil
+}
+
+func (c *client) wanted(at place) span {
+	want := span{session: cmp.Or(at.session, c.log.root), to: cmp.Or(at.to, at.line-1), before: at.line, rest: at.offset, at: at.at}
+	if at.line == 0 {
+		want.to, want.rest = c.newest(), 0
+	}
+	return want
+}
+
+type historyPage struct {
+	V         int               `json:"v"`
+	Kind      string            `json:"kind"`
+	SessionID string            `json:"session_id"`
+	Frames    []json.RawMessage `json:"frames"`
+	Earlier   string            `json:"earlier,omitempty"`
+	Picture   *pictureRead      `json:"image,omitempty"`
+}
+
+type pictureRead struct {
+	Data string `json:"data"`
+	Next string `json:"next,omitempty"`
+}
+
+type client struct {
+	conn  *acpclient.Conn
+	clock clock.Clock
+	log   logID
+	first int64
+	last  int64
+	turn  string
+	state []line
+	take  func(line)
+
+	mu   sync.Mutex
+	seen int64
+}
+
+func (s *Source) open(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+	for dials := 1; ; dials++ {
+		dialing, cancel := s.clock.WithTimeout(ctx, dialTimeout)
+		rw, err := s.dial(dialing, sessionID)
+		cancel()
+		if ctx.Err() != nil || dials == dialsMost || !errors.Is(err, context.DeadlineExceeded) {
+			return rw, err
+		}
+	}
+}
+
+func (s *Source) join(ctx context.Context, sessionID string, take func(line)) (*client, error) {
+	rw, err := s.open(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("open a connection to the agent: %w", err)
+	}
+	ctx, cancel := s.clock.WithTimeout(ctx, joinTimeout)
+	defer cancel()
+	c := &client{clock: s.clock, take: take}
+	c.conn, err = acpclient.Connect(ctx, rw, acpclient.Options{
+		Client: acp.Implementation{Name: "dispatch", Version: "1"}, Handler: c, Log: slog.Default(),
+	})
+	if err != nil {
+		_ = rw.Close()
+		return nil, err
+	}
+	if err := c.attach(ctx); err != nil {
+		_ = c.conn.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *client) attach(ctx context.Context) error {
+	joined, err := c.conn.Attach(ctx, legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly})
+	if err != nil {
+		return fmt.Errorf("join the agent's session: %w", err)
+	}
+	var state []json.RawMessage
+	for key, into := range map[string]any{
+		legionacp.KeyLog: &c.log.name, legionacp.KeyLogStart: &c.log.start, legionacp.KeyFirst: &c.first,
+		legionacp.KeyLast: &c.last, legionacp.KeyTurn: &c.turn, legionacp.KeyState: &state,
+	} {
+		if raw, ok := joined.Meta[key]; ok {
+			if err := json.Unmarshal(raw, into); err != nil {
+				return fmt.Errorf("the agent's answer to the join has a wrong %s: %w", key, err)
+			}
+		}
+	}
+	c.log.root = joined.SessionID
+	for _, raw := range state {
+		if l, ok := readLine(raw); ok {
+			c.state = append(c.state, l)
+		}
+	}
+	return nil
+}
+
+func (c *client) newest() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return max(c.last, c.seen)
+}
+
+func (c *client) Update(update acpclient.Update) {
+	l, ok := readLine(update.Raw)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	c.seen = l.number
+	c.mu.Unlock()
+	c.take(l)
+}
+
+func (c *client) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
+}
+
+func (c *client) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
+	return nil, acp.NewMethodNotFound(method)
+}
+
+func (c *client) picture(ctx context.Context, at place, answer *historyPage) error {
+	_, updates, err := c.lines(ctx, at.session, at.line, at.line)
+	if err != nil {
+		return err
+	}
+	for _, raw := range updates {
+		l, _ := readLine(raw)
+		blocks := readBlocks(l.update.Content)
+		if at.picture >= len(blocks) {
+			break
+		}
+		data, _, ok := blocks[at.picture].picture()
+		if !ok || at.offset > len(data) {
+			break
+		}
+		end := min(len(data), at.offset+pictureCharsIn)
+		answer.Picture = &pictureRead{Data: data[at.offset:end]}
+		if end < len(data) {
+			at.offset = end
+			answer.Picture.Next = at.cursor()
+		}
+		return nil
+	}
+	return errors.New("the agent's line has no such picture")
+}
+
+type view struct {
+	source    *Source
+	sessionID string
+	sending   sync.Mutex
+
+	mu      sync.Mutex
+	pages   map[int]func(agentstream.Frame)
+	next    int
+	joining singleflight.Group
+	client  *client
+	fold    *fold
+	sent    int64
+	sentAt  time.Time
+	timer   clock.Timer
+	leave   context.CancelFunc
+	closed  bool
+}
+
+func (v *view) addPage(deliver func(agentstream.Frame)) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.next++
+	v.pages[v.next] = deliver
+	return v.next
+}
+
+func (v *view) removePage(id int) (last bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.pages, id)
+	return len(v.pages) == 0
+}
+
+func (v *view) joined() *client {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.fold == nil {
+		return nil
+	}
+	return v.client
+}
+
+func (v *view) join(ctx context.Context) error {
+	if v.joined() != nil {
+		return nil
+	}
+	connected := v.joining.DoChan("", func() (any, error) { return nil, v.connect() })
+	select {
+	case answer := <-connected:
+		return answer.Err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// connect looks for a connection again: a page that found none may start its flight just after the
+// one that made it.
+func (v *view) connect() error {
+	if v.joined() != nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(v.source.ctx)
+	defer cancel()
+	v.mu.Lock()
+	v.leave = cancel
+	if v.closed {
+		cancel()
+	}
+	v.mu.Unlock()
+	return v.start(ctx)
+}
+
+func (v *view) start(ctx context.Context) error {
+	var early []line
+	size, missed, joined := 0, false, false
+	c, err := v.source.join(ctx, v.sessionID, func(l line) {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if !joined {
+			if size += l.size; size > v.source.longRead {
+				early, size, missed = nil, l.size, true
+			}
+			early = append(early, l)
+			return
+		}
+		v.take(l)
+	})
+	if err != nil {
+		return err
+	}
+	_, err = v.source.oneRead(ctx, v.sessionID, place{}, func() (agentstream.Frame, error) {
+		f, _, err := v.source.read(ctx, c, span{session: c.log.root, to: c.last, live: true}, contracts.AgentStreamHistoryBytes)
+		if err != nil {
+			return nil, err
+		}
+		if c.turn != f.turnID {
+			f.turn(f.last, c.turn)
+		}
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		for missed {
+			early, size, missed = nil, 0, false
+			v.mu.Unlock()
+			err := v.source.catchUp(ctx, c, f)
+			v.mu.Lock()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if v.closed {
+			return nil, errors.New("the page left")
+		}
+		v.client, v.fold, v.sent, joined = c, f, f.last, true
+		for _, l := range early {
+			if l.number > f.last {
+				v.take(l)
+			}
+		}
+		return nil, nil
+	})
+	if err != nil {
+		_ = c.conn.Close()
+		return err
+	}
+	go v.waitForLoss(c)
+	return nil
+}
+
+func (v *view) waitForLoss(c *client) {
+	<-c.conn.Drained()
+	v.send()
+	v.source.mu.Lock()
+	if v.source.views[v.sessionID] == v {
+		delete(v.source.views, v.sessionID)
+	}
+	v.source.mu.Unlock()
+	v.deliver(nil)
+}
+
+func (v *view) close() {
+	v.mu.Lock()
+	v.closed = true
+	if v.leave != nil {
+		v.leave()
+	}
+	c := v.client
+	if v.timer != nil {
+		v.timer.Stop()
+	}
+	v.mu.Unlock()
+	if c != nil {
+		_ = c.conn.Close()
+	}
+}
+
+func (v *view) take(l line) {
+	v.fold.add(l)
+	if v.timer != nil {
+		return
+	}
+	interval := contracts.AgentStreamSnapshotIntervalMS * time.Millisecond
+	v.timer = v.source.clock.AfterFunc(max(0, interval-v.source.clock.Now().Sub(v.sentAt)), v.send)
+}
+
+func (v *view) send() {
+	v.sending.Lock()
+	defer v.sending.Unlock()
+	v.mu.Lock()
+	v.timer = nil
+	if v.closed {
+		v.mu.Unlock()
+		return
+	}
+	frames := v.fold.since(v.sent)
+	v.sent, v.sentAt = v.fold.last, v.source.clock.Now()
+	v.fold.forget(v.source.rows)
+	v.mu.Unlock()
+	for _, frame := range frames {
+		v.deliver(agentstream.Frame(frame))
+	}
+}
+
+func (v *view) deliver(frame agentstream.Frame) {
+	v.mu.Lock()
+	pages := make([]func(agentstream.Frame), 0, len(v.pages))
+	for _, deliver := range v.pages {
+		pages = append(pages, deliver)
+	}
+	v.mu.Unlock()
+	for _, deliver := range pages {
+		deliver(frame)
+	}
+}
+
+type replay struct {
+	V            int               `json:"v"`
+	SessionID    string            `json:"session_id"`
+	Frames       []json.RawMessage `json:"frames"`
+	Conversation conversationFrame `json:"conversation"`
+	Earlier      *string           `json:"earlier"`
+}
+
+type conversationFrame struct {
+	head
+	ID string `json:"id"`
+}
+
+func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	f := v.fold
+	var state []json.RawMessage
+	size := contracts.AgentStreamHistoryBytes - 2
+	for _, kind := range slices.Sorted(maps.Keys(f.state)) {
+		frame := encode(f.state[kind].frame)
+		if kind == "plan" || kind == "subagents" {
+			lists = append(lists, frame)
+			continue
+		}
+		state = append(state, frame)
+		size -= len(frame) + 1
+	}
+	shown := f.page(v.source.rows, size)
+	whole := replay{
+		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Frames: slices.Concat(shown.frames, state),
+		Conversation: conversationFrame{f.head("conversation", 0), f.log.name},
+	}
+	if !shown.start {
+		earlier := shown.earlier(f.log.name, "")
+		whole.Earlier = &earlier
+	}
+	return agentstream.Frame(encode(whole)), lists
+}

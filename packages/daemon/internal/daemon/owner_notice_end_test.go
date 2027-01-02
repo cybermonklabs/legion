@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
+	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
 		key, starts).Scan(&at); err != nil {
 		t.Fatalf("read the end of the owner-step of %s run %d: %v", key, starts, err)
 	}
@@ -113,7 +114,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
+func (c *endCase) deliver(notice record.Notice, publisher notify.Roles) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
 	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
@@ -124,22 +125,10 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	}
 }
 
-func (c *endCase) rehold() {
-	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
-	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
-		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
-		c.t.Fatalf("re-hold the owner-step: %v", err)
-	}
-	if rows := outboxRows(c.t, c.pool); rows != 0 {
-		c.t.Fatalf("%d rows are queued after the report, want no copy", rows)
-	}
-}
-
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
-	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
+	endsAt := func(publisher notify.Roles) func(c *endCase) time.Time {
 		return func(c *endCase) time.Time {
 			c.deliver(ownerStepOf("default", 1, 0), publisher)
 			return c.at
@@ -157,18 +146,6 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.records = laterFinish{Store: c.records, clock: c.clock, by: ownerBound / 2}
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
 				return c.at.Add(ownerBound / 2)
-			}},
-		{name: "(a) the last copy of a receipt_timeout re-send", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")})
-				return c.at
-			}},
-		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtLingering, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
-				c.clock.advance(time.Hour)
-				c.rehold()
-				return c.at
 			}},
 		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: "ses-owner"})})},
@@ -334,6 +311,12 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
 		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
 	}
+	for _, sent := range published {
+		got := sent.payload.(record.Notice).Reason
+		if !strings.HasPrefix(got, "Accept the widget.") || strings.Count(got, "`request_backward_move`") != 1 {
+			t.Fatalf("the saved owner-step lost its task or did not get one current acceptance instruction: %q", got)
+		}
+	}
 	if rows := outboxRows(t, c.pool); rows != 0 {
 		t.Fatalf("%d rows are left after the publish, want none", rows)
 	}
@@ -439,6 +422,24 @@ func (r *upgradeRig) stepRecords() map[string]record.StepRecord {
 func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade(t *testing.T) {
 	t.Parallel()
 	r := newUpgradeRig(t, supervise.StateIdle, true)
+	place := record.StepPlace{Task: "default", Kind: "step", Place: 5}
+	original := workflow.StepID(upgradeChild, 1, place, 1)
+	stage, err := store.ReadTaskWorkflowImport(r.ctx, r.pool, upgradeChild)
+	if err != nil || stage.ID == "" {
+		t.Fatalf("read the child's captured acceptance: %+v, %v", stage, err)
+	}
+	source, err := decodeTaskImportSource(upgradeChild, stage)
+	if err != nil || !slices.ContainsFunc(source.Runs, func(run store.LegacyTaskRun) bool {
+		return run.ID(upgradeChild) == original && run.State == "open" && run.Claim == string(r.above)
+	}) {
+		t.Fatalf("the capture lost the open acceptance %s of %s: %+v, %v", original, r.above, source.Runs, err)
+	}
+	var tasks []legacyTaskDefinition
+	if err := json.Unmarshal(stage.Tasks, &tasks); err != nil || !slices.ContainsFunc(tasks, func(task legacyTaskDefinition) bool {
+		return task.LegacyTask == "default" && task.Place == 5 && task.Role == "acceptance" && task.Agent == "owner"
+	}) {
+		t.Fatalf("the captured plan lost the child's acceptance by its owner: %+v, %v", tasks, err)
+	}
 	r.boot(r.at)
 	latest, err := func() (record.Run, error) {
 		var latest record.Run
@@ -449,17 +450,12 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 		})
 		return latest, err
 	}()
-	if err != nil || latest.Ref.Starts() != 2 || latest.Mark != record.RunOpen || latest.Claim != r.own {
-		t.Fatalf("after the boot the acceptance's latest run is %+v (%v), want run 2 open under %s", latest, err, r.own)
-	}
-	engine := ownerEngine(t, r.st, r.records, r.at)
-	if told := r.ownerSteps(); len(told) != 1 || told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 2 ||
-		told[0].Reason != resumeTaskOf(t, r.pool, engine, upgradeChild) {
-		t.Fatalf("the boot told the owner-steps %+v, want one of run 2 with the task of the acceptance", told)
+	if err != nil || latest.Ref.Starts() != 1 || latest.Mark != record.RunOpen || latest.Claim != r.above {
+		t.Fatalf("the boot changed the captured acceptance run: %+v, %v, want the original run 1 on %s", latest, err, r.above)
 	}
 	r.boot(r.at.Add(time.Minute))
-	if told := r.ownerSteps(); len(told) != 1 {
-		t.Fatalf("a later boot's repair left the owner-steps %+v, want the one", told)
+	if told := r.ownerSteps(); len(told) != 0 {
+		t.Fatalf("the boots queued positional acceptance notices %+v, want none", told)
 	}
 	if applied := r.repairsApplied(); applied != 1 {
 		t.Fatalf("processed_events holds %d applications of the repair after two boots, want one: a later boot applies nothing", applied)
@@ -472,16 +468,13 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	}); err != nil {
 		t.Fatalf("read the open step of the child: %v", err)
 	}
-	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "sign-off", intake.SignOff{Issue: upgradeChild, By: r.own, Generation: 1, Entry: entry}, engine)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("the sign-off of the child by its own architect = %+v, %v; want it taken", result.Refusal, err)
+	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "sign-off", intake.SignOff{Issue: upgradeChild, By: r.own, Generation: 1, Entry: entry},
+		ownerEngine(t, r.st, r.records, r.at))
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "TASK_WORKFLOW_OWNED_BY_DISPATCH" {
+		t.Fatalf("the positional sign-off returned %+v, %v, want Dispatch ownership refusal", result.Refusal, err)
 	}
-	place := record.StepPlace{Task: "default", Kind: "step", Place: 5}
-	records := r.stepRecords()
-	one, two := records[workflow.StepID(upgradeChild, 1, place, 1)], records[workflow.StepID(upgradeChild, 1, place, 2)]
-	if len(records) != 2 || one.Agent != string(r.above) || one.Result == nil || *one.Result != string(workflow.ResultStopped) ||
-		two.Agent != string(r.own) || two.Result == nil || *two.Result != string(workflow.ResultPassed) {
-		t.Fatalf("Dispatch holds the step records %+v, want run 1 of the root's architect ended stopped and run 2 of the child's own architect ended passed", records)
+	if records := r.stepRecords(); len(records) != 0 {
+		t.Fatalf("the boots and sign-off wrote positional acceptance records %+v, want none", records)
 	}
 }
 
@@ -490,10 +483,9 @@ func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.
 	for _, tc := range []struct {
 		name string
 		run  record.StepRun
-		told int
 	}{
-		{name: "an open run", run: record.RunOpen, told: 1},
-		{name: "a run that ended", run: record.RunEnded, told: 0},
+		{name: "an open run", run: record.RunOpen},
+		{name: "a run that ended", run: record.RunEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -503,17 +495,13 @@ func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.
 			}
 			r.boot(r.at)
 			told := r.ownerSteps()
-			if starts := architectStarts(t, r.pool, upgradeChild); starts != 1 || len(told) != tc.told {
-				t.Fatalf("the boot queued %d starts and the owner-steps %+v, want one start and %d owner-steps", starts, told, tc.told)
-			}
-			if tc.told == 1 && (told[0].OwnerStep == nil || told[0].OwnerStep.Starts != 1 ||
-				told[0].Reason != resumeTaskOf(t, r.pool, ownerEngine(t, r.st, r.records, r.at), upgradeChild)) {
-				t.Fatalf("the boot told the owner-step %+v, want one of run 1 with the task of the acceptance", told[0])
+			if starts := architectStarts(t, r.pool, upgradeChild); starts != 1 || len(told) != 0 {
+				t.Fatalf("the boot queued %d starts and the owner-steps %+v, want one architect start and no positional acceptance notice", starts, told)
 			}
 			r.boot(r.at.Add(time.Minute))
 			r.boot(r.at.Add(2 * time.Minute))
-			if starts, again := architectStarts(t, r.pool, upgradeChild), r.ownerSteps(); starts != 1 || len(again) != tc.told {
-				t.Fatalf("later boots left %d starts and the owner-steps %+v, want the one start and %d owner-steps", starts, again, tc.told)
+			if starts, again := architectStarts(t, r.pool, upgradeChild), r.ownerSteps(); starts != 1 || len(again) != 0 {
+				t.Fatalf("later boots left %d starts and the owner-steps %+v, want the one architect start and no positional acceptance notice", starts, again)
 			}
 		})
 	}

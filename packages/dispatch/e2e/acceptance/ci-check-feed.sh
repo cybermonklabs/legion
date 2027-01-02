@@ -26,7 +26,7 @@ start_listener() {
   local line port code deadline=$((SECONDS + 120))
   mkdir "$work/bin"
   { go -C "$script_dir/../../../envoy" build -o "$work/bin/listener" ./cmd/listener &&
-    go -C "$script_dir/../../../envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets; } \
+    go -C "$script_dir/../../../envoy" build $("$script_dir/../../../envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets; } \
     >"$work/build.log" 2>&1 ||
     fail setup "build this checkout's listener and fixturebuckets" "$(tail -n 20 "$work/build.log")"
   DISPATCH_E2E_LISTENER_BIN="$work/bin/listener" DISPATCH_E2E_NATS_URLS="$nats_urls" \
@@ -60,14 +60,14 @@ intake_bound() {
   local deadline=$((SECONDS + 60))
   while :; do
     sql setup "read the CI intake's position" <<'SQL'
-select count(*) from ci_event_positions where durable = 'dispatch-ci';
+select count(*) from ci_event_positions where durable = 'dispatch-ci-copies';
 SQL
     [[ "$(<"$work/sql")" == 0 ]] || break
     ((SECONDS < deadline)) ||
-      fail setup "the server's CI intake binds dispatch-ci" "it holds no position after 60 s: start the server with DISPATCH_E2E_NATS_URLS=$nats_urls"
+      fail setup "the server's CI intake records its position dispatch-ci-copies" "ci_event_positions holds no such row after 60 s: start the server with DISPATCH_E2E_NATS_URLS=$nats_urls"
     sleep 0.2
   done
-  pass setup "the server's CI intake has bound its durable dispatch-ci"
+  pass setup "the server's CI intake has recorded its position dispatch-ci-copies in ci_event_positions"
 }
 
 readonly suite_created_at="2026-11-12T09:00:00Z"

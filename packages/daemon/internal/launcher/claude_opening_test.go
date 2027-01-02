@@ -33,7 +33,11 @@ func TestAClaudeOpeningMetadataRefusalKeepsTheFileWithoutAPendingSave(t *testing
 				content += "{\"n\":2}\n"
 			}
 			if f.path == "" {
-				f.path = c.k.find()
+				found, err := c.k.find()
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.path = found
 			}
 			infoBefore, err := os.Stat(path)
 			if err != nil {
@@ -80,6 +84,8 @@ func TestAClaudeOpeningMetadataRefusalKeepsTheFileWithoutAPendingSave(t *testing
 			}
 			if kind == "appended transcript" {
 				c.wantRow(path, "{\"n\":1}\n", "after metadata refusal")
+			} else if kind == "record" {
+				c.wantRow(path, `{}`, "after the reserved phase save was refused")
 			} else if row, found, err := ompsessions.Read(context.Background(), c.conn, path); err != nil || found {
 				t.Fatalf("refused save left a row %q, %t, %v", row, found, err)
 			}

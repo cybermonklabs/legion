@@ -10,7 +10,7 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
@@ -104,7 +104,7 @@ const issue: IssueDetails = {
   progress: { children: null, tasks: null },
   project: "CORE",
   rank: "U",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   repo: null,
   resolved_repo: null,
   route: null,
@@ -281,7 +281,11 @@ function waitingOf(
     replies: undefined,
     viewer,
   })
-    .map((item) => `${item.kind}:${item.id}`)
+    .map((item) =>
+      item.kind === "decision"
+        ? `decision:${item.decision.document?.block_id}`
+        : `${item.kind}:${item.id}`
+    )
     .sort();
 }
 

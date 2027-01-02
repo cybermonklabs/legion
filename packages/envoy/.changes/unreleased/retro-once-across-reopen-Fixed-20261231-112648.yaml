@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  After a reopen, Dispatch no longer offers again the retro or the production check of a merge
+  that an earlier generation of the issue's plan already ran. The key of a generated slot names
+  the plan's generation, so the plan that a reopen selects holds a second retro slot and a second
+  production check slot for each merge that an earlier generation delivered. Such a slot is now
+  not ready, and a take of it is refused, while a slot of another generation holds a report on the
+  same merge or still holds a run for it. A run that an earlier generation started stays the
+  merge's one run: it can launch again and report under its own slot. The verified close reads
+  the production check of a merge in the slot that ran it. A merge after the reopen gets its own
+  retro and production check.
+time: 2026-12-31T11:26:48Z
+custom:
+  Issue: retro-once-across-reopen

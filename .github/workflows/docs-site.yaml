@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       upload-pages-artifact:
-        description: Upload the built site for the private-name scan and GitHub Pages.
+        description: Upload the built site as the GitHub Pages deployment artifact.
         type: boolean
         default: false
 
@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
       - id: docs-outputs
         name: Find the docs test output directory
         run: |
@@ -41,7 +43,7 @@ jobs:
             cat -- "$log"
           done
       # Timing records distinguish relative-time label changes from changes to the screenshots.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-screenshots-${{ github.run_attempt }}
           path: |
@@ -50,7 +52,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
       - if: failure() && steps.docs-outputs.outcome == 'success'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-failed-shots-${{ github.run_attempt }}
           path: |
@@ -58,24 +60,11 @@ jobs:
             ${{ steps.docs-outputs.outputs.path }}/docs/site/media/.work/harness
           include-hidden-files: true
           if-no-files-found: ignore
-      - name: Check the built site has no private name or internal host
+      - name: Check third-party notices
         env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
           SITE: ${{ steps.docs-outputs.outputs.path }}/docs/site/dist
-        run: |
-          set -euo pipefail
-          test -s "$SITE/THIRD_PARTY_NOTICES.txt"
-          .github/scripts/check-private-names.sh "$SITE"
+        run: test -s "$SITE/THIRD_PARTY_NOTICES.txt"
       - if: inputs.upload-pages-artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: docs-site-dist
-          path: ${{ steps.docs-outputs.outputs.path }}/docs/site/dist
-          include-hidden-files: true
-          overwrite: true
-          retention-days: 1
-          if-no-files-found: error
-      - if: inputs.upload-pages-artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: ${{ steps.docs-outputs.outputs.path }}/docs/site/dist

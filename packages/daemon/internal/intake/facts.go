@@ -7,14 +7,17 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -28,6 +31,14 @@ import (
 
 type Fact interface{ namedIssue() (string, bool) }
 
+type DispatchReport struct {
+	Issue   string
+	Run     string
+	Receipt string
+}
+
+func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
+
 type DispatchIssue struct {
 	Key          string
 	CreatedAt    time.Time
@@ -37,8 +48,18 @@ type DispatchIssue struct {
 	Status       string
 	Title        string
 	Parent       string
-	Rank         string
-	HandedOver   bool
+	// ParentKnown says Parent is Dispatch's own answer: a parent key, or a null on the event whose changed
+	// list names the parent. Dispatch writes a parent in a project the reader cannot see as null, so a null on
+	// any other event, or a payload without the parent key, says nothing about where the issue is.
+	ParentKnown bool
+	// Ancestors is the issue's parent chain as the event carries it, parent first up to the root, with
+	// each key in a project the reader cannot see left out. AncestorsKnown says the event carried the
+	// chain: Dispatch writes it on issue.created, issue.updated and issue.closed, and not on an event
+	// stored before it did. A hidden parent shows as a null parent, but its visible ancestors stay.
+	Ancestors      []string
+	AncestorsKnown bool
+	Rank           string
+	HandedOver     bool
 
 	Priority record.Priority
 
@@ -54,11 +75,9 @@ type DispatchIssue struct {
 
 	PersonActor string
 
-	WriteID string
-
-	WriteSeq int64
-
 	Requester claim.Role
+
+	StatusRole claim.Role
 
 	ResolvedRepo string
 
@@ -90,11 +109,88 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
-	StatusChanged bool
+	ParkSeq int64
+
+	StatusChanged     bool
+	CancelledCloseSeq int64
+	VerifiedCloseAt   *time.Time
+	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
+	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
+	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
+	// the reported commit of each delivered attempt and the head of each merged pull request on a
+	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends
+	// the run only where this list holds that head.
+	DeliveredCommits []string `json:"-"`
+
+	FoldedCloseSeq int64
+
+	Listed bool
+
+	Recorded bool `json:"-"`
+
+	TodoMoveSeq        int64
+	ListedTodoByPerson bool
 
 	LabelSetter string
 
+	// ControllerStatusMove is a status move Dispatch itself attributed to the project's controller
+	// (status_role "controller"), by a controller session that wrote Dispatch directly rather than
+	// through the daemon's own write.
+	ControllerStatusMove bool
+
+	// ManagingParentPark is a status move Dispatch itself attributed to the issue's managing parent
+	// (status_role "managing_parent"). Dispatch writes that role only on the park it permits the
+	// current managing architect's proven session: its active child's move to backlog (R35).
+	ManagingParentPark bool
+
+	ExplicitStop bool
+
 	OutdatedBy int64
+}
+
+type TaskCloseWorker struct {
+	claim.TaskLaunch
+	TeamRun string
+	Session string
+	Claim   claim.Token
+}
+
+// TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
+type TaskRootHistoryRead struct {
+	After   int64
+	Through int64
+}
+
+// ControllerMove reports a status move of the project's controller: the daemon's write it asked
+// for, or its own session's move Dispatch checked as the controller's (StatusRole).
+func (f DispatchIssue) ControllerMove() bool {
+	return f.DaemonActor && f.Requester == claim.RoleController || f.StatusRole == claim.RoleController
+}
+
+// ReadmissionSeq is the sequence of the move back to todo that a re-admission or re-entry on this
+// fact records: the move the fact itself proves (TodoMove). A listing's own sequence, an edit's, or a
+// record's newest one can be later than that move, and a stop sent between the two must still stop
+// the issue's new run, so a fact that proves no move readmits nothing.
+func (f DispatchIssue) ReadmissionSeq() (int64, bool) {
+	move := f.TodoMove()
+	return move, move > 0
+}
+
+// TodoMove is the sequence of the move to todo this fact proves, or 0: the move it names, or its own
+// sequence when it is an event that changes the status to todo, the daemon's own write of todo, or
+// the issue's creation at todo, which opens its todo as a move does.
+func (f DispatchIssue) TodoMove() int64 {
+	switch {
+	case f.Status != "todo":
+		return 0
+	case f.TodoMoveSeq > 0:
+		return f.TodoMoveSeq
+	case f.Listed || f.Seq <= 0:
+		return 0
+	case f.StatusChanged || f.StatusMoveSeq == f.Seq || f.Type == issueCreatedType:
+		return f.Seq
+	}
+	return 0
 }
 
 type PullRequestLink struct {
@@ -146,6 +242,17 @@ func (i DispatchIssue) DispatchUser() string {
 	return i.PersonActor
 }
 
+// PersonAskedOwnStatus reports whether the fact is the daemon's own status move that its own-write
+// asker settled for a person. The outbox names a person on its asker only for a write it matched
+// to that person's current approval of the root's primary spec (outbox.handoverApprover), and the
+// API only for a person's own status call; own-write attribution then sets PersonActor and proves
+// the move at the event's own sequence (takeOwnWriteAsker). A person's own edit carries the person
+// but not the daemon's write, and a daemon write no person asked for carries no person.
+func (i DispatchIssue) PersonAskedOwnStatus() bool {
+	return i.DaemonActor && i.ActorSession == "" && i.PersonActor != "" && i.Requester == record.RequesterPerson &&
+		i.Seq > 0 && i.StatusMoveSeq == i.Seq
+}
+
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -155,7 +262,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, CancelledCloseSeq: issue.CancelledCloseSeq}
 }
 
 func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
@@ -186,7 +293,8 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq,
+		Listed: true}
 }
 
 func dispatchPriority(level *int) record.Priority {
@@ -209,6 +317,8 @@ type Handover struct {
 	ResolvedRepo string
 
 	Seq int64
+
+	TodoMoveSeq int64
 
 	RepositoryRead        *ghbranch.Repository
 	RepositoryRefusal     string
@@ -235,6 +345,21 @@ type AdoptedChild struct {
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
+
+// TreeLeave is the evidence of one Dispatch issue event, Issue, that a tree member's Dispatch parent
+// and ancestors are outside its tree. The native issue worker reads it from an issue.updated event it
+// applies no status from: an edit that leaves the parent as it was, or a parent move made together
+// with a status move. It also reads it from a parent-only move whose own apply left the member in its
+// tree, as it does where a listing recorded the event's sequence first. The mirror writes the parent
+// it carries to the Dispatch copy, where Dispatch sent one. Admission applies the evidence as it
+// applies the same evidence in a DispatchIssue, to an issue whose record has not taken the event's
+// sequence, or still holds the event's parent and the legion label. Of a record that took that
+// sequence, it keeps the sequence, title, rank and status. Nothing else of the event is applied.
+type TreeLeave struct {
+	Issue DispatchIssue
+}
+
+func (f TreeLeave) namedIssue() (string, bool) { return f.Issue.Key, true }
 
 type DispatchArtifactKind string
 
@@ -463,11 +588,10 @@ type BasisChangesRead struct {
 func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
+	Issue  string
+	Parent string
+	Tree   string
+	Ran    string
 }
 
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -560,65 +684,86 @@ type DispatchCheckState struct {
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
 type DispatchResultChanged struct {
-	Key      string
-	Seq      int64
-	ResultID string
-	Check    string
-	Verdict  string
-	Commit   string `json:",omitempty"`
+	CheckIssue     string `json:",omitempty"`
+	RecordingIssue string `json:",omitempty"`
+
+	Key        string
+	Seq        int64
+	ResultID   string
+	Check      string
+	Verdict    string
+	Commit     string    `json:",omitempty"`
+	RecordedAt time.Time `json:",omitzero"`
+	Retracted  bool      `json:",omitempty"`
+
+	DirectVerification bool `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
 
+// RecordsOwnCheck reports whether the recording issue and check owner both match the event issue.
+func (f DispatchResultChanged) RecordsOwnCheck() bool {
+	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
+}
+
+const PullRequestFinalizedEventType = "pull_request.finalized"
+
+type DispatchPullRequestFinalized struct {
+	Key         string
+	Repository  string
+	PullRequest int
+	MergeCommit string
+}
+
+func (f DispatchPullRequestFinalized) namedIssue() (string, bool) { return f.Key, true }
+
+// DispatchConsumerPosition is how far the Dispatch consumers of Source have read. AckFloorStream
+// stays true after the read. Idle is true only of the moment of the read, and a CoveredThrough past
+// the ack floor only of the hold it was read for, so HoldVersion is that hold's version from before
+// the read: neither says anything of a hold that began later. A consumer that was made again starts
+// its own count, so none of them says anything of a barrier of another source.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
+	CoveredThrough int64
+	HoldVersion    uint64
 	Idle           bool
+	Source         DispatchSource
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
-func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return p.AckFloorStream >= target || p.Idle
+// Reached reports whether the consumers have handled every matching message up to barrier. A
+// sequence counts only against a position read through the same source.
+func (p DispatchConsumerPosition) Reached(barrier RecoveryBarrier) bool {
+	if barrier.state == barrierNone {
+		return true
+	}
+	return barrier.ReadThrough(p.Source) && (p.Idle || max(p.AckFloorStream, p.CoveredThrough) >= barrier.sequence)
 }
 
 type IssueStatus struct {
 	Key string
 
-	Project      string
-	Status       string
-	Blockers     []string
-	Seq          int64
-	RankRevision *int64
-	ClaimedBy    string
-	ClaimKnown   bool
+	Project           string
+	Status            string
+	Blockers          []string
+	Seq               int64
+	CancelledCloseSeq int64
+	RankRevision      *int64
+	ClaimedBy         string
+	ClaimKnown        bool
 
 	Parent string
 
 	Labels []string
 	Rank   string
-
-	Source *TodoSource
-}
-
-type TodoSource struct {
-	Reading DispatchIssue
-
-	LinksAfter int64
-
-	Change *StatusChange
 }
 
 type ControllerTick struct {
 	Observed []IssueStatus
-
-	BlockerMerges []record.BlockerMerge
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
-
-type EntrySweep struct{}
-
-func (EntrySweep) namedIssue() (string, bool) { return "", false }
 
 type LingerDeadline struct{}
 
@@ -648,399 +793,6 @@ type P0BoundChanged struct {
 
 func (P0BoundChanged) namedIssue() (string, bool) { return "", false }
 
-type PullRequestOpened struct {
-	Repo    string
-	Number  int
-	Branch  string
-	HeadSHA string
-
-	Base      string
-	Body      string
-	URL       string
-	UpdatedAt time.Time
-
-	Reopened bool
-
-	ForCompletion bool
-	Draft         *bool
-
-	StreamAt StreamPoint
-}
-
-func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
-
-func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
-	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}
-}
-
-func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
-	fact := OpenedOn(repo, branch, pull)
-	fact.Reopened, fact.ForCompletion = recorded != nil && recorded.Number == pull.Number, true
-	against := "none"
-	if recorded != nil {
-		against = fmt.Sprintf("%d/%s/%s", recorded.Number, recorded.State, recorded.HeadUpdatedAt.UTC().Format(time.RFC3339Nano))
-	}
-	return fact, fmt.Sprintf("opened-read:%s:%s#%d:%s:%s:%d:%s", project, repo, pull.Number, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano), generation, against)
-}
-
-type PullRequestSynchronized struct {
-	Repo    string
-	Number  int
-	Branch  string
-	Before  string
-	Sender  string
-	HeadSHA string
-
-	Base      string
-	Body      string
-	UpdatedAt time.Time
-	BaseOnly  bool
-
-	ReadHeadSHA       string
-	ReadHeadUpdatedAt time.Time
-	Draft             *bool
-}
-
-func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
-
-type PullRequestReview struct {
-	Repo   string
-	Number int
-
-	ID int64
-
-	SubmittedAt time.Time
-	State       string
-	CommitID    string
-	HeadSHA     string
-	Author      string
-
-	AuthorCanWrite bool
-
-	BodyTruncated bool
-	Body          string
-
-	Submitted *record.SubmittedReview
-}
-
-func (PullRequestReview) namedIssue() (string, bool) { return "", false }
-
-func (r PullRequestReview) Decides() bool {
-	state := strings.ToLower(r.State)
-	return state == "approved" || state == "changes_requested"
-}
-
-func (r PullRequestReview) Order() record.ReviewOrder {
-	return record.ReviewOrder{SubmittedAt: r.SubmittedAt, ID: r.ID}
-}
-
-type CheckRun = record.AttemptRun
-
-type PullRequestChecks struct {
-	Repo           string
-	Number         int
-	HeadSHA        string
-	CheckRuns      []record.AttemptRun
-	Generation     int64
-	Snapshot       string
-	Failing        []string
-	Cancelled      []string
-	Concluded      []record.AttemptRun
-	Statuses       []record.CommitStatus
-	StatusesUnread bool
-}
-
-func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
-
-type PullRequestMergeability struct {
-	Repo             string
-	Number           int
-	Base             string
-	BaseSHA          string
-	HeadSHA          string
-	Mergeable        record.Mergeability
-	MergeState       record.MergeState
-	ReviewsRequested *int
-	HeadChecks       record.HeadChecks
-	ReadAt           time.Time
-}
-
-func (PullRequestMergeability) namedIssue() (string, bool) { return "", false }
-
-type PullRequestMergeStateUnread struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-}
-
-func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", false }
-
-type PullRequestReviewRequests struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-}
-
-func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
-
-type PullRequestDraft struct {
-	Repo      string
-	Number    int
-	HeadSHA   string
-	Draft     bool
-	UpdatedAt time.Time
-}
-
-func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
-
-type PullRequestMerged struct {
-	Repo     string
-	Number   int
-	MergeSHA string
-	HeadSHA  string
-	Base     string
-	MergedAt time.Time
-}
-
-func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
-
-type PullRequestClosed struct {
-	Repo      string
-	Number    int
-	HeadSHA   string
-	UpdatedAt time.Time
-	ClosedAt  time.Time
-}
-
-func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
-
-type PullRequestDequeued struct {
-	Repo    string
-	Number  int
-	HeadSHA string
-	Reason  string
-	Merge   *PullRequestMerged
-}
-
-func (PullRequestDequeued) namedIssue() (string, bool) { return "", false }
-
-const DequeuedByMerge = "MERGE"
-
-type PullRequestConflictSeen struct {
-	Repo    string
-	Number  int
-	EventID string
-	At      time.Time
-}
-
-func (PullRequestConflictSeen) namedIssue() (string, bool) { return "", false }
-
-type PullRequestUnwatched struct {
-	Repo   string
-	Number int
-	Reason string
-	At     time.Time
-}
-
-func (PullRequestUnwatched) namedIssue() (string, bool) { return "", false }
-
-type PullRequestStreamRead struct {
-	Repo                             string
-	Number                           int
-	Why                              string
-	ReadAt                           time.Time
-	HeadSHA, BaseRef, BaseSHA, State string
-	Merged, Draft                    bool
-	Mergeable                        *bool
-	MergeableState                   string
-	ReviewsRequested                 *int
-}
-
-func (PullRequestStreamRead) namedIssue() (string, bool) { return "", false }
-
-type MergeQueueReadDone struct {
-	Issue  string
-	Repo   string
-	Number int
-	Head   string
-	Unread bool
-}
-
-func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
-type CloseChecksRead struct {
-	Issue                  string
-	Generation             uint64
-	ReadAt                 time.Time
-	Failure                string
-	Answer                 *record.CheckReadAnswer
-	VerificationArtifactID string
-}
-
-func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeSnapshotRead struct {
-	Issue      string
-	Generation uint64
-	Merged     bool
-	Branch     string
-	Merge      record.Merge
-}
-
-func (f MergeSnapshotRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type ForwardMergeComputed struct {
-	Issue  string
-	Read   record.ForwardMergeRead
-	Answer dispatch.ForwardMergeAnswer
-}
-
-func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeRead struct {
-	Issue      string
-	Generation uint64
-	Merge      record.Merge
-}
-
-func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
-
-type MergeUnread struct {
-	Issue      string
-	Generation uint64
-	Cause      string
-}
-
-func (f MergeUnread) namedIssue() (string, bool) { return f.Issue, true }
-
-type ConflictConfirmDone struct {
-	Issue       string
-	Repo        string
-	Number      int
-	Head        string
-	FirstReadAt time.Time
-	Unread      bool
-}
-
-func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
-
-type PullRequestLinkReadDone struct {
-	Issue     string
-	Repo      string
-	Number    int
-	State     record.PullRequestState
-	HeadSHA   string
-	HeadRepo  string
-	BaseRepo  string
-	Branch    string
-	Base      string
-	MergeSHA  string
-	MergedAt  time.Time
-	ClosedAt  time.Time
-	URL       string
-	UpdatedAt time.Time
-	Draft     bool
-	NotFound  bool
-	Unserved  string
-	Cleared   bool
-
-	StreamAt StreamPoint
-}
-
-func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
-func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullRequestLinkReadDone, string) {
-	state := record.PullRequestClosed
-	switch {
-	case pull.IsMerged():
-		state = record.PullRequestMerged
-	case pull.State == "open":
-		state = record.PullRequestOpen
-	}
-	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
-		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
-	switch {
-	case state == record.PullRequestMerged:
-		fact.MergeSHA = pull.MergeCommitSHA
-		if pull.MergedAt != nil {
-			fact.MergedAt = pull.MergedAt.UTC()
-		}
-	case state == record.PullRequestClosed && pull.ClosedAt != nil:
-		fact.ClosedAt = pull.ClosedAt.UTC()
-	}
-	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
-	if pull.Draft {
-
-		id += ":draft"
-	}
-	return fact, id
-}
-
-func LinkUnserved(project, issue, repo string, number int, detail string) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, Unserved: detail},
-		fmt.Sprintf("link-read:%s:%s:%s#%d:unserved", project, issue, repo, number)
-}
-
-func LinkNotFound(project, issue, repo string, number int) (PullRequestLinkReadDone, string) {
-	return PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: number, NotFound: true},
-		fmt.Sprintf("link-read:%s:%s:%s#%d:not-found", project, issue, repo, number)
-}
-
-type PullRequestBranchReadDone struct {
-	Issue      string
-	Generation uint64
-	Repo       string
-	Number     int
-	Open       []PullRequestOpened
-	Unread     string
-
-	StreamAt StreamPoint
-}
-
-func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
-
-type PullRequestMissing struct {
-	Issue         string
-	Repo          string
-	Branch        string
-	HandoffCommit string
-}
-
-func (f PullRequestMissing) namedIssue() (string, bool) { return f.Issue, true }
-
-type Push struct {
-	Repo   string
-	Branch string
-
-	BaseRepo string
-
-	Before string
-	After  string
-	Pusher string
-
-	Sender string
-}
-
-func (Push) namedIssue() (string, bool) { return "", false }
-
-func (f Push) BaseRepository() string {
-	if f.BaseRepo != "" {
-		return f.BaseRepo
-	}
-	return f.Repo
-}
-
-type BasePush struct {
-	Repo   string
-	Branch string
-
-	Before string
-	After  string
-}
-
-func (BasePush) namedIssue() (string, bool) { return "", false }
-
 type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
@@ -1056,8 +808,6 @@ type HandoffComplete struct {
 
 	Commit string
 
-	GitHubUnread bool
-
 	HandoffRecord  string
 	HandoffVersion int
 	Report         string
@@ -1067,9 +817,8 @@ type HandoffComplete struct {
 
 	ReturnTo int
 
-	Entry           int64
-	FailedTasks     []string
-	AttestationRead *AttestationRead
+	Entry       int64
+	FailedTasks []string
 
 	Serving    uint64
 	ClaimHolds string
@@ -1201,34 +950,6 @@ type TaskStopped struct {
 
 func (f TaskStopped) namedIssue() (string, bool) { return f.Issue, true }
 
-type TaskJoined struct {
-	Issue               string
-	Generation          uint64
-	Task                string
-	Branch              string
-	Needs               []string
-	Conflicts           []string
-	Unmerged            bool
-	Attempt             int
-	Head                string
-	Inputs              map[string]string
-	SourceHeads         map[string]string
-	ReadAttestations    bool
-	AttestationPosition int
-	AttestationEntry    int64
-}
-
-func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
-
-type AttestationRead struct {
-	Task     string
-	Position int
-	Entry    int64
-	Attempt  int
-	Head     string
-	Inputs   map[string]string
-}
-
 type ArchitectRequest interface {
 	Fact
 
@@ -1253,7 +974,7 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "plan registration",
 		Adopting: f.Adopting}, true
 }
 
@@ -1291,7 +1012,7 @@ func (f BackwardMove) Request() (Request, bool) {
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 func (f CloseRoot) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close request"}, f.By != ""
 }
 
 func (f GateRegistered) Request() (Request, bool) {
@@ -1311,28 +1032,12 @@ type CloseRoot struct {
 	Reason     string
 	By         claim.Token
 	Generation uint64
-	Held       *HeldRead
 }
-
-type HeldRead struct {
-	Branches []BranchRead
-}
-
-type BranchRead struct {
-	Branch           string
-	Ahead            int
-	OpenPullRequests []int
-}
-
-const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 func (f CloseRoot) Message() string {
-	if f.Held != nil {
-		return "Closed by its architect before its work ran: " + f.Reason
-	}
-	return "Closed by its architect before its first phase: " + f.Reason
+	return "Closed at its architect's request: " + f.Reason
 }
 
 type ClaimFailed struct {
@@ -1373,6 +1078,16 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
+
+// ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
+// leaves the claim queued in the session it kept, until a retry or the next task start of the child starts it again.
+type ChildArchitectStopped struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+}
+
+func (f ChildArchitectStopped) namedIssue() (string, bool) { return f.Issue, true }
 
 func NamedClaim(c supervise.Claim) claim.Token {
 	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
@@ -1497,14 +1212,31 @@ type LingerExpired struct {
 
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
-type DaemonBooted struct {
-	Boot  int64
-	Links *BootLinks
+// StopReached says that a stop of the issue By reaches the issue Issue of this daemon's project.
+// Dispatch writes one on every open descendant of a stopped issue, in every project, the stopped
+// issue's own included: it cannot know which rows a daemon's own walk reaches. So a daemon can
+// take one stop twice, by its walk and by the notice, and a notice can arrive after the issue it
+// names was readmitted. settleStopReached refuses such a late notice.
+//
+// BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
+// sequence: the two run in different projects, and this issue's is routinely the higher.
+//
+// Where Dispatch does not show the stopped issue, By is record.HiddenAncestor and BySeq is Seq.
+//
+// Seq is this notice's own sequence on Issue, read from the event's envelope. It orders the notice
+// against the issue's own events. Zero means unknown, and such a notice applies unconditionally.
+type StopReached struct {
+	Issue string
+	By    string
+	Cause record.StopCause
+	BySeq int64
+	Seq   int64
 }
 
-type BootLinks struct {
-	Issues map[string]IssueLinks
-	Reads  []PullRequestLinkReadDone
+func (f StopReached) namedIssue() (string, bool) { return f.Issue, true }
+
+type DaemonBooted struct {
+	Boot int64
 }
 
 type IssueLinks struct {
@@ -1538,6 +1270,10 @@ type CheckWakeDue struct {
 	WakeAt      time.Time
 	Reason      string
 	RecheckHold bool `json:",omitempty"`
+
+	// The outbox sets these for wakes without a timestamp, which cannot fence on WakeAt.
+	LegacyRowID      int64  `json:"-"`
+	LegacyLeaseToken string `json:"-"`
 }
 
 func (f CheckWakeDue) namedIssue() (string, bool) { return f.Issue, true }
@@ -1547,12 +1283,20 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 		Reason: wake.Reason, RecheckHold: wake.RecheckHold}
 }
 
+type CheckWakeRescheduled struct {
+	Issue    string
+	OpenedAt time.Time
+	Looks    int
+	WakeAt   time.Time
+}
+
+func (f CheckWakeRescheduled) namedIssue() (string, bool) { return f.Issue, true }
+
 type CheckLookEnded struct {
-	Issue     string
-	Look      int
-	Cause     string
-	OpenedAt  time.Time
-	StartHeld bool `json:",omitempty"`
+	Issue    string
+	Look     int
+	Cause    string
+	OpenedAt time.Time
 }
 
 func (f CheckLookEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -1569,17 +1313,11 @@ type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	Task       string
 	PlanRating *record.PlanRating
 }
 
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
-
-type RetroBoundEnded struct {
-	Issue      string
-	Generation uint64
-}
-
-func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
 
 type ListenerWake struct {
 	Kind    string
@@ -1594,11 +1332,24 @@ type ListenerWake struct {
 
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
+func (w ListenerWake) NamesSession() bool {
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed || w.Kind == ListenerWakeReady
+}
+
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
+	// ListenerWakeReady says that messages reach a session again. It wakes nobody.
+	ListenerWakeReady = listenerwire.DeliveryReadyKind
 )
+
+type KeptNotice struct {
+	ID        string
+	Exception listenerwire.RoleLaneException
+}
+
+func (KeptNotice) namedIssue() (string, bool) { return "", false }
 
 type OlderPluginTask struct {
 	Issue string
@@ -1617,11 +1368,13 @@ type Result struct {
 	Refusal    *Refusal
 	Duplicate  bool
 	Unspent    bool
+	Unnamed    bool
 	Defect     *DefectAnswer
 	Wait       *record.Run
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
+	Discarded  bool
 }
 
 type Refusal struct {
@@ -1637,20 +1390,6 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
-}
-
-func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
-	named := "task " + needers[0]
-	if len(needers) > 1 {
-		named = "tasks " + strings.Join(needers, ", ")
-	}
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
-		"which moves the merge away from it.", task, named)}
-}
-
-func MergeMovedToPassedTask(task string) plan.Refusal {
-	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
-		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
 func TaskWorkRemoved(task string, work []string) plan.Refusal {
@@ -1670,12 +1409,6 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 
 func GroupClause(issue string, group record.Assignment) string {
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
-}
-
-func PlanNotTaken(issue string, group record.Assignment) *Refusal {
-	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
-		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default." +
-		" This plan changed nothing."}
 }
 
 func TaskNotStopped(issue string, group record.Assignment) *Refusal {
@@ -1850,8 +1583,16 @@ func LookIDLine(id string) string {
 }
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	return ApplyFactThen(ctx, pool, source, eventID, fact, nil, handlers...)
+}
+
+// ApplyFactThen runs after in the same transaction once the fact's handlers settle.
+// The callback starts with its own handler scope if it applies another fact.
+func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers ...Handler,
+) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
-	hooks := hooksFor(fact)
+	hooks := testHooks.Load()
 	if hooks != nil && hooks.BeforeTransaction != nil {
 		if err := hooks.BeforeTransaction(ctx, source, eventID, fact); err != nil {
 			return Result{}, err
@@ -1861,40 +1602,31 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
-
-	resolver := reviewResolverOf(handlers)
-	var unnamed []PullRequestLink
-	for attempt := 1; ; {
-		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
-		var refused *pullRequestKeyNotHeld
-		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
-			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
-			slog.Warn("intake: a fact recorded a pull request it did not name; its attempt was refused with nothing written, and it runs again with that pull request's key taken before its handlers",
-				"source", source, "event_id", eventID, "repo", refused.repo(), "number", refused.number)
-			unnamed = append(unnamed, PullRequestLink{Repo: refused.repo(), Number: refused.number})
+	var reread []record.LaunchKey
+	for {
+		result, err := applyFact(ctx, pool, source, eventID, fact, after, handlers, hooks)
+		var needed *ReadsNeeded
+		if errors.As(err, &needed) && !joins &&
+			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
+			slog.Info("intake: a step of a fact needs a read of an agent the fact skipped while it was starting; its attempt was refused with nothing written, and it runs again once the fact reads those launches",
+				"source", source, "event_id", eventID, "launches", needed.Keys)
+			ctx = needed.read(ctx, needed.Keys)
+			reread = append(reread, needed.Keys...)
 			continue
 		}
-		var held *KeptReviewHold
-		if errors.As(err, &held) && !joins && !held.readFailed() {
-			if attempt < keptReviewAttempts {
-				attempt++
-				continue
-			}
-			slog.Info("intake: a recorder found a review kept after its reads at each of its attempts; it wrote nothing and runs again on its own retry",
-				"source", source, "event_id", eventID, "attempts", attempt, "error", err)
-			return result, keptReviewRetry(err)
+		var pending interface{ SettleProcessStart(context.Context) error }
+		if joins || !errors.As(err, &pending) {
+			return result, err
 		}
-		if attempt > 1 {
-			slog.Info("intake: a recorder ran again because a review was kept for its pull request after it read the kept reviews",
-				"source", source, "event_id", eventID, "attempts", attempt, "attempts_bound", keptReviewAttempts, "error", err)
+		if err := pending.SettleProcessStart(ctx); err != nil {
+			return Result{}, err
 		}
-		return result, err
 	}
 }
 
-func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
-	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
-
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers []Handler, hooks *TestHooks,
+) (Result, error) {
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1907,37 +1639,33 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if local, ok := pool.(inFlightWrites); ok {
 		writes = local.InFlight()
 	}
-	resolution := keptResolution{resolver: resolver, reviews: map[int64]PullRequestReview{}}
-	var recorders []PullRequestLink
-	for _, pr := range recordedPullRequests(fact) {
-		recorders = append(recorders, pr.link)
-	}
-	recorders = append(recorders, unnamed...)
-	numbers := pullRequestNumbers(fact)
-	for _, pr := range unnamed {
-		numbers = append(numbers, pr.Number)
-	}
-	if !joins {
-		var err error
-		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
-			return Result{}, err
-		}
-		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {
-			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
-		}
-	}
 	var result Result
-	all := handlers
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
-
-		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
-		ctx = withRecording(ctx, rec)
-		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {
+		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
 			return err
 		}
-		if hooks != nil && hooks.AfterPullRequestKeys != nil {
-			hooks.AfterPullRequestKeys(ctx, source, eventID, fact)
+
+		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
+			return err
+		} else if stale != nil {
+			result = Result{Refusal: stale}
+			return nil
+		}
+		if _, wake := fact.(ListenerWake); wake {
+			discarded, err := discardedCopy(ctx, tx, source, eventID)
+			if err != nil {
+				return err
+			}
+			if discarded != 0 {
+				result = Result{Discarded: true}
+				if err := recordStreamPosition(ctx, tx); err != nil {
+					return err
+				}
+				return endReplay(ctx, func(replay replayClose) (bool, error) {
+					return record.NewStore().FollowIntakeDiscard(ctx, tx, replay.project, replay.id, discarded, replay.by, replay.now())
+				})
+			}
 		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {
@@ -1958,23 +1686,6 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}
 
-		kept, older, err := keepOrJudge(ctx, tx, source, eventID, fact, hooks)
-		if err != nil {
-			return err
-		}
-		if kept {
-			for _, handler := range all {
-				if keeper, ok := handler.(Keeper); ok {
-					if err := keeper.KeptFact(ctx, tx, fact); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		if kept || older {
-			return closeReplayed(ctx, tx, record.IntakeApplied)
-		}
-
 		settled, apply, outdatedBy, err := settleObserved(ctx, tx, fact)
 		if err != nil {
 			return err
@@ -1986,6 +1697,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			return err
 		}
 		fact := settled
+		transaction := ctx
 		ctx, settle := OpenSettlers(ctx, applying...)
 		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
@@ -1993,15 +1705,18 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		}
 		result = applied
 		result.OutdatedBy = outdatedBy
+		if applied.Unnamed {
+			kind := fmt.Sprintf("%T", fact)
+			issue, _ := fact.namedIssue()
+			pg.OnCommit(ctx, func() {
+				slog.Error("intake: the workflow does not name this fact type", "type", kind, "issue", issue, "source", source, "event_id", eventID)
+			})
+		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
 		if hooks != nil && hooks.Applied != nil && apply {
 			hooks.Applied(ctx, source, eventID, fact)
-		}
-
-		if err := replayRecorded(ctx, tx, rec, all); err != nil {
-			return err
 		}
 
 		_, report := fact.(CheckReport)
@@ -2010,11 +1725,33 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 				return err
 			}
 		}
-		return closeReplayed(ctx, tx, record.IntakeApplied)
+		if err := closeReplayed(ctx, tx, record.IntakeApplied); err != nil {
+			return err
+		}
+		if apply && after != nil {
+			return after(transaction, tx)
+		}
+		return nil
 	}); err != nil {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+type TestHooks struct {
+	BeforeTransaction func(ctx context.Context, source, eventID string, fact Fact) error
+	Applied           func(ctx context.Context, source, eventID string, fact Fact)
+	Transact          func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error
+}
+
+var testHooks atomic.Pointer[TestHooks]
+
+func UseTestHooks(hooks TestHooks) (restore func()) {
+	if !testing.Testing() {
+		panic("intake.UseTestHooks is a test seam")
+	}
+	previous := testHooks.Swap(&hooks)
+	return func() { testHooks.Store(previous) }
 }
 
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
@@ -2042,6 +1779,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		result.Unnamed = result.Unnamed || applied.Unnamed
 	}
 	return result, nil
 }
@@ -2108,6 +1846,9 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 }
 
 func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int64, error) {
+	if stop, ok := fact.(StopReached); ok {
+		return settleStopReached(ctx, tx, stop)
+	}
 	issue, ok := fact.(DispatchIssue)
 	if !ok {
 		return fact, true, 0, nil
@@ -2156,6 +1897,30 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	return issue, true, applied, nil
 }
 
+// settleStopReached refuses a stop notice older than the run it would end. A readmission records
+// the sequence of the status move that started the issue's newer run (record.Issue.ReadmittedSeq).
+// A notice below that sequence was written before that move, so the readmission came after the
+// stop and overrides it: the notice applies nothing, and the readmission's sequence is reported as
+// OutdatedBy. A notice at a later sequence is a later stop, and it applies.
+//
+// Only a readmission outdates a notice. A later comment, a title change, or a status move that
+// starts no newer run (in_progress to in_review) leaves the stop to apply: no newer run exists for
+// it to end, and refusing it would leave the issue running beneath a stopped one. A notice with no
+// sequence, or on an issue this daemon does not record, applies as before.
+func settleStopReached(ctx context.Context, tx pgx.Tx, stop StopReached) (Fact, bool, int64, error) {
+	if stop.Seq == 0 {
+		return stop, true, 0, nil
+	}
+	recorded, err := record.NewStore().Issue(ctx, tx, stop.Issue)
+	if err != nil {
+		return nil, false, 0, fmt.Errorf("read the record of %s before applying the stop of %s at %d: %w", stop.Issue, stop.By, stop.Seq, err)
+	}
+	if recorded != nil && recorded.ReadmittedSeq > stop.Seq {
+		return nil, false, recorded.ReadmittedSeq, nil
+	}
+	return stop, true, 0, nil
+}
+
 func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
 	if view.Delivered == nil {
 		return nil, false, 0, nil
@@ -2192,7 +1957,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	if err != nil {
 		return nil, err
 	}
-	if asker == nil || asker.Requester == "" || !ownStatusEvent(issue, asker.Status) {
+	if asker == nil || asker.Requester == "" || !OwnStatusEvent(issue, asker.Status) {
 		return settled, nil
 	}
 	if applied < 0 {

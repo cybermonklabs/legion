@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,7 +28,7 @@ func displayCorpusDocuments(t *testing.T) []string {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
 	}
 	for _, name := range []string{
-		"list-nested-33-deep", "mention", "reply-quoting-a-block",
+		"linked-images", "list-nested-33-deep", "mention", "reply-quoting-a-block",
 		"typed-block-with-a-server-attribute", "typed-blocks-of-every-type",
 		"byte-order-mark-before-a-checked-task", "byte-order-mark-before-front-matter",
 		"byte-order-mark-before-a-nul-and-crlf-line-endings",
@@ -296,4 +297,16 @@ func nulsHeld(doc *Node) []string {
 	}
 	walk(doc, "")
 	return held
+}
+
+func (a Attrs) entries(typ string, live bool) []attrEntry {
+	dst := a.appendEntries(nil, typ, live)
+	slices.SortFunc(dst, compareAttrEntries)
+	return dst
+}
+
+func (a MarkAttrs) entries(typ string) []attrEntry {
+	dst := a.appendEntries(nil, typ, appendAttrs)
+	slices.SortFunc(dst, compareAttrEntries)
+	return dst
 }

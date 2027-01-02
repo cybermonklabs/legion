@@ -140,6 +140,34 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	if err := validateOwn(n, depth); err != nil {
+		return err
+	}
+	for _, child := range n.Children {
+		if err := validateNode(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return validateContent(n)
+}
+
+func validateBesideChildren(n *Node, depth int) error {
+	if err := validateOwn(n, depth); err != nil {
+		return err
+	}
+	for _, child := range n.Children {
+		if child.Type != "text" {
+			continue
+		}
+		if err := validateNode(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return validateContent(n)
+}
+
+func validateOwn(n *Node, depth int) error {
+	countTreeWork(1)
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
 	}
@@ -178,15 +206,10 @@ func validateNode(n *Node, depth int) error {
 			return err
 		}
 	}
-	if err := attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried); err != nil {
-		return err
-	}
-	for _, child := range n.Children {
-		if err := validateNode(child, depth+1); err != nil {
-			return err
-		}
-	}
+	return attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried)
+}
 
+func validateContent(n *Node) error {
 	switch n.Type {
 	case "doc", "blockquote", "footnote_definition":
 		if contentBreak(BlockContentBlocks, n.Children) != "" {
@@ -300,6 +323,14 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
+		if planNeedAttribute(n.Type, name, definition) && !rolePlanTask(n) {
+			values, _ := stringSlice(value)
+			for _, need := range values {
+				if _, issue := issuePlanNeedTarget(need); issue {
+					return fmt.Errorf("%w: %w: plan_task needs %q require a task that declares a role without steps or an owner", ErrSchema, ErrBlockPointer, need)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -311,6 +342,14 @@ func keepsAnyOrder(name string) bool {
 func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
+
+type typedParagraphsError struct {
+	block *Node
+	err   error
+}
+
+func (e *typedParagraphsError) Error() string { return e.err.Error() }
+func (e *typedParagraphsError) Unwrap() error { return e.err }
 
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
@@ -331,7 +370,11 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	if err := misplacedBlock(content); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	err := fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	if typ.Content == BlockContentParagraphs {
+		return &typedParagraphsError{block: n, err: err}
+	}
+	return err
 }
 
 func writtenContentError(doc *Node) error {
@@ -683,19 +726,31 @@ func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool)
 }
 
 func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
-	if n == nil || o == nil {
+	return equalNodeMarks(n, o, attrs, sameMark)
+}
+
+func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
+	if n == nil || o == nil || n == o {
 		return n == o
 	}
-	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
+	countTreeWork(1)
+	if len(n.Children) != len(o.Children) || !equalOutsideChildren(n, o, attrs, marks) {
 		return false
 	}
-	for i := range n.Marks {
-		if !sameMark(n.Marks[i], o.Marks[i]) {
+	for i := range n.Children {
+		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
 			return false
 		}
 	}
-	for i := range n.Children {
-		if !equalNode(n.Children[i], o.Children[i], attrs) {
+	return true
+}
+
+func equalOutsideChildren(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
+	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) {
+		return false
+	}
+	for i := range n.Marks {
+		if !marks(n.Marks[i], o.Marks[i]) {
 			return false
 		}
 	}
@@ -733,22 +788,4 @@ type jsonNode struct {
 type jsonMark struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs,omitempty"`
-}
-
-func (n *Node) toJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, false)), Text: n.Text}
-	for _, m := range n.Marks {
-		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: jsonSafeAttrs(m.Attrs.asMap(m.Type, false))})
-	}
-	for _, c := range n.Children {
-		j.Content = append(j.Content, c.toJSON())
-	}
-	return j
-}
-
-func (n *Node) JSON() ([]byte, error) {
-	if err := n.Validate(); err != nil {
-		return nil, err
-	}
-	return json.Marshal(n.toJSON())
 }

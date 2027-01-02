@@ -6,8 +6,8 @@ reaches the total.
 
 --- a/packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts
 +++ b/packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts
-@@ -182,7 +182,13 @@
-       return { ...myAgreementsQuery(askIds), enabled: human && askIds.length > 0 };
+@@ -146,7 +146,13 @@
+       return { ...myAgreementsQuery(askIds), enabled: askIds.length > 0 };
      }),
    });
 -  const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
@@ -20,4 +20,4 @@ reaches the total.
 +  );
    const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
    const doneRead = useMemo(() => {
-     if (!done) return undefined;
+     if (!readsDone) return undefined;

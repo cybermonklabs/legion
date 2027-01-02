@@ -24,12 +24,14 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 		stall      time.Duration
 		takenFirst bool
 		markError  error
+		readError  error
 		wantStatus int
 		withdrawn  bool
 	}{
 		{name: "withdrawn at 56 minutes", stall: 56 * time.Minute, wantStatus: http.StatusOK, withdrawn: true},
 		{name: "withdrawn at 65 minutes", stall: 65 * time.Minute, wantStatus: http.StatusOK, withdrawn: true},
 		{name: "taken first", stall: 56 * time.Minute, takenFirst: true, wantStatus: http.StatusOK},
+		{name: "taken first, and the read of the mark not answered", stall: 56 * time.Minute, takenFirst: true, readError: errors.New("the stream did not answer the read"), wantStatus: http.StatusServiceUnavailable},
 		{name: "no answer to the mark publish", stall: 56 * time.Minute, markError: errors.New("the stream did not answer the mark"), wantStatus: http.StatusServiceUnavailable},
 		{name: "mark publish denied", stall: 56 * time.Minute, markError: bus.ErrPublishDenied, wantStatus: http.StatusServiceUnavailable},
 	} {
@@ -53,11 +55,14 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			if tc.markError != nil {
 				faults.withdrawPublish = func(string) error { return tc.markError }
 			}
+			if tc.readError != nil {
+				faults.lateMarkRead = func(string, uint64) error { return tc.readError }
+			}
 			setTakeoverFaults(t, rig.cfg(), faults)
 
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+			go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 			rig.claim(rig.mux, b, role)
 			rig.idle(rig.cfg(), role)
@@ -142,7 +147,7 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 	body := keyedRoleMessage(t, role, crashSender, message)
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 	rig.clock.advance(56 * time.Minute)
 	release()
@@ -176,7 +181,7 @@ func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const b, role = "ses_forged_mark_b", "forged-mark"
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, withdrawnFrameKeyPrefix+uuid.NewString())
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.WithdrawnCopyPrefix+uuid.NewString())
 	item.PayloadSummary = "a message whose key looks like a mark's"
 	if err := rig.lane.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatal(err)

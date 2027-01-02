@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,22 +30,26 @@ func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
 		role, key := callerKeyName(), "publish."+uuid.NewString()
 		const seq = uint64(41)
 		msgID := key + ":" + bus.KeptRoleSubject(role) + ":frame:41"
+		stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), MsgID: msgID}
 		for _, prefix := range []string{"publish.", "publish.takeover."} {
 			t.Run(prefix, func(t *testing.T) {
 				copy := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
 				copy.Source = "dispatch"
-				if original := takenFrameOriginal(copy, msgID, role); original.DedupeKey != key || original.EventID != copy.EventID {
+				if original := takenFrameOriginal(copy, stored, role); original.DedupeKey != key || original.EventID != copy.EventID {
 					t.Errorf("reader of %q returned %+v, want original key %q and event %q", copy.DedupeKey, original, key, copy.EventID)
 				}
-				if !isWithdrawnFrame("withdrawn."+copy.DedupeKey, msgID, role) {
+				mark := copy
+				mark.DedupeKey = "withdrawn." + copy.DedupeKey
+				if !isWithdrawnFrame(mark, stored, role) {
 					t.Errorf("reader did not recognize withdrawal of %q", copy.DedupeKey)
 				}
 				other := copy
 				other.DedupeKey = spelledTakeoverKey(prefix, key, seq+1)
-				if got := takenFrameOriginal(other, msgID, role); got.DedupeKey != other.DedupeKey {
+				if got := takenFrameOriginal(other, stored, role); got.DedupeKey != other.DedupeKey {
 					t.Errorf("reader treated another sequence's copy %q as %q", other.DedupeKey, got.DedupeKey)
 				}
-				if isWithdrawnFrame("withdrawn."+other.DedupeKey, msgID, role) {
+				mark.DedupeKey = "withdrawn." + other.DedupeKey
+				if isWithdrawnFrame(mark, stored, role) {
 					t.Error("reader treated another sequence's mark as withdrawn")
 				}
 			})
@@ -57,7 +62,8 @@ func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
 		frame.Source = "dispatch"
 		mark := withdrawnFrame(frame, key, 73)
 		want := "withdrawn." + spelledTakeoverKey("publish.", key, 73)
-		if mark.DedupeKey != want || !isWithdrawnFrame(mark.DedupeKey, key+":"+bus.KeptRoleSubject(role)+":frame:73", role) {
+		stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), MsgID: key + ":" + bus.KeptRoleSubject(role) + ":frame:73"}
+		if mark.DedupeKey != want || !isWithdrawnFrame(mark, stored, role) {
 			t.Fatalf("withdrawal key %q, want older listeners' form %q", mark.DedupeKey, want)
 		}
 	})
@@ -127,6 +133,41 @@ func TestCallerKeyRefusesTheTakeoverForm(t *testing.T) {
 		}
 		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject("takeover"), 0)
 	})
+}
+
+// The secrets broker holds each session name it records to contracts.ServiceSendTarget, the rule
+// for which targets this route takes for a message no agent sends, such as the broker's receipt
+// for a request (source envoy). The route refuses each name that rule refuses, for its target, and
+// takes each name the rule takes, so here, with no session live, answers 404. So the rule and the
+// route cannot drift apart. The route trims the target before it checks it, and the rule reads the
+// name as it is, so no name here opens or ends with a space. The names are those of the rule's own
+// tests, in the broker's enrollment and request tests, and a few shapes the broker stores.
+func TestTheSendRouteRefusesTheTargetsServiceSendTargetRefuses(t *testing.T) {
+	t.Parallel()
+	rig := callerKeyRig(t)
+	for _, target := range []string{
+		"a.b", "ada.devbox", "ada-devbox.", "legacy.dotted", "request.dotted", "planner.session-2",
+		"takeover", "subagent~YQ~worker", "ada devbox", "ada-*", "ada->",
+		"ada-devbox", "legion-daemon:ada", "pod/pod-uid-one", "ses-wake-target", "takeover-not", "session\u202eb",
+	} {
+		if strings.TrimSpace(target) != target {
+			t.Fatalf("the target %q opens or ends with a space, which the route trims and the rule does not", target)
+		}
+		response := callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, uuid.NewString(), "envoy"), callerKeyCredential{})
+		body := strings.TrimSpace(response.Body.String())
+		t.Logf("a send from source envoy to %q answered %d %s", target, response.Code, body)
+		refusedForItsTarget := (response.Code == http.StatusBadRequest && strings.Contains(body, "target_session")) ||
+			(response.Code == http.StatusForbidden && strings.Contains(body, "task subagent addresses"))
+		takenWithNoSessionLive := response.Code == http.StatusNotFound && strings.Contains(body, "no live session")
+		switch takes := contracts.ServiceSendTarget(target); {
+		case takes && !takenWithNoSessionLive:
+			t.Errorf("a send from source envoy to %q answered %d %s; contracts.ServiceSendTarget takes it, so want 404, no live session",
+				target, response.Code, body)
+		case !takes && !refusedForItsTarget:
+			t.Errorf("a send from source envoy to %q answered %d %s; contracts.ServiceSendTarget refuses it, so want the route to refuse its target",
+				target, response.Code, body)
+		}
+	}
 }
 
 func callerKeyPastWithdrawn(t *testing.T, key, source string, credential callerKeyCredential) {
@@ -230,7 +271,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			const seq = uint64(61)
 			frozen := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
 			frozen.Source = "dispatch"
-			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), frozen, takenFrameMsgID(key, role, seq)); err != nil {
+			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), frozen, bus.TakenFrameMsgID(key, role, seq)); err != nil {
 				t.Fatalf("store the frozen takeover copy: %v", err)
 			}
 			callerKeyDrain(t, rig.deps, role, holder)
@@ -243,10 +284,10 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 				contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+sendersKey)
 			frozen := item
 			frozen.DedupeKey = spelledTakeoverKey(prefix, item.DedupeKey, seq)
-			stored := bus.StoredMessage{Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
-				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
+			stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
+				MsgID: bus.TakenFrameMsgID(item.DedupeKey, role, seq)}
 			at := stored.Time.Add(time.Minute)
-			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, keptRoleDrop{reason: deadLetterExpired})
+			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, rolenotice.Drop{Reason: rolenotice.Expired})
 			if letter.SourceDedupeKey != sendersKey {
 				t.Errorf("the expired copy's dead letter names key %q, want the sender's %q", letter.SourceDedupeKey, sendersKey)
 			}
@@ -267,16 +308,16 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			forwarded.Source = "dispatch"
 			mark := forwarded
 			mark.DedupeKey, mark.Payload = "withdrawn."+spelledTakeoverKey(prefix, key, seq), ""
-			if err := client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), mark, takenFrameMsgID(key, role, seq)); err != nil {
+			if err := client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), mark, bus.TakenFrameMsgID(key, role, seq)); err != nil {
 				t.Fatalf("store the withdrawal mark: %v", err)
 			}
 			callerKeyDrain(t, d, role, holder)
 			callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 0)
-			ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, forwarded, seq, bus.Keep{})
+			ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, originCopyTakeover, role, forwarded, seq, bus.Keep{})
 			if err != nil || !ack.Duplicate {
 				t.Fatalf("a takeover copy after the drain passed the mark: %+v, %v; want the mark's duplicate", ack, err)
 			}
-			if withdrawn, err := keptMarkAt(testwait.Context(t), *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
+			if withdrawn, _, err := keptMarkAt(testwait.Context(t), *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
 				t.Fatalf("the entry at %d reads as withdrawn %t, %v; want the mark", ack.Sequence, withdrawn, err)
 			}
 			if err := drainKeptRole(testwait.Context(t), *d.delivery, role, d.delivery.now); err != nil {
@@ -405,7 +446,7 @@ func spelledTakeoverKey(prefix, frameKey string, seq uint64) string {
 
 func callerKeyTakeover(t *testing.T, d *listenerDeps, role string, frame contracts.Envelope, seq uint64) bus.StoredAck {
 	t.Helper()
-	ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, frame, seq, bus.Keep{})
+	ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, originCopyTakeover, role, frame, seq, bus.Keep{})
 	if err != nil || ack.Duplicate {
 		t.Fatalf("take over frame %s at %d: %+v, %v; want a newly stored copy", frame.EventID, seq, ack, err)
 	}

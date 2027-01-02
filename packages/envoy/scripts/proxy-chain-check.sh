@@ -24,8 +24,8 @@ it expected beside what it got.
   k21              the local half of k21's control: a mounted intermediate and its chain starts
   compat           a client of the release before the chain against a release of two roots
   --keep-stack     leave the stack and this run's work directory up, to look at a failure with
-  --old-client-ref the git ref compat builds the old client from (default: the newest
-                   legion-envoy-v* tag)
+  --old-client-ref the git ref compat builds the old client from (default: the newest public
+                   legion-envoy-v* release)
   --help           print this
 
 It exits 0 only when every property passed, 1 when one did not and 2 on a usage error.
@@ -98,7 +98,7 @@ cleanup() {
 		echo "proxy-chain-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	stack_stop
+	stack_stop "$STACK_PID" "$STACK_LOG"
 	if [ "$KEEP_STACK" = true ]; then
 		echo "proxy-chain-check: work directory kept at $WORK_DIR" >&2
 	else
@@ -485,9 +485,17 @@ check_k21() {
 }
 
 check_compat() {
-	local ref="${OLD_CLIENT_REF:-}"
+	local ref="${OLD_CLIENT_REF:-}" tags
 	if [ -z "$ref" ]; then
-		ref="$(git -C "$ENVOY_DIR" tag -l 'legion-envoy-v*' --sort=-v:refname | head -n1)"
+		if ! tags="$(git -C "$ENVOY_DIR" tag -l 'legion-envoy-v*' --sort=-v:refname)" ||
+			! ref="$("$SCRIPT_DIR/newest-public-release.sh" <<<"$tags")"; then
+			echo "proxy-chain-check: could not read which release is the newest public one; run this again, or give --old-client-ref" >&2
+			return 1
+		fi
+		if [ -z "$ref" ]; then
+			echo "proxy-chain-check: no local legion-envoy-v* tag has a public release; fetch the tags, or give --old-client-ref" >&2
+			return 1
+		fi
 	fi
 	expect "a client of the release before the chain ($ref), given a release whose root field carries two PEM blocks - a self-signed authority as today's and the pool's test root - writes both into its bundle"
 	expect "and reaches a bound host through a broker signing under either root"
@@ -496,7 +504,16 @@ check_compat() {
 	start_stack
 	local old="$WORK_DIR/old"
 	mkdir -p "$old/src"
-	if ! git -C "$ENVOY_DIR/../.." archive "$ref" packages/envoy | tar -x -C "$old/src"; then
+	local metadata path
+	local -a archive_paths=(packages/envoy)
+	metadata=$(git -C "$ENVOY_DIR/../.." ls-tree --name-only "$ref" -- go.mod go.sum) || {
+		assert 1 "the old client is built from $ref" "could not read module metadata paths at $ref"
+		return
+	}
+	while IFS= read -r path; do
+		[ -z "$path" ] || archive_paths+=("$path")
+	done <<<"$metadata"
+	if ! git -C "$ENVOY_DIR/../.." archive "$ref" "${archive_paths[@]}" | tar -x -C "$old/src"; then
 		assert 1 "the old client is built from $ref" "git archive of $ref failed"
 		return
 	fi

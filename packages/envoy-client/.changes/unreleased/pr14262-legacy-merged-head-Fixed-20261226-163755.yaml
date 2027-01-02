@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  An earlier implementer can complete after the remote branch is deleted by reading Dispatch's recorded merge for the pull request assigned to its imported launch.
+custom:
+  Issue: "14262"

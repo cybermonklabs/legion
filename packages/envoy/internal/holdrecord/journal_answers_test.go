@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -56,6 +57,7 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 			{"a hold refusal coded with a code the client does not know", http.StatusConflict, `{"error":"` + canary + `","message":"x"}`, ""},
 			{"a broker error coded with a code the client does not know", http.StatusServiceUnavailable, `{"code":"` + canary + `","error":"x"}`, ""},
 			{"a hold refusal whose message holds a record value", http.StatusConflict, `{"error":"gen_mismatch","message":"` + canary + `"}`, "gen_mismatch"},
+			{"a refusal of an operator whose pod has ended", http.StatusForbidden, `{"error":"service_ended","message":"` + canary + `"}`, "service_ended"},
 			{"a broker error whose text holds a record value", http.StatusServiceUnavailable, `{"code":"DATABASE_UNAVAILABLE","error":"` + canary + `"}`, "DATABASE_UNAVAILABLE"},
 		} {
 			r.once(recordsRead, answer(x.status, x.body))
@@ -156,7 +158,7 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := r.Config()
-		cfg.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cfg.HTTP = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			if req.Method == http.MethodDelete {
 				return nil, errors.New("connection reset by peer")
 			}
@@ -172,7 +174,3 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 		}
 	})
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

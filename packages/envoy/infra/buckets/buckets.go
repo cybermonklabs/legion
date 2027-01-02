@@ -41,14 +41,19 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 }
 
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return command(ctx, clock.Real(), args, stdout, stderr, execRunner, http.DefaultClient)
+	return command(ctx, clock.Real(), os.LookupEnv, args, stdout, stderr, execRunner, http.DefaultClient)
 }
 
-func operatorEnvironment(name string) (string, bool) {
-	if name == bus.AllowRemoteEnvVar {
-		return "1", true
+func operatorEnvironment(env func(string) (string, bool)) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		switch name {
+		case bus.AllowRemoteEnvVar:
+			return "1", true
+		case bus.StreamsOperatorMadeEnvVar:
+			return "", false
+		}
+		return env(name)
 	}
-	return os.LookupEnv(name)
 }
 
 const InboxPrefix = "_INBOX_envoy_buckets"
@@ -86,7 +91,7 @@ this.
 const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]
        envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
 
-  create     make every copied bucket (or each --bucket) that is absent, at --replicas copies
+  create     make every absent operator-managed bucket (or each --bucket), at --replicas copies
              with its own configuration, and take no writer proof: an absent bucket holds no
              write to lose. A bucket there at those copies with that configuration is present
              and left as it is (exit 0); one there with other copies or another configuration
@@ -113,7 +118,7 @@ check nothing:
   --inbox-prefix P     the prefix of the run's reply inboxes, which its user must subscribe
                        (default _INBOX_envoy_buckets, the buckets user's; _INBOX. for a
                        listener's user, which subscribes _INBOX.>)
-  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create)
+  --bucket NAME        an operator-managed bucket to act on, repeatable (default: every one, for create)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
 
 create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
@@ -132,7 +137,7 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr io.Writer, run Runner, client *http.Client) int {
+func command(ctx context.Context, clk clock.Clock, env func(string) (string, bool), args []string, stdout, stderr io.Writer, run Runner, client *http.Client, options ...bus.ConnectOption) int {
 	if len(args) > 0 && args[0] == "recreate" {
 		stderrf(stderr, "%s", recreateRefusal)
 		return 1
@@ -163,7 +168,7 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 	flags.BoolVar(&f.firstDeployment, "first-deployment", false, "the server has never served a listener")
 	flags.StringVar(&natsURL, "nats", "", "the NATS server")
 	flags.StringVar(&inboxPrefix, "inbox-prefix", InboxPrefix, "the prefix of the run's reply inboxes")
-	flags.Var(&buckets, "bucket", "a copied bucket")
+	flags.Var(&buckets, "bucket", "an operator-managed bucket")
 	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
 	flags.BoolVar(&breakGlass, "break-glass", false, "run create as a listener's NATS user")
 	flags.StringVar(&operator, "operator", "", "who runs a --break-glass create")
@@ -206,7 +211,7 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 	}
 	for _, bucket := range buckets {
 		if _, ok := bus.CopiedBucketConfig(bucket, 1); !ok {
-			stderrf(stderr, "envoy-infra buckets: %s is no bucket a listener copies (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
+			stderrf(stderr, "envoy-infra buckets: --bucket %q is outside the operator-managed set (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
 			return 2
 		}
 	}
@@ -228,6 +233,7 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 		stderrf(stderr, "envoy-infra buckets: --inbox-prefix is no inbox prefix: want one or more subject tokens joined by dots, such as %s or %s, with no wildcard and no white space\n%s", InboxPrefix, nats.InboxPrefix, usage)
 		return 2
 	}
+	options = slices.Concat(options, []bus.ConnectOption{bus.WithEnvironment(operatorEnvironment(env))}, inbox)
 	if len(buckets) == 0 {
 		buckets = bus.CopiedBuckets()
 	}
@@ -238,12 +244,15 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 			stderrf(stderr, "envoy-infra buckets: --replicas %d is no replica count: want a whole number of copies from 1 to %d\n", replicas, bus.MaxReplicas)
 			return 2
 		}
-	} else if replicas, err = bus.ParseNATSReplicas(os.Getenv(bus.ReplicasEnvVar)); err != nil {
-		stderrf(stderr, "envoy-infra buckets: %v\n", err)
-		return 2
+	} else {
+		replicasText, _ := env(bus.ReplicasEnvVar)
+		if replicas, err = bus.ParseNATSReplicas(replicasText); err != nil {
+			stderrf(stderr, "envoy-infra buckets: %v\n", err)
+			return 2
+		}
 	}
 	if action == "create" {
-		return createCommand(ctx, clk, stdout, stderr, natsURL, inbox, breakGlass, operator, buckets, replicas)
+		return createCommand(ctx, clk, stdout, stderr, natsURL, options, breakGlass, operator, buckets, replicas)
 	}
 	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		stderrf(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too\n")
@@ -252,7 +261,7 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 	f.run, f.http, f.pid, f.clock = run, client, os.Getpid(), clk
 	f.dispatch = slices.Contains(buckets, bus.CIStateBucket)
 
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk)}, inbox...)...)
+	nc := connect(stderr, natsURL, append(options, bus.WithName(connectionName), bus.WithDialClock(clk))...)
 	if nc == nil {
 		return 1
 	}
@@ -327,12 +336,12 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, inbox []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
+func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, options []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
 	name := connectionName
 	if breakGlass {
 		name += "-break-glass"
 	}
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(name), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
+	nc := connect(stderr, natsURL, append(options, bus.WithName(name), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged())...)
 	if nc == nil {
 		return 1
 	}
@@ -394,8 +403,11 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return stopped(ctx, stderr)
 		}
 		announce(bucket)
+		var sent bool
 		kv, err := untilGranted(ctx, clk, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
-			return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			kv, err := bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			sent = sent || errors.Is(err, bus.ErrStreamCreateSent)
+			return kv, err
 		})
 		if err == nil {
 			if kv.CreateConfirmedByServer() {
@@ -409,8 +421,8 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return stopped(ctx, stderr)
 		}
 		if errors.Is(err, bus.ErrNoServerVersion) {
-			if errors.Is(err, bus.ErrStreamCreateSent) {
-				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent and its answer was never read")
+			if sent {
+				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent")
 			}
 			return noServerVersion(stderr, "KV_"+bucket+" is not created")
 		}
@@ -419,7 +431,7 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			return 1
 		}
 		maker, made := "was made by another client after the read", ", made by another client after the read"
-		if errors.Is(err, bus.ErrStreamCreateSent) {
+		if sent {
 			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
 		}
 		var missing bool
@@ -801,9 +813,8 @@ func (f fence) call(ctx context.Context, name string, args ...string) ([]byte, e
 }
 
 func (f fence) kubectl(ctx context.Context, kube string, args ...string) ([]byte, error) {
-	args = append([]string{"--request-timeout=" + kubectlRequestTimeout}, args...)
 	if kube != "" {
-		args = append([]string{"--context", kube}, args...)
+		args = append([]string{"--context", kube, "--request-timeout=" + kubectlRequestTimeout}, args...)
 	}
 	return f.call(ctx, "kubectl", args...)
 }
@@ -901,7 +912,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 const hostQueryDone = "envoy-buckets-host-query-done"
 
 func hostQuery(names []string) string {
-	return `n=0; for d in /proc/[0-9]*; do read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
+	return `n=0; l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
 		strings.Join(names, "|") + `) echo "${d#/proc/} $c";; esac; done; echo "processes=$n"; echo ` + hostQueryDone
 }
 
