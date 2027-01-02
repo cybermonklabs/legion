@@ -447,30 +447,11 @@ func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause strin
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 
-func (c *causeCase) fullThenUnchangedOnANewRun(t *testing.T, s *causeSession, cause string) {
+func (c *causeCase) fullThenUnchangedAfterItsPull(t *testing.T, s *causeSession, cause string) {
 	t.Helper()
-	first, before := c.a.heldRunOf(s.id), c.a.deps.consumers.marks.Load()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
-	testwait.Until(t, "a new run of the relay of "+s.id+" to restart its consumer for the epoch that the registration after "+cause+" recorded", func() (uint64, bool) {
-		run := c.a.heldRunOf(s.id)
-		if run == nil || run == first {
-			return 0, false
-		}
-		at := run.restartedAt.Load()
-		return at, at > before
-	})
+	c.wire.awaitPull(t, s.consumer, c.lastFrom)
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
-}
-
-func (r *relayRig) heldRunOf(sessionID string) *relayRun {
-	r.relays.framesMu.Lock()
-	defer r.relays.framesMu.Unlock()
-	for record := range r.relays.records {
-		if record.sessionID == sessionID && !record.ending && record.owner != nil {
-			return record.owner
-		}
-	}
-	return nil
 }
 
 func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession, cause string) {

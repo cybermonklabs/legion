@@ -915,7 +915,7 @@ func TestARegistrationIsNotRememberedWhileTheSideIsNotKnown(t *testing.T) {
 		c.register(t, session, what, wantFullPath)
 	}
 	records.reads.fail.Store(false)
-	c.fullThenUnchangedOnANewRun(t, session, "the end of the outage")
+	c.fullThenUnchangedAfterItsPull(t, session, "the end of the outage")
 }
 
 func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
