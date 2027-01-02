@@ -360,7 +360,7 @@ func (c *deliveryCheck) serviceMappings(a textAccount) {
 func (c *deliveryCheck) deliveries(a textAccount) {
 	for k, x := range a.services {
 		for _, y := range a.services[:k] {
-			if natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
+			if natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !verify.SharedByCallers(x.Subject, y.Subject, x.From, y.From) {
 				c.fault(clauseServicePair, verify.RuleDoubleDelivery, a.name, x.Subject, "a subject reaches both it and the service import %s", y.Subject)
 			}
 		}

@@ -17,8 +17,8 @@ import (
 
 // TestAllPublicDeploymentUnchanged sends each read that runs on the request pool, as its drive does, to a server without such
 // a pool and to one beside it, over one seeded database where every project is public. Both answer the same, with row
-// security off and with it on, and each read has asked the request pool. A read that moves is in it as soon as its declaration
-// sets OnRequestPool.
+// security off and with it on, and each read has asked the request pool, but for one whose drive says that it reads no database
+// (FromMemory). A read that moves is in it as soon as its declaration sets OnRequestPool.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -48,7 +48,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 				continue
 			}
 			target := world.Fill(t, testserver.DriveAt(t, table, route, drive).Target)
-			state.RequireRole(t, name, func() {
+			send := func() {
 				for _, sender := range senders {
 					answers := make([]*httptest.ResponseRecorder, 2)
 					for index, handler := range []http.Handler{world.Rig.Handler, mux} {
@@ -63,7 +63,12 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 						t.Errorf("while %s, %s as %s, with the answer beside a request pool as the read-only one: %s", state.Name, target, sender.Who, difference)
 					}
 				}
-			})
+			}
+			if drive.FromMemory == "" {
+				state.RequireRole(t, name, send)
+			} else {
+				send()
+			}
 			visits.Add(route)
 		}
 	})
