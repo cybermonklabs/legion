@@ -80,6 +80,7 @@ func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
 		name         string
 		read         func(store.Queryer) error
 		nodes, links float64
+		byKind       bool
 	}{
 		{"the plans of one issue", func(q store.Queryer) error {
 			read, err := PlansOfIssues(ctx, q, []string{"LEG-7"}, nil)
@@ -87,15 +88,15 @@ func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
 				err = fmt.Errorf("answers %+v, want LEG-7 with its %d runs", read, steps)
 			}
 			return err
-		}, records, records},
+		}, records, records, false},
 		{"the newest planned issue of the project", func(q store.Queryer) error {
 			return finished(q, Window{}, 1, 1, planned, planned+unplanned)
-		}, planned + records, planned + records},
+		}, planned + records, planned + records, true},
 		{"the planned issues of a moment", func(q store.Queryer) error {
 			return finished(q, Window{Since: &closed, Until: &after}, 50, 1, 1, 1)
-		}, 1 + records, 1 + records},
+		}, 1 + records, 1 + records, true},
 	}
-	require := func(nodes, links string) {
+	require := func(nodes, links, linksIndex string) {
 		t.Helper()
 		for _, read := range reads {
 			tx, err := pool.Begin(ctx)
@@ -110,11 +111,16 @@ func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
 			}
 			for _, mode := range explaintest.PlanCacheModes {
 				plan := explaintest.ExplainBuffered(t, ctx, pool, recorded.Sent[0], mode, "json")
-				rows := map[string]float64{}
+				rows, indexes := map[string]float64{}, map[string]bool{}
 				for _, scan := range explaintest.ScanReads(t, plan) {
 					if scan.Node.Type != "Bitmap Index Scan" {
 						rows[scan.Relation] += scan.RowsRead
 					}
+					indexes[scan.Node.Index] = true
+				}
+				if read.byKind && !indexes[linksIndex] {
+					t.Errorf("%s under %s searches %s without %s, the index that has the kind of a link's source:\n%s",
+						read.name, mode, links, linksIndex, explaintest.Outline(t, plan))
 				}
 				if rows[nodes] > read.nodes || rows[links] > read.links {
 					t.Errorf("%s under %s reads %.0f rows of %s and %.0f of %s, want at most %.0f and %.0f:\n%s",
@@ -123,7 +129,7 @@ func TestTheReadsOfPlansReadNoRecordOfAnotherIssue(t *testing.T) {
 			}
 		}
 	}
-	require("workflow_nodes", "workflow_tuples")
+	require("workflow_nodes", "workflow_tuples", "workflow_tuples_inbound")
 	readWorkflowFromTheGraph(t, pool)
-	require("graph_nodes", "graph_tuples")
+	require("graph_nodes", "graph_tuples", "graph_tuples_moved_links_in")
 }
