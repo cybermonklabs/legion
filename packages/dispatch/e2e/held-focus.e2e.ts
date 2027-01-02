@@ -5,7 +5,7 @@
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { RecordResponse } from "../web/src/api/types";
+import type { RecordResponse } from "@legion/contracts/dispatch-api-v2";
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";

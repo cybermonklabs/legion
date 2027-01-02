@@ -712,6 +712,10 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != apitest.HeadCommit {
 			t.Fatalf("the confirmed renamed observation did not supply the imported merge: %+v", got)
 		}
+		archiveHead, err := workflowstore.ReadTaskPullHeadByID(t.Context(), rig.Database.Pool, repository, 73, repositoryID, originalID)
+		if err != nil || archiveHead.Head != apitest.HeadCommit || archiveHead.Repository != currentRepository || archiveHead.State != "merged" || !archiveHead.Identified() {
+			t.Fatalf("the confirmed alias did not supply the merged head for cancellation: %+v (%v)", archiveHead, err)
+		}
 		apitest.SeedExec(t, rig.Database, "make the complete replacement the newest original-name observation", `
 			update pull_request_heads set issue_key = $2, event_at = $3, checked_at = $3
 			where repo = $1 and number = 73`, repository, rig.Issue.Key, at.Add(time.Second))
@@ -719,6 +723,9 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 			insert into pull_request_commit_read_heads (repo, number) values (lower($1), 73)`, repository)
 		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != "" || len(got.PullRequests) != 0 {
 			t.Fatalf("the older alias supplied the imported merge despite the newer marked original: %+v", got)
+		}
+		if head, err := workflowstore.ReadTaskPullHeadByID(t.Context(), rig.Database.Pool, repository, 73, repositoryID, originalID); err != nil || head.Identified() {
+			t.Fatalf("the newer marked original left a merged head eligible for cancellation: %+v (%v)", head, err)
 		}
 		apitest.SeedExec(t, rig.Database, "remove the result-read mark before testing a genuinely incomplete observation", `
 			delete from pull_request_commit_read_heads where repo = lower($1) and number = 73`, repository)
@@ -729,6 +736,9 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 			where repo = $1 and number = 73`, repository, rig.Issue.Key, repositoryID, at.Add(time.Second))
 		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != "" || len(got.PullRequests) != 0 {
 			t.Errorf("an older alias supplied the merge despite the newer incomplete original: %+v", got)
+		}
+		if head, err := workflowstore.ReadTaskPullHeadByID(t.Context(), rig.Database.Pool, repository, 73, repositoryID, originalID); err != nil || head.Identified() {
+			t.Fatalf("the newer incomplete original left a merged head eligible for cancellation: %+v (%v)", head, err)
 		}
 	}
 	if renamed {

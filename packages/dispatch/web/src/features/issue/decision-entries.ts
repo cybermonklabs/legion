@@ -1,4 +1,4 @@
-import type { Decision, DecisionEntry, IssueAskRow, IssueDecisions } from "../../api/types";
+import type { Decision, DecisionEntry, IssueAskRow, IssueDecisions } from "@legion/contracts";
 import { buildDispatchReference } from "../refs/routes";
 import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 

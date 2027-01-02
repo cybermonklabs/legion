@@ -40,7 +40,7 @@ got_task() { task_starts | jq -e 'any(.[]; .text != null and .refused == null)' 
 
 begin_run() {
   [ ! -e "$dir" ] || unknown "$dir is there already"
-  issue='' faulty='' stopped=''
+  issue='' faulty='' stopped='' paused=''
   trap end_run EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -53,6 +53,7 @@ end_run() {
   local status=$?
   trap '' INT TERM HUP
   if [ -n "$stopped" ] && ! staging "do" "$issue" daemon start; then printf 'the daemon is still stopped\n' >&2; fi
+  if [ -n "$paused" ] && ! staging "do" "$issue" daemon resume; then printf 'the pause of the project did not end\n' >&2; fi
   if [ -n "$faulty" ] && ! staging off "$issue"; then printf 'the fault is still on for %s\n' "$issue" >&2; fi
   if [ -e "$dir/manifest.json" ]; then
     rmdir "$dir/.lock" 2>/dev/null || true
