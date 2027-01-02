@@ -19,7 +19,7 @@ func closedIssueGuard(ctx context.Context, x dispatchcli.Exec, in dispatchcli.St
 	}
 	key := in.Path["key"]
 	var read issues.UpdateBasis
-	if _, err := x.Step(ctx, "read-issue", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: readIssueQuery(false)}, &read); err != nil {
+	if _, err := x.Step(ctx, "read-issue", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: issues.IssueReadV2Query{Exclude: []string{"artifacts"}}.Values()}, &read); err != nil {
 		return err
 	}
 	if read.ClosedAt == nil {

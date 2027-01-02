@@ -186,7 +186,7 @@ func updateDryRun(ctx context.Context, x dispatchcli.Exec, ref string, a updateA
 		var read issues.UpdateBasis
 		key, err := resolveIssue(ctx, x, ref)
 		if err == nil {
-			_, err = x.Step(ctx, "read-issue", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: readIssueQuery(false)}, &read)
+			_, err = x.Step(ctx, "read-issue", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: issues.IssueReadV2Query{Exclude: []string{"artifacts"}}.Values()}, &read)
 		}
 		if err == nil {
 			if problems := labelProblems(*a.labels, exemptOwn(ownRepoLabel(read.Labels, read.ExternalLinks))); len(problems) > 0 {

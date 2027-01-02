@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -190,17 +189,16 @@ func clearableFlag(cmd *cobra.Command, name, clear string) issues.Clearable[stri
 	return issues.Clearable[string]{}
 }
 
-func readIssueQuery(children bool) url.Values {
-	query := issues.IssueReadV2Query{Exclude: []string{"artifacts"}}
+func childrenPart(children bool) []string {
 	if children {
-		query.Include = []string{"children"}
+		return []string{"children"}
 	}
-	return query.Values()
+	return nil
 }
 
 func ordinaryUpdate(ctx context.Context, x dispatchcli.Exec, key string, a updateArgs) error {
 	var before issues.UpdateBasis
-	if _, err := x.Step(ctx, "read-issue", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: readIssueQuery(len(a.options()) > 0)}, &before); err != nil {
+	if _, err := x.Step(ctx, "read-issue", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: issues.IssueReadV2Query{Include: childrenPart(len(a.options()) > 0), Exclude: []string{"artifacts"}}.Values()}, &before); err != nil {
 		return err
 	}
 	if a.advances != nil && !before.AdvancesRevision.Set {
