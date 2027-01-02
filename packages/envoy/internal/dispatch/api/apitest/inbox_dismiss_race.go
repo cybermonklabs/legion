@@ -19,7 +19,7 @@ func AgentThreadDismissal(t *testing.T, database *store.Store, login, rootID str
 	t.Helper()
 	var at *time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select max(dismissed_at) from user_agent_thread_dismissed where login = $1 and message_id = $2
+		select max(dismissed_at) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2
 	`, login, rootID).Scan(&at); err != nil {
 		t.Fatalf("read %s's dismissal of the agent thread %s: %v", login, rootID, err)
 	}
@@ -27,10 +27,10 @@ func AgentThreadDismissal(t *testing.T, database *store.Store, login, rootID str
 }
 
 const WriteAgentReplyInsert = `
-		insert into messages (issue_key, author, body, in_reply_to, target, created_at)
-		select null, jsonb_build_object('kind', $2::text, 'id', $3::text), 'Written at ' || $4::text,
-		       parent.id, parent.target, $4::text::timestamptz
-		from messages parent where parent.id = $1
+		insert into comments (direct_session_id, reply_to, answers, author, body, created_at)
+		select parent.direct_session_id, coalesce(parent.reply_to, parent.id), parent.id,
+		       jsonb_build_object('kind', $2::text, 'id', $3::text), 'Written at ' || $4::text, $4::text::timestamptz
+		from comments parent where parent.id = $1
 		returning id::text`
 
 func AwaitWaitersBehind(t *testing.T, holder pgx.Tx, want int, what, behind string, answeredEarly func()) {

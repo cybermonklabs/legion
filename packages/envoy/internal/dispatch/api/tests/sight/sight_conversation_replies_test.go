@@ -22,11 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type plantedReply struct {
@@ -70,7 +72,7 @@ const (
 	hiddenReplyWord    = "hiddenreplyword"
 )
 
-func plantConversations(t *testing.T, f *testserver.SightFixture, listener *apitest.RoleRouteListener, owner *conversationOwner, base time.Time) {
+func plantConversations(t *testing.T, f *routedrives.SightFixture, listener *apitest.RoleRouteListener, owner *conversationOwner, base time.Time) {
 	t.Helper()
 	const other = "session-of-another-visible-agent"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN",
@@ -85,7 +87,7 @@ func plantConversations(t *testing.T, f *testserver.SightFixture, listener *apit
 			t.Fatalf("%s: %d %s, want 201", what, response.Code, response.Body.String())
 		}
 		message, at := apitest.DecodeBody[model.Message](t, response), base.Add(time.Duration(minute)*time.Minute)
-		apitest.SeedExec(t, f.Rig.Database, "date a message", `update messages set created_at = $2 where id = $1`, message.ID, at)
+		apitest.SeedExec(t, f.Rig.Database, "date a message", `update comments set created_at = $2 where id = $1`, message.ID, at)
 		return message, at
 	}
 	type writing struct {
@@ -122,9 +124,9 @@ func plantConversations(t *testing.T, f *testserver.SightFixture, listener *apit
 		owner.conversations = append(owner.conversations, conversation)
 	}
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
-		with sent as (insert into broadcasts (author, body, delivery) select author, 'What about it?', 'steer' from messages where id = $1 returning id)
-		update messages set broadcast_id = sent.id from sent where author->>'id' = $2 and target = $3 and in_reply_to is null returning broadcast_id::text`,
-		owner.conversations[0].root, owner.login, "session:"+owner.session).Scan(&owner.broadcast); err != nil {
+		with sent as (insert into broadcasts (author, body, delivery) select author, 'What about it?', 'steer' from comments where id = $1 returning id)
+		update comments set broadcast_id = sent.id from sent where author->>'id' = $2 and direct_session_id = $3 and reply_to is null returning broadcast_id::text`,
+		owner.conversations[0].root, owner.login, owner.session).Scan(&owner.broadcast); err != nil {
 		t.Fatalf("make the questions of %s one broadcast: %v", owner.login, err)
 	}
 }
@@ -176,7 +178,7 @@ func replyIDs(replies []plantedReply) []string {
 func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register: apptest.RegisterModules, EnvoyURL: listener.Server.URL, Relay: true,
 	}), nil)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
@@ -460,7 +462,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	}
 	reset := func(owner *conversationOwner) {
 		t.Helper()
-		for _, table := range []string{"user_agent_reply_read", "user_agent_thread_dismissed", "user_agent_read"} {
+		for _, table := range []string{"user_agent_reply_read", "user_agent_comment_thread_dismissed", "user_agent_read"} {
 			apitest.SeedExec(t, f.Rig.Database, "forget the marks of "+owner.login, `delete from `+table+` where login = $1`, model.CanonicalLogin(owner.login))
 		}
 	}
@@ -586,7 +588,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			conversation := owner.named(t, name)
 			dismissed[name] = base.Add(time.Duration(30+minute) * time.Minute)
 			apitest.SeedExec(t, f.Rig.Database, "a dismissal of a time when "+owner.login+" read every reply",
-				`insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2, $3)`,
+				`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2, $3)`,
 				model.CanonicalLogin(owner.login), conversation.root, dismissed[name])
 			if len(owner.read(conversation)) > 0 {
 				want = append(want, conversation.root)
@@ -617,7 +619,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			}
 		}
 		apitest.SeedExec(t, f.Rig.Database, "leave the dismissal of the conversation where "+hiddenWroteAlone+" as the newest",
-			`delete from user_agent_thread_dismissed where login = $1 and message_id = $2`,
+			`delete from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2`,
 			model.CanonicalLogin(owner.login), owner.named(t, hiddenWroteBetween).root)
 		for name, taken := range map[string]bool{anotherWroteLast: true, hiddenWroteAlone: owner.readsHidden, hiddenWroteBetween: false} {
 			after := dismissed[name].Format(time.RFC3339Nano) + "," + uuid.Nil.String()
@@ -639,7 +641,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			t.Fatalf("%s answers in the conversation where %s: %d %s, want 201", owner.login, hiddenWroteBetween, response.Code, response.Body.String())
 		}
 		owner.conversations[asked].ownAnswer = apitest.DecodeBody[model.Message](t, response).ID
-		apitest.SeedExec(t, f.Rig.Database, "date the answer before the replies", `update messages set created_at = $2 where id = $1`,
+		apitest.SeedExec(t, f.Rig.Database, "date the answer before the replies", `update comments set created_at = $2 where id = $1`,
 			owner.conversations[asked].ownAnswer, base.Add(9*time.Minute))
 		wantMarked("after their own answer", owner, hiddenWroteBetween)
 		reset(owner)
@@ -651,14 +653,9 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		apitest.SeedExec(t, f.Rig.Database, "an answer that a hidden session wrote in the name of the agent that was asked", `
-			with answer as (
-				insert into messages (author, body, target, in_reply_to, created_at) values ($1::text::jsonb, 'In its name.', $2, $3::text::uuid, $4) returning id::text, author, created_at
-			)
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-			select root.kind, answer.id, root.supertag, root.visibility, root.state, answer.created_at, answer.author, root.source_event, root.parties
-			from answer, graph_nodes root where root.kind = 'message' and root.id = $3::text`,
-			string(author), "session:"+owner.session, answered.root, base.Add(50*time.Minute))
+		apitest.SeedChange(t, f.Rig.Database, "an answer that a hidden session wrote in the name of the agent that was asked", `
+			insert into comments (author, body, direct_session_id, reply_to, answers, created_at) values ($1::text::jsonb, 'In its name.', $2, $3::uuid, $3::uuid, $4)`,
+			string(author), owner.session, answered.root, base.Add(50*time.Minute))
 		var page struct {
 			Items []struct {
 				ID string `json:"id"`
@@ -669,9 +666,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 		if len(page.Items) == 0 || page.Items[0].ID != answered.root {
 			t.Errorf("once somebody answered in the name of %s, %s gives %s the conversations %v, want %s first", owner.session, path, owner.login, page.Items, answered.root)
 		}
-		apitest.SeedExec(t, f.Rig.Database, "take the answer back", `
-			with answer as (delete from messages where in_reply_to = $1 returning id::text)
-			delete from graph_nodes where kind = 'message' and id in (select id from answer)`, answered.root)
+		apitest.SeedChange(t, f.Rig.Database, "take the answer back", `delete from comments where reply_to = $1`, answered.root)
 	}
 
 	f.HiddenNoLonger(t)
@@ -686,7 +681,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register: apptest.RegisterModules, EnvoyURL: listener.Server.URL, Relay: true,
 	}), nil)
 	const asked = "session-that-a-hidden-one-replaces"
@@ -699,7 +694,7 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 			return
 		}
 		var attempt int
-		if err := f.Rig.Database.Pool.QueryRow(ctx, `select max(attempt) from message_deliveries where message_id = $1`, write.PostID).Scan(&attempt); err != nil {
+		if err := f.Rig.Database.Pool.QueryRow(ctx, `select max(attempt) from comment_deliveries where comment_id = $1`, write.PostID).Scan(&attempt); err != nil {
 			t.Fatal(err)
 		}
 		testserver.AwaitAttemptSettled(t, f.Rig.Database, write.PostID, "", attempt)
@@ -751,12 +746,6 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 		named("one more attempt of "+login, retry(login, unanswered, uuid.NewString()), http.StatusCreated, login == apitest.SightControl)
 	}
 
-	target, delivery := "session:"+asked, "btw"
-	own, _, err := conversationkit.Of(f.Rig.Served.Server).CreateStoredMessage(t.Context(), "", nil, core.CreateMessageInputForTest{Body: "What did you mean?", Target: &target, Delivery: &delivery}, delivery, false, conversationkit.ReviewerActorForTest, nil)
-	if err != nil || len(own.Deliveries) != 1 || own.Deliveries[0].ReplyID == nil || *own.Deliveries[0].ReplyID != reply {
-		t.Errorf("a question of Dispatch's own has the attempts %+v, %v, want one with the reply %s", own.Deliveries, err, reply)
-	}
-
 	answers = false
 	message, key := send(apitest.SightOutsider), uuid.NewString()
 	answers = true
@@ -777,5 +766,104 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	named("its repeat once HIDDEN is private", repeated, http.StatusCreated, false)
 	if want := strings.Replace(kept.Body.String(), `"`+reply+`"`, "null", 1); repeated.Body.String() != want {
 		t.Errorf("the repeat answers %s, want the kept answer without its reply: %s", repeated.Body.String(), want)
+	}
+}
+
+// TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead: an agent of HIDDEN replaces a visible agent
+// and answers an attempt while the listener holds its send, so the relay records the event of an
+// attempt that is answered already. The event of a direct post names no reply, for a person off the
+// project's list and for one on it, and nothing in the log that the first one reads holds the reply's
+// id. The control is the event of an issue's comment answered in the same way: it names its reply.
+func TestNoDeliveryEventNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	const asked = "session-that-a-hidden-one-replaces"
+	listener := apitest.NewRoleRouteListener(t)
+	var f *routedrives.SightFixture
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			var post string
+			if err := f.Rig.Database.Pool.QueryRow(r.Context(),
+				`select comment_id::text from comment_deliveries where session_id = $1 and state = 'pending'`, asked).Scan(&post); err != nil {
+				t.Errorf("read the post whose attempt is being sent: %v", err)
+			} else {
+				answered <- apitest.BearerRequest(t, f.Rig.Handler, http.MethodPost, "/api/v2/comments/"+post+"/replies", map[string]any{
+					"actor": apitest.SessionActorOf(f.HiddenSession), "attempt": 1, "target": "session:" + asked, "body": "It is this one."})
+			}
+		}
+		listener.Serve(w, r)
+	}))
+	testcleanup.Add(t, front.Close)
+	f = routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Register: apptest.RegisterModules, EnvoyURL: front.URL, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
+	}), nil)
+	apitest.SeedExec(t, f.Rig.Database, "place the visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, asked, apitest.SightSeen)
+	listener.Replace(asked, f.HiddenSession)
+
+	type receipt struct {
+		CommentID string  `json:"comment_id"`
+		State     string  `json:"state"`
+		ReplyID   *string `json:"reply_id"`
+	}
+	since := apitest.EventHead(t, f.Rig.Database)
+	for _, row := range []struct {
+		name, path string
+		body       map[string]any
+		direct     bool
+	}{
+		{"a direct post", "/api/v2/agents/" + asked + "/comments", map[string]any{"body": "Which one is it?", "delivery": "steer"}, true},
+		{"a comment on an issue", "/api/v2/issues/" + f.Seen.Issue + "/comments", map[string]any{
+			"body": "Which one is it?", "mentions": []map[string]any{{"target": "session:" + asked}}}, false},
+	} {
+		post := testserver.PostID(t, apitest.WantStatus(t, row.name,
+			apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, row.path, row.body, apitest.SightOutsider), http.StatusCreated))
+		reply := testserver.PostID(t, apitest.WantStatus(t, "the hidden agent's answer to "+row.name,
+			testwait.Receive(t, "the hidden agent's answer to "+row.name, answered), http.StatusCreated))
+		testserver.AwaitIntentsSettled(t, f.Rig.Database, post)
+		var recorded string
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(),
+			`select coalesce(reply_id::text, '') from comment_deliveries where comment_id = $1`, post).Scan(&recorded); err != nil || recorded != reply {
+			t.Fatalf("the attempt of %s holds the reply %q (%v), want %s", row.name, recorded, err, reply)
+		}
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+				path := fmt.Sprintf("%s?after=%d&limit=200", route, since)
+				var log string
+				event := testwait.Until(t, "the delivery event of "+row.name+" at "+path+" for "+login, func() (receipt, bool) {
+					response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
+					apitest.RequireTaken(t, path, response, http.StatusOK)
+					log = response.Body.String()
+					for _, item := range eventItems(t, path, response) {
+						var event struct {
+							Type    string          `json:"type"`
+							Payload json.RawMessage `json:"payload"`
+						}
+						var read receipt
+						if err := json.Unmarshal(item, &event); err != nil {
+							t.Fatal(err)
+						}
+						if event.Type != model.CommentDeliveryEvent.Type() {
+							continue
+						}
+						if err := json.Unmarshal(event.Payload, &read); err != nil {
+							t.Fatal(err)
+						}
+						if read.CommentID == post {
+							return read, true
+						}
+					}
+					return receipt{}, false
+				})
+				if event.State != model.DeliveryStateSent {
+					t.Errorf("%s gives %s the event of %s in state %s, want sent", path, login, row.name, event.State)
+				}
+				if names := event.ReplyID != nil && *event.ReplyID == reply; names == row.direct || row.direct && event.ReplyID != nil {
+					t.Errorf("%s gives %s the event of %s, which names the reply: %t, want %t", path, login, row.name, names, !row.direct)
+				}
+				if row.direct && login == apitest.SightOutsider && strings.Contains(log, reply) {
+					t.Errorf("%s gives %s the id of the reply %s that they may not read: %s", path, login, reply, log)
+				}
+			}
+		}
 	}
 }
