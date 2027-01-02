@@ -75,9 +75,12 @@ const oneTaskPlan = ":::plan_task{#work role=\"implementer\"}\nBuild the change.
 
 // The tasks that the document defines are those of the same plan written out: the second write, by the project's
 // daemon, finds the plan as it is and records nothing. The last write shows that one different attribute records a plan.
+//
+//nolint:paralleltest // The staged writer setting is process-wide.
 func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
-	t.Parallel()
+	apitest.UseQualifiedPlanWriter(t)
 	rig := newPlanFromDocumentRig(t)
+	apitest.ActivateQualifiedNeedFixture(t, rig.Database)
 	rig.ServeRepositoryRead("acme/widgets")
 	testserver.ServeOriginalPull(t, rig.TaskWorkflowRig, http.StatusOK, "acme/widgets")
 	rig.starts(t)
