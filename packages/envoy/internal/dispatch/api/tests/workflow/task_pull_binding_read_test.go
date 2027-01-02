@@ -1455,6 +1455,18 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			}) {
 				return
 			}
+			if rollback {
+				apitest.SeedExec(t, rig.Database, "store a push invalidation as the renewal writes it", `
+					update workflow_run_reports set task_decision = 'stale'
+					where issue_key = $1 and id = $2::uuid and task_decision = 'pass'`,
+					rig.Issue.Key, receipt.ID)
+				record(t, checker, first)
+				f.RequireStoredDecision(t, receipt.ID, "stale")
+				if got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); got.PassStands {
+					t.Fatalf("a later pass at the checked commit made the invalidated receipt stand again: %+v", got)
+				}
+				return
+			}
 			assertGate := func(stage, head string, allowed bool) {
 				t.Helper()
 				state, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, apitest.OriginalPullBaseCommit, number)
@@ -1496,14 +1508,6 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			}
 			observe(next, &rig.Issue.Key)
 			settleRounds(t, f.Settler, rig.Issue.Key)
-			if rollback {
-				apitest.SeedExec(t, rig.Database, "store the invalidation as the renewal at 085a6320 writes it", `
-					update workflow_run_reports set task_decision = 'stale'
-					where issue_key = $1 and id = $2::uuid and task_decision = 'pass'`, rig.Issue.Key, receipt.ID)
-				record(t, checker, first)
-				f.RequireStoredDecision(t, receipt.ID, "stale")
-				return
-			}
 			pushed := f.Workflow(t)
 			old := apitest.TaskAttemptIn(t, pushed, attempt)
 			if len(pushed.Attempts) != 1 || len(old.Launches) != 1 || !receiptAt(old, receipt.ID, first) {
