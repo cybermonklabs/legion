@@ -35,6 +35,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { signedInLogin } from "../../api/query-client";
+import { AppDialog } from "../../components/AppDialog";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -68,7 +69,6 @@ import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
-import { AppDialog } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import { useAnswerCardPreview } from "./AnswerCardPreference";

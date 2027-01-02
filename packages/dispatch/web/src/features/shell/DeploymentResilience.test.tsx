@@ -15,6 +15,7 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { AppDialog } from "../../components/AppDialog";
 import { KeptPanel } from "../../components/KeptPanel";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
@@ -31,7 +32,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { STORE_NAMES, type StoreName } from "../writes/draft-store";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
-import { AppDialog } from "./AppDialog";
 import {
   DeploymentResilience,
   importWhenOnline,

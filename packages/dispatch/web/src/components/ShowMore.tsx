@@ -1,8 +1,11 @@
 import { Button } from "@legion/design/ui";
-import type { ReactNode, Ref } from "react";
+import { type ReactNode, type Ref, type RefObject, useRef, useState } from "react";
 
+import { usePressAndFocus } from "../hooks/usePressAndFocus";
 import { armHeldClick, useReadPress } from "./held-press";
 import type { PageWords } from "./tooltips";
+
+const LIST_PAGE = 20;
 
 interface MoreWords {
   readonly show_more: string;
@@ -14,6 +17,41 @@ export interface ListMoreValue {
   readonly left: number | undefined;
   readonly onMore: () => void;
   readonly words: MoreWords & Partial<Pick<PageWords, "authorText" | "pageChrome">>;
+}
+
+export interface ListPages<E extends Element> {
+  readonly drawn: number;
+  readonly list: RefObject<E | null>;
+  readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
+}
+
+interface ListMore {
+  readonly entry?: (index: number) => Element | null | undefined;
+}
+
+export function useShowMorePages<E extends Element = HTMLElement>(
+  words: ListMoreValue["words"]
+): ListPages<E> {
+  const [drawn, setDrawn] = useState(LIST_PAGE);
+  const { busy, press } = usePressAndFocus();
+  const list = useRef<E>(null);
+  return {
+    drawn,
+    list,
+    more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
+      if (count <= drawn) return null;
+      return {
+        held: busy,
+        left: count - drawn,
+        onMore: () =>
+          void press({
+            draw: () => setDrawn(drawn + LIST_PAGE),
+            focusTarget: () => entry(drawn),
+          }),
+        words,
+      };
+    },
+  };
 }
 
 export function ListMoreControl({

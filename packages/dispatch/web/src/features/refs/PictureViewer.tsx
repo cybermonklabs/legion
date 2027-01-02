@@ -1,7 +1,6 @@
 import { type ReactNode, useEffect, useSyncExternalStore } from "react";
-
+import { AppDialog } from "../../components/AppDialog";
 import { valueStore } from "../../lib/value-store";
-import { AppDialog } from "../shell/AppDialog";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 
 export interface PictureLightbox {

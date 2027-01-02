@@ -69,10 +69,11 @@ import {
 import {
   ARTIFACTS_NOT_LOADED,
   CLOSED_ISSUE_DELETE_REFUSAL,
+  RemovalNotice,
   removalIsOffered,
   useRemoveDocument,
 } from "./DocumentWayBack";
-import { type DocumentRowParts, FolderTree, ROW_ATTRIBUTE, RowMenu } from "./FolderTree";
+import { type DocumentRowParts, FolderTree, ROW_ATTRIBUTE, RowLead, RowMenu } from "./FolderTree";
 import { formatArtifactBytes } from "./file-words";
 import { FOLDER_WORDS } from "./folder-words";
 import { useNewFolder } from "./folder-writes";
@@ -420,7 +421,7 @@ function RemovableMenu({
   return (
     <>
       <RowMenu actions={[...actions, removal.action]} />
-      {removal.notice}
+      <RemovalNotice removal={removal} />
       {removal.problem === undefined ? null : (
         <p className={`w-full text-sm ${dangerText}`} role="alert">
           {removal.problem}
@@ -473,7 +474,6 @@ function ArtifactRow({
   firstScreen,
   isClosed,
   issueKey,
-  lead,
   move,
   place,
 }: {
@@ -491,7 +491,7 @@ function ArtifactRow({
       {...{ [ROW_ATTRIBUTE]: artifact.id }}
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        {lead}
+        <RowLead id={artifact.id} kind="document" name={artifact.name} />
         <ArtifactKindIcon kind={artifact.kind} />
         {artifact.kind === "image" && latestVersion !== undefined ? (
           <img

@@ -1,6 +1,7 @@
 import type { StatusChangeEntry } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../../components/AppDialog";
 import { armHeldClick } from "../../../components/held-press";
 import { useCloseOnNavigation } from "../../../hooks/useDialog";
 import { statusText } from "../../../lib/issue-status";
@@ -10,7 +11,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../../shell/AppDialog";
 import type {
   ParentStatusChoice,
   ParentStatusOption,

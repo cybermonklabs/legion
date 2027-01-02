@@ -1,6 +1,15 @@
 import type { ArtifactWithTrees } from "@legion/contracts";
 import type { FolderV2 } from "@legion/contracts/dispatch-api-v2";
-import { Button, Checkbox, DisclosureButton, DragHandle, Field, Input } from "@legion/design/ui";
+import {
+  Button,
+  Checkbox,
+  DisclosureButton,
+  DragHandle,
+  Field,
+  Input,
+  Radio,
+  RadioGroup,
+} from "@legion/design/ui";
 import {
   createContext,
   type DragEvent,
@@ -8,28 +17,22 @@ import {
   type ReactNode,
   useContext,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../components/AppDialog";
 import type { BarActionRefusal, MoreRowProps } from "../../components/BarAction";
 import { MoreMenu } from "../../components/MoreMenu";
 import { SelectionBar } from "../../components/SelectionBar";
-import { ListMoreControl } from "../../components/ShowMore";
+import { ListMoreControl, useShowMorePages } from "../../components/ShowMore";
 import { StepButton } from "../../components/StepButton";
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
-import { useListPages } from "../issue-page/details-leaves";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import { borderDefault, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type Folds, takeShownDocument, useFolds } from "./fold-store";
 import {
   buildFolderTree,
@@ -75,7 +78,6 @@ const ROW_MENU = "data-row-menu";
 
 export interface DocumentRowParts {
   readonly firstScreen: boolean;
-  readonly lead: ReactNode;
   readonly move: MoreRowProps;
   readonly place: string | undefined;
 }
@@ -137,7 +139,15 @@ function dropProps(acts: TreeActs, destination: string | null, takes: boolean) {
   };
 }
 
-function RowLead({ id, kind, name }: { id: string; kind: ItemKind; name: string }): ReactNode {
+export function RowLead({
+  id,
+  kind,
+  name,
+}: {
+  id: string;
+  kind: ItemKind;
+  name: string;
+}): ReactNode {
   const acts = useActs();
   return (
     <span className="flex shrink-0 items-center gap-1">
@@ -304,7 +314,6 @@ function Row({
   const { document } = row;
   return acts.row(document, {
     firstScreen: first,
-    lead: <RowLead id={document.id} kind="document" name={document.name} />,
     move: moveAction(acts, document.id, "document"),
     place: flat ? inPath(folderPath(tree.folderOf(document.id))) : undefined,
   });
@@ -321,7 +330,7 @@ function Rows({
   rows: readonly TreeRow<ArtifactWithTrees>[];
   tree: Tree<ArtifactWithTrees>;
 }): ReactNode {
-  const pages = useListPages<HTMLUListElement>();
+  const pages = useShowMorePages<HTMLUListElement>(SHOW_MORE_WORDS);
   return (
     <>
       <ul
@@ -377,7 +386,6 @@ function MoveChooser({
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | undefined>(undefined);
   const search = useRef<HTMLInputElement>(null);
-  const group = useId();
   const words = query.trim().toLocaleLowerCase();
   const shown = targets.filter(({ path }) => pathWords(path).toLocaleLowerCase().includes(words));
   const gone = picked !== undefined && !targets.some(({ id }) => (id ?? "") === picked);
@@ -401,25 +409,19 @@ function MoveChooser({
       {shown.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>{FOLDER_WORDS.noFolder}</p>
       ) : (
-        <fieldset className="max-h-72 min-w-0 overflow-y-auto [overflow-wrap:anywhere]">
-          <legend className="sr-only">{FOLDER_WORDS.where}</legend>
-          {shown.map(({ id, path }) => (
-            <label
-              className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-2 text-sm hover:bg-surface-hover ${textSecondaryOnSurface}`}
-              key={id ?? ""}
-            >
-              <input
-                checked={picked === (id ?? "")}
-                className="size-4 shrink-0"
-                name={group}
-                onChange={() => setPicked(id ?? "")}
-                type="radio"
-                value={id ?? ""}
-              />
-              <span className="min-w-0">{pathWords(path)}</span>
-            </label>
-          ))}
-        </fieldset>
+        <div className="max-h-72 min-w-0 overflow-y-auto [overflow-wrap:anywhere]">
+          <RadioGroup<string | null>
+            label={FOLDER_WORDS.where}
+            labelHidden
+            layout="list"
+            onValueChange={(value) => setPicked(value ?? undefined)}
+            value={picked ?? null}
+          >
+            {shown.map(({ id, path }) => (
+              <Radio key={id ?? ""} label={pathWords(path)} value={id ?? ""} />
+            ))}
+          </RadioGroup>
+        </div>
       )}
       {gone ? (
         <p className={`text-sm ${dangerText}`} role="alert">
@@ -602,8 +604,13 @@ export function FolderTree({
   return (
     <Acts.Provider value={acts}>
       <TreeOf.Provider value={tree}>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape here ends the selection, as the list's own keys do, and Shift+F10 or the Menu key opens the focused row's menu */}
-        <div className="min-w-0 space-y-2" onKeyDown={onKeyDown} onKeyUp={onKeyUp} ref={box}>
+        <div
+          className="min-w-0 space-y-2"
+          onKeyDown={onKeyDown}
+          onKeyUp={onKeyUp}
+          ref={box}
+          role="none"
+        >
           <SelectionBar
             count={selection.size}
             label={FOLDER_WORDS.selection}

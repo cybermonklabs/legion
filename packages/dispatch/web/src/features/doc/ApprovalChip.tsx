@@ -28,6 +28,7 @@ import {
 } from "../../api/client";
 import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../components/AppDialog";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -52,7 +53,6 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";

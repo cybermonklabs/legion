@@ -1,9 +1,8 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
+import { AppDialog, AppDialogActions } from "../../components/AppDialog";
 import { armHeldClick } from "../../components/held-press";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { AppDialog, AppDialogActions } from "../shell/AppDialog";
 import { UNSUBSCRIBE } from "./unsubscribe-words";
 
 export interface UnsubscribeDialogProps {

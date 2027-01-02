@@ -1,6 +1,6 @@
 import type { FormEvent, ReactNode, RefObject } from "react";
 
-import { AppDialog, AppDialogTitle } from "./AppDialog";
+import { AppDialog, AppDialogTitle } from "../../components/AppDialog";
 
 export function ModalForm({
   children,

@@ -7,9 +7,8 @@ import {
   useEffect,
   useState,
 } from "react";
-
-import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
-import { usePackageDialog } from "../../hooks/useDialog";
+import { usePackageDialog } from "../hooks/useDialog";
+import { loadPanelParts, usePanelParts } from "./panel-parts-store";
 
 export interface AppDialogProps
   extends Pick<

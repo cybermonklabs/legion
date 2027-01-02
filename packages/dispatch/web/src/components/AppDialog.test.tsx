@@ -3,16 +3,16 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
-import { useFocusLossOwner } from "../../components/focus-place";
-import { KeptPanel } from "../../components/KeptPanel";
-import { KeymapProvider } from "../../components/KeymapProvider";
-import * as loader from "../../components/panel-parts-loader";
-import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
-import { appKeymap, DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
-import { dialogOpen, useDialog } from "../../hooks/useDialog";
+import { afterFrameAndTasks, holdFrames } from "../__tests__/frames";
+import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { appKeymap, DIALOG_SCOPE, useKeymap } from "../hooks/keymap";
+import { dialogOpen, useDialog } from "../hooks/useDialog";
 import { AppDialog } from "./AppDialog";
+import { useFocusLossOwner } from "./focus-place";
+import { KeptPanel } from "./KeptPanel";
+import { KeymapProvider } from "./KeymapProvider";
+import * as loader from "./panel-parts-loader";
+import { loadPanelParts, resetPanelParts } from "./panel-parts-store";
 
 let code = Promise.withResolvers<loader.PanelParts>();
 let parts: loader.PanelParts;

@@ -1,9 +1,8 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
-
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../../components/AppDialog";
 import { armHeldClick } from "../../components/held-press";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 
 export function ConfirmDialog({
   title,
