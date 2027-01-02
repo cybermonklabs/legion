@@ -386,6 +386,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 				sample, owner := w.readSharedModelTotals(bounded, clock, launch.token, launch.conn, observed.boundary)
 				launch.modelTotalsObservation = sample
 				key := record.LaunchKey{Claim: launch.token, Generation: launch.totals.Generation}
+				if current, ok := sup.supervisedMachine(launch.token); ok {
+					key.Generation = current.View().Generation
+				}
 				switch {
 				case launch.err == nil:
 					read := record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
