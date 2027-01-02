@@ -645,14 +645,6 @@ func (e *Executor) retireDrained(session uuid.UUID, gen *generation) {
 	s.closing = closing
 	s.mu.Unlock()
 
-	if err := e.closesHold(session, gen); err != nil {
-		s.mu.Lock()
-		s.closing = nil
-		close(closing)
-		s.mu.Unlock()
-		e.retryDrain(session, err)
-		return
-	}
 	e.retireReaper(session, gen, true)
 
 	s.mu.Lock()
