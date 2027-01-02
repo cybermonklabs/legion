@@ -1618,8 +1618,11 @@ The six share one module, which pins their dependency versions, and one image; t
   The transaction saves the peer's update, its repair and the character correspondence before the socket acknowledges the edit.
   A reconnect that sends collected clocks without the characters needed for repair receives a negative receipt and leaves those clocks available for the original update.
   Move recording waits while a live registered server lacks archive support, so that server can finish its writes and compactions before a document gets its first archive.
-  An ordinary edit in a room without an archive still reaches the live document while its writer waits for PostgreSQL.
-  If the archive starts while an edit waits to be stored, the writer refuses that queued edit so the page can replay its original update through the archive.
+  An ordinary edit can reach the live document before PostgreSQL stores it.
+  A local move orders those edits against its read of the room and holds later optimistic edits through publication or rollback.
+  A browser update that waited for the move checks its owners against the current document.
+  The append checks for an archive or owner retirement the process missed and requires replay when the archive must place the edit.
+  With an unreadable archive, the durable document can still prove the placement of a new empty paragraph or the first text in an existing empty paragraph.
 
 - A settlement keeps its room open from its first change of the room until that change is committed or given up, so the room cannot close and load again without the change.
 

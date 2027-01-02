@@ -275,21 +275,25 @@ func (f *moveFence) underLock(ctx context.Context, tx pgx.Tx) error {
 		f.outcome = moveFenceHeld
 		return ledger.Commit(ctx)
 	}
+	projected := moveProjection{Update: f.info.Update}
 	if state.shadow == nil {
-		s.log().Warn("dispatch: refuse a page's update that a move archive must place, since the document has none it can read", "room", room)
-		return f.refuseUnderLock(ctx, ledger)
-	}
-	projected, err := projectMoveFrameWithKind(state.live, state.shadow, state.prior, f.info.Update, f.record, f.kind)
-	if err != nil {
-		level := slog.LevelWarn
-		if errors.Is(err, errMovePrerequisite) || errors.Is(err, errMoveProjection) {
-			level = slog.LevelInfo
+		if f.record != nil || f.kind != moveOriginalFrame || !independentParagraphWithoutArchive(state.live, f.info.Update) {
+			s.log().Warn("dispatch: refuse a page's update that a move archive must place, since the document has none it can read", "room", room)
+			return f.refuseUnderLock(ctx, ledger)
 		}
-		s.log().Log(ctx, level, "dispatch: refuse a page's update that its document's moves cannot place yet", "room", room,
-			"moved", f.record != nil, "state_transfer", f.kind == moveStateTransfer, "error", err)
-		return f.refuseUnderLock(ctx, ledger)
+	} else {
+		projected, err = projectMoveFrameWithKind(state.live, state.shadow, state.prior, f.info.Update, f.record, f.kind)
+		if err != nil {
+			level := slog.LevelWarn
+			if errors.Is(err, errMovePrerequisite) || errors.Is(err, errMoveProjection) {
+				level = slog.LevelInfo
+			}
+			s.log().Log(ctx, level, "dispatch: refuse a page's update that its document's moves cannot place yet", "room", room,
+				"moved", f.record != nil, "state_transfer", f.kind == moveStateTransfer, "error", err)
+			return f.refuseUnderLock(ctx, ledger)
+		}
+		defer projected.Shadow.doc.Destroy()
 	}
-	defer projected.Shadow.doc.Destroy()
 	if err := s.checkScratchPageUpdate(state.live, projected.Update); err != nil {
 		var refused *crdt.RefusedItemsError
 		if errors.As(err, &refused) && len(refused.Items) > 0 {
@@ -319,13 +323,15 @@ func (f *moveFence) underLock(ctx context.Context, tx pgx.Tx) error {
 	if len(appended) == 0 {
 		return fmt.Errorf("%w: room %s's document took none of a page's update", ErrIssueClosed, room)
 	}
-	statement, write, err := moveArchiveWrite(room, state, projected, int64(first))
-	if err != nil {
-		return err
-	}
-	if write {
-		if err := writeExec(ctx, tx, statement.what, statement.sql, statement.args...); err != nil {
+	if projected.Shadow != nil {
+		statement, write, err := moveArchiveWrite(room, state, projected, int64(first))
+		if err != nil {
 			return err
+		}
+		if write {
+			if err := writeExec(ctx, tx, statement.what, statement.sql, statement.args...); err != nil {
+				return err
+			}
 		}
 	}
 	if err := ledger.Commit(ctx); err != nil {
