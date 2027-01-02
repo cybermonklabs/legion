@@ -1,0 +1,54 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": "mkfifo /tmp/agent-restart-call; (setsid sh -c 'exec sleep 3600 3<>/tmp/agent-restart-call' >/dev/null 2>&1 &)"
+    },
+    {
+      "tool": "Agent",
+      "input": {
+        "description": "agent-restart-call",
+        "prompt": "Read the file `/tmp/agent-restart-call` with the tool `Read`, and say what it holds. The call takes long. Wait for it, and do nothing else.",
+        "subagent_type": "general-purpose",
+        "run_in_background": false
+      }
+    },
+    {
+      "bash": "for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 10
+    },
+    {
+      "bash": "dispatch task start >/dev/null && dispatch report --body '{\"summary\": \"The steps of the issue are done.\"}'"
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "anyone": [
+    {
+      "tool": "Read",
+      "input": {
+        "file_path": "/tmp/agent-restart-call"
+      }
+    },
+    {
+      "say": "The file is read."
+    }
+  ]
+}
