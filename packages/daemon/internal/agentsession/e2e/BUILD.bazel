@@ -24,6 +24,7 @@ E2E_PARTS = {
     "e2e_turns_test": [
         "TestADuplicateDeliveryCommitsOnce",
         "TestATurnWithBashReadEditAndASubagent",
+        "TestAgentSelectorsRefuseBeforeProviderCalls",
         "TestCancelStopsEveryRunningGroup",
         "TestEveryTurnEndCode",
         "TestNotesBelongToTheirSession",
@@ -226,12 +227,14 @@ E2E_ENV = {
     "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+    "LEGION_HARNESS_E2E_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
 }
 
 # keep
 E2E_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/cmd/legion-harness",
+    "//packages/daemon/cmd/legion-toolreap",
     "//packages/daemon/cmd/legion-toolwrap",
     "//packages/daemon/internal/agentsession/e2e/historyfixture",
     "//packages/daemon/internal/agentsession/e2e/mockmodel",
@@ -854,7 +857,10 @@ go_control_run_test(
     name = "control_e2e_measure_tail_by_index_run",
     size = "small",
     deadline = 60,
-    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    env = {
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+        "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
     filter = "TestMeteredSizeCountsInputCommittedDuringTheCall",
     library = "//packages/daemon/internal/agentsession/driver",
     message = "the metering-gap request went to \"small\", want big",
@@ -868,7 +874,10 @@ go_control_run_test(
     name = "control_e2e_accept_ineffective_shake_run",
     size = "small",
     deadline = 60,
-    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    env = {
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+        "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
     filter = "TestAShakeThatLeavesTheRequestTooLargeFallsThrough",
     library = "//packages/daemon/internal/agentsession/driver",
     message = "want soft, after a shake that left the request too large",
@@ -882,7 +891,10 @@ go_control_run_test(
     name = "control_e2e_accept_unshrinking_shake_run",
     size = "small",
     deadline = 60,
-    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    env = {
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+        "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
     filter = "TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing",
     library = "//packages/daemon/internal/agentsession/driver",
     message = "less than its minimum",

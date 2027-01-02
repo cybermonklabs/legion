@@ -72,9 +72,9 @@ func enterToolDirectory(dir string) error {
 	return unix.Fchdir(fd)
 }
 
-func forkDirectory(fd int) string {
-	return "/proc/self/fd/" + strconv.Itoa(fd)
-}
+func fdPath(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }
+
+func forkDirectory(fd int) string { return fdPath(fd) }
 
 func startInToolDirectory(dir string, fork func(string) (*exec.Cmd, error)) (*exec.Cmd, bool, error) {
 	runtime.LockOSThread()

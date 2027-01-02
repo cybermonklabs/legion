@@ -1,0 +1,20 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -182,7 +182,7 @@
+       drainIssued.contains(r),
+       not(cgroupKilled.contains(r)),
+       cgroupKilled' = cgroupKilled.union(Set(r)),
+-      physicalLive' = physicalLive.filter(p => p.inc != i or p.instance != r.instance),
++      physicalLive' = physicalLive,
+       // The kill ends processes; only an observation of this same instance answers for them.
+       pendingDeath' = pendingDeath.union(Set({ inc: i, instance: r.instance })),
+     },
+@@ -198,7 +198,7 @@
+     INCARNATIONS.contains(i), pendingStops.contains(k), retired.contains(i), retiredFor(i, k),
+     val r = cgroupReceipt(i, k)
+     all {
+-      cgroupKilled.contains(r), not(cgroupEmpty.contains(r)), not(groupHasProcesses(r)),
++      cgroupKilled.contains(r), not(cgroupEmpty.contains(r)),
+       drainIssued.contains(r),
+       cgroupEmpty' = cgroupEmpty.union(Set(r)),
+       badDrain' = (badDrain or not(drainIssued.contains(r)) or openRights(r.inc, r.instance) != Set()),

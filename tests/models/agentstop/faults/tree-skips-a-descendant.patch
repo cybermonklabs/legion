@@ -1,0 +1,11 @@
+--- a/tests/models/agentstop/agentstop.qnt
++++ b/tests/models/agentstop/agentstop.qnt
+@@ -64,7 +64,7 @@ module agentstop {
+   action request(r: str): bool = all {
+     not(requested.contains(r)), created.contains(origin(r)),
+     r == "P2" implies requested.contains("P1"),
+-    val tree = active.union(Set(origin(r))).filter(s => below(s, origin(r)))
++    val tree = active.union(Set(origin(r))).filter(s => below(s, origin(r)) and s != "G")
+     val asks = SESSIONS.mapBy(s => if (tree.contains(s)) childRequest(s, r) else "")
+     all {
+       requested' = requested.union(Set(r)), scope' = scope.set(r, tree),

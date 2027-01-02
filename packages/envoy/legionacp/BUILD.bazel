@@ -14,11 +14,12 @@ go_library(
 
 go_test(
     name = "legionacp_test",
-    size = "small",
-    srcs = ["shell_test.go"],
-    data = ["//packages/contracts:fixtures/shell-command-reports.json"],  # keep
-    deps = [
-        ":legionacp",
-        "@com_github_stretchr_testify//require",
+    size = "small",  # keep
+    srcs = [
+        "shell_test.go",
+        "stop_test.go",
     ],
+    data = ["//packages/contracts:fixtures/shell-command-reports.json"],  # keep
+    embed = [":legionacp"],
+    deps = ["@com_github_stretchr_testify//require"],
 )

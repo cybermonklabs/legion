@@ -8,9 +8,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
+func TestCallerRetainsToolUserPerToken(t *testing.T) {
+	t.Parallel()
+	actor := event.Service("registrar")
+	first := Caller{Actor: actor, Token: []byte("first"), ToolUser: "user-a"}
+	second := Caller{Actor: actor, Token: []byte("second"), ToolUser: "user-b"}
+	if first.Actor != second.Actor || first.ToolUser != "user-a" || second.ToolUser != "user-b" {
+		t.Fatalf("callers did not retain independent users: %+v %+v", first, second)
+	}
+}
+
 func TestPermits(t *testing.T) {
 	t.Parallel()
-	actions := []Action{Message, Cancel, Close, Rewind, Fork, Compact, Workspace, Read, StartChild}
+	actions := []Action{Message, Cancel, Stop, Rewind, Fork, Compact, Workspace, Read, StartChild}
 	rows := []struct {
 		relation Relation
 		want     [9]bool
@@ -30,6 +40,9 @@ func TestPermits(t *testing.T) {
 		}
 		if Permits(row.relation, Action("unknown")) {
 			t.Errorf("%s may take an unknown action", row.relation)
+		}
+		if Permits(row.relation, Action("close")) {
+			t.Errorf("%s may take the obsolete close action", row.relation)
 		}
 	}
 }

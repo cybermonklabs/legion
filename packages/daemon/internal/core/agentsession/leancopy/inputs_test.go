@@ -14,20 +14,29 @@ type inputAudit struct {
 	admitted, listed int
 }
 
+func heldInputs(s agentsession.State) []int64 {
+	held := append(append(append(slices.Clone(s.Started), s.Taken...), s.Joined...), s.Waiting...)
+	for _, stop := range s.Stops {
+		held = append(held, stop.Settled...)
+	}
+	return held
+}
+
 func auditInputs(step stepFn, name string, r run) inputAudit {
 	var (
-		out      inputAudit
-		admitted []int64
-		listedAt = map[int64]int{}
-		written  = map[int64][]int64{}
-		ending   = map[int64]bool{}
+		out         inputAudit
+		admitted    []int64
+		listedAt    = map[int64]int{}
+		written     = map[int64][]int64{}
+		ending      = map[int64]bool{}
+		stopWritten = map[int64][]int64{}
 	)
 	s := r.start
 	for i, e := range r.events {
 		next, effects := step(s, e)
 		switch e := e.(type) {
 		case agentsession.Input:
-			if e.Wake && e.Seq > s.Seq && s.Session == agentsession.SessionOpen && !s.Lost {
+			if e.Wake && e.Seq > s.Seq && !s.Lost {
 				admitted = append(admitted, e.Seq)
 				out.admitted++
 			}
@@ -36,18 +45,17 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 				record, ok := written[e.Turn]
 				if !ok {
 					record = append(slices.Clone(s.Started), s.Taken...)
-					if e.Code != agentsession.CodeCostLimit && e.Code != agentsession.CodeStepLimit && s.Session != agentsession.SessionClosing {
+					if e.Code != agentsession.CodeCostLimit && e.Code != agentsession.CodeStepLimit {
 						record = append(record, s.Joined...)
 					}
 				}
-				held := append(append(append(slices.Clone(next.Started), next.Taken...), next.Joined...),
-					next.Waiting...)
+				held := heldInputs(next)
 				for _, seq := range record {
 					listedAt[seq]++
 					out.listed++
 					if listedAt[seq] > 1 {
 						out.faults = append(out.faults, fmt.Sprintf(
-							"%s, events[%d] %s: input %d is listed by %d turn_ended records",
+							"%s, events[%d] %s: input %d is listed by %d terminal records",
 							name, i, leancopy.FormatEvent(e), seq, listedAt[seq]))
 					}
 					if !slices.Contains(admitted, seq) {
@@ -64,8 +72,30 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 				delete(written, e.Turn)
 				delete(ending, e.Turn)
 			}
+		case agentsession.StopComplete:
+			if !s.Lost && e.Seq > s.Seq {
+				record := stopWritten[e.Request]
+				if record == nil {
+					for _, stop := range s.Stops {
+						if stop.Seq == e.Request {
+							record = append(record, stop.Settled...)
+						}
+					}
+				}
+				for _, seq := range record {
+					listedAt[seq]++
+					out.listed++
+					if listedAt[seq] > 1 || !slices.Contains(admitted, seq) || slices.Contains(heldInputs(next), seq) {
+						out.faults = append(out.faults, fmt.Sprintf("%s, events[%d]: stop_complete lists input %d incorrectly", name, i, seq))
+					}
+				}
+				delete(stopWritten, e.Request)
+			}
 		}
 		for _, effect := range effects {
+			if complete, ok := effect.(agentsession.CompleteStop); ok {
+				stopWritten[complete.Request] = slices.Clone(complete.Settled)
+			}
 			end, ok := effect.(agentsession.EndTurn)
 			if !ok {
 				continue
@@ -86,7 +116,7 @@ func auditInputs(step stepFn, name string, r run) inputAudit {
 		}
 		s = next
 	}
-	held := append(append(append(slices.Clone(s.Started), s.Taken...), s.Joined...), s.Waiting...)
+	held := heldInputs(s)
 	for _, seq := range admitted {
 		if listedAt[seq] == 0 && !slices.Contains(held, seq) {
 			out.faults = append(out.faults, fmt.Sprintf(
@@ -118,16 +148,12 @@ func stepRecomputesAtRecord(s agentsession.State, e agentsession.Event) (agentse
 	if !ok || s.Lost || te.Seq <= s.Seq || s.Phase != agentsession.Ending || te.Turn != s.Turn {
 		return next, effects
 	}
-	if te.Code == agentsession.CodeCostLimit || te.Code == agentsession.CodeStepLimit || s.Session == agentsession.SessionClosing {
+	if te.Code == agentsession.CodeCostLimit || te.Code == agentsession.CodeStepLimit {
 		next.Waiting = append(slices.Clone(s.Taken), next.Waiting...)
 	}
 	return next, effects
 }
 
-// Every committed wake input of the generated valid runs and of the saved schedules is listed by
-// exactly one turn_ended record or still held by the session, and no record lists an input the
-// session still holds. The same check fails on a step that drops a cancelled turn's joined inputs
-// from its record, and on one that splits the turn's inputs again at the record.
 func TestNoInputLost(t *testing.T) {
 	var real inputAudit
 	planted := map[string][]string{}
@@ -163,7 +189,7 @@ func TestNoInputLost(t *testing.T) {
 		t.Logf("the planted step (%s) broke the rule %d times, first: %s", control,
 			len(planted[control]), planted[control][0])
 	}
-	t.Logf("followed %d wake inputs, %d listed by a turn_ended record", real.admitted, real.listed)
+	t.Logf("followed %d wake inputs, %d listed by terminal records", real.admitted, real.listed)
 }
 
 func TestAReplyConsumesWaitingInputsItsRequestIncluded(t *testing.T) {

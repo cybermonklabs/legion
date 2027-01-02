@@ -110,18 +110,19 @@ func stepOldLimit(s agentsession.State, e agentsession.Event) (agentsession.Stat
 }
 
 func stateDiff(live, rebuilt agentsession.State) string {
+	equalStops := slices.EqualFunc(live.Stops, rebuilt.Stops, func(a, b agentsession.Stop) bool {
+		return a.Seq == b.Seq && a.Asked == b.Asked && a.Completing == b.Completing && slices.Equal(a.Settled, b.Settled)
+	})
 	if live.Turn == rebuilt.Turn && live.Phase == rebuilt.Phase && live.Step == rebuilt.Step &&
 		live.Calling == rebuilt.Calling && live.Cancel == rebuilt.Cancel && live.Code == rebuilt.Code &&
-		live.Session == rebuilt.Session && slices.Equal(live.Started, rebuilt.Started) &&
-		slices.Equal(live.Taken, rebuilt.Taken) && slices.Equal(live.Joined, rebuilt.Joined) &&
-		slices.Equal(live.Waiting, rebuilt.Waiting) {
+		slices.Equal(live.Started, rebuilt.Started) && slices.Equal(live.Taken, rebuilt.Taken) &&
+		slices.Equal(live.Joined, rebuilt.Joined) && slices.Equal(live.Waiting, rebuilt.Waiting) &&
+		equalStops && slices.Equal(live.Held, rebuilt.Held) && slices.Equal(live.Awaiting, rebuilt.Awaiting) &&
+		slices.Equal(live.AwaitingEvidence, rebuilt.AwaitingEvidence) &&
+		live.Asking == rebuilt.Asking && live.EvidenceRound == rebuilt.EvidenceRound {
 		return ""
 	}
-	return fmt.Sprintf("live turn %d phase %d step %d calling %v cancel %d code %s session %d started %v taken %v joined %v waiting %v; "+
-		"rebuilt turn %d phase %d step %d calling %v cancel %d code %s session %d started %v taken %v joined %v waiting %v",
-		live.Turn, live.Phase, live.Step, live.Calling, live.Cancel, live.Code, live.Session, live.Started, live.Taken,
-		live.Joined, live.Waiting, rebuilt.Turn, rebuilt.Phase, rebuilt.Step, rebuilt.Calling, rebuilt.Cancel,
-		rebuilt.Code, rebuilt.Session, rebuilt.Started, rebuilt.Taken, rebuilt.Joined, rebuilt.Waiting)
+	return fmt.Sprintf("live %+v; rebuilt %+v", live, rebuilt)
 }
 
 func holderDiffs(step stepFn, name string, r run) (cuts int, diffs []string) {
@@ -139,10 +140,6 @@ func holderDiffs(step stepFn, name string, r run) (cuts int, diffs []string) {
 	return cuts, diffs
 }
 
-// A new holder that rebuilds a session from its log, as doc.go's Acquire says, resumes no turn
-// whose turn_ended the log holds: for every cut of the generated valid runs and for the saved
-// schedules of a limit and a failed compaction. The same check fails on a core that follows a
-// turn_ended only while the turn is ending.
 func TestAcquireResumesNoEndedTurn(t *testing.T) {
 	var cuts, ended int
 	controls := map[string]stepFn{"turn_ended only while ending": stepOldTurnEnded}
@@ -190,12 +187,6 @@ func TestAcquireResumesNoEndedTurn(t *testing.T) {
 	t.Logf("checked %d cuts, %d right after a turn_ended", cuts, ended)
 }
 
-// After each log record, the state a new holder rebuilds from the log matches its holder's in the
-// turn, its phase and step, the model call, the stop, the session and the inputs taken, joined and
-// waiting: over the generated valid runs (where tool results and gateway inputs commit between a
-// driver's decision and its record) and the saved runs of a limit fed while a call runs and of a
-// limit and a failed compaction. The same check fails on a core that applies a limit when it is
-// fed.
 func TestAcquireMatchesHolder(t *testing.T) {
 	var cuts int
 	var real []string

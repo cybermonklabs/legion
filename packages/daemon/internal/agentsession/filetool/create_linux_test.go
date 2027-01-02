@@ -407,13 +407,6 @@ func sameTestFile(t *testing.T, a, b string) bool {
 	return os.SameFile(ai, bi)
 }
 
-func writeTestFile(t *testing.T, path, text string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func readTestFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)

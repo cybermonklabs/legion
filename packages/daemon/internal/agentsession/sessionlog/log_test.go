@@ -60,47 +60,17 @@ func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buf
 	return l, lines
 }
 
-func TestRegisterExecutorMakesANewIncarnation(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	l := openLog(t, time.Minute)
-	e := Executor{ID: "exec", URL: "http://127.0.0.1:1", Token: "secret"}
-	first, err := l.RegisterExecutor(ctx, e)
-	if err != nil || first == uuid.Nil {
-		t.Fatalf("first registration: %s, %v; want a nonzero incarnation", first, err)
-	}
-	e.Incarnation = uuid.New()
-	second, err := l.RegisterExecutor(ctx, e)
-	if err != nil || second == uuid.Nil || second == first || second == e.Incarnation {
-		t.Fatalf("second registration: %s, %v; want a fresh incarnation, not %s or %s", second, err, first, e.Incarnation)
-	}
-	ids := []string{e.ID, "unknown"}
-	got, err := l.ExecutorIncarnations(ctx, ids)
-	if err != nil || len(got) != 1 || got[e.ID] != second {
-		t.Fatalf("incarnations: %v, %v; want only %s = %s", got, err, e.ID, second)
-	}
-	for range 2 {
-		if err := l.RemoveExecutor(ctx, e.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, err := l.ExecutorIncarnations(ctx, ids); err != nil || len(got) != 0 {
-		t.Fatalf("incarnations after removal: %v, %v; want none", got, err)
-	}
-	if _, err := l.ResolveExecutor(ctx, e.ID); !errors.Is(err, ErrNoExecutor) {
-		t.Fatalf("resolving removed executor: %v; want ErrNoExecutor", err)
-	}
-}
-
 func TestExpiredExecutorIsNotRoutableAndIsReaped(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	l := openLog(t, time.Minute)
-	reg := Executor{ID: "expired", URL: "http://127.0.0.1:1", Token: "test"}
+	reg := Registration{Executor: Executor{ID: "expired", URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef: "host:test:b1", Evidence: "reaper", RecordDirID: uuid.New()}
 	old, err := l.RegisterExecutor(ctx, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reg.Incarnation = uuid.New()
 	current, err := l.RegisterExecutor(ctx, reg)
 	if err != nil {
 		t.Fatal(err)
@@ -212,6 +182,9 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start),
 		mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c", Status: event.StatusOK}),
 	}
+	// The fixture's own bootstrap - the executor's registration and its reaper reservation -
+	// stands before the steps this test counts.
+	base := actorHead(t, l, sid).HeadSeq
 	for i, ev := range events {
 		trace.queries = trace.queries[:0]
 		var seqs []int64
@@ -220,16 +193,16 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 		} else {
 			seqs, err = writer.Write(ctx, sid, epoch, ev)
 		}
-		if err != nil || !slices.Equal(seqs, []int64{int64(i + 1)}) {
-			t.Fatalf("%s: got %v, %v; want [%d], nil", ev.Kind, seqs, err, i+1)
+		if err != nil || !slices.Equal(seqs, []int64{base + int64(i) + 1}) {
+			t.Fatalf("%s: got %v, %v; want [%d], nil", ev.Kind, seqs, err, base+int64(i)+1)
 		}
 		q := trace.queries
 		if len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
-			!strings.Contains(q[1], "public.agentsession_append_event(") || q[2] != "commit" {
+			!strings.Contains(q[1], "public.agentsession_append_event_v2(") || q[2] != "commit" {
 			t.Errorf("%s sent %d round trips, want the opening batch, one append, and COMMIT: %q", ev.Kind, len(q), q)
 		}
 	}
-	if got := actorHead(t, l, sid); got.HeadSeq != 4 || len(got.OpenCalls) != 0 {
+	if got := actorHead(t, l, sid); got.HeadSeq != base+4 || len(got.OpenCalls) != 0 {
 		t.Fatalf("head after the tool step: seq %d, open calls %v", got.HeadSeq, got.OpenCalls)
 	}
 }
@@ -274,7 +247,8 @@ func TestToolStartLogCallExchanges(t *testing.T) {
 	wire := &PG{pool: pg.Wrap(raw)}
 	t.Cleanup(wire.Close)
 
-	head := int64(1)
+	// The fixture's registration and reaper reservation stand before the turn this test measures.
+	head := actorHead(t, l, sid).HeadSeq
 	for i, call := range []string{"warm", "test"} {
 		reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i + 1, RequestSeq: head, Model: "m"})
 		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: call, Turn: 1, Placement: event.PlacementExecutor})
@@ -329,8 +303,10 @@ func TestReplyAndPlanAreOneStatementAndRollBackTogether(t *testing.T) {
 	if err != nil || !slices.Equal(seqs, []int64{2, 3}) {
 		t.Fatalf("reply and plan got %v, %v; want [2 3], nil", seqs, err)
 	}
+	// One statement writes both events: agentsession_append_reply_plan_v2 inserts the reply and
+	// calls agentsession_append_event_v2 for the plan inside its own body.
 	if q := trace.queries; len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
-		strings.Count(q[1], "public.agentsession_append_event(") != 2 || q[2] != "commit" {
+		strings.Count(q[1], "public.agentsession_append_reply_plan_v2(") != 1 || q[2] != "commit" {
 		t.Errorf("reply and plan sent %d round trips, want the opening batch, one statement containing both appends, and COMMIT: %q", len(q), q)
 	}
 	if seqs, err := writer.Write(ctx, sid, epoch, reply(3, 2), plan); !errors.Is(err, ErrWriter) || len(seqs) != 0 {
@@ -730,9 +706,13 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
 		t.Fatalf("write at the old epoch under a live new lease: %v, want ErrFenced", err)
 	}
+	before, err := l.Head(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seqs, err := l.Write(ctx, sid, second, reply)
-	if err != nil || !slices.Equal(seqs, []int64{2}) {
-		t.Fatalf("write at the live epoch: %v, %v; want [2]", seqs, err)
+	if err != nil || !slices.Equal(seqs, []int64{before.HeadSeq + 1}) {
+		t.Fatalf("write at the live epoch: %v, %v; want [%d]", seqs, err, before.HeadSeq+1)
 	}
 	if err := renewOne(ctx, l, sid, second); err != nil {
 		t.Fatal(err)
@@ -791,12 +771,18 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	}
 	var kinds []event.Kind
 	for _, ev := range snap.Tail {
+		// The fixture's own bootstrap — the reaper reservation and the settlement that discharges
+		// it — stands before the turn this test writes.
+		if ev.Kind == event.KindLaunchReserved || ev.Kind == event.KindEvidenceSettled {
+			continue
+		}
 		kinds = append(kinds, ev.Kind)
 	}
 	want := []event.Kind{event.KindTurnStarted, event.KindModelReply, event.KindToolPlanned, event.KindToolPlanned,
 		event.KindCancelApplied, event.KindToolStarted}
-	if !slices.Equal(kinds, want) || snap.Head.HeadSeq != 6 || snap.Head.Epoch != third {
-		t.Fatalf("the log holds %v at seq %d epoch %d; want %v at seq 6 epoch %d", kinds, snap.Head.HeadSeq, snap.Head.Epoch, want, third)
+	if !slices.Equal(kinds, want) || snap.Head.HeadSeq != int64(len(snap.Tail)) || snap.Head.Epoch != third {
+		t.Fatalf("the log holds %v at seq %d epoch %d; want %v after the setup at epoch %d",
+			kinds, snap.Head.HeadSeq, snap.Head.Epoch, want, third)
 	}
 }
 
@@ -947,7 +933,7 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range drivers {
 		wg.Go(func() {
-			id, err := l.Create(ctx, testOwner, child)
+			id, err := createUnder(t, l, testOwner, child)
 			if err != nil {
 				t.Errorf("create %d: %v", i, err)
 			}
@@ -962,7 +948,7 @@ func TestACreateWithAKeyTheParentHoldsMakesOneChild(t *testing.T) {
 	}
 	other := child
 	other.Key = "task-call-2"
-	second, err := l.Create(ctx, testOwner, other)
+	second, err := createUnder(t, l, testOwner, other)
 	if err != nil || second == ids[0] {
 		t.Fatalf("a create under another key: %s, %v; want a new child", second, err)
 	}
@@ -1184,12 +1170,18 @@ func TestNULAndInvalidUTF8KeepTheirBytesInChunksAndBecomeFFFDInBodies(t *testing
 		t.Fatalf("the input's text read back %q, want %q", got, want)
 	}
 	for _, pair := range [][2]json.RawMessage{{in.Body, evs[2].Body}, {planned.Body, evs[0].Body}} {
-		var held, read any
+		var held, read map[string]any
 		if err := json.Unmarshal(pair[0], &held); err != nil {
 			t.Fatal(err)
 		}
 		if err := json.Unmarshal(pair[1], &read); err != nil {
 			t.Fatal(err)
+		}
+		// The log fills an input's receipt mark and settlement itself, so compare what the
+		// writer sent, not what the log added to it.
+		for _, written := range []string{"received_after", "settled_by"} {
+			delete(held, written)
+			delete(read, written)
 		}
 		heldJSON, _ := json.Marshal(held)
 		readJSON, _ := json.Marshal(read)
@@ -1453,7 +1445,7 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	close(stop)
 	chatter.Wait()
 
-	child, err := l.Create(ctx, testOwner, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
+	child, err := createUnder(t, l, testOwner, SessionSpec{Parent: &first, Agent: "reviewer", AgentDigest: "sha256:test", Depth: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1461,25 +1453,25 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "during-last-turn", true, "x"), AppendOpts{}); err != nil {
+	during, _, err := l.AppendInput(ctx, child, testOwner, input(t, "during-last-turn", true, "x"), AppendOpts{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
 		event.TurnEnded{Turn: 1, Code: event.CodeDone})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
-		event.SessionEnded{Code: event.CodeDone})); err != nil {
+	stopSeq, _, err := l.AppendInput(ctx, child, testOwner, mustEvent(t, event.KindStopRequested,
+		event.AuthorGateway, event.StopRequested{DeliveryID: "stop-child", Reason: "test"}), AppendOpts{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	next("the child's end", func(n Notice) bool { return n.Session == child })
+	next("the child's stop request", func(n Notice) bool { return n.Session == child })
+	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "stop-child", SettledInputSeqs: []int64{during}})); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.Release(ctx, child, childEpoch); err != nil {
-		t.Fatal(err)
-	}
-	next("the ended child again, from a sweep, while its end is unpublished", func(n Notice) bool { return n.Session == child })
-	childEpoch = acquire(t, l, child, "driver")
-	if _, err := l.Write(ctx, child, childEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
-		event.ChildEndPublished{Parent: first, DeliveryID: event.ChildEndDeliveryID(child)})); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := l.Load(ctx, child)
@@ -1493,18 +1485,12 @@ func TestWakeYieldsCommitsRedialsAndSweeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Head.Spec.Root != first || snap.Head.State != StateEnded || !snap.Head.ChildEndPublished || unfinished {
-		t.Fatalf("the published child: root %s (want %s), state %s, published %v, unfinished %v",
-			snap.Head.Spec.Root, first, snap.Head.State, snap.Head.ChildEndPublished, unfinished)
+	if snap.Head.Spec.Root != first || len(snap.Head.StopPending) != 0 || unfinished {
+		t.Fatalf("the stopped child: root %s (want %s), pending %v, unfinished %v",
+			snap.Head.Spec.Root, first, snap.Head.StopPending, unfinished)
 	}
-	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "late", true, "to an ended child"), AppendOpts{}); !errors.Is(err, ErrEnded) {
-		t.Fatalf("a wake input to an ended child: %v, want ErrEnded", err)
-	}
-	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Read(`select unfinished from sessions where id = $1`, child)).Scan(&unfinished)
-	})
-	if err != nil || unfinished {
-		t.Fatalf("an ended child with a wake input is unfinished %v, %v; want false", unfinished, err)
+	if _, _, err := l.AppendInput(ctx, child, testOwner, input(t, "late", true, "to a stopped child"), AppendOpts{}); err != nil {
+		t.Fatalf("a wake input to a stopped child: %v, want it kept", err)
 	}
 }
 

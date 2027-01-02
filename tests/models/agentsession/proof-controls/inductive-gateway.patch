@@ -1,7 +1,7 @@
 # gwCancel incorrectly clears the turn number while leaving a cancellation request pending.
---- a/tests/models/agentsession/protocol.qnt
-+++ b/tests/models/agentsession/protocol.qnt
-@@ -181,7 +181,7 @@ module protocol {
+--- a/tests/models/agentsession/protocol_gateway.qnt
++++ b/tests/models/agentsession/protocol_gateway.qnt
+@@ -38,7 +38,7 @@
      not(cancelSent),
      running > 0,
      cancelAsked' = true, cancelSent' = true,
@@ -9,4 +9,4 @@
 +    turns' = 0, turnOver' = turnOver, cancelledTurns' = cancelledTurns,
      pending' = pending, toAck' = toAck, acked' = acked, sends' = sends,
      keepInputs, keepPlans, keepStarted, keepResults, keepWriter, keepCheckpoint,
-     keepLease, keepDrivers, keepEx, keepCrashes, keepGhost,
+     keepLease, keepDrivers, keepEx, keepCrashes, keepGhost, advanceLog(1),

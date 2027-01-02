@@ -1,3 +1,5 @@
+//go:build linux
+
 package sim
 
 import (
@@ -21,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	execcmd "github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -44,6 +46,9 @@ type replayRun struct {
 	starts          []start
 	orphans         map[string]*heldRun
 	forgotten       map[string]bool
+	// alone holds the seqs of reaper-kind launch_reserved rows a comparison saw with no call row
+	// after them: a refused Run's opening (exRunOpensOnly), never folded into a later admission.
+	alone map[int64]bool
 }
 
 type heldRun struct {
@@ -57,8 +62,9 @@ func newReplayRun(t *testing.T, db *database) *replayRun {
 	r := &replayRun{
 		t: t, ctx: testwait.Context(t), db: db, tools: newTools(t), gw: newGate(), exg: newGate(),
 		atCommit: map[string][]<-chan submitted{}, atAck: map[string][]<-chan submitted{}, acked: map[string]bool{},
+		alone: map[int64]bool{},
 	}
-	r.m = newMachine(t, &execLog{log: db.log, gate: r.exg}, r.tools)
+	r.m = newMachine(t, &execLog{log: db.exec, gate: r.exg}, r.tools)
 	r.front = newFront(t, r.ctx, &gatewayLog{Log: db.log, gate: r.gw}, "sim-executor")
 	r.sid = r.front.newSession(r.m.work)
 	t.Cleanup(func() {
@@ -229,7 +235,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		if st.Action == "settleLostRun" {
 			c := str(mustPick(st, "c"))
-			rec, err := r.m.current().Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: dr.Epoch, Calls: []string{c}})
+			rec, err := r.m.current().Reconcile(r.ctx, execcmd.Reconcile{Session: r.sid, Epoch: dr.Epoch, Calls: []string{c}})
 			if err != nil || !slices.Equal(rec.Missing, []string{c}) {
 				return fmt.Errorf("reconcile lost Run %s under epoch %d: missing %v, %v", c, dr.Epoch, rec.Missing, err)
 			}
@@ -246,7 +252,14 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		evs := make([]event.Event, 0, len(added))
 		for _, e := range added {
-			ev, err := driverEvent(e, logged)
+			if e.Kind == string(event.KindCheckpoint) && e.Covers != 0 {
+				seqs := r.projectedSeqs(logged)
+				if e.Covers < 0 || e.Covers > int64(len(seqs)) {
+					return fmt.Errorf("checkpoint covers %d of %d projected rows", e.Covers, len(seqs))
+				}
+				e.Covers = seqs[e.Covers-1]
+			}
+			ev, err := driverEvent(e, slices.Concat(logged, evs))
 			if err != nil {
 				return err
 			}
@@ -268,21 +281,32 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return nil
 	case "driverCrash":
 		return nil
-	case "exRun", "exRunCrash":
+	case "exRun", "exRunCrash", "exRunOpensOnly":
 		cmd := readCommand(mustPick(st, "cmd"))
 		done := make(chan error, 1)
 		ex := r.m.current()
 		go func() {
-			done <- ex.Run(r.ctx, executor.Run{
+			done <- ex.Run(r.ctx, execcmd.Run{
 				Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch, Name: "sim", Dir: r.m.work,
 				Args: toolArgsJSON(cmd.Call), Env: map[string]string{"PATH": os.Getenv("PATH")},
 			})
 		}()
 		var runErr error
 		ended := false
+		// A Run that the log refuses before its reservation or consume never reaches its fenced
+		// write: the executor records the call not_started instead, through its result path. The
+		// model's refused exRun writes no row, and the log refuses that record when the call
+		// already has a result, so the replay lets it go and compares the log afterwards. It does
+		// so only when no other result of the call is held, so a held collection is never released
+		// by mistake.
+		resultHeldBefore := r.exg.count("result/"+cmd.Call) + r.exg.count("forget/"+cmd.Call)
 		if err := within(r.ctx, "the executor's Run of "+cmd.Call+" reaches its fenced write or ends", func() bool {
 			if r.exg.count("write/"+cmd.Call) > 0 {
 				return true
+			}
+			if resultHeldBefore == 0 {
+				r.exg.let("result/"+cmd.Call, nil)
+				r.exg.let("forget/"+cmd.Call, nil)
 			}
 			select {
 			case runErr = <-done:
@@ -299,7 +323,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 				return fmt.Errorf("Run of %s under epoch %d ended well without its fenced write", cmd.Call, cmd.Epoch)
 			}
 			stale := cmd.Epoch < prev.Newest
-			if stale != errors.Is(runErr, executor.ErrStale) {
+			if stale != errors.Is(runErr, execcmd.ErrStale) {
 				return fmt.Errorf("Run under epoch %d, the model's newest %d, answered %v", cmd.Epoch, prev.Newest, runErr)
 			}
 			if !stale {
@@ -352,9 +376,9 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		})
 	case "exReconcile":
 		cmd := readCommand(mustPick(st, "cmd"))
-		rec, err := r.m.current().Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: cmd.Epoch, Calls: cmd.Calls})
+		rec, err := r.m.current().Reconcile(r.ctx, execcmd.Reconcile{Session: r.sid, Epoch: cmd.Epoch, Calls: cmd.Calls})
 		if cmd.Epoch < prev.Newest {
-			if !errors.Is(err, executor.ErrStale) {
+			if !errors.Is(err, execcmd.ErrStale) {
 				return fmt.Errorf("Reconcile under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, prev.Newest, err)
 			}
 			return nil
@@ -375,9 +399,9 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		return nil
 	case "exKill":
 		cmd := readCommand(mustPick(st, "cmd"))
-		err := r.m.current().Kill(r.ctx, executor.Kill{Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch})
+		err := r.m.current().Kill(r.ctx, execcmd.Kill{Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch})
 		if cmd.Epoch < prev.Newest {
-			if !errors.Is(err, executor.ErrStale) {
+			if !errors.Is(err, execcmd.ErrStale) {
 				return fmt.Errorf("Kill under epoch %d after epoch %d answered %v, want ErrStale", cmd.Epoch, prev.Newest, err)
 			}
 			return nil
@@ -578,10 +602,22 @@ func (r *replayRun) waitReached(g *gate, key string, n int) error {
 	return within(r.ctx, fmt.Sprintf("%d calls to reach %s", n, key), func() bool { return g.reached(key) >= n })
 }
 
+// waitLog waits until the log holds n rows the projection keeps. A raw count would include the
+// reaper row folded into each admission, so it would return before an asynchronous write such as
+// a cancel had committed.
 func (r *replayRun) waitLog(n int) error {
-	return within(r.ctx, fmt.Sprintf("the log to hold %d events", n), func() bool {
+	return within(r.ctx, fmt.Sprintf("the log to hold %d events the model counts", n), func() bool {
 		evs, err := r.db.events(r.ctx, r.sid)
-		return err == nil && len(evs) >= n
+		if err != nil {
+			return false
+		}
+		kept := 0
+		for i := range evs {
+			if !r.folded(evs, i) {
+				kept++
+			}
+		}
+		return kept >= n
 	})
 }
 
@@ -628,7 +664,10 @@ func driverEvent(e entry, evs []event.Event) (event.Event, error) {
 				}
 			}
 		}
-		body = event.ModelReply{Turn: int(e.Turn), Step: step, Provider: "sim", API: "sim", Model: "sim", Finish: "stop"}
+		if len(evs) == 0 || evs[len(evs)-1].Seq <= 0 {
+			return event.Event{}, errors.New("model reply requires a committed log head")
+		}
+		body = event.ModelReply{Turn: int(e.Turn), Step: step, RequestSeq: evs[len(evs)-1].Seq, Provider: "sim", API: "sim", Model: "sim", Finish: "stop"}
 	case event.KindToolPlanned:
 		body = event.ToolPlanned{Turn: int(e.Turn), CallID: e.Call, Name: "sim", Args: toolArgsJSON(e.Call), Placement: event.PlacementExecutor}
 	case event.KindTurnEnded:
@@ -647,29 +686,110 @@ func driverEvent(e entry, evs []event.Event) (event.Event, error) {
 }
 
 func turnInputs(evs []event.Event, turn int64) ([]int64, error) {
-	taken := map[int64]bool{}
+	waiting, current := []int64{}, []int64{}
+	started := false
 	for _, ev := range evs {
-		if ev.Kind != event.KindTurnStarted {
-			continue
-		}
-		b, err := event.Decode[event.TurnStarted](ev.Body)
-		if err != nil {
-			return nil, err
-		}
-		if int64(b.Turn) == turn {
-			return b.InputSeqs, nil
-		}
-		for _, s := range b.InputSeqs {
-			taken[s] = true
+		switch ev.Kind {
+		case event.KindInput:
+			waiting = append(waiting, ev.Seq)
+		case event.KindTurnStarted:
+			b, err := event.Decode[event.TurnStarted](ev.Body)
+			if err != nil {
+				return nil, err
+			}
+			waiting = slices.DeleteFunc(waiting, func(seq int64) bool { return slices.Contains(b.InputSeqs, seq) })
+			if int64(b.Turn) == turn {
+				started = true
+				current = slices.Clone(b.InputSeqs)
+			}
+		case event.KindModelReply:
+			b, err := event.Decode[event.ModelReply](ev.Body)
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			for n < len(waiting) && waiting[n] <= b.RequestSeq {
+				n++
+			}
+			if int64(b.Turn) == turn {
+				current = append(current, waiting[:n]...)
+			}
+			waiting = waiting[n:]
 		}
 	}
-	inputs := []int64{}
-	for _, ev := range evs {
-		if ev.Kind == event.KindInput && !taken[ev.Seq] {
-			inputs = append(inputs, ev.Seq)
-		}
+	if started {
+		return current, nil
 	}
-	return inputs, nil
+	return waiting, nil
+}
+
+func TestReplayReplyConsumesOnlyInputsThroughItsRequest(t *testing.T) {
+	input := func(id string) event.Event {
+		return mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: id, Source: event.SourceACP, Wake: true, Items: []event.Item{}})
+	}
+	history := []event.Event{
+		input("u2"),
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}}),
+		input("u1"),
+		mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodShake, CoversToSeq: 3}),
+	}
+	for i := range history {
+		history[i].Seq = int64(i + 1)
+	}
+	reply, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := event.Decode[event.ModelReply](reply.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body.RequestSeq != 4 {
+		t.Fatalf("request at %d, want checkpoint at 4", body.RequestSeq)
+	}
+	end, err := driverEvent(entry{Kind: "turn_ended", Turn: 1, Status: "done"}, slices.Concat(history, []event.Event{reply}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := event.Decode[event.TurnEnded](end.Body)
+	if err != nil || !slices.Equal(ended.InputSeqs, []int64{1, 3}) {
+		t.Fatalf("turn 1 ends with inputs %v, %v; want 1 and 3", ended.InputSeqs, err)
+	}
+	if _, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, slices.Concat(history, []event.Event{end})); err == nil {
+		t.Fatal("a reply after an unsequenced row of its own write took a request head")
+	}
+	atCut, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, history[:3])
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := turnInputs(append(slices.Clone(history[:3]), atCut), 1)
+	if err != nil || !slices.Equal(joined, []int64{1, 3}) {
+		t.Fatalf("turn takes %v, %v; want inputs 1 and 3", joined, err)
+	}
+	for _, kind := range []string{"reaper", "call"} {
+		ev := mustEvent(t, event.KindLaunchReserved, event.AuthorExecutor, event.LaunchReserved{LaunchKind: kind, Generation: 1})
+		ev.Seq = int64(len(history) + 1)
+		history = append(history, ev)
+	}
+	run := replayRun{alone: map[int64]bool{}}
+	if got := run.projectedSeqs(history); !slices.Equal(got, []int64{1, 2, 3, 4, 6}) {
+		t.Fatalf("projected sequences %v", got)
+	}
+	after, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := event.Decode[event.ModelReply](after.Body)
+	if err != nil || decoded.RequestSeq != 6 {
+		t.Fatalf("reply after folded row reads through %d, %v", decoded.RequestSeq, err)
+	}
+	history = history[:4]
+	late := input("late")
+	late.Seq, reply.Seq = 5, 6
+	next, err := turnInputs(append(history, late, reply), 2)
+	if err != nil || !slices.Equal(next, []int64{5}) {
+		t.Fatalf("next turn takes %v, %v; want only input 5", next, err)
+	}
 }
 
 func project(ev event.Event) (entry, error) {
@@ -712,15 +832,108 @@ func (r *replayRun) compare(want modelState) error {
 	if err != nil {
 		return err
 	}
+	// The projection maps the harness's rows to the model's:
+	//   - turn_started takes the deliveries of its input_seqs;
+	//   - model_reply takes every committed input up to its request_seq that no earlier
+	//     turn_started or model_reply took;
+	//   - the reaper-kind launch_reserved committed in the same transaction as a call's admission
+	//     is folded into the model's exRun and dropped; any other reaper row is kept, so a
+	//     reservation the model does not make shows as a divergence (a refused Run that opens a
+	//     generation is the model's exRunOpensOnly, which writes that row itself);
+	//   - a launch row's inc is its executor incarnation's place in creation order, its instance
+	//     the cgroup's place in order of first appearance within that incarnation, and its epoch
+	//     the Run's.
 	got := make([]entry, 0, len(evs))
-	for _, ev := range evs {
-		if ev.Seq != int64(len(got)+1) {
-			return fmt.Errorf("the log's seq %d follows %d", ev.Seq, len(got))
+	delivery := map[int64]string{} // an input row's seq -> its delivery
+	taken := map[int64]bool{}      // input rows a turn_started or model_reply already took
+	var turnSeqs []int64
+	var keptSeqs []int64
+	instances := map[int64][]uint64{}
+	takeUpTo := func(e *entry, upTo int64) {
+		var seqs []int64
+		for s := range delivery {
+			if s <= upTo && !taken[s] {
+				seqs = append(seqs, s)
+			}
+		}
+		e.Taken = []string{}
+		for _, s := range seqs {
+			taken[s] = true
+			turnSeqs = append(turnSeqs, s)
+			e.Taken = append(e.Taken, delivery[s])
+		}
+		slices.Sort(e.Taken)
+	}
+	for i, ev := range evs {
+		if ev.Seq != int64(i+1) {
+			return fmt.Errorf("the log's seq %d follows %d", ev.Seq, i)
 		}
 		e, err := project(ev)
 		if err != nil {
 			return err
 		}
+		switch ev.Kind {
+		case event.KindInput:
+			delivery[ev.Seq] = e.Delivery
+		case event.KindTurnStarted:
+			b, err := event.Decode[event.TurnStarted](ev.Body)
+			if err != nil {
+				return err
+			}
+			e.Taken = []string{}
+			turnSeqs = slices.Clone(b.InputSeqs)
+			for _, s := range b.InputSeqs {
+				d, ok := delivery[s]
+				if !ok {
+					return fmt.Errorf("turn_started at seq %d takes seq %d, which is no earlier input row", ev.Seq, s)
+				}
+				taken[s] = true
+				e.Taken = append(e.Taken, d)
+			}
+			slices.Sort(e.Taken)
+		case event.KindModelReply:
+			b, err := event.Decode[event.ModelReply](ev.Body)
+			if err != nil {
+				return err
+			}
+			if b.RequestSeq != ev.Seq-1 {
+				return fmt.Errorf("atomic replay reply at %d reads through %d", ev.Seq, b.RequestSeq)
+			}
+			takeUpTo(&e, b.RequestSeq)
+		case event.KindTurnEnded:
+			b, err := event.Decode[event.TurnEnded](ev.Body)
+			if err != nil {
+				return err
+			}
+			if b.Code == event.CodeDone && !slices.Equal(b.InputSeqs, turnSeqs) {
+				return fmt.Errorf("turn %d ended with inputs %v, want %v", b.Turn, b.InputSeqs, turnSeqs)
+			}
+		case event.KindLaunchReserved:
+			b, err := event.Decode[event.LaunchReserved](ev.Body)
+			if err != nil {
+				return err
+			}
+			if r.folded(evs, i) {
+				continue
+			}
+			e.Call, e.Generation = b.CallID, b.Generation
+			e.Inc = r.m.incarnationIndex(b.Incarnation.Incarnation)
+			if e.Inc == 0 {
+				return fmt.Errorf("launch_reserved at seq %d names incarnation %s, which the machine never registered", ev.Seq, b.Incarnation.Incarnation)
+			}
+			if !slices.Contains(instances[e.Inc], b.CgroupID) {
+				instances[e.Inc] = append(instances[e.Inc], b.CgroupID)
+			}
+			e.Instance = int64(slices.Index(instances[e.Inc], b.CgroupID) + 1)
+		}
+		if ev.Kind == event.KindCheckpoint && e.Covers != 0 {
+			pos, ok := slices.BinarySearch(keptSeqs, e.Covers)
+			if !ok {
+				return fmt.Errorf("checkpoint covers missing or folded row %d", e.Covers)
+			}
+			e.Covers = int64(pos + 1)
+		}
+		keptSeqs = append(keptSeqs, ev.Seq)
 		got = append(got, e)
 	}
 	started := map[string]bool{}
@@ -734,7 +947,7 @@ func (r *replayRun) compare(want modelState) error {
 			got[i].Epoch = 0
 		}
 	}
-	if !slices.Equal(got, want.Log) {
+	if !slices.EqualFunc(got, want.Log, func(a, b entry) bool { return a.String() == b.String() }) {
 		return fmt.Errorf("log\n  harness %v\n  model   %v", got, want.Log)
 	}
 	epoch, live, err := r.db.lease(r.ctx, r.sid)
@@ -811,10 +1024,46 @@ func (r *replayRun) recordState(call, busy string) string {
 	return fmt.Sprintf("%s(ended %q, exit %v)", rec.State, rec.Ended, rec.ExitCode)
 }
 
+// folded reports whether the harness row evs[i] is the reaper-kind launch_reserved committed with
+// a call's admission, which the model folds into exRun and the projection drops. A reaper row an
+// earlier comparison saw with no launch_reserved after it was committed by a Run of its own (the
+// model's exRunOpensOnly), and stays.
+func (r *replayRun) folded(evs []event.Event, i int) bool {
+	if evs[i].Kind != event.KindLaunchReserved || r.alone[evs[i].Seq] {
+		return false
+	}
+	b, err := event.Decode[event.LaunchReserved](evs[i].Body)
+	if err != nil || b.LaunchKind != "reaper" {
+		return false
+	}
+	if i+1 >= len(evs) || evs[i+1].Kind != event.KindLaunchReserved {
+		r.alone[evs[i].Seq] = true
+		return false
+	}
+	next, err := event.Decode[event.LaunchReserved](evs[i+1].Body)
+	return err == nil && next.LaunchKind == "call" && next.Incarnation == b.Incarnation && next.Generation == b.Generation
+}
+
+func (r *replayRun) projectedSeqs(before []event.Event) []int64 {
+	var seqOf []int64
+	for i, ev := range before {
+		if !r.folded(before, i) {
+			seqOf = append(seqOf, ev.Seq)
+		}
+	}
+	return seqOf
+}
+
 func (r *replayRun) probe(s modelState) error {
 	before, err := r.db.events(r.ctx, r.sid)
 	if err != nil {
 		return err
+	}
+	// The model's i-th row is the harness's i-th row the projection keeps; the probes expect the
+	// harness's own seqs, which also count the folded reaper rows.
+	seqOf := r.projectedSeqs(before)
+	if len(seqOf) != len(s.Log) {
+		return fmt.Errorf("the projected log holds %d rows, the model's %d", len(seqOf), len(s.Log))
 	}
 	note := mustEvent(r.t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: event.DocNotes, Text: "probe"})
 	reply := mustEvent(r.t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "probe"})
@@ -843,8 +1092,8 @@ func (r *replayRun) probe(s modelState) error {
 		}
 		in := mustEvent(r.t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: e.Delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{}})
 		seq, dup, err := r.db.log.AppendInput(r.ctx, r.sid, simOwner, in, sessionlog.AppendOpts{})
-		if err != nil || !dup || seq != int64(i+1) {
-			return fmt.Errorf("delivery %s again answered seq %d dup %t err %v, want seq %d dup", e.Delivery, seq, dup, err, i+1)
+		if err != nil || !dup || seq != seqOf[i] {
+			return fmt.Errorf("delivery %s again answered seq %d dup %t err %v, want seq %d dup", e.Delivery, seq, dup, err, seqOf[i])
 		}
 	}
 	for _, c := range modelCalls {
@@ -857,7 +1106,7 @@ func (r *replayRun) probe(s modelState) error {
 			case e.Kind == "tool_started" && e.Call == c:
 				started = true
 			case e.Kind == "tool_result" && e.Call == c && resultSeq == 0:
-				resultSeq = int64(i + 1)
+				resultSeq = seqOf[i]
 			}
 		}
 		for _, e := range s.Log {
@@ -902,6 +1151,16 @@ func (r *replayRun) probe(s modelState) error {
 }
 
 var quintWitnessActions = []string{"exRunCrash", "resendReconcile", "toolwrapDie", "toolwrapGateClosed", "settleLostRun"}
+
+// replayModule and replayStep name what quint-replay-sample.sh samples: the model's own
+// `replayStep`, its state machine walked only by the components the replay has harness steps for,
+// so a sampled trace holds no stop, reaper, launch-ticket or model-attempt action the replay cannot
+// drive. This is the replay's population, not the model's
+// full verification. The archive's options.txt must name both.
+const (
+	replayModule = modelModule
+	replayStep   = "replayStep"
+)
 
 func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	t.Logf("Quint replay: seed=%s traces=%d steps=%d", opts.Seed, opts.Traces, opts.Steps)
@@ -985,8 +1244,8 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 	}
 	defer f.Close()
 	reader := tar.NewReader(f)
-	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
-		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
+	want := fmt.Sprintf("%s --main=%s --step=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
+		opts.Main, replayModule, replayStep, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
 	header, err := reader.Next()
 	if err != nil {
 		t.Fatalf("read Quint archive options.txt, want %q: %v", want, err)
@@ -1042,7 +1301,12 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 		if action, witness := witnesses[header.Name]; witness {
 			last := action
 			if action == "settleLostRun" {
-				last = "exRun"
+				// The late Run is exRun, or exRunOpensOnly when no generation is open to refuse it in.
+				if n := len(trace.States); n > 0 && trace.States[n-1].Action == "exRunOpensOnly" {
+					last = "exRunOpensOnly"
+				} else {
+					last = "exRun"
+				}
 				if !slices.ContainsFunc(trace.States, func(s modelreplay.State) bool { return s.Action == action }) {
 					t.Fatalf("lost Run witness %q lacks its settlement", header.Name)
 				}
@@ -1090,6 +1354,6 @@ var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
 	"acquire", "markMayHaveRun", "settleUnreachable", "settleLostRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
 	"pause", "driverFenced", "driverCrash", "expireOrphan",
-	"exRun", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exForget", "exCrash", "exRunCrash",
+	"exRun", "exRunOpensOnly", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exForget", "exCrash", "exRunCrash",
 	"machineLost", "resendReconcile", "toolwrapGateClosed", "toolwrapDie",
 }

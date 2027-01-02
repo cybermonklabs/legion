@@ -27,8 +27,8 @@ import (
 )
 
 // A client's prompt runs a turn through the real binary: the model calls bash, read and edit in
-// the workspace, then starts a subagent, which runs a command of its own and ends; its end wakes
-// the parent for a second turn.
+// the workspace, then starts a subagent, which runs a command of its own and sends its result;
+// the result wakes the parent for a second turn.
 func TestATurnWithBashReadEditAndASubagent(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRig(t, m)
@@ -82,35 +82,43 @@ func TestATurnWithBashReadEditAndASubagent(t *testing.T) {
 		if !strings.Contains(resultText(results["task"]), child.String()) {
 			t.Errorf("the task call's result %q does not name the child %s", resultText(results["task"]), child)
 		}
-		r.waitEvent(child, "the child's end to be published", event.KindChildEndPublished, nil)
+		r.waitEvent(child, "the child's turn to finish", event.KindTurnEnded, nil)
 		childEvs := r.events(child)
-		childEnd := decode[event.SessionEnded](t, ofKind(childEvs, event.KindSessionEnded)[0])
+		childEnd := decode[event.TurnEnded](t, ofKind(childEvs, event.KindTurnEnded)[0])
 		if childEnd.Code != event.CodeDone {
 			t.Errorf("the child ended %s, want done", childEnd.Code)
 		}
-		if plans := ofKind(childEvs, event.KindToolPlanned); len(plans) != 1 || decode[event.ToolPlanned](t, plans[0]).Name != "bash" {
-			t.Fatalf("the child planned %d calls, want its one bash call", len(plans))
+		plans := ofKind(childEvs, event.KindToolPlanned)
+		if len(plans) != 2 || decode[event.ToolPlanned](t, plans[0]).Name != "bash" {
+			t.Fatalf("the child planned %d calls, want bash then send_result", len(plans))
+		}
+		sendResult := decode[event.ToolPlanned](t, plans[1])
+		if sendResult.Name != "send_result" {
+			t.Fatalf("the child's second call is %s, want send_result", sendResult.Name)
+		}
+		if _, res, ok := resultOf(t, childEvs, sendResult.CallID); !ok || res.Status != event.StatusOK || res.Result.IsError {
+			t.Fatalf("the child's send_result call %s ended %+v (found %v), want ok", sendResult.CallID, res, ok)
 		}
 		if data, err := os.ReadFile(filepath.Join(r.workDir, "e2e-child.txt")); err != nil || string(data) != "child-ran\n" {
 			t.Errorf("the child's file holds %q (%v), want what its bash call wrote", data, err)
 		}
 
-		deliveryID := event.ChildEndDeliveryID(child)
-		wake := r.waitEvent(sid, "the child's end in the parent's log", event.KindInput, func(ev event.Event) bool {
+		deliveryID := event.ChildResultDeliveryID(child, sendResult.CallID)
+		wake := r.waitEvent(sid, "the child's result in the parent's log", event.KindInput, func(ev event.Event) bool {
 			return decode[event.Input](t, ev).DeliveryID == deliveryID
 		})
-		if in := decode[event.Input](t, wake); in.Source != event.SourceChildEnd || !in.Wake {
-			t.Errorf("the child's end reached the parent as %+v, want a waking child_end input", in)
+		if in := decode[event.Input](t, wake); in.Source != event.SourceChildResult || in.SourceCall != sendResult.CallID || !in.Wake {
+			t.Errorf("the child's result reached the parent as %+v, want a waking child_result input from call %s", in, sendResult.CallID)
 		}
 		second := r.waitTurnEnd(sid, 2)
 		if second.Code != event.CodeDone || !containsSeq(second.InputSeqs, wake.Seq) {
-			t.Errorf("the parent's second turn %+v, want done and taking the child's end %d", second, wake.Seq)
+			t.Errorf("the parent's second turn %+v, want done and taking the child's result %d", second, wake.Seq)
 		}
 		testwait.Eventually(t, "the client to get the turn_ended notification of the turn no prompt waited for", func() bool {
 			return c.gotTurnEnded(sid, 2)
 		})
 		if got := r.model.forRule(t, "child-end"); len(got) != 1 {
-			t.Errorf("the model answered the child's end %d times, want once", len(got))
+			t.Errorf("the model answered the child's result %d times, want once", len(got))
 		}
 	})
 }
@@ -125,7 +133,7 @@ func TestNotesBelongToTheirSession(t *testing.T) {
 			t.Fatalf("parent turn ended %+v", end)
 		}
 		child := r.child(parent)
-		r.waitEvent(child, "the child to finish", event.KindSessionEnded, nil)
+		r.waitEvent(child, "the child to finish", event.KindTurnEnded, nil)
 		r.waitTurnEnd(parent, 2)
 		for _, tc := range []struct {
 			sid        uuid.UUID
@@ -157,7 +165,7 @@ func TestNotesBelongToTheirSession(t *testing.T) {
 		}
 		reqs := r.model.forRule(t, "notes-child-end")
 		if len(reqs) != 1 || !strings.Contains(string(reqs[0].Request), "N-P") || strings.Contains(string(reqs[0].Request), "N-C") {
-			t.Error("the parent's request after the child ended did not carry only the parent's notes")
+			t.Error("the parent's request after the child sent its result did not carry only the parent's notes")
 		}
 	})
 }

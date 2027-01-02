@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/stop.go
++++ b/packages/daemon/internal/agentsession/sessionlog/stop.go
+@@ -97,7 +97,7 @@
+ 		result.Outcome = outcome
+ 		result.Complete = outcome.CompleteSeq != 0
+ 		result.Migrated = result.Complete && outcome.Migrated
+-		result.Settled = result.Complete && !result.Migrated
++		result.Settled = result.Complete
+ 		if !result.Migrated {
+ 			return nil
+ 		}

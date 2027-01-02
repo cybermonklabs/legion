@@ -1,0 +1,18 @@
+--- a/tests/models/agentstop/agentstop.qnt
++++ b/tests/models/agentstop/agentstop.qnt
+@@ -119,5 +119,5 @@ module agentstop {
+   action complete(s: str, r: str): bool = all {
+-    requested.contains(r), scope.get(r).contains(s), pending.get(s).contains(r),
++    (scope.get(r).contains(s) and pending.get(s).contains(r)) or (not(requested.contains(r)) and s == origin(r)),
+     not(working.contains(s)),
+     REQUESTS.forall(q => (requested.contains(q) and delegated.get(q).get(s) == r) implies
+       scope.get(q).filter(c => parent(c) == s).subseteq(acknowledged.get(q))),
+@@ -125,7 +125,7 @@ module agentstop {
+     val release = s == origin(r) and remaining.filter(q => origin(q) == s) == Set()
+     all {
+       pending' = pending.set(s, remaining),
+-      completed' = REQUESTS.mapBy(q => if (requested.contains(q) and delegated.get(q).get(s) == r) completed.get(q).union(Set(s)) else completed.get(q)),
++      completed' = REQUESTS.mapBy(q => if ((requested.contains(q) and delegated.get(q).get(s) == r) or (q == r and not(requested.contains(r)))) completed.get(q).union(Set(s)) else completed.get(q)),
+       acknowledged' = REQUESTS.mapBy(q => if (requested.contains(q) and delegated.get(q).get(s) == r and s != origin(q)) acknowledged.get(q).union(Set(s)) else acknowledged.get(q)),
+       acknowledgedRequest' = REQUESTS.mapBy(q => SESSIONS.mapBy(c =>
+         if (c == s and requested.contains(q) and delegated.get(q).get(s) == r and s != origin(q)) r

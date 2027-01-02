@@ -52,10 +52,11 @@ type harnessConfig struct {
 		TokenFile string `yaml:"token_file"`
 	} `yaml:"executor"`
 	Gateway struct {
-		Agent      string          `yaml:"agent"`
-		Listen     string          `yaml:"listen"`
-		Callers    []harnessCaller `yaml:"callers"`
-		ExecutorID string          `yaml:"executor_id"`
+		Agent        string                   `yaml:"agent"`
+		Listen       string                   `yaml:"listen"`
+		Callers      map[string]harnessCaller `yaml:"callers"`
+		ExecutorID   string                   `yaml:"executor_id"`
+		PodNamespace string                   `yaml:"pod_namespace"`
 	} `yaml:"gateway"`
 	Extensions yaml.Node `yaml:"extensions"`
 }
@@ -63,12 +64,16 @@ type harnessConfig struct {
 type harnessCaller struct {
 	Actor     string `yaml:"actor"`
 	TokenFile string `yaml:"token_file"`
+	ToolUser  string `yaml:"tool_user"`
 }
 
 func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		if gateway != nil {
+			gateway.configPath = path
+		}
 		if path == "" {
 			return nil
 		}
@@ -117,7 +122,10 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 
 func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessFlags) error {
 	if gateway != nil && !cmd.Flags().Changed("caller") {
-		gateway.callers = cfg.Gateway.Callers
+		gateway.callers = make([]harnessCaller, 0, len(cfg.Gateway.Callers))
+		for _, name := range slices.Sorted(maps.Keys(cfg.Gateway.Callers)) {
+			gateway.callers = append(gateway.callers, cfg.Gateway.Callers[name])
+		}
 	}
 	values := []struct {
 		flag   string
@@ -148,6 +156,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"executor-token-file", cfgString(cfg.Executor.TokenFile)},
 		{"agent", cfgString(cfg.Gateway.Agent)},
 		{"listen", cfgString(cfg.Gateway.Listen)},
+		{"pod-namespace", cfgString(cfg.Gateway.PodNamespace)},
 		{"operator", cfg.Operators},
 		{"stdio-actor", cfgString(cfg.StdioActor)},
 		{"executor-id", cfgExecutorID(cmd.Name(), cfg)},

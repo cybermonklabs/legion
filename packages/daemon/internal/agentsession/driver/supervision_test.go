@@ -1,3 +1,5 @@
+//go:build linux
+
 package driver
 
 import (
@@ -18,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -86,11 +88,7 @@ func TestADriverLeavesASessionAnotherDriverHoldsToIt(t *testing.T) {
 	}
 }
 
-// A close that ends a turn while an input waits for the turn's next model call ends the session
-// with that input still pending, as the log keeps it. No turn can take it any more, so the driver
-// lets the session go: its loop ends and its lease is released. Control: a driver that counts the
-// closed session's waiting input as work keeps the session and renews its lease until it stops.
-func TestAClosedSessionWithAWaitingInputLetsItsLeaseGo(t *testing.T) {
+func TestAStoppedSessionWithASettledInputLetsItsLeaseGo(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agent("coder", "You code.")
@@ -103,18 +101,19 @@ func TestAClosedSessionWithAWaitingInputLetsItsLeaseGo(t *testing.T) {
 	first := r.send(sid, "first", "think hard")
 	testwait.Eventually(t, "the model call to start", func() bool { return len(r.model.seen()) == 1 })
 	waiting := r.send(sid, "second", "and then this")
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
-		event.CloseRequested{DeliveryID: "close-1", Reason: "the test closes it"}), sessionlog.AppendOpts{}); err != nil {
+	stop := mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-1"})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, stop, sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	if b := decode[event.SessionEnded](t, r.await(sid, "the session to end", kind(event.KindSessionEnded))); b.Code != event.CodeClosed {
-		t.Fatalf("the session ended %s, want closed", b.Code)
+	complete := decode[event.StopComplete](t, r.await(sid, "the stop to complete", kind(event.KindStopComplete)))
+	if !slices.Contains(complete.SettledInputSeqs, waiting) || slices.Contains(complete.SettledInputSeqs, first) {
+		t.Fatalf("stop settled %v; want waiting %d, not starting %d", complete.SettledInputSeqs, waiting, first)
 	}
 	end := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1)))
 	if end.Code != event.CodeCancelled || len(end.InputSeqs) != 1 || end.InputSeqs[0] != first {
 		t.Fatalf("turn 1 ended %+v, want cancelled listing input %d alone, with input %d left waiting", end, first, waiting)
 	}
-	testwait.Eventually(t, "the driver to let the closed session go", func() bool {
+	testwait.Eventually(t, "the driver to let the stopped session go", func() bool {
 		return d.Held() == 0 && r.head(sid).LeaseOwner == ""
 	})
 }
@@ -224,7 +223,7 @@ func awaitWake(t *testing.T, clk *clocktest.Fake, at time.Time) {
 func unitDriver(cfg Config) (*Driver, error) {
 	cfg.Owner = "unit"
 	cfg.Agents = func(string) ([]byte, string, error) { return nil, "", nil }
-	cfg.Executor = func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor }
+	cfg.Executor = func(context.Context, string) (command.Commander, error) { return nil, sessionlog.ErrNoExecutor }
 	return New(cfg)
 }
 
@@ -556,9 +555,6 @@ func TestLateNoticesOfASessionsOwnCommitsStartNoLoop(t *testing.T) {
 	}
 }
 
-// Folding a tool result into facts leaves every earlier facts value's changed files as they were,
-// even two results folded into one earlier value, and lists a file once. Control: a fold that
-// appends to the list in place gives the first branch the second branch's file.
 func TestFactsKeepEarlierChangedFiles(t *testing.T) {
 	t.Parallel()
 	planned := map[core.CallID]event.ToolPlanned{}
@@ -579,5 +575,35 @@ func TestFactsKeepEarlierChangedFiles(t *testing.T) {
 		if !slices.Equal(c.got.totals.ChangedFiles, c.want) {
 			t.Errorf("changed files %v, want %v", c.got.totals.ChangedFiles, c.want)
 		}
+	}
+}
+
+func TestOwnedFactsPreserveOrderAndReuseChangedFileStorage(t *testing.T) {
+	t.Parallel()
+	const count = 512
+	planned := map[core.CallID]event.ToolPlanned{}
+	base := facts{totals: event.CheckpointTotals{ChangedFiles: []string{"baseline"}}}
+	immutable, owned := base, base
+	var backing *string
+	reallocations := 0
+	for i := range count {
+		call := fmt.Sprintf("call-%d", i)
+		path := fmt.Sprintf("file-%d", i/2)
+		planned[core.CallID(call)] = event.ToolPlanned{CallID: call, Name: tools.Write, Args: json.RawMessage(`{"path":"` + path + `"}`)}
+		ev := replayEvent{Event: mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: call, Status: event.StatusOK, Result: event.TextResult("ok", false)})}
+		before := slices.Clone(immutable.totals.ChangedFiles)
+		next := immutable.add(ev, planned)
+		owned.addOwned(ev, planned)
+		if !slices.Equal(immutable.totals.ChangedFiles, before) || !slices.Equal(next.totals.ChangedFiles, owned.totals.ChangedFiles) {
+			t.Fatalf("at %d: old %v, expected unchanged %v, pure %v, owned %v", i, immutable.totals.ChangedFiles, before, next.totals.ChangedFiles, owned.totals.ChangedFiles)
+		}
+		immutable = next
+		if len(owned.totals.ChangedFiles) > 0 && backing != &owned.totals.ChangedFiles[0] {
+			reallocations++
+			backing = &owned.totals.ChangedFiles[0]
+		}
+	}
+	if len(owned.totals.ChangedFiles) != count/2+1 || reallocations > 32 || !slices.Equal(base.totals.ChangedFiles, []string{"baseline"}) {
+		t.Fatalf("got %d unique files, %d reallocations and initial files %v; want %d files, amortized growth and unchanged initial state", len(owned.totals.ChangedFiles), reallocations, base.totals.ChangedFiles, count/2+1)
 	}
 }

@@ -43,27 +43,33 @@ type ToolChoice struct {
 	Name string
 }
 
+type AttemptGuardError struct{ Err error }
+
+func (e *AttemptGuardError) Error() string { return e.Err.Error() }
+func (e *AttemptGuardError) Unwrap() error { return e.Err }
+
 // CallRequest is one model call: what to call, what to send it, the tools it is offered and the
 // limits of the call.
 type CallRequest struct {
-	Model        Model
-	System       string
-	History      []Message
-	Input        []Message
-	Prefix       *RequestPrefix
-	Tools        []ToolSpec
-	ToolChoice   ToolChoice
-	ToolChanges  []ToolChange
-	Final        json.RawMessage
-	NoCache      bool
-	OutputTokens int
-	Time         time.Duration
-	StreamLimit  int64
-	ReplyLimit   int
-	OnText       func(delta string) error
-	OnWait       func(until time.Time)
-	Log          *slog.Logger
-	Clock        Clock
+	Model         Model
+	System        string
+	History       []Message
+	Input         []Message
+	Prefix        *RequestPrefix
+	Tools         []ToolSpec
+	ToolChoice    ToolChoice
+	ToolChanges   []ToolChange
+	Final         json.RawMessage
+	NoCache       bool
+	OutputTokens  int
+	Time          time.Duration
+	StreamLimit   int64
+	ReplyLimit    int
+	OnText        func(delta string) error
+	OnWait        func(until time.Time)
+	BeforeAttempt func(context.Context) error
+	Log           *slog.Logger
+	Clock         Clock
 
 	base       http.RoundTripper
 	extraMarks func(messages []provider.Message)
@@ -128,6 +134,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
+	c.transport.beforeAttempt = req.BeforeAttempt
 	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
 	}
@@ -156,6 +163,9 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	stream := aisdk.StreamText(callCtx, c.model, opts...)
 	c.drain(stream)
 	result := c.result()
+	if refused := c.transport.attemptRefused.Load(); refused != nil {
+		return CallResult{unansweredUsage: c.transport.attemptUsage(c.price, c.replied, Usage{})}, &AttemptGuardError{Err: refused.err}
+	}
 	end, err := c.ended(ctx, callCtx, stream, len(result.Steps) > 0, "call", req.Time)
 	if err != nil {
 		return CallResult{unansweredUsage: c.transport.attemptUsage(c.price, c.replied, Usage{})}, err

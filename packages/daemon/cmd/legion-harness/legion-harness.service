@@ -1,0 +1,21 @@
+# Written by `legion-harness setup-host`; a later run of it rewrites this file.
+[Unit]
+Description=Legion agent harness
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User={{.User}}
+Group={{.User}}
+ExecStart={{.Executable}} run --config {{.Config}} --listen unix:{{.Socket}}
+RuntimeDirectory={{.RuntimeDirectory}}
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Delegate=yes
+KillMode=process
+TasksMax={{.TasksMax}}
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

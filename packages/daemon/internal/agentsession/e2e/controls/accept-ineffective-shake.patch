@@ -1,6 +1,6 @@
---- a/packages/daemon/internal/agentsession/driver/model.go
-+++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -520,7 +520,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
+--- a/packages/daemon/internal/agentsession/driver/compaction.go
++++ b/packages/daemon/internal/agentsession/driver/compaction.go
+@@ -255,7 +255,7 @@
  			continue
  		}
  		current := candidate{method, items, usage, after, len(c.attempts)}

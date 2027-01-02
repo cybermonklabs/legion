@@ -1,8 +1,8 @@
---- a/packages/daemon/internal/agentsession/driver/model.go
-+++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -632,7 +632,7 @@ func (s *session) compactFinished(r modelResult) error {
+--- a/packages/daemon/internal/agentsession/driver/compaction.go
++++ b/packages/daemon/internal/agentsession/driver/compaction.go
+@@ -282,7 +282,7 @@
  		c.have = false
- 		reason = "a cancel or close request stopped the compaction"
+ 		reason = event.ReasonStopping
  	}
 -	if c.have {
 +	if c.have && c.best.attempt == len(c.attempts) {

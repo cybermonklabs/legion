@@ -1,0 +1,12 @@
+# replacement-reaper-counts: a partial aggregate counts as full coverage of the incarnation.
+--- a/tests/models/agentsession/protocol_stop.qnt
++++ b/tests/models/agentsession/protocol_stop.qnt
+@@ -88,7 +88,7 @@
+   // incarnation's obligations are discharged, or an authenticated fence, does.
+   def settledIn(i: int): bool = settledThrough.get(i) >= watermarkOf(i) and settledBasis.get(i) != ""
+ 
+-  def covered(g: Generation): bool = fenced.contains(g.inc) or settledIn(g.inc)
++  def covered(g: Generation): bool = fenced.contains(g.inc) or settledThrough.get(g.inc) > 0
+ 
+   def exitEvidence: bool = usedGenerations.forall(g => covered(g))
+ 

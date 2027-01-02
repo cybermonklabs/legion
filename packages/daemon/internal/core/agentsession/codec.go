@@ -7,22 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-// StateVersion is the core_state layout EncodeState writes, which a checkpoint records beside the
-// bytes (event.Checkpoint's core_state_version). Layout 0 is the first: a checkpoint that records no
-// layout holds it. A change to the layout (a field added, removed or moved) raises StateVersion, and
-// Init keeps reading every earlier layout, so a driver of the new release resumes every session an
-// earlier one checkpointed. A value added at the end of an enum needs no new layout: no earlier state
-// holds it, and an earlier reader refuses it by the enum's bound.
-//
-// Layout 1 adds Shown after Lost. A layout-0 state reads Shown as 0, which only holds compaction
-// back until the session's next answered reply.
-const StateVersion = 1
+const StateVersion = 2
 
-// EncodeState writes a checkpoint's core_state in layout StateVersion, the format the Lean copy
-// reads: an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned varint, a
-// string as its length and UTF-8 bytes, a list as its length and elements, a struct as its fields in
-// declaration order, and an enum as its value in an int64.
-// Every string must be UTF-8, or Init refuses the state.
 func EncodeState(s State) []byte {
 	var w writer
 	w.int64(s.Seq)
@@ -52,18 +38,37 @@ func EncodeState(s State) []byte {
 	w.bool(s.Compacting)
 	w.string(s.Method)
 	w.int64(s.CoversTo)
-	w.int64(int64(s.Session))
-	w.int64(int64(s.EndCode))
+	w.count(len(s.Stops))
+	for _, stop := range s.Stops {
+		w.int64(stop.Seq)
+		w.bool(stop.Asked)
+		w.bool(stop.Completing)
+		w.ints(stop.Settled)
+	}
+	w.count(len(s.Awaiting))
+	for _, a := range s.Awaiting {
+		w.string(a.Child)
+		w.int64(a.Request)
+	}
+	w.count(len(s.Held))
+	for _, o := range s.Held {
+		w.string(o)
+	}
+	w.count(len(s.AwaitingEvidence))
+	for _, ev := range s.AwaitingEvidence {
+		w.string(ev.Incarnation.Executor)
+		w.string(ev.Incarnation.ID)
+		w.int64(ev.LastStarted)
+		w.int64(ev.Covered)
+		w.bool(ev.Lost)
+	}
+	w.int64(s.Asking)
+	w.int64(s.EvidenceRound)
 	w.bool(s.Lost)
 	w.int64(s.Shown)
 	return w.buf
 }
 
-// Init decodes a checkpoint's core_state written in layout version; an empty one is a new session.
-// A field that a later layout added reads as its zero value from an earlier layout. Init refuses a
-// layout newer than StateVersion, which a later release wrote, rather than read the part it knows
-// and drop the rest. A state holds exactly its layout's fields: bytes after them are refused, since
-// no layout writes them.
 func Init(version int, state []byte) (State, error) {
 	switch {
 	case version > StateVersion:
@@ -101,14 +106,46 @@ func Init(version int, state []byte) (State, error) {
 	s.Compacting = r.bool()
 	s.Method = r.string()
 	s.CoversTo = r.int64()
-	s.Session = SessionState(r.enum(uint64(SessionClosed)))
-	s.EndCode = TurnCode(r.enum(uint64(CodeHistoryRefused)))
+	if version < 2 {
+		r.enum(4)
+		if code := TurnCode(r.enum(uint64(CodeHistoryRefused))); code == reservedTurnCode {
+			r.fail(fmt.Errorf("reserved turn code %d", code))
+		}
+	} else {
+		if n := r.count(); n > 0 {
+			s.Stops = make([]Stop, n)
+			for i := range s.Stops {
+				s.Stops[i] = Stop{Seq: r.int64(), Asked: r.bool(), Completing: r.bool(), Settled: r.ints()}
+			}
+		}
+		if n := r.count(); n > 0 {
+			s.Awaiting = make([]ChildAsk, n)
+			for i := range s.Awaiting {
+				s.Awaiting[i] = ChildAsk{Child: r.string(), Request: r.int64()}
+			}
+		}
+		if n := r.count(); n > 0 {
+			s.Held = make([]string, n)
+			for i := range s.Held {
+				s.Held[i] = r.string()
+			}
+		}
+		if n := r.count(); n > 0 {
+			s.AwaitingEvidence = make([]EvidenceWait, n)
+			for i := range s.AwaitingEvidence {
+				s.AwaitingEvidence[i] = EvidenceWait{Incarnation: Incarnation{Executor: r.string(), ID: r.string()},
+					LastStarted: r.int64(), Covered: r.int64(), Lost: r.bool()}
+			}
+		}
+		s.Asking = r.int64()
+		s.EvidenceRound = r.int64()
+	}
 	s.Lost = r.bool()
 	if version >= 1 {
 		s.Shown = r.int64()
 	}
-	if s.Code == reservedTurnCode || s.EndCode == reservedTurnCode {
-		r.fail(fmt.Errorf("reserved turn code %d", reservedTurnCode))
+	if s.Code == reservedTurnCode || s.Code == reservedClosedCode {
+		r.fail(fmt.Errorf("reserved turn code %d", s.Code))
 	}
 	if r.err == nil && len(r.buf) > 0 {
 		r.err = fmt.Errorf("%d bytes remain after the fields of layout %d", len(r.buf), version)

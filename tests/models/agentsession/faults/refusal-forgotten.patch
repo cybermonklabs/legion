@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_stop.qnt
++++ b/tests/models/agentsession/protocol_stop.qnt
+@@ -139,7 +139,7 @@
+   action completeRefused: bool = all {
+     stopPending, completing,
+     pendingStops' = pendingStops, stopCount' = stopCount, stopCut' = stopCut, childrenDone' = childrenDone, completing' = false,
+-    waitingInputs' = waitingInputs.union(settlingInputs), stopInputs' = stopInputs,
++    waitingInputs' = waitingInputs, stopInputs' = stopInputs,
+     settlingInputs' = Set(), settledInputs' = settledInputs, consumedInputs' = consumedInputs, retryNeeded' = true,
+     refusedBefore' = true, completedAfterRefusal' = completedAfterRefusal, stoppedOnce' = stoppedOnce,
+     continuedAfterCompletion' = continuedAfterCompletion, badTurnAfterCut' = badTurnAfterCut,

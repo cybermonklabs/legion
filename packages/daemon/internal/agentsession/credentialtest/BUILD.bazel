@@ -1,6 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load(":defs.bzl", "CGROUP_PROBE_ENV", "CGROUP_PROBE_IMAGES", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 # gazelle:exclude slice_a_test.go
+# gazelle:exclude cgroup_probe_test.go
+# gazelle:exclude stop_test.go
 exports_files(
     ["slice_a_test.go"],
     visibility = ["//packages/daemon:__subpackages__"],
@@ -19,12 +22,70 @@ go_library(
         "@com_github_moby_moby_api//types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//wait",
     ],
 )
 
 go_test(
     name = "credentialtest_test",
     size = "small",
-    srcs = ["guest_output_test.go"],
+    srcs = [
+        "container_test.go",
+        "guest_output_test.go",
+    ],
     embed = [":credentialtest"],
+    deps = [
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
+
+# Two real containers, no executor, database, or N4 dependency.
+# keep
+go_test(
+    name = "cgroup_probe_test",
+    size = "small",
+    srcs = ["cgroup_probe_test.go"],
+    data = [
+        "//packages/daemon/cmd/legion-toolreap",
+        "//packages/daemon/internal/agentsession/credentialtest/cgroupprobe:guest",
+    ],
+    deadline = 60,
+    embed = [":credentialtest"],
+    env = CGROUP_PROBE_ENV | {
+        "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath //packages/daemon/internal/agentsession/credentialtest/cgroupprobe:guest)",
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+    },
+    images = CGROUP_PROBE_IMAGES,
+    tags = ["requires-docker"],
+    deps = ["//packages/daemon/internal/testwait"],
+)
+
+# The Stop leg: one container holding a delegated cgroup v2 subtree and a real PostgreSQL 18, so
+# the cases that need both can run. It is manual because it needs a disposable runner's isolated
+# test Docker, like the probe above, and it carries the sim guest, the reaper and the helper.
+# keep
+go_test(
+    name = "stop_test",
+    size = "small",  # keep
+    srcs = ["stop_test.go"],
+    data = [
+        "//packages/daemon/cmd/legion-toolreap",
+        "//packages/daemon/cmd/legion-toolwrap",
+        "//packages/daemon/internal/agentsession/sim:stop_guest",
+    ],
+    deadline = 60,
+    embed = [":credentialtest"],
+    env = CREDENTIAL_ENV | {
+        "LEGION_TEST_STOP_GUEST": "$(rlocationpath //packages/daemon/internal/agentsession/sim:stop_guest)",
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+        "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
+    images = CREDENTIAL_IMAGES,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "requires-docker",
+    ],
 )

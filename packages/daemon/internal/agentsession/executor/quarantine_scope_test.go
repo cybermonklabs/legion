@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -68,9 +69,11 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 	r := newRig(t)
 	const call = "retained"
 	r.log.plan(t, r.sid, call)
+	gen := r.generation()
 	start, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 		CallID: call, ExecutorID: r.e.cfg.ID, ExecutorIncarnation: r.e.incarnation, WorkspaceDir: r.work,
 		PID: init.Process.Pid, PGID: init.Process.Pid, Namespace: true,
+		Generation: gen.number, CgroupID: gen.cgroupID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,10 +116,13 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 		t.Fatalf("session was not set aside: %+v, %v", h, err)
 	}
 	stops, err := r.log.ExecutorStops(ctx, r.e.cfg.ID, uuid.MustParse(r.e.incarnation))
-	if err != nil || len(stops) != 1 || stops[0] != (sessionlog.ExecutorStop{Session: r.sid, Call: call, Epoch: h.Epoch}) {
+	// The stop carries Namespace now that the log records it, and this call is a namespaced one,
+	// so the expectation names it rather than comparing against a zero value the log never writes.
+	want := sessionlog.ExecutorStop{Session: r.sid, Call: call, Epoch: h.Epoch, Namespace: true}
+	if err != nil || len(stops) != 1 || stops[0] != want {
 		t.Fatalf("quarantine did not persist the stop of a completed call: %+v, %v", stops, err)
 	}
-	if _, err := r.e.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: h.Epoch}); err != nil {
+	if _, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: h.Epoch}); err != nil {
 		t.Fatal(err)
 	}
 	if ready, err := unix.Poll(poll, 2000); err != nil || ready != 1 {
@@ -166,7 +172,10 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newRig(t)
+	// A session close is now the log's own sequence — a stop requested, the executor's evidence
+	// appended, the driver's completion — and the executor can only give that evidence from a
+	// delegated subtree. So this case needs one, as the hosted Stop leg provides.
+	r := newRigWithCgroup(t, delegatedCgroupRoot(t))
 	write := func(kind event.Kind, author event.Author, body any) {
 		t.Helper()
 		ev, err := event.New(kind, author, body)
@@ -183,7 +192,13 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 		t.Helper()
 		r.log.plan(t, r.sid, call)
 		init := exec.CommandContext(ctx, "/bin/sh", "-ec", `trap 'exit 0' TERM; setsid "$1" -test.run=^TestRetainedNamespaceServerFixture$ & wait`, "fixture", self)
-		init.Env = []string{"PATH=/bin:/usr/bin", namespaceServerFixture + "=1", toolwrapBinEnv + "=" + toolwrapBin}
+		// The fixture is this test binary again, so its TestMain resolves the same helper
+		// binaries. Without the reaper's path it would try to build one, with no `go` on this
+		// PATH, and die before printing — which arrives here only as an EOF on its stdout.
+		init.Env = []string{
+			"PATH=/bin:/usr/bin", namespaceServerFixture + "=1",
+			toolwrapBinEnv + "=" + toolwrapBin, reaperBinEnv + "=" + reaperBin,
+		}
 		init.SysProcAttr = &syscall.SysProcAttr{
 			Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID,
 			UidMappings: []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}},
@@ -210,9 +225,11 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = unix.Close(fd) })
+		gen := r.generation()
 		write(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 			CallID: call, ExecutorID: r.e.cfg.ID, ExecutorIncarnation: r.e.incarnation, WorkspaceDir: r.work,
 			PID: init.Process.Pid, PGID: init.Process.Pid, Namespace: true,
+			Generation: gen.number, CgroupID: gen.cgroupID,
 		})
 		rec := toolwrap.Record{Session: r.sid, Call: call, Epoch: r.epoch, Namespace: true,
 			State: toolwrap.StateRunning, Supervisor: init.Process.Pid, Output: outputPath(r.dir, r.sid, call)}
@@ -259,10 +276,11 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			t.Fatalf("no durable stop to deliver: %v, %v", stops, err)
 		}
 		for _, stop := range stops {
-			if err := r.e.Kill(ctx, Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch}); err != nil {
+			if err := r.e.Kill(ctx, command.Kill{Session: stop.Session, Call: stop.Call, Epoch: stop.Epoch}); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.log.FinishExecutorStop(ctx, r.e.cfg.ID, inc, stop); err != nil {
+			credential := sessionlog.ExecutorCredential{ExecutorID: r.e.cfg.ID, Incarnation: inc, Token: "test"}
+			if err := r.log.FinishExecutorStop(ctx, credential, stop); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -280,7 +298,7 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			t.Fatalf("executor shutdown stopped a tool boundary: %v", err)
 		}
 		r.e = r.open()
-		got, err := r.e.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"running", "server"}})
+		got, err := r.e.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"running", "server"}})
 		if err != nil || !slices.Equal(got.Live, []string{"running"}) || !slices.Equal(got.Exited, []string{"server"}) {
 			t.Fatalf("restart did not recover both records: %+v, %v", got, err)
 		}
@@ -297,22 +315,38 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 			CallID: "running", Status: event.StatusMayHaveRun, Result: event.TextResult("executor unavailable", true),
 		})
 		write(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled})
-		write(event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed})
+		// The driver requests the stop while no executor holds the session. A request needs no
+		// evidence, so this is what a close looks like from the driver's side when the machine
+		// is down; what it cannot do is complete the stop, because the incarnation below still
+		// owes its evidence and the log refuses a completion until it is in.
+		request := r.requestStop(t)
 		if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
 			t.Fatalf("the witness lost a namespace before the closed session was recovered: %v", err)
 		}
 		r.e = r.open()
+		// The restarted executor is what ends them, and it adopts the incarnation that owes the
+		// evidence rather than declaring it lost.
+		outcomes, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request})
+		if err != nil {
+			t.Fatalf("the restarted executor could not end the closed session: %v", err)
+		}
+		if len(outcomes) == 0 {
+			t.Fatal("the restarted executor answered no outcome for a session that owed evidence")
+		}
 		for _, poll := range [][]unix.PollFd{retained, running} {
 			if ready, err := unix.Poll(poll, 2000); err != nil || ready != 1 {
 				t.Fatalf("restart left a closed session's namespace alive: %d, %v", ready, err)
 			}
+		}
+		if err := r.completeStop(t, request); err != nil {
+			t.Fatalf("the stop did not complete on the restarted executor's evidence: %v", err)
 		}
 		return
 	}
 	oldEpoch := r.epoch
 	r.epoch++
 	r.log.lease(t, r.sid, r.epoch)
-	if err := r.e.Kill(ctx, Kill{Session: r.sid, Epoch: oldEpoch, All: true}); !errors.Is(err, ErrStale) {
+	if err := r.e.Kill(ctx, command.Kill{Session: r.sid, Epoch: oldEpoch, All: true}); !errors.Is(err, command.ErrStale) {
 		t.Fatalf("the old driver obtained a session-wide stop after losing its lease: %v", err)
 	}
 	if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
@@ -330,12 +364,21 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	}
 	r.result("running")
 	write(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled})
-	write(event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed})
+	// The close itself: the owner requests the stop, this executor ends the session's processes
+	// and appends the evidence, and only then may the driver complete it. Writing the completion
+	// directly, as this case used to, says a session closed without anything having ended.
+	request := r.requestStop(t)
+	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); err != nil {
+		t.Fatalf("the executor could not end the closed session: %v", err)
+	}
 	drainStops()
 	if ready, err := unix.Poll(retained, 2000); err != nil || ready != 1 {
 		t.Fatalf("session close left the retained server running: %d, %v", ready, err)
 	}
 	if err := replies(retainedAddr); err == nil {
 		t.Fatal("the retained server still answered after session close")
+	}
+	if err := r.completeStop(t, request); err != nil {
+		t.Fatalf("the stop did not complete on the executor's evidence: %v", err)
 	}
 }

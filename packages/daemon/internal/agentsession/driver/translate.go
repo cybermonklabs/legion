@@ -6,7 +6,6 @@ import (
 	"iter"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
 
@@ -27,21 +26,140 @@ func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.
 		return core.Input{Seq: ev.Seq, Wake: in.Wake}, nil
 	case event.KindCancelRequested:
 		return core.CancelRequested{Seq: ev.Seq}, nil
-	case event.KindCloseRequested:
-		return core.CloseRequested{Seq: ev.Seq}, nil
-	case event.KindCompactRequested:
-		req, err := event.Decode[event.CompactRequested](ev.Body)
+	case event.KindStopRequested:
+		b, err := event.Decode[event.StopRequested](ev.Body)
 		if err != nil {
 			return nil, err
 		}
-		return core.ContextFull{Method: string(req.Method)}, nil
+		var origins []string
+		if b.Origins != nil {
+			origins = make([]string, len(b.Origins))
+		}
+		for i, origin := range b.Origins {
+			origins[i] = origin.String()
+		}
+		return core.StopRequested{Seq: ev.Seq, Origins: origins}, nil
+	case event.KindStopChildren:
+		b, err := event.Decode[event.StopChildren](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		var children []core.ChildAsk
+		if b.Children != nil {
+			children = make([]core.ChildAsk, len(b.Children))
+		}
+		for i, child := range b.Children {
+			children[i] = core.ChildAsk{Child: child.Child.String(), Request: child.ChildRequestSeq}
+		}
+		return core.ChildrenStopping{Seq: ev.Seq, Request: b.RequestSeq, Children: children}, nil
+	case event.KindChildStopped:
+		b, err := event.Decode[event.ChildStopped](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.ChildStopped{Seq: ev.Seq, Child: b.Child.String(), Request: b.ChildRequestSeq}, nil
+	case event.KindStopComplete:
+		b, err := event.Decode[event.StopComplete](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.StopComplete{Seq: ev.Seq, Request: b.RequestSeq}, nil
+	case event.KindHoldSet:
+		b, err := event.Decode[event.HoldSet](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		var origins []string
+		if b.Origins != nil {
+			origins = make([]string, len(b.Origins))
+		}
+		for i, origin := range b.Origins {
+			origins[i] = origin.String()
+		}
+		return core.HoldSet{Seq: ev.Seq, Origins: origins}, nil
+	case event.KindHoldReleased:
+		b, err := event.Decode[event.HoldReleased](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.HoldReleased{Seq: ev.Seq, Origin: b.Origin.String()}, nil
+	case event.KindLaunchReserved:
+		b, err := event.Decode[event.LaunchReserved](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.LaunchReserved{Seq: ev.Seq, Incarnation: coreIncarnation(b.Incarnation)}, nil
+	case event.KindProcessesEnded:
+		b, err := event.Decode[event.ProcessesEnded](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		if b.DrainID != nil {
+			return nil, nil
+		}
+		scope := core.ScopeGeneration
+		if b.Scope == "session_cgroup" {
+			scope = core.ScopeSessionCgroup
+		} else if b.Scope != "" {
+			return nil, fmt.Errorf("unknown evidence scope %q", b.Scope)
+		}
+		return core.ProcessesEnded{Seq: ev.Seq, Incarnation: coreIncarnation(b.Incarnation), Generation: b.Generation, Cutoff: b.Cutoff, Scope: scope}, nil
+	case event.KindEvidenceSettled:
+		b, err := event.Decode[event.EvidenceSettled](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		if !b.Basis.Valid() {
+			return nil, fmt.Errorf("unknown evidence basis %q", b.Basis)
+		}
+		scope := core.ScopeGeneration
+		if b.Basis == event.BasisSessionCgroup {
+			scope = core.ScopeSessionCgroup
+		}
+		return core.ProcessesEnded{Seq: ev.Seq, Incarnation: coreIncarnation(b.Incarnation), Cutoff: b.CoveredThrough, Scope: scope}, nil
+	case event.KindProcessesLost:
+		b, err := event.Decode[event.ProcessesLost](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.ProcessesLost{Seq: ev.Seq, Incarnation: coreIncarnation(b.Incarnation)}, nil
+	case event.KindCallsFenced:
+		b, err := event.Decode[event.CallsFenced](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.CallsFenced{Seq: ev.Seq, Incarnation: coreIncarnation(b.Incarnation)}, nil
+	case event.KindEvidenceAsked:
+		b, err := event.Decode[event.EvidenceAsked](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		var unresolved []core.Incarnation
+		if b.Unresolved != nil {
+			unresolved = make([]core.Incarnation, len(b.Unresolved))
+		}
+		for i, incarnation := range b.Unresolved {
+			unresolved[i] = coreIncarnation(incarnation)
+		}
+		return core.EvidenceAsked{Seq: ev.Seq, Request: b.RequestSeq, Unresolved: unresolved}, nil
+	case event.KindMigrated:
+		return nil, nil
+	case event.KindCompactRequested:
+		_, err := event.Decode[event.CompactRequested](ev.Body)
+		return nil, err
 	case event.KindCompactionFailed:
 		b, err := event.Decode[event.CompactionFailed](ev.Body)
 		if err != nil {
 			return nil, err
 		}
-		if b.Reason == event.ReasonNothingToCompact {
+		if b.RequestSeq != 0 || b.Reason == event.ReasonNothingToCompact {
 			return nil, nil
+		}
+		if b.Reason == event.ReasonStopping {
+			return core.CompactFailed{Stopping: true}, nil
+		}
+		if b.Reason == event.ReasonInterrupted {
+			return core.CompactFailed{Interrupted: true}, nil
 		}
 		return core.CompactFailed{HistoryRefused: b.HistoryRefusalSeq != 0}, nil
 	case event.KindTurnStarted:
@@ -85,7 +203,7 @@ func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.
 		if err != nil {
 			return nil, err
 		}
-		return core.ToolStarted{Seq: ev.Seq, Call: core.CallID(b.CallID)}, nil
+		return core.ToolStarted{Seq: ev.Seq, Call: core.CallID(b.CallID), Incarnation: core.Incarnation{Executor: b.ExecutorID, ID: b.ExecutorIncarnation}}, nil
 	case event.KindToolResult:
 		b, err := ev.toolResult()
 		if err != nil {
@@ -124,20 +242,12 @@ func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.
 			return nil, err
 		}
 		return core.Checkpoint{Seq: ev.Seq, CoversTo: b.CoversToSeq}, nil
-	case event.KindSessionEnded:
-		b, err := event.Decode[event.SessionEnded](ev.Body)
-		if err != nil {
-			return nil, err
-		}
-		code, err := coreCode(b.Code)
-		if err != nil {
-			return nil, err
-		}
-		return core.SessionEnded{Seq: ev.Seq, Code: code}, nil
-	case event.KindChildEndPublished:
-		return core.ChildEndPublished{Seq: ev.Seq}, nil
 	}
 	return nil, nil
+}
+
+func coreIncarnation(i event.Incarnation) core.Incarnation {
+	return core.Incarnation{Executor: i.ExecutorID, ID: i.Incarnation.String()}
 }
 
 func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
@@ -318,7 +428,6 @@ var turnCodes = []struct {
 	{event.CodeModelRefused, core.CodeModelRefused},
 	{event.CodeProviderError, core.CodeProviderError},
 	{event.CodeRefusedLoop, core.CodeRefusedLoop},
-	{event.CodeClosed, core.CodeClosed},
 	{event.CodeOutputLimit, core.CodeOutputLimit},
 	{event.CodeStepLimit, core.CodeStepLimit},
 	{event.CodeHistoryRefused, core.CodeHistoryRefused},
@@ -358,17 +467,4 @@ func faultOf(c event.TurnCode) core.Fault {
 		return core.FaultHistoryRefused
 	}
 	return core.FaultProviderError
-}
-
-func text(items []event.Item) string {
-	var b strings.Builder
-	for _, item := range items {
-		if item.Type != event.ItemMessage || item.Role != event.RoleAssistant {
-			continue
-		}
-		for _, p := range item.Content {
-			b.WriteString(p.Text + p.Refusal)
-		}
-	}
-	return b.String()
 }

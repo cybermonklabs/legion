@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -28,7 +30,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -137,7 +141,7 @@ func TestAnOutputDirHasOneExecutor(t *testing.T) {
 func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	inherited, err := unix.FcntlInt(r.e.locks[0].Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	inherited, err := unix.FcntlInt(uintptr(r.e.locks[0].lock.Fd()), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,11 +199,11 @@ func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("the executor did not detect the lost call")
 		}
-		if err := r.e.Err(); !errors.Is(err, ErrRecordDirLost) || !strings.Contains(err.Error(), "lost-call") {
+		if err := r.e.Err(); !errors.Is(err, command.ErrRecordDirLost) || !strings.Contains(err.Error(), "lost-call") {
 			t.Fatalf("Err() = %v, want ErrRecordDirLost naming lost-call", err)
 		}
 		err := r.e.Run(testwait.Context(t), r.command("too-late", shellArgs{Command: "touch too-late"}))
-		if !errors.Is(err, ErrRecordDirLost) {
+		if !errors.Is(err, command.ErrRecordDirLost) {
 			t.Fatalf("Run answered %v, want ErrRecordDirLost", err)
 		}
 		if _, ok := r.log.started(t, r.sid, "too-late"); ok || fileExists(r.file("too-late")) {
@@ -211,8 +215,8 @@ func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(r.dir, ".identity"), []byte(uuid.NewString()+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch})
-		if !errors.Is(err, ErrRecordDirLost) {
+		_, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch})
+		if !errors.Is(err, command.ErrRecordDirLost) {
 			t.Fatalf("Reconcile answered %v, want ErrRecordDirLost", err)
 		}
 		select {
@@ -229,7 +233,7 @@ func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 		if err := os.WriteFile(r.dir, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "not-running", Epoch: r.epoch}); !errors.Is(err, ErrRecordDirLost) {
+		if err := r.e.Kill(testwait.Context(t), command.Kill{Session: r.sid, Call: "not-running", Epoch: r.epoch}); !errors.Is(err, command.ErrRecordDirLost) {
 			t.Fatalf("Kill answered %v, want ErrRecordDirLost", err)
 		}
 	})
@@ -258,10 +262,10 @@ func TestNoStopAfterRecordLoss(t *testing.T) {
 		t.Fatal("the executor did not report record loss")
 	}
 	assertAlive()
-	stop := Kill{Session: r.sid, Call: "lost-call", Epoch: r.epoch}
+	stop := command.Kill{Session: r.sid, Call: "lost-call", Epoch: r.epoch}
 	err := r.e.Kill(ctx, stop)
 	assertAlive()
-	if !errors.Is(err, ErrRecordDirLost) {
+	if !errors.Is(err, command.ErrRecordDirLost) {
 		t.Fatalf("stop on the lost executor: %v, want ErrRecordDirLost", err)
 	}
 	if err := r.e.Close(); err != nil {
@@ -289,7 +293,7 @@ func TestADroppedStartingRecordDoesNotLoseTheExecutor(t *testing.T) {
 	if err := os.WriteFile(rec.Output, make([]byte, ChunkSize), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"held"}}
+	cmd := command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"held"}}
 	if got, err := r.e.Reconcile(testwait.Context(t), cmd); err != nil || len(got.Live) != 1 {
 		t.Fatalf("Reconcile = %+v, %v; want held live", got, err)
 	}
@@ -394,7 +398,8 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	}
 	e, err := New(Config{
 		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: cmp.Or(r.toolwrap, toolwrapBin),
-		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
+		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper, Token: "test",
+		Reaper: reaperBin, TrustReadOnlyUnmapped: true,
 		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf, FollowGiveUp: r.followGiveUp,
 		EnableToolNamespaces: r.namespaces,
 	})
@@ -402,8 +407,11 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
-	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
-		ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
+		Executor:    sessionlog.Executor{ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:     "rig-host",
+		Evidence:    "reaper",
+		RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -412,36 +420,48 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	return e
 }
 
+// generation opens this session's reaper generation through the executor's own admission path,
+// so a test that writes a tool_started of its own names the generation and cgroup the log
+// recorded. It seeds nothing: this is the call Run itself makes.
+func (r *rig) generation() *generation {
+	r.t.Helper()
+	gen, err := r.e.openGeneration(testwait.Context(r.t), r.e.sessionState(r.sid), r.sid, r.epoch)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return gen
+}
+
 type shellArgs struct {
 	Command string `json:"command"`
 	Stdin   string `json:"stdin,omitempty"`
 }
 
-func shell(name string, args json.RawMessage) (Program, error) {
+func shell(name string, args json.RawMessage) (command.Program, error) {
 	if name == "read" || name == "write" {
-		return Program{File: name, Stdin: args}, nil
+		return command.Program{File: name, Stdin: args}, nil
 	}
 	if name != "sh" {
-		return Program{}, fmt.Errorf("no tool %q", name)
+		return command.Program{}, fmt.Errorf("no tool %q", name)
 	}
 	var a shellArgs
 	if err := json.Unmarshal(args, &a); err != nil {
-		return Program{}, err
+		return command.Program{}, err
 	}
-	p := Program{Argv: []string{"sh", "-c", a.Command}}
+	p := command.Program{Argv: []string{"sh", "-c", a.Command}}
 	if a.Stdin != "" {
 		p.Stdin = []byte(a.Stdin)
 	}
 	return p, nil
 }
 
-func (r *rig) command(call string, a shellArgs) Run {
+func (r *rig) command(call string, a shellArgs) command.Run {
 	r.log.plan(r.t, r.sid, call)
 	args, err := json.Marshal(a)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	return command.Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
 }
 
 func (r *rig) run(call, command string) {
@@ -675,7 +695,7 @@ func TestNewRefusesNonLinuxBeforeOpeningDirectories(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "records")
 	cfg := Config{
-		ID: "executor-test", Dir: dir, Toolwrap: toolwrapBin,
+		ID: "executor-test", Dir: dir, Toolwrap: toolwrapBin, Token: "test",
 		Resolve: shell, Log: fileStateCloseFeed{notices: make(chan sessionlog.Notice)}, Start: procgroup.NoReaper,
 	}
 	e, err := newOnOS(&cfg, "darwin")
@@ -718,7 +738,7 @@ func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := toolwrapBeside(self)
-	_, err = New(Config{ID: "executor-test", Dir: t.TempDir(), Resolve: shell, Log: newTestLog(t), Start: procgroup.NoReaper})
+	_, err = New(Config{ID: "executor-test", Dir: t.TempDir(), Token: "test", Resolve: shell, Log: newTestLog(t), Start: procgroup.NoReaper})
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("New with no Toolwrap, beside a test binary with no %s, answered %v; want a refusal naming %s", ToolwrapName, err, want)
 	}
@@ -882,7 +902,7 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	r := newRigIn(t, t.TempDir(), nil)
 	dir := r.work
 	ctx := testwait.Context(t)
-	command := func(call, name, cwd string, args json.RawMessage) Run {
+	command := func(call, name, cwd string, args json.RawMessage) command.Run {
 		r.log.plan(t, r.sid, call)
 		wire, err := json.Marshal(map[string]any{
 			"session": r.sid, "epoch": r.epoch, "call": call, "name": name, "reply": int64(1),
@@ -891,7 +911,7 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var run Run
+		var run command.Run
 		if err := json.Unmarshal(wire, &run); err != nil {
 			t.Fatal(err)
 		}
@@ -954,7 +974,7 @@ func TestReconcileOneMalformedRecordDoesNotHideARunningCall(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"state":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := r.e.Reconcile(testwait.Context(t), Reconcile{
+	got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{
 		Session: r.sid, Epoch: r.epoch, Calls: []string{"malformed", "running"},
 	})
 	if err != nil || len(got.Missing) != 1 || got.Missing[0] != "malformed" ||
@@ -1035,7 +1055,7 @@ func TestKillOfAnExitedRecordStopsItsVerifiedGroup(t *testing.T) {
 	if err := toolwrap.WriteRecord(path, record); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err == nil ||
+	if err := r.e.Kill(testwait.Context(t), command.Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err == nil ||
 		!toolwrap.Alive(child, childStart) {
 		t.Fatalf("Kill trusted an exited record with no matching process identity: %v", err)
 	}
@@ -1050,7 +1070,7 @@ func TestKillOfAnExitedRecordStopsItsVerifiedGroup(t *testing.T) {
 	if err := toolwrap.WriteRecord(path, record); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err != nil {
+	if err := r.e.Kill(testwait.Context(t), command.Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err != nil {
 		t.Fatal(err)
 	}
 	if toolwrap.Alive(child, childStart) {
@@ -1090,7 +1110,7 @@ func TestKillCallProcessGroup(t *testing.T) {
 		r.run("group", treeScript)
 		grandchild, start := r.pidIn("grandchild.pid")
 		t.Cleanup(func() { _ = syscall.Kill(grandchild, syscall.SIGKILL) })
-		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "group", Epoch: r.epoch}); err != nil {
+		if err := r.e.Kill(testwait.Context(t), command.Kill{Session: r.sid, Call: "group", Epoch: r.epoch}); err != nil {
 			t.Fatal(err)
 		}
 		testwait.Eventually(t, "the grandchild to die", func() bool { return !toolwrap.Alive(grandchild, start) })
@@ -1121,7 +1141,7 @@ func TestAStaleEpochRunStartsNothing(t *testing.T) {
 	r.run("live", `touch live-ran`)
 	testwait.Eventually(t, "the live Run's tool to run", func() bool { return fileExists(r.file("live-ran")) })
 	r.epoch = 1
-	if err := r.e.Run(testwait.Context(t), r.command("older", shellArgs{Command: `true`})); !errors.Is(err, ErrStale) {
+	if err := r.e.Run(testwait.Context(t), r.command("older", shellArgs{Command: `true`})); !errors.Is(err, command.ErrStale) {
 		t.Fatalf("a Run at epoch 1 after one at epoch 2 answered %v, want ErrStale", err)
 	}
 }
@@ -1143,7 +1163,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		}
 		_ = r.e.Close()
 		r.e = r.open()
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"long"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"long"}})
 		if err != nil || len(got.Live) != 1 || got.Live[0] != "long" {
 			t.Fatalf("Reconcile answered %+v, %v; want long live", got, err)
 		}
@@ -1164,7 +1184,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		}
 		testwait.Eventually(t, "toolwrap to record the exit", func() bool { return r.record("ended").State == toolwrap.StateExited })
 		r.e = r.open()
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"ended"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"ended"}})
 		if err != nil || len(got.Exited) != 1 {
 			t.Fatalf("Reconcile answered %+v, %v; want ended exited", got, err)
 		}
@@ -1188,7 +1208,7 @@ func TestReconcileFromRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.e = r.open()
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"lost"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"lost"}})
 		if err != nil || len(got.Missing) != 1 || len(got.Live)+len(got.Exited) != 0 {
 			t.Fatalf("Reconcile answered %+v, %v; want lost missing", got, err)
 		}
@@ -1207,7 +1227,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		if err := toolwrap.WriteRecord(path, &toolwrap.Record{State: toolwrap.StateStarting, Session: r.sid, Call: "unstarted", Epoch: 1, Supervisor: dead.Process.Pid, SupervisorStart: 1}); err != nil {
 			t.Fatal(err)
 		}
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"unstarted"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"unstarted"}})
 		if err != nil || len(got.Missing) != 1 || fileExists(path) {
 			t.Fatalf("Reconcile answered %+v, %v, record left %v; want unstarted missing and its record gone", got, err, fileExists(path))
 		}
@@ -1216,7 +1236,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		stdin, rec := r.held("held", heldTouch, "", nil)
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"held"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"held"}})
 		if err != nil || len(got.Live) != 1 || got.Live[0] != "held" {
 			t.Fatalf("Reconcile answered %+v, %v; want held live while its toolwrap lives", got, err)
 		}
@@ -1230,11 +1250,11 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.held("cancelled", heldTouch, "", nil)
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"cancelled"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"cancelled"}})
 		if err != nil || len(got.Live) != 1 {
 			t.Fatalf("Reconcile answered %+v, %v; want cancelled live", got, err)
 		}
-		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "cancelled", Epoch: r.epoch}); err != nil {
+		if err := r.e.Kill(testwait.Context(t), command.Kill{Session: r.sid, Call: "cancelled", Epoch: r.epoch}); err != nil {
 			t.Fatal(err)
 		}
 		r.requireNotStarted("cancelled")
@@ -1243,7 +1263,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		_, rec := r.held("killed", heldTouch, "", nil)
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"killed"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"killed"}})
 		if err != nil || len(got.Live) != 1 {
 			t.Fatalf("Reconcile answered %+v, %v; want killed live", got, err)
 		}
@@ -1258,11 +1278,11 @@ func TestReconcileFromRecords(t *testing.T) {
 		r.run("kept", waitForGo)
 		rec := r.record("kept")
 		r.log.lease(t, r.sid, 2)
-		got, err := r.e.Reconcile(testwait.Context(t), Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"kept"}})
+		got, err := r.e.Reconcile(testwait.Context(t), command.Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"kept"}})
 		if err != nil || len(got.Live) != 1 {
 			t.Fatalf("the new driver's Reconcile answered %+v, %v; want kept live", got, err)
 		}
-		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "kept", Epoch: 1}); !errors.Is(err, ErrStale) {
+		if err := r.e.Kill(testwait.Context(t), command.Kill{Session: r.sid, Call: "kept", Epoch: 1}); !errors.Is(err, command.ErrStale) {
 			t.Fatalf("the old driver's Kill answered %v, want ErrStale", err)
 		}
 		if !toolwrap.Alive(rec.PID, rec.Start) {
@@ -1431,20 +1451,20 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	const token = "the-executor's-token"
-	if _, err := Handler(r.e, ""); err == nil {
+	if _, err := command.Handler(r.e, ""); err == nil {
 		t.Fatal("a handler with no token was made, which would let every caller in")
 	}
-	handler, err := Handler(r.e, token)
+	handler, err := command.Handler(r.e, token)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	client := NewClient(server.URL, token, server.Client())
+	client := command.NewClient(server.URL, token, server.Client())
 	ctx := testwait.Context(t)
 	for _, bearer := range []string{"", "another-token"} {
 		run := r.command("unauthorized-"+strconv.Itoa(len(bearer)), shellArgs{Command: `touch unauthorized-ran`})
-		if err := NewClient(server.URL, bearer, server.Client()).Run(ctx, run); !errors.Is(err, ErrUnauthorized) {
+		if err := command.NewClient(server.URL, bearer, server.Client()).Run(ctx, run); !errors.Is(err, command.ErrUnauthorized) {
 			t.Fatalf("a Run with the bearer %q answered %v, want ErrUnauthorized", bearer, err)
 		}
 		if fileExists(r.file("unauthorized-ran")) || r.record(run.Call) != nil {
@@ -1454,21 +1474,21 @@ func TestTheClientCarriesTheProtocol(t *testing.T) {
 	if err := client.Run(ctx, r.command("remote", shellArgs{Command: waitForGo})); err != nil {
 		t.Fatal(err)
 	}
-	got, err := client.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"remote", "unknown"}})
+	got, err := client.Reconcile(ctx, command.Reconcile{Session: r.sid, Epoch: 2, Calls: []string{"remote", "unknown"}})
 	if err != nil || len(got.Live) != 1 || got.Live[0] != "remote" || len(got.Missing) != 1 || got.Missing[0] != "unknown" {
 		t.Fatalf("Reconcile answered %+v, %v; want remote live and unknown missing", got, err)
 	}
-	if err := client.Kill(ctx, Kill{Session: r.sid, Call: "remote", Epoch: 1}); !errors.Is(err, ErrStale) {
+	if err := client.Kill(ctx, command.Kill{Session: r.sid, Call: "remote", Epoch: 1}); !errors.Is(err, command.ErrStale) {
 		t.Fatalf("a stale Kill answered %v, want ErrStale", err)
 	}
-	if err := client.Run(ctx, r.command("stale", shellArgs{Command: `true`})); !errors.Is(err, ErrStale) {
+	if err := client.Run(ctx, r.command("stale", shellArgs{Command: `true`})); !errors.Is(err, command.ErrStale) {
 		t.Fatalf("a Run at epoch 1 after epoch 2 answered %v, want ErrStale", err)
 	}
 	r.epoch = 2
 	if err := client.Run(ctx, r.command("fenced", shellArgs{Command: `true`})); !errors.Is(err, sessionlog.ErrFenced) {
 		t.Fatalf("a Run at epoch 2 with the lease at 1 answered %v, want ErrFenced", err)
 	}
-	if err := client.Kill(ctx, Kill{Session: r.sid, Call: "remote", Epoch: 2}); err != nil {
+	if err := client.Kill(ctx, command.Kill{Session: r.sid, Call: "remote", Epoch: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if res := r.result("remote"); res.Status != event.StatusCancelled {
@@ -1501,13 +1521,13 @@ func TestRunOverHTTPRefusesCallsWithResults(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			const token = "the-executor's-token"
-			handler, err := Handler(r.e, token)
+			handler, err := command.Handler(r.e, token)
 			if err != nil {
 				t.Fatal(err)
 			}
 			server := httptest.NewServer(handler)
 			t.Cleanup(server.Close)
-			client := NewClient(server.URL, token, server.Client())
+			client := command.NewClient(server.URL, token, server.Client())
 			ctx := testwait.Context(t)
 
 			run := r.command("settled", shellArgs{Command: `touch first-run`})

@@ -601,18 +601,22 @@ func TestChildResumesOnAnotherDriver(t *testing.T) {
 		return h.LeaseOwner == replacement.role && h.Epoch > start.Epoch
 	})
 	r.file("work/audit-child-go", "")
-	end := r.waitEvent(child, "the child to end after takeover", event.KindSessionEnded, nil)
-	if end.Epoch <= start.Epoch || decode[event.SessionEnded](t, end).Code != event.CodeDone {
+	end := r.waitEvent(child, "the child to end after takeover", event.KindTurnEnded, nil)
+	if end.Epoch <= start.Epoch || decode[event.TurnEnded](t, end).Code != event.CodeDone {
 		t.Fatalf("child ended without finishing on the replacement epoch: %+v", end)
 	}
 	checkParent()
-	wake := r.waitEvent(parent, "the parent on its original lease to receive the child's end", event.KindInput, func(e event.Event) bool {
+	resultPlan := r.waitEvent(child, "the child to plan send_result", event.KindToolPlanned, func(ev event.Event) bool {
+		return ev.Epoch == end.Epoch && decode[event.ToolPlanned](t, ev).Name == "send_result"
+	})
+	resultCall := decode[event.ToolPlanned](t, resultPlan).CallID
+	wake := r.waitEvent(parent, "the parent on its original lease to receive the child's result", event.KindInput, func(e event.Event) bool {
 		in := decode[event.Input](t, e)
-		return in.Source == event.SourceChildEnd && in.DeliveryID == event.ChildEndDeliveryID(child)
+		return in.Source == event.SourceChildResult && in.Wake && resultCall != "" && in.SourceCall == resultCall && in.DeliveryID == event.ChildResultDeliveryID(child, resultCall)
 	})
 	checkParent()
 	r.file("work/audit-parent-go", "")
-	r.waitEvent(parent, "the parent to take the delivered child end", event.KindTurnEnded, func(e event.Event) bool {
+	r.waitEvent(parent, "the parent to take the delivered child result", event.KindTurnEnded, func(e event.Event) bool {
 		return e.Epoch == parentEpoch && containsSeq(decode[event.TurnEnded](t, e).InputSeqs, wake.Seq)
 	})
 }

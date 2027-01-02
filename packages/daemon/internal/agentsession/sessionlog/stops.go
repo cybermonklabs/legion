@@ -12,9 +12,10 @@ import (
 // ExecutorStop is a pending stop for a call whose terminal result is already in the log.
 // Epoch fences the stop, but does not identify the obligation; Session and Call do.
 type ExecutorStop struct {
-	Session uuid.UUID
-	Call    string
-	Epoch   int64
+	Session   uuid.UUID
+	Call      string
+	Epoch     int64
+	Namespace bool
 }
 
 // ExecutorStops lists pending stops for the executor's live registration. An old or absent
@@ -23,7 +24,10 @@ func (l *PG) ExecutorStops(ctx context.Context, id string, incarnation uuid.UUID
 	var stops []ExecutorStop
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		stops = stops[:0]
-		rows, err := tx.Query(ctx, pg.Read(`select stop.session_id, stop.call_id, greatest(stop.epoch, s.lease_epoch)
+		rows, err := tx.Query(ctx, pg.Read(`select stop.session_id, stop.call_id, greatest(stop.epoch, s.lease_epoch),
+			coalesce((select started.body ->> 'namespace' = 'true' from events started
+				where started.session_id = stop.session_id and started.call_id = stop.call_id
+				and started.kind = 'tool_started' limit 1), false)
 			from executor_stops stop
 			join executors e on e.id = stop.executor_id
 			join sessions s on s.id = stop.session_id
@@ -35,7 +39,7 @@ func (l *PG) ExecutorStops(ctx context.Context, id string, incarnation uuid.UUID
 		defer rows.Close()
 		for rows.Next() {
 			var stop ExecutorStop
-			if err := rows.Scan(&stop.Session, &stop.Call, &stop.Epoch); err != nil {
+			if err := rows.Scan(&stop.Session, &stop.Call, &stop.Epoch, &stop.Namespace); err != nil {
 				return err
 			}
 			stops = append(stops, stop)
@@ -50,20 +54,26 @@ func (l *PG) ExecutorStops(ctx context.Context, id string, incarnation uuid.UUID
 
 // FinishExecutorStop acknowledges a completed stop without changing the call's result.
 // An acknowledgement from the current registration may be repeated; stale registrations fail.
-func (l *PG) FinishExecutorStop(ctx context.Context, id string, incarnation uuid.UUID, stop ExecutorStop) error {
+func (l *PG) FinishExecutorStop(ctx context.Context, reporter ExecutorCredential, stop ExecutorStop) error {
+	if reporter.ExecutorID == "" || reporter.Incarnation == uuid.Nil || reporter.Token == "" {
+		return ErrFenced
+	}
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if err := redactBearerErrors(ctx, tx); err != nil {
+			return err
+		}
 		var current bool
-		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_finish_executor_stop($1, $2, $3, $4)`,
-			id, incarnation, stop.Session, stop.Call)).Scan(&current); err != nil {
+		if err := tx.QueryRow(ctx, pg.Write(`select public.agentsession_finish_executor_stop_v2($1, $2, $3, $4, $5)`,
+			reporter.ExecutorID, reporter.Incarnation, bearerParameter{token: reporter.Token}, stop.Session, stop.Call)).Scan(&current); err != nil {
 			return err
 		}
 		if !current {
-			return ErrNoExecutor
+			return ErrFenced
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("sessionlog: finish stop for executor %s, session %s call %s: %w", id, stop.Session, stop.Call, err)
+		return fmt.Errorf("sessionlog: finish stop for executor %s, session %s call %s: %w", reporter.ExecutorID, stop.Session, stop.Call, err)
 	}
 	return nil
 }

@@ -50,9 +50,15 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 			t.Fatalf("count=%d reason=%q error=%v; want count=%d setAside=%v", h.FaultCount, h.QuarantineReason, err, count, setAside)
 		}
 	}
+	// The fixture's reaper reservation already sits in the log, so the unchanged history these
+	// faults share is the head the bootstrap left, not an empty session.
+	setup, err := l.Head(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	first := acquire()
-	fault(first, 0)
-	fault(first, 0)
+	fault(first, setup.HeadSeq)
+	fault(first, setup.HeadSeq)
 	check(1, false)
 	release(first)
 	second := acquire()
@@ -65,7 +71,7 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	}
 	head := seq[len(seq)-1]
 	fault(first, head)
-	fault(second, 0)
+	fault(second, setup.HeadSeq)
 	check(1, false)
 	fault(second, head)
 	check(1, false)
@@ -390,33 +396,5 @@ func TestABuildThatCannotReadStaysOutUntilTheHistoryChanges(t *testing.T) {
 	meet()
 	if _, err := old.Acquire(ctx, sid, "fixture"); err != nil {
 		t.Fatalf("a fixture's lease was kept out: %v", err)
-	}
-}
-
-// EndedOrSetAside names exactly those of the given sessions that ended or are set aside: not a
-// live one, nor a set-aside session it was not asked about.
-func TestEndedOrSetAsideNamesEndedAndSetAsideSessions(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	l := openLog(t, time.Minute)
-	ended, aside, live, other := newSession(t, l), newSession(t, l), newSession(t, l), newSession(t, l)
-	epoch := acquire(t, l, ended, "driver")
-	mustWrite(t, l, ended, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
-	for _, sid := range []uuid.UUID{aside, other} {
-		if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-			_, err := tx.Exec(ctx, pg.Write(`update sessions set quarantined = true, quarantined_at = clock_timestamp(),
-				fault_reason = 'set aside by the test', fault_count = 1 where id = $1`, sid))
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	byID := func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) }
-	got, err := l.EndedOrSetAside(ctx, []uuid.UUID{ended, aside, live})
-	slices.SortFunc(got, byID)
-	want := []uuid.UUID{ended, aside}
-	slices.SortFunc(want, byID)
-	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("EndedOrSetAside = %v, %v; want %v", got, err, want)
 	}
 }

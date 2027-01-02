@@ -31,6 +31,7 @@ func runHarness(t *testing.T, files []File, env ...string) {
 	t.Helper()
 	for _, binary := range []struct{ env, path string }{
 		{"LEGION_HARNESS_E2E_HARNESS", "/legion-harness"},
+		{"LEGION_HARNESS_E2E_TOOLREAP", "/legion-toolreap"},
 		{"LEGION_HARNESS_E2E_TOOLWRAP", "/legion-toolwrap"},
 		{"LEGION_HARNESS_E2E_MOCKMODEL", "/mockmodel"},
 	} {
@@ -39,7 +40,7 @@ func runHarness(t *testing.T, files []File, env ...string) {
 	files = append(files, File{
 		Source: os.Getenv("LEGION_HARNESS_E2E_SCENARIO"), GuestPath: GuestDir + "/testdata/scenario.yaml", Mode: 0o644,
 	})
-	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"run", "split"}, files, append(env, postgres+"="+os.Getenv(postgres))...)
+	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"run", "split"}, files, append(env, postgres+"="+os.Getenv(postgres)))
 }
 
 func TestToolIdentity(t *testing.T) {
@@ -51,6 +52,8 @@ func TestToolIdentity(t *testing.T) {
 		"a_held_child_refuses_capabilities/file",
 	}
 	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), leaves, []File{{
+		Source: os.Getenv("LEGION_TEST_TOOLREAP"), GuestPath: "/legion-toolreap", Env: "LEGION_TEST_TOOLREAP", Mode: 0o755,
+	}, {
 		Source: os.Getenv("LEGION_TEST_TOOLWRAP"), GuestPath: "/legion-toolwrap", Env: "LEGION_TEST_TOOLWRAP", Mode: 0o755,
-	}}, postgres+"="+os.Getenv(postgres))
+	}}, []string{postgres + "=" + os.Getenv(postgres)})
 }

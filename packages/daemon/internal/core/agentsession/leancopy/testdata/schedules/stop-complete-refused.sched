@@ -1,0 +1,8 @@
+hold_set 1 "root"
+input 2 wake
+stop_requested 3
+children_stopping 4 3
+complete_refused 3
+retry_stops
+stop_complete 5 3
+hold_released 6 "root"

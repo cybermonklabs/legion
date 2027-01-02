@@ -33,4 +33,13 @@ theorem valid :
     (stepEarly ready (.toolResult 8 "a" .ok)).2 = [.endTurn .done [1] "a"] := by
   decide
 
+/--
+info: 'AgentSession.Faults.EndsTurnEarly.breaks_endsTurnAfterAllResults' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms breaks_endsTurnAfterAllResults
+/-- info: 'AgentSession.Faults.EndsTurnEarly.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
+
 end AgentSession.Faults.EndsTurnEarly

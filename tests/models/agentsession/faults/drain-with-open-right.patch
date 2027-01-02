@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -136,7 +136,7 @@
+     val r = cgroupReceipt(i, k)
+     all {
+       not(drainIssued.contains(r)),
+-      openRights(i, r.instance) == Set(),
++      true,
+       drainIssued' = drainIssued.union(Set(r)),
+       // The coverage is private to the drain: it snapshots every sealed reservation of this
+       // incarnation once its outside rights are closed, and no row carries it.

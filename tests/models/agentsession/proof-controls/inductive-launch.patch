@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -415,7 +415,7 @@
+       badLaunch' = (badLaunch or sealedAdmission(currentInc)),
+     },
+     lastStart' = lastStart,
+-    lastReserve' = lastReserve.set(currentInc, lastReserve.get(currentInc) + 1),
++    lastReserve' = lastReserve.set(currentInc, lastReserve.get(currentInc) + 2),
+     drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+     claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch, dupLaunch' = dupLaunch,
+     badDrain' = badDrain, drainIssued' = drainIssued,

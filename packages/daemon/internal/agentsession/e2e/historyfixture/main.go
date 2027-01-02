@@ -125,8 +125,10 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		return uuid.Nil, err
 	}
 	fixture = *snapshot.Head.Spec.Workspace
-	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{
-		ID: fixture.ExecutorID, URL: "http://127.0.0.1:1", Token: uuid.NewString(),
+	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Registration{
+		Executor: sessionlog.Executor{ID: fixture.ExecutorID, URL: "http://127.0.0.1:1", Token: uuid.NewString(), Incarnation: uuid.New()},
+		HostRef:  "fixture:" + fixture.ExecutorID,
+		Evidence: "fence_only",
 	})
 	if err != nil {
 		return uuid.Nil, err
@@ -166,7 +168,7 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		w.sink = copied
 	}
 	w.start = event.ToolStarted{
-		ExecutorID: fixture.ExecutorID, WorkspaceDir: fixture.Dir, ExecutorIncarnation: incarnation.String(),
+		ExecutorID: fixture.ExecutorID, WorkspaceDir: fixture.Dir, ExecutorIncarnation: incarnation.String(), Generation: 1,
 	}
 	w.fillPools()
 	if o.compressiblePrefix {
@@ -319,7 +321,7 @@ func (w *writer) write(evs ...event.Event) ([]int64, error) {
 }
 
 func (w *writer) finished(head int64) error {
-	if w.state.Seq != head || w.state.Phase != core.Idle || w.state.Session != core.SessionOpen ||
+	if w.state.Seq != head || w.state.Phase != core.Idle || len(w.state.Stops)+len(w.state.Held) != 0 ||
 		len(w.state.Started)+len(w.state.Taken)+len(w.state.Joined)+len(w.state.Waiting) != 0 || w.state.Compacting {
 		return fmt.Errorf("history ends at seq %d, and the core at seq %d did not finish idle with no pending input or compaction", head, w.state.Seq)
 	}

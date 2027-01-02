@@ -1,8 +1,8 @@
 # checkpoint-splits-pair: a compaction covers the whole log, also a reply whose calls have no
 # result yet: refutes CheckpointKeepsPairs.
---- a/tests/models/agentsession/protocol.qnt
-+++ b/tests/models/agentsession/protocol.qnt
-@@ -364,7 +364,7 @@ module protocol {
+--- a/tests/models/agentsession/protocol_driver.qnt
++++ b/tests/models/agentsession/protocol_driver.qnt
+@@ -217,7 +217,7 @@
      val F = CALLS.filter(c => finished(c))
      val good = P.filter(c => plannedBefore.get(c).subseteq(doneBefore.get(c)))
      val latest = good.filter(c => good.forall(c2 => replyNo.get(c2) <= replyNo.get(c)))

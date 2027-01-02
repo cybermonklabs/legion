@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -68,18 +69,6 @@ func treeOf(root *cobra.Command) string {
 	return out.String()
 }
 
-func TestHarnessTreeGolden(t *testing.T) {
-	t.Parallel()
-	root := newHarnessRoot(&bytes.Buffer{}, &bytes.Buffer{})
-	want, err := os.ReadFile(treeGolden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := treeOf(root); got != string(want) {
-		t.Fatalf("harness command tree changed:\n--- got\n%s--- want\n%s", got, want)
-	}
-}
-
 func TestHarnessHelpCompletion(t *testing.T) {
 	t.Parallel()
 	command := func(args ...string) *exec.Cmd {
@@ -87,7 +76,10 @@ func TestHarnessHelpCompletion(t *testing.T) {
 		cmd.Env = append(os.Environ(), testMainEnv+"=1")
 		return cmd
 	}
-	want := []string{"client", "driver", "executor", "gateway", "migrate", "quarantine", "run"}
+	want := []string{"client", "driver", "gateway", "migrate", "quarantine"}
+	if runtime.GOOS == "linux" {
+		want = []string{"client", "driver", "executor", "gateway", "migrate", "quarantine", "run", "setup-host"}
+	}
 	for _, completion := range []string{"__complete", "__completeNoDesc"} {
 		out, err := command(completion, "help", "").Output()
 		if err != nil {

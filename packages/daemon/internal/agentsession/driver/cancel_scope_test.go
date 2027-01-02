@@ -1,3 +1,5 @@
+//go:build linux
+
 package driver
 
 import (
@@ -6,35 +8,39 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-type namespacedExecutors struct {
-	sessionlog.Log
-	id string
-}
-
-func (l namespacedExecutors) ToolExecutors(context.Context, uuid.UUID) ([]string, error) {
-	return []string{l.id}, nil
-}
-
 type recordingKill struct {
-	executor.Commander
+	command.Commander
 	mu    sync.Mutex
-	kills []executor.Kill
+	kills []command.Kill
+	ends  int
 }
 
-func (e *recordingKill) Kill(ctx context.Context, k executor.Kill) error {
+func (e *recordingKill) Kill(ctx context.Context, k command.Kill) error {
 	e.mu.Lock()
 	e.kills = append(e.kills, k)
 	e.mu.Unlock()
 	return e.Commander.Kill(ctx, k)
+}
+
+func (e *recordingKill) EndProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
+	e.mu.Lock()
+	e.ends++
+	e.mu.Unlock()
+	return e.Commander.EndProcesses(ctx, r)
+}
+
+func (e *recordingKill) endRequests() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ends
 }
 
 func (e *recordingKill) sessionWide() (n int) {
@@ -48,9 +54,6 @@ func (e *recordingKill) sessionWide() (n int) {
 	return n
 }
 
-// A cancel stops only the calls running at that moment: it sends no session-wide stop, which
-// would end what earlier finished calls left running. Closing the session sends one. Control:
-// a stopToolScopes call after the cancel_applied write fails the first check.
 func TestACancelSendsNoSessionWideStop(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
@@ -59,9 +62,8 @@ func TestACancelSendsNoSessionWideStop(t *testing.T) {
 	}
 	rec := &recordingKill{Commander: r.exec}
 	r.start("driver", func(c *Config) {
-		c.Log = namespacedExecutors{Log: r.log, id: r.ws.ExecutorID}
-		c.Executor = func(context.Context, string) (executor.Commander, error) { return rec, nil }
-		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return rec, nil }
+		c.Executor = func(context.Context, string) (command.Commander, error) { return rec, nil }
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return rec, nil }
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "start", "go")
@@ -72,15 +74,15 @@ func TestACancelSendsNoSessionWideStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.await(sid, "the cancelled turn to end", turnEnded(1))
-	if n := rec.sessionWide(); n != 0 {
-		t.Fatalf("a turn cancel sent %d session-wide stops; want none", n)
+	if n, broad := rec.endRequests(), rec.sessionWide(); n != 0 || broad != 0 {
+		t.Fatalf("a turn cancel sent %d end requests and %d all-calls kills; want none", n, broad)
 	}
-	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
-		event.CloseRequested{DeliveryID: "close"}), sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	r.await(sid, "the closed session to end", kind(event.KindSessionEnded))
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "session close to send its stop", func() bool {
-		return rec.sessionWide() == 1
+	r.await(sid, "the stop to complete", kind(event.KindStopComplete))
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "stop to send its end request", func() bool {
+		return rec.endRequests() == 1
 	})
 }

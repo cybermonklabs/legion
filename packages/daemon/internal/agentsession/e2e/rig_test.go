@@ -34,6 +34,7 @@ import (
 
 var binaries = map[string]struct{ env, pkg string }{
 	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/sjawhar/legion/daemon/cmd/legion-harness"},
+	"legion-toolreap": {"LEGION_HARNESS_E2E_TOOLREAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolreap"},
 	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
 	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
 	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
@@ -480,7 +481,9 @@ func (r *rig) executorArgs(id, addr, records, output string) []string {
 }
 
 func (r *rig) toolArgs(records, output string) []string {
-	args := []string{"--record-dir", records, "--output-dir", output, "--toolwrap", binary(r.t, "legion-toolwrap")}
+	// These harnesses run under the test's sandbox, which may hide root; the reapers they start
+	// then trust root's read-only directories by the opt-in a production harness never gives.
+	args := []string{"--record-dir", records, "--output-dir", output, "--toolwrap", binary(r.t, "legion-toolwrap"), "--toolreap", binary(r.t, "legion-toolreap"), "--trust-read-only-unmapped"}
 	if r.toolUser != "" {
 		args = append(args, "--tool-user", r.toolUser)
 	}

@@ -22,6 +22,15 @@ files and its human tier through the local secretsd daemon, which asks for a Yub
 installation tokens for `github-app` secrets.
 The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
 
+## Harness database statement logging
+
+The harness's PostgreSQL calls bind executor bearer tokens as parameters. Disable bound-parameter
+capture for the harness database logins, including successful statements: set PostgreSQL's
+`log_parameter_max_length` and `log_parameter_max_length_on_error` to `0`, and configure database
+proxies, audit extensions and query tracers not to record bound values. The harness also disables
+error-parameter logging transaction-locally for its bearer-bearing calls. It cannot override a
+server or proxy that records parameters for successful statements.
+
 ## Rebuilt role resources
 
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.

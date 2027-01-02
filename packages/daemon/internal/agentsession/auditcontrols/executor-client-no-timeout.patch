@@ -1,12 +1,11 @@
-diff --git a/packages/daemon/internal/agentsession/driver/driver.go b/packages/daemon/internal/agentsession/driver/driver.go
 --- a/packages/daemon/internal/agentsession/driver/driver.go
 +++ b/packages/daemon/internal/agentsession/driver/driver.go
-@@ -67,7 +67,7 @@ func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
+@@ -44,7 +44,7 @@
  	if timeout <= 0 {
  		timeout = DefaultExecutorCallTimeout
  	}
--	return executor.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
-+	return executor.NewDirectory(log.ResolveExecutor, &http.Client{})
+-	return command.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
++	return command.NewDirectory(log.ResolveExecutor, &http.Client{})
  }
  
- // Config is a driver's setting. Log, Executor, Owner and Agents are required.
+ type Config struct {

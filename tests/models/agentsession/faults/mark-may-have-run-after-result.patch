@@ -1,9 +1,9 @@
 # mark-may-have-run-after-result: a driver marks may-have-run every call its Reconcile answered
 # missing, also one whose result reached the log and whose record the executor then deleted:
 # refutes OneResultPerCall.
---- a/tests/models/agentsession/protocol.qnt
-+++ b/tests/models/agentsession/protocol.qnt
-@@ -219,7 +219,7 @@ module protocol {
+--- a/tests/models/agentsession/protocol_driver.qnt
++++ b/tests/models/agentsession/protocol_driver.qnt
+@@ -19,7 +19,7 @@
    action markMayHaveRun(d: str): bool = all {
      drvPhase.get(d) == "reconciled",
      fenceOk(drvEpoch.get(d)),

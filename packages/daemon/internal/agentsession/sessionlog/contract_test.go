@@ -45,6 +45,11 @@ func mustWrite(t *testing.T, l *PG, sid uuid.UUID, epoch int64, evs ...event.Eve
 	return seqs
 }
 
+func testRegistration(e Executor) Registration {
+	e.Incarnation = uuid.New()
+	return Registration{Executor: e, HostRef: "host:test:b1", Evidence: "reaper", RecordDirID: uuid.New()}
+}
+
 func registeredToolWorkspace(t *testing.T, l *PG, id string) (uuid.UUID, event.ToolStarted) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -57,11 +62,58 @@ func registeredToolWorkspace(t *testing.T, l *PG, id string) (uuid.UUID, event.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	incarnation, err := l.RegisterExecutor(ctx, Executor{ID: id, URL: "http://127.0.0.1:1", Token: "test"})
+	incarnation, err := l.RegisterExecutor(ctx, testRegistration(Executor{ID: id, URL: "http://127.0.0.1:1", Token: "test"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sid, event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, ExecutorIncarnation: incarnation.String()}
+	return sid, openGenerationFor(t, l, sid, id, dir, incarnation)
+}
+
+// openGenerationFor opens generation 1 of an executor on a session the way production does: the
+// executor takes the right to create its reaper, then hands that right to the reaper it started.
+func openGenerationFor(t *testing.T, l *PG, sid uuid.UUID, id, dir string, incarnation uuid.UUID) event.ToolStarted {
+	t.Helper()
+	ctx := testwait.Context(t)
+	epoch := acquire(t, l, sid, "fixture")
+	reporter := ExecutorCredential{ExecutorID: id, Incarnation: incarnation, Token: "test"}
+	reaper := fixtureReaperRequest(sid, id)
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, reaper); err != nil {
+		t.Fatalf("open the fixture's generation: %v", err)
+	}
+	if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("the executor took the right to create its reaper: %v, %v", granted, err)
+	}
+	if err := l.HandoffLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatalf("hand the fixture's reaper ticket to the reaper: %v", err)
+	}
+	if err := l.Release(ctx, sid, epoch); err != nil {
+		t.Fatal(err)
+	}
+	return event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, Generation: 1, CgroupID: 1,
+		ExecutorIncarnation: incarnation.String()}
+}
+
+// reaperForker is the identity the fixture's reaper records when it takes its own fork right.
+func reaperForker() Forker {
+	return Forker{PID: 4100, StartTicks: 991, BootID: "boot-1", PIDNamespace: 4026531836, CgroupNamespace: 4026531835}
+}
+
+// executorForker is the executor's own process, which takes the right to create the reaper and
+// is never the process that forks a tool.
+func executorForker() Forker {
+	return Forker{PID: 4040, StartTicks: 77, BootID: "boot-1", PIDNamespace: 4026531836, CgroupNamespace: 4026531835}
+}
+
+// fixtureReaperRequest is the reaper reservation registeredToolWorkspace takes, named so that a
+// test can close it when it needs the generation's outside rights drained.
+func fixtureReaperRequest(sid uuid.UUID, id string) LaunchRequest {
+	return LaunchRequest{
+		AttemptID:  uuid.NewSHA1(uuid.NameSpaceOID, []byte("fixture-reaper:"+sid.String()+":"+id)),
+		LaunchKind: "reaper", Generation: 1,
+		LauncherID: uuid.NewSHA1(uuid.NameSpaceOID, []byte("fixture-launcher:"+sid.String()+":"+id)),
+	}
 }
 
 func TestExecutorStartRequiresLiveRegistrationAndClaimedWorkspace(t *testing.T) {
@@ -107,7 +159,7 @@ func TestExecutorStartRequiresLiveRegistrationAndClaimedWorkspace(t *testing.T) 
 		t.Fatal(err)
 	}
 	refuse(t, valid, "registration")
-	next, err := l.RegisterExecutor(ctx, Executor{ID: valid.ExecutorID, URL: "http://127.0.0.1:1", Token: "test"})
+	next, err := l.RegisterExecutor(ctx, testRegistration(Executor{ID: valid.ExecutorID, URL: "http://127.0.0.1:1", Token: "test"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,11 +245,11 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	}
 	mustAppend(t, gw, sid, input(t, "d1", true, "do it"), AppendOpts{})
 	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}
-	first, err := exe.RegisterExecutor(ctx, endpoint)
+	first, err := exe.RegisterExecutor(ctx, testRegistration(endpoint))
 	if err != nil || first == uuid.Nil {
 		t.Fatalf("the executor registered incarnation %s, %v", first, err)
 	}
-	incarnation, err := exe.RegisterExecutor(ctx, endpoint)
+	incarnation, err := exe.RegisterExecutor(ctx, testRegistration(endpoint))
 	if err != nil || incarnation == uuid.Nil || incarnation == first {
 		t.Fatalf("the executor registered incarnation %s on restart, %v; want a new one", incarnation, err)
 	}
@@ -216,7 +268,23 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	mustWrite(t, drv, sid, epoch,
 		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{1}}),
 		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "c1", Name: "bash", Placement: event.PlacementExecutor}))
-	start := event.ToolStarted{CallID: "c1", ExecutorID: "exec-1", WorkspaceDir: workdir, ExecutorIncarnation: first.String()}
+	// The executor opens generation 1 with its own credential, as production does before a call:
+	// it reserves the reaper, takes that right and hands it to the reaper it starts.
+	reporter := ExecutorCredential{ExecutorID: "exec-1", Incarnation: incarnation, Token: "secret"}
+	reaper := fixtureReaperRequest(sid, "exec-1")
+	if _, err := exe.ReserveToolAttempt(ctx, sid, reporter, epoch, reaper); err != nil {
+		t.Fatalf("the executor reserved its reaper: %v", err)
+	}
+	if granted, err := exe.ConsumeLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		executorForker()); err != nil || !granted {
+		t.Fatalf("the executor took the right to create its reaper: %v, %v", granted, err)
+	}
+	if err := exe.HandoffLaunchTicket(ctx, sid, reporter, reaper.AttemptID, reaper.LauncherID,
+		"reaper", reaperForker()); err != nil {
+		t.Fatalf("the executor handed that right to its reaper: %v", err)
+	}
+	start := event.ToolStarted{CallID: "c1", ExecutorID: "exec-1", WorkspaceDir: workdir, Generation: 1, CgroupID: 1,
+		ExecutorIncarnation: first.String()}
 	if _, err := exe.Write(ctx, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start)); !errors.Is(err, ErrWriter) ||
 		!strings.Contains(err.Error(), "registration") {
 		t.Fatalf("the superseded executor could start a tool: %v", err)
@@ -234,7 +302,8 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone, InputSeqs: []int64{1}}))
 
 	snap, err := rd.Load(ctx, sid)
-	if err != nil || snap.Head.HeadSeq != 7 || len(snap.Tail) != 7 || len(snap.Head.PendingInputs) != 0 {
+	// The log holds the turn's six events and the reservation the executor opened before them.
+	if err != nil || snap.Head.HeadSeq != 8 || len(snap.Tail) != 8 || len(snap.Head.PendingInputs) != 0 {
 		t.Fatalf("the reader loaded seq %d with %d events, pending %v, %v", snap.Head.HeadSeq, len(snap.Tail), snap.Head.PendingInputs, err)
 	}
 	if out, err := rd.Chunks(ctx, sid, "c1", 0, 1); err != nil || string(out) != "out\x00" {
@@ -569,15 +638,15 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 
 	ref := &event.WorkspaceRef{ExecutorID: "exec-1", Dir: "/work/x"}
 	set := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: "ws-1", Workspace: ref, Reason: event.WorkspacePause})
-	closing := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-1", Reason: "done"})
+	stopping := mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-1", Reason: "done"})
 	for range 2 {
 		mustAppend(t, l, parent, set, AppendOpts{})
-		mustAppend(t, l, parent, closing, AppendOpts{})
+		mustAppend(t, l, parent, stopping, AppendOpts{})
 	}
 	snap, err = l.Load(ctx, parent)
-	if err != nil || snap.Head.HeadSeq != last+2 || snap.Head.Spec.Workspace == nil || *snap.Head.Spec.Workspace != *ref || !snap.Head.ClosePending {
-		t.Fatalf("after a workspace and a close sent twice: seq %d (want %d), workspace %+v, close %v, %v",
-			snap.Head.HeadSeq, last+2, snap.Head.Spec.Workspace, snap.Head.ClosePending, err)
+	if err != nil || snap.Head.Spec.Workspace == nil || *snap.Head.Spec.Workspace != *ref || len(snap.Head.StopPending) != 1 {
+		t.Fatalf("after a workspace and a stop sent twice: seq %d, workspace %+v, pending %v, %v",
+			snap.Head.HeadSeq, snap.Head.Spec.Workspace, snap.Head.StopPending, err)
 	}
 	mustAppend(t, l, parent, mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: "ws-2", Reason: event.WorkspaceRelease}), AppendOpts{})
 	if snap, err = l.Load(ctx, parent); err != nil || snap.Head.Spec.Workspace != nil {
@@ -587,15 +656,19 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 		t.Fatalf("a cancel with no delivery id: %v, want ErrWriter", err)
 	}
 
+	// The children below are created under a parent with no pending stop.
+	if snap, err = l.Load(ctx, parent); err != nil || len(snap.Head.StopPending) != 1 {
+		t.Fatalf("the parent holds %v, %v; want its one pending stop", snap.Head.StopPending, err)
+	}
+	answerStop(t, l, parent, snap.Head.StopPending[0])
+
 	var children []uuid.UUID
-	for i, detached := range []bool{false, true, false} {
-		child, err := l.Create(ctx, testOwner, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Detached: detached, Agent: "a", AgentDigest: "d", Depth: 1})
+	for i := range 3 {
+		child, err := createUnder(t, l, testOwner, SessionSpec{Parent: &parent, Key: fmt.Sprint("call-", i), Agent: "a", AgentDigest: "d", Depth: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !detached {
-			children = append(children, child)
-		}
+		children = append(children, child)
 	}
 	if got, err := l.Children(ctx, parent); err != nil || !slices.Equal(got, children) {
 		t.Fatalf("children %v, %v; want %v", got, err, children)
@@ -740,11 +813,12 @@ func TestTheRegistriesKeepDefinitionsAndExecutors(t *testing.T) {
 		{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "one"},
 		{ID: "exec-1", URL: "http://127.0.0.1:2", Token: "two"},
 	} {
-		incarnation, err := l.RegisterExecutor(ctx, e)
+		reg := testRegistration(e)
+		e.Incarnation = reg.Incarnation
+		_, err := l.RegisterExecutor(ctx, reg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.Incarnation = incarnation
 		if got, err := l.ResolveExecutor(ctx, e.ID); err != nil || got != e {
 			t.Fatalf("resolve after registering %+v: %+v, %v", e, got, err)
 		}
@@ -754,17 +828,17 @@ func TestTheRegistriesKeepDefinitionsAndExecutors(t *testing.T) {
 	}
 }
 
-// A compaction request and a close request committed while no Wake listens are found by the first
-// sweep of a Wake started later, and a checkpoint, a compaction_failed and a session's end each
-// answer theirs.
+// A compaction request and a stop request committed while no Wake listens are found by the first
+// sweep of a Wake started later, and a checkpoint, a compaction_failed and a stop's completion
+// each answer theirs.
 func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	compact, closing := newSession(t, l), newSession(t, l)
-	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), AppendOpts{})
-	mustAppend(t, l, closing, mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "x1", Reason: "done"}), AppendOpts{})
+	compactSeq, _ := mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), AppendOpts{})
+	stopSeq, _ := mustAppend(t, l, closing, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "x1", Reason: "done"}), AppendOpts{})
 	woken, err := l.Wake(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -779,15 +853,18 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 		}
 	}
 	epoch := acquire(t, l, compact, "driver")
-	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodSoft}))
+	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver,
+		event.Checkpoint{Method: event.MethodSoft, RequestSeq: compactSeq}))
 	answered := unfinished(t, l, compact)
-	mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c2"}), AppendOpts{})
+	secondSeq, _ := mustAppend(t, l, compact, mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "c2"}), AppendOpts{})
 	asked := unfinished(t, l, compact)
 	mustWrite(t, l, compact, epoch, mustEvent(t, event.KindCompactionFailed, event.AuthorDriver,
-		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
+		event.CompactionFailed{RequestSeq: secondSeq, Order: []event.Method{event.MethodSoft},
+			Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
-	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))
+	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "x1"}))
 	if answered || !asked || failed || unfinished(t, l, closing) {
 		t.Fatalf("unfinished after the checkpoint %v, after a second request %v, after its failure %v, after the end %v; want false, true, false, false",
 			answered, asked, failed, unfinished(t, l, closing))
@@ -840,6 +917,20 @@ func TestACancelAppliedDefaultsToCancelledAndStopsLaterStarts(t *testing.T) {
 	}
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
 		event.CancelApplied{Turn: 1, Code: event.CodeCostLimit}))
+	reg := testRegistration(Executor{ID: "cancel-reservation", URL: "http://127.0.0.1:1", Token: "test"})
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	reapGeneration(t, l, sid, reporter, epoch, 1, 77)
+	req := LaunchRequest{AttemptID: uuid.New(), LauncherID: uuid.New(), LaunchKind: "call", CallID: "c1", Generation: 1, CgroupID: 77}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("reservation after cancellation: %v", err)
+	}
+	req.CallID = "c2"
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
+		t.Fatalf("other turn: %v", err)
+	}
 	old := event.Event{Kind: event.KindCancelApplied, Author: event.AuthorDriver, Body: []byte(`{"turn":2,"killed":[]}`)}
 	oldSeq := mustWrite(t, l, sid, epoch, old)[0]
 	evs, err := l.Range(ctx, sid, oldSeq, oldSeq)
@@ -910,18 +1001,20 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	epoch = acquire(t, l, sid, "next-driver")
-	current, err := l.RegisterExecutor(ctx, endpoint)
+	current, err := l.RegisterExecutor(ctx, testRegistration(endpoint))
 	if err != nil || current == first {
 		t.Fatalf("replacement incarnation: %s, %v", current, err)
 	}
 	registered.ExecutorIncarnation = current.String()
 	stop := ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch}
 	checkStops(first)
-	if err := l.FinishExecutorStop(ctx, endpoint.ID, first, stop); !errors.Is(err, ErrNoExecutor) {
+	// Every executor door answers a credential that is not current the same way (ErrFenced), and
+	// TestNamespaceAcknowledgementNeedsCredentialAndNotifiesOnce holds the other three doors to it.
+	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: first, Token: endpoint.Token}, stop); !errors.Is(err, ErrFenced) {
 		t.Fatalf("stale executor acknowledged a stop: %v", err)
 	}
 	checkStops(current, stop)
-	if err := l.FinishExecutorStop(ctx, endpoint.ID, current, stop); err != nil {
+	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: current, Token: endpoint.Token}, stop); err != nil {
 		t.Fatal(err)
 	}
 	checkStops(current)
@@ -950,34 +1043,37 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 	mustWrite(t, l, sid, epoch, cancel)
 	late := ExecutorStop{Session: sid, Call: "late-cancel", Epoch: epoch}
 	checkStops(current, late)
-	if err := l.FinishExecutorStop(ctx, endpoint.ID, current, late); err != nil {
+	if err := l.FinishExecutorStop(ctx, ExecutorCredential{ExecutorID: endpoint.ID, Incarnation: current, Token: endpoint.Token}, late); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, l, sid, epoch, cancel)
 	checkStops(current)
 }
 
-// An ended session takes no gateway input of any kind, under the row's lock, while a repeat of a
-// delivery committed before the end is still answered with its first entry.
-func TestAnEndedSessionTakesNoInput(t *testing.T) {
+// A stopped session keeps every gateway input for its next turn, under the row's lock, and a
+// repeat of a delivery committed before the stop is still answered with its first entry.
+func TestAStoppedSessionKeepsItsInput(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
 	sid := newSession(t, l)
 	before, _ := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{})
+	stopSeq, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+		event.StopRequested{DeliveryID: "stop-1", Reason: "test"}), AppendOpts{})
 	epoch := acquire(t, l, sid, "driver")
-	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindStopComplete, event.AuthorDriver,
+		event.StopComplete{RequestSeq: stopSeq, DeliveryID: "stop-1", SettledInputSeqs: []int64{before}}))
 	for _, in := range []event.Event{
 		input(t, "after", true, "x"),
-		mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-after"}),
+		mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-after", Reason: "again"}),
 		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-after"}),
 	} {
-		if _, _, err := l.AppendInput(ctx, sid, testOwner, in, AppendOpts{}); !errors.Is(err, ErrEnded) {
-			t.Fatalf("a %s after the end: %v, want ErrEnded", in.Kind, err)
+		if _, _, err := l.AppendInput(ctx, sid, testOwner, in, AppendOpts{}); err != nil {
+			t.Fatalf("a %s after the stop: %v, want it kept", in.Kind, err)
 		}
 	}
-	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
-		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
+	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{}); !dup || seq != before {
+		t.Fatalf("a repeat of a delivery from before the stop answered %d, %v; want %d, true", seq, dup, before)
 	}
 }
 
@@ -1004,7 +1100,7 @@ func TestATurnEndsWithATurnCode(t *testing.T) {
 			t.Fatalf("after ending turn %d with %q: open turn %d, error %v; want no open turn", turn, code, snap.Head.OpenTurn, err)
 		}
 	}
-	for _, code := range []event.TurnCode{event.CodeClosed, ""} {
+	for _, code := range []event.TurnCode{"closed", ""} {
 		if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver,
 			event.TurnEnded{Turn: 99, Code: code})); !errors.Is(err, ErrWriter) {
 			t.Fatalf("a turn ended with %q: %v, want ErrWriter", code, err)
@@ -1120,5 +1216,47 @@ func TestLostRunResultRefusesLateExecutorStart(t *testing.T) {
 	}
 	if h := actorHead(t, l, sid); h.HeadSeq != seqs[0] || slices.Contains(h.OpenCalls, "late") {
 		t.Fatalf("late start moved the head or reopened the call: %+v", h)
+	}
+}
+
+func TestCancelQueuesEveryKilledCall(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "cancel-queues")
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	for _, call := range []string{"finished", "running"} {
+		start.CallID, start.Generation, start.CgroupID = call, 1, 101
+		mustWrite(t, l, sid, epoch,
+			mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: call, Name: "bash", Placement: event.PlacementExecutor}),
+			mustEvent(t, event.KindToolStarted, event.AuthorExecutor, start))
+	}
+	mustWrite(t, l, sid, epoch,
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "driver", Name: "notes", Placement: event.PlacementDriver}),
+		mustEvent(t, event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: "driver"}))
+	result := mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "finished", Status: event.StatusOK})
+	if _, err := l.AppendResult(ctx, sid, result); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
+		event.CancelApplied{Turn: 1, Code: event.CodeCancelled, Killed: []string{"finished", "running", "driver"}}))
+	incarnation := uuid.MustParse(start.ExecutorIncarnation)
+	stops, err := l.ExecutorStops(ctx, start.ExecutorID, incarnation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := make([]string, 0, len(stops))
+	for _, stop := range stops {
+		calls = append(calls, stop.Call)
+	}
+	if !slices.Equal(calls, []string{"finished", "running"}) {
+		t.Fatalf("a killed call got no obligation: got %v", calls)
+	}
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolResult, event.AuthorDriver,
+		event.ToolResult{CallID: "running", Status: event.StatusMayHaveRun}))
+	stopsAfter, err := l.ExecutorStops(ctx, start.ExecutorID, incarnation)
+	if err != nil || len(stopsAfter) != 2 {
+		t.Fatalf("may_have_run duplicated an owed obligation: %v, %v", stopsAfter, err)
 	}
 }

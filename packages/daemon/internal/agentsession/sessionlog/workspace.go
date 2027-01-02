@@ -56,7 +56,7 @@ func resolveDirectory(dir string) (string, error) {
 
 const directoryClaimsSQL = `with claims as (
 	select id, owner, root_id, workspace ->> 'dir' as dir from sessions
-		where state = 'open' and workspace ->> 'executor_id' = $1
+		where workspace ->> 'executor_id' = $1
 	union
 	select s.id, s.owner, s.root_id, started.dir from sessions s
 		cross join lateral unnest(s.open_calls) as open(call_id)
@@ -78,19 +78,21 @@ const directoryClaimsSQL = `with claims as (
 		) started
 		where stop.executor_id = $1
 	)
-	select id, owner, dir from claims where id <> $2
-	  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`
+	select id, owner, root_id, dir from claims where id <> $2`
 
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, root uuid.UUID, operator bool, except uuid.UUID) error {
 	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionWorkspace, ws.ExecutorID)); err != nil {
 		return err
 	}
-	if operator {
-		return nil
-	}
 	authority, err := directoryOwner(ctx, tx, owner.String(), root)
 	if err != nil {
 		return err
+	}
+	if err := checkLegacyHolds(ctx, tx, ws, authority); err != nil {
+		return err
+	}
+	if operator {
+		return nil
 	}
 	dir := ws.Dir
 	conflict := func(sid uuid.UUID) error {
@@ -99,40 +101,106 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 	type claim struct {
 		sid   uuid.UUID
 		owner string
+		dir   string
 	}
-	var indirect []claim
-	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
+	// held says the claimant's own authority already holds exactly this directory. An operator may
+	// join a directory another owner holds, and that joined claim does not evict the holder from
+	// its own directory; a different directory overlapping it is still a conflict.
+	held := false
+	var direct, indirect []claim
+	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c claim
-		var otherDir string
-		if err := rows.Scan(&c.sid, &c.owner, &otherDir); err != nil {
+		var otherRoot uuid.UUID
+		if err := rows.Scan(&c.sid, &c.owner, &otherRoot, &c.dir); err != nil {
 			return err
 		}
-		otherDir = filepath.Clean(otherDir)
-		if !containsDirectory(dir, otherDir) && !containsDirectory(otherDir, dir) {
+		c.dir = filepath.Clean(c.dir)
+		if c.owner == authority.actor && (c.owner != "service:unrecorded" || otherRoot == authority.legacyRoot) {
+			held = held || c.dir == dir
+			continue
+		}
+		if !containsDirectory(dir, c.dir) && !containsDirectory(c.dir, dir) {
 			continue
 		}
 		if strings.HasPrefix(c.owner, "session:") {
 			indirect = append(indirect, c)
 		} else {
-			return conflict(c.sid)
+			direct = append(direct, c)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// Resolve the session-owned claims first: one of them may be my own authority's hold on this
+	// very directory, which is what lets a shared directory be claimed again.
 	for _, c := range indirect {
 		otherOwner, err := directoryOwner(ctx, tx, c.owner, uuid.Nil)
 		if err != nil {
 			return err
 		}
-		if otherOwner != authority {
-			return conflict(c.sid)
+		if otherOwner == authority {
+			held = held || c.dir == dir
+			continue
 		}
+		direct = append(direct, c)
+	}
+	for _, c := range direct {
+		if held && c.dir == dir {
+			continue
+		}
+		return conflict(c.sid)
+	}
+	return nil
+}
+
+func checkLegacyHolds(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, authority directoryAuthority) error {
+	rows, err := tx.Query(ctx, pg.Read(`select h.executor_ids, h.directories, s.owner, s.root_id
+		from legacy_holds h left join sessions s on s.id = h.session
+		where $1 = any(h.executor_ids)`, ws.ExecutorID))
+	if err != nil {
+		return err
+	}
+	type hold struct {
+		executors, directories []string
+		owner                  *string
+		root                   *uuid.UUID
+	}
+	var matches []hold
+	for rows.Next() {
+		var h hold
+		if err := rows.Scan(&h.executors, &h.directories, &h.owner, &h.root); err != nil {
+			rows.Close()
+			return err
+		}
+		for _, dir := range h.directories {
+			dir = filepath.Clean(dir)
+			if containsDirectory(ws.Dir, dir) || containsDirectory(dir, ws.Dir) {
+				matches = append(matches, h)
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, h := range matches {
+		if h.owner != nil && h.root != nil {
+			heldBy, err := directoryOwner(ctx, tx, *h.owner, *h.root)
+			if err != nil {
+				return err
+			}
+			if heldBy == authority {
+				continue
+			}
+		}
+		return fmt.Errorf("directory %s is held by legacy executors %v: %w", ws.Dir, h.executors, ErrBusy)
 	}
 	return nil
 }

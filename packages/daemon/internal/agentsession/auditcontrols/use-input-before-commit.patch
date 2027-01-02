@@ -1,7 +1,6 @@
-diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages/daemon/internal/agentsession/driver/children.go
 --- a/packages/daemon/internal/agentsession/driver/children.go
 +++ b/packages/daemon/internal/agentsession/driver/children.go
-@@ -8,9 +8,11 @@ import (
+@@ -8,9 +8,11 @@
  	"strings"
  
  	"github.com/google/uuid"
@@ -12,9 +11,9 @@ diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages
 +	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
  	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
- 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
-@@ -26,8 +28,9 @@ func (r *refusal) Error() string { return r.err.Error() }
- // commits the child, its pinned agent definition reference and its first wake input together.
+ )
+@@ -23,8 +25,9 @@
+ 
  func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
  	body, path, err := s.d.cfg.Agents(c.Agent)
 +	var def agentdef.Definition
@@ -24,10 +23,11 @@ diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages
  	}
  	if err != nil {
  		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
-@@ -45,6 +48,17 @@ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() er
+@@ -41,6 +44,17 @@
+ 	}
  	if err := start(); err != nil {
  		return uuid.Nil, err
- 	}
++	}
 +	if routes, err := modelcall.Routes(s.d.cfg.Deployment, def); err == nil && len(routes) != 0 {
 +		caller := s.d.cfg.Model
 +		if caller == nil {
@@ -38,7 +38,6 @@ diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages
 +			Input: []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: c.Task}}}},
 +			OutputTokens: s.d.cfg.OutputTokens, Time: s.d.cfg.ModelTime,
 +		})
-+	}
+ 	}
  	child, err := s.log().CreateTaskChild(ctx, spec, s.lease.epoch, c.Task)
  	if err != nil {
- 		err = fmt.Errorf("create the child: %w", err)

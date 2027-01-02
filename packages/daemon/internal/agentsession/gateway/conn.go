@@ -4,19 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/json"
-	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -36,20 +31,16 @@ type conn struct {
 	ended       map[uuid.UUID]bool
 	mine        []string
 	actor       event.Actor
+	toolUser    string
 	legion      bool
 	arrivals    int64
 	uncommitted map[string]map[int64]*pendingPrompt
+	unanswered  map[string]map[int64]*pendingPrompt
 	promptIDs   map[string]promptRef
-}
-
-type pendingPrompt struct {
-	done chan struct{}
-	id   string
-}
-
-type promptRef struct {
-	sid     string
-	arrival int64
+	stops       map[string]map[int64]chan struct{}
+	stopIDs     map[string]promptRef
+	marks       map[int64]receiptMark
+	markIDs     map[string]int64
 }
 
 var (
@@ -62,7 +53,10 @@ func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event
 	ctx, cancel := context.WithCancelCause(ctx)
 	return &conn{
 		g: g, id: uuid.New(), callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
-		streams: map[uuid.UUID]*stream{}, ended: map[uuid.UUID]bool{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
+		streams: map[uuid.UUID]*stream{}, ended: map[uuid.UUID]bool{},
+		uncommitted: map[string]map[int64]*pendingPrompt{}, unanswered: map[string]map[int64]*pendingPrompt{},
+		promptIDs: map[string]promptRef{}, stops: map[string]map[int64]chan struct{}{}, stopIDs: map[string]promptRef{},
+		marks: map[int64]receiptMark{}, markIDs: map[string]int64{},
 	}
 }
 
@@ -95,95 +89,6 @@ func (c *conn) optedIn() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.legion
-}
-
-const arrivalKey = "dev.theorem.legion.gateway/arrival"
-
-const promptCommitWait = 10 * time.Second
-
-func (c *conn) arrive(method, sid, id string) int64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.arrivals++
-	if method == acp.AgentMethodSessionPrompt {
-		if c.uncommitted[sid] == nil {
-			c.uncommitted[sid] = map[int64]*pendingPrompt{}
-		}
-		c.uncommitted[sid][c.arrivals] = &pendingPrompt{done: make(chan struct{}), id: id}
-		if id != "" {
-			c.promptIDs[id] = promptRef{sid: sid, arrival: c.arrivals}
-		}
-	}
-	return c.arrivals
-}
-
-func (c *conn) committed(sid string, arrival int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.clearLocked(sid, arrival)
-}
-
-func (c *conn) responded(id string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ref, ok := c.promptIDs[id]; ok {
-		c.clearLocked(ref.sid, ref.arrival)
-	}
-}
-
-func (c *conn) pendingPrompts() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.promptIDs) > 0
-}
-
-func (c *conn) clearLocked(sid string, arrival int64) {
-	p, ok := c.uncommitted[sid][arrival]
-	if !ok {
-		return
-	}
-	close(p.done)
-	delete(c.uncommitted[sid], arrival)
-	if len(c.uncommitted[sid]) == 0 {
-		delete(c.uncommitted, sid)
-	}
-	if ref, ok := c.promptIDs[p.id]; ok && ref == (promptRef{sid: sid, arrival: arrival}) {
-		delete(c.promptIDs, p.id)
-	}
-}
-
-func (c *conn) awaitPrompts(ctx context.Context, sid string, arrival int64) {
-	c.mu.Lock()
-	var earlier []chan struct{}
-	for a, p := range c.uncommitted[sid] {
-		if a < arrival {
-			earlier = append(earlier, p.done)
-		}
-	}
-	c.mu.Unlock()
-	if len(earlier) == 0 {
-		return
-	}
-	timeout := time.NewTimer(promptCommitWait)
-	defer timeout.Stop()
-	for _, done := range earlier {
-		select {
-		case <-done:
-		case <-timeout.C:
-			c.g.opts.Logger.Warn("gateway: a cancel stopped waiting for an earlier prompt's input", "session", sid)
-			return
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-func arrivalOf(meta acp.Meta) int64 {
-	var arrival int64
-	if raw, ok := meta[arrivalKey]; ok {
-		_ = json.Unmarshal(raw, &arrival)
-	}
-	return arrival
 }
 
 func (c *conn) actorOf(meta acp.Meta) (event.Actor, error) {
@@ -244,6 +149,10 @@ func (c *conn) releaseLive(bytes int64) { c.liveBytes.Add(-bytes) }
 func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.streamLocked(sid, next)
+}
+
+func (c *conn) streamLocked(sid uuid.UUID, next int64) *stream {
 	if s, ok := c.streams[sid]; ok {
 		return s
 	}
@@ -254,12 +163,60 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	return s
 }
 
-// Initialize states loadSession, session/close, the prompt content this agent takes, the Legion
-// extensions and how session/load replays in agentCapabilities._meta, the token method on a
-// listener's connection, and, as the steering convention puts it, steering in the answer's own
-// _meta. A client whose capabilities' _meta holds legionacp.KeyExtensions gets
-// legionacp.MethodTurnEnded; to others, which may answer an unknown notification with an error,
-// none is sent.
+func (c *conn) waitStream(sid uuid.UUID, next int64) *stream {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.streamLocked(sid, next)
+	s.waitRefs++
+	return s
+}
+
+func (c *conn) releaseWait(s *stream) {
+	c.mu.Lock()
+	s.waitRefs--
+	c.mu.Unlock()
+}
+
+func (c *conn) waitStreamThrough(ctx context.Context, sid uuid.UUID, seq int64) error {
+	c.mu.Lock()
+	s := c.streams[sid]
+	if s != nil {
+		s.waitRefs++
+	}
+	c.mu.Unlock()
+	if s == nil {
+		return nil
+	}
+	defer c.releaseWait(s)
+	s.kickNow()
+	return s.waitThrough(ctx, seq)
+}
+
+func (c *conn) releaseSubscription(ctx context.Context, sid uuid.UUID) error {
+	c.mu.Lock()
+	s := c.streams[sid]
+	if s == nil || s.waitRefs != 0 {
+		c.mu.Unlock()
+		return nil
+	}
+	delete(c.streams, sid)
+	c.ended[sid] = true
+	s.mu.Lock()
+	s.ended = true
+	s.mu.Unlock()
+	s.haltOnce.Do(func() { close(s.halt) })
+	c.mu.Unlock()
+	c.g.detach(s)
+	select {
+	case <-s.stopped:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.ctx.Done():
+		return c.ctx.Err()
+	}
+}
+
 func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ acp.InitializeResponse, err error) {
 	defer c.asRefusal(&err)
 	_, optedIn := params.ClientCapabilities.Meta[legionacp.KeyExtensions]
@@ -320,290 +277,8 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
 		return acp.AuthenticateResponse{}, authRequired("the token does not match an eligible caller")
 	}
 	c.actor = actor
+	c.toolUser = c.callers[selected].toolUser
 	return acp.AuthenticateResponse{}, nil
-}
-
-// NewSession creates a session from its Legion _meta: an agent definition by name
-// (legionacp.KeyAgent) or by its text (legionacp.KeyAgentDefinition, stored by digest), never
-// both; a workspace (legionacp.KeyWorkspace, where null means none, else the cwd on the gateway's
-// executor, else none); the tools; and a delivery id, the session's key, under which a repeated
-// session/new answers the first session.
-func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
-	defer c.asRefusal(&err)
-	actor, err := c.actorOf(params.Meta)
-	if err != nil {
-		return acp.NewSessionResponse{}, actorError("", actor, err)
-	}
-	if len(params.McpServers) > 0 {
-		return acp.NewSessionResponse{}, invalidParams("this harness takes no MCP servers from the client yet")
-	}
-	var (
-		spec       sessionlog.SessionSpec
-		definition *legionacp.AgentDefinition
-		workspace  *legionacp.WorkspaceRef
-	)
-	for key, v := range map[string]any{legionacp.KeyAgent: &spec.Agent, legionacp.KeyAgentDefinition: &definition, legionacp.KeyWorkspace: &workspace, legionacp.KeyTools: &spec.Tools, legionacp.KeyDeliveryID: &spec.Key} {
-		if err := metaValue(params.Meta, key, v); err != nil {
-			return acp.NewSessionResponse{}, err
-		}
-	}
-	switch {
-	case spec.Agent != "" && definition != nil:
-		return acp.NewSessionResponse{}, invalidParams("session/new names both %s and %s; name an agent definition or carry one, not both", legionacp.KeyAgent, legionacp.KeyAgentDefinition)
-	case definition != nil:
-		if definition.Name == "" || definition.Body == "" {
-			return acp.NewSessionResponse{}, invalidParams("%s needs a name and a body", legionacp.KeyAgentDefinition)
-		}
-		if _, err := agentdef.Parse([]byte(definition.Body)); err != nil {
-			return acp.NewSessionResponse{}, invalidParams("%s: %v", legionacp.KeyAgentDefinition, err)
-		}
-		digest, err := c.g.log.PutAgentDefinition(ctx, definition.Name, []byte(definition.Body))
-		if err != nil {
-			return acp.NewSessionResponse{}, fmt.Errorf("store the agent definition: %w", err)
-		}
-		spec.Agent, spec.AgentDigest = definition.Name, digest
-		spec.AgentOrigin = "embedded:" + definition.Name
-	case spec.Agent == "":
-		spec.Agent = c.g.opts.Agent
-	}
-	_, named := params.Meta[legionacp.KeyWorkspace]
-	switch {
-	case workspace != nil:
-		spec.Workspace = &event.WorkspaceRef{ExecutorID: workspace.ExecutorID, Dir: workspace.Dir}
-	case !named && params.Cwd != "" && c.g.opts.Executor != "":
-		spec.Workspace = &event.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
-	}
-	sid, err := c.g.log.Create(ctx, actor, spec)
-	if err != nil {
-		return acp.NewSessionResponse{}, logError(sid, err)
-	}
-	snap, err := c.g.log.Load(ctx, sid)
-	if err != nil && snap.Head.QuarantineReason == "" {
-		return acp.NewSessionResponse{}, logError(sid, err)
-	}
-	c.stream(sid, snap.Head.HeadSeq+1)
-	return acp.NewSessionResponse{SessionId: acp.SessionId(sid.String())}, nil
-}
-
-// LoadSession replays the session to the client from its newest checkpoint, never its whole
-// log: the checkpoint's window items, which stand for everything it covers, then each event
-// after them. With legionacp.KeyAfterSeq at or past what the checkpoint covers, it replays only
-// the events after that seq, for a client that saw the rest.
-func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (_ acp.LoadSessionResponse, err error) {
-	defer c.asRefusal(&err)
-	actor, err := c.actorOf(params.Meta)
-	if err != nil {
-		return acp.LoadSessionResponse{}, actorError(string(params.SessionId), actor, err)
-	}
-	sid, err := sessionID(params.SessionId)
-	if err != nil {
-		return acp.LoadSessionResponse{}, err
-	}
-	var afterSeq *int64
-	if err := metaValue(params.Meta, legionacp.KeyAfterSeq, &afterSeq); err != nil {
-		return acp.LoadSessionResponse{}, err
-	}
-	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
-		return acp.LoadSessionResponse{}, logError(sid, err)
-	}
-	snap, err := c.g.log.Load(ctx, sid)
-	if stop := snap.Head.UnreadableAt; stop > 0 {
-		r := c.newReplay(sid)
-		next := int64(1)
-		if afterSeq != nil && *afterSeq >= 0 && *afterSeq < stop {
-			next = *afterSeq + 1
-		}
-		for next < stop {
-			events, err := c.g.log.Range(ctx, sid, next, min(next+pageSize, stop)-1)
-			if err != nil {
-				return acp.LoadSessionResponse{}, logError(sid, err)
-			}
-			if len(events) == 0 {
-				break
-			}
-			for _, ev := range events {
-				if err := r.event(ctx, ev); err != nil {
-					return acp.LoadSessionResponse{}, err
-				}
-				next = ev.Seq + 1
-			}
-		}
-		c.stream(sid, snap.Head.HeadSeq+1)
-		resp := acp.LoadSessionResponse{}
-		if err := resp.Meta.Set(legionacp.KeyLoad, legionacp.LoadResult{HeadSeq: snap.Head.HeadSeq, ReplayStoppedAt: stop}); err != nil {
-			return acp.LoadSessionResponse{}, err
-		}
-		return resp, nil
-	}
-	if err != nil {
-		return acp.LoadSessionResponse{}, logError(sid, err)
-	}
-	replay := replayPlan(snap, afterSeq)
-	r := c.newReplay(sid)
-	if replay.checkpoint != nil {
-		if err := r.checkpoint(ctx, *replay.checkpoint); err != nil {
-			return acp.LoadSessionResponse{}, err
-		}
-	}
-	for _, ev := range replay.events {
-		if err := r.event(ctx, ev); err != nil {
-			return acp.LoadSessionResponse{}, err
-		}
-	}
-	c.stream(sid, snap.Head.HeadSeq+1)
-	resp := acp.LoadSessionResponse{}
-	if err := resp.Meta.Set(legionacp.KeyLoad, legionacp.LoadResult{HeadSeq: snap.Head.HeadSeq, FromCheckpoint: replay.checkpoint != nil}); err != nil {
-		return acp.LoadSessionResponse{}, err
-	}
-	return resp, nil
-}
-
-type replay struct {
-	checkpoint *event.Event
-	events     []event.Event
-}
-
-func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
-	covers := int64(0)
-	if snap.Checkpoint != nil {
-		if cp, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body); err == nil {
-			covers = cp.CoversToSeq
-		}
-	}
-	if afterSeq != nil && *afterSeq >= covers {
-		var evs []event.Event
-		for _, ev := range snap.Tail {
-			if ev.Seq > *afterSeq && ev.Kind != event.KindCheckpoint {
-				evs = append(evs, ev)
-			}
-		}
-		return replay{events: evs}
-	}
-	var evs []event.Event
-	for _, ev := range snap.Tail {
-		if ev.Kind != event.KindCheckpoint {
-			evs = append(evs, ev)
-		}
-	}
-	return replay{checkpoint: snap.Checkpoint, events: evs}
-}
-
-// Prompt commits the prompt as an input and answers when the turn that took it ends. The input
-// is committed before anything else happens to it: a repeat of its delivery id appends nothing
-// and waits for the same turn. The SDK ends this request's context on a session/cancel and when a
-// newer prompt of the session arrives, but neither ends the turn, and no input is dropped: the
-// prompt commits and waits on the connection's context, and a cancelled turn ends it cancelled.
-// A prompt always wakes its session, so no prompt waits on a quiet input: a quiet input goes
-// through legionacp.MethodSubmit, which answers at once. A prompt that names no delivery id has
-// one from deliveryReader, so the client's retry of one JSON-RPC request is one input.
-func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
-	defer c.asRefusal(&err)
-	arrival := arrivalOf(params.Meta)
-	defer c.committed(string(params.SessionId), arrival)
-	actor, err := c.actorOf(params.Meta)
-	if err != nil {
-		return acp.PromptResponse{}, actorError(string(params.SessionId), actor, err)
-	}
-	sid, err := sessionID(params.SessionId)
-	if err != nil {
-		return acp.PromptResponse{}, err
-	}
-	meta, err := readPromptMeta(params.Meta)
-	if err != nil {
-		return acp.PromptResponse{}, err
-	}
-	if meta.wake != nil && !*meta.wake {
-		return acp.PromptResponse{}, invalidParams("session/prompt always wakes its session; send a quiet input with %s", legionacp.MethodSubmit)
-	}
-	in, err := promptInput(params.Prompt, meta.deliveryID, nil, meta.source)
-	if err != nil {
-		return acp.PromptResponse{}, err
-	}
-	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
-		return acp.PromptResponse{}, logError(sid, err)
-	}
-	c.mu.Lock()
-	s := c.streams[sid]
-	c.mu.Unlock()
-	if s != nil {
-		select {
-		case <-s.failed:
-			if s.failure != nil {
-				return acp.PromptResponse{}, s.failure
-			}
-		default:
-		}
-	}
-	c.own(in.DeliveryID)
-	seq, dup, err := c.appendPrompt(c.ctx, sid, actor, in, sessionlog.AppendOpts{RequireRunnable: true})
-	c.committed(string(params.SessionId), arrival)
-	if err != nil {
-		return acp.PromptResponse{}, err
-	}
-	end, err := c.waitTurn(sid, seq, dup)
-	if err != nil {
-		return acp.PromptResponse{}, err
-	}
-	if end.ended {
-		return acp.PromptResponse{}, endedError(sid, fmt.Sprintf("the session ended at seq %d before a turn took input %d", end.seq, seq))
-	}
-	reason, _ := legionacp.StopReason(string(end.body.Code))
-	resp := acp.PromptResponse{StopReason: reason, Usage: usage(end.body.Usage)}
-	note := turnEndedNote(sid, end.seq, end.body)
-	note.InputSeq = seq
-	if err := resp.Meta.Set(legionacp.KeyTurnEnded, note); err != nil {
-		return acp.PromptResponse{}, err
-	}
-	return resp, nil
-}
-
-func (c *conn) waitTurn(sid uuid.UUID, seq int64, dup bool) (turnEnd, error) {
-	c.mu.Lock()
-	s, ok := c.streams[sid]
-	retired := c.ended[sid]
-	c.mu.Unlock()
-	if !ok && (dup || retired) {
-		end, found, next, err := c.scanEnd(sid, seq)
-		if err != nil || found {
-			return end, err
-		}
-		s = c.stream(sid, next)
-	} else if !ok {
-		s = c.stream(sid, seq)
-	}
-	return s.waitTurn(c.ctx, seq)
-}
-
-func (c *conn) scanEnd(sid uuid.UUID, seq int64) (turnEnd, bool, int64, error) {
-	next := seq + 1
-	for {
-		evs, err := c.g.log.Range(c.ctx, sid, next, next+pageSize-1)
-		if err != nil {
-			return turnEnd{}, false, 0, logError(sid, err)
-		}
-		for _, ev := range evs {
-			if end, ok := answers(ev, seq); ok {
-				return end, true, 0, nil
-			}
-			next = ev.Seq + 1
-		}
-		if len(evs) < pageSize {
-			return turnEnd{}, false, next, nil
-		}
-	}
-}
-
-func answers(ev event.Event, seq int64) (turnEnd, bool) {
-	switch ev.Kind {
-	case event.KindSessionEnded:
-		return turnEnd{seq: ev.Seq, ended: true}, true
-	case event.KindTurnEnded:
-		end, err := event.Decode[event.TurnEnded](ev.Body)
-		if err == nil && slices.Contains(end.InputSeqs, seq) {
-			return turnEnd{seq: ev.Seq, body: end}, true
-		}
-	}
-	return turnEnd{}, false
 }
 
 func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
@@ -618,10 +293,6 @@ func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, actor event.Act
 	return seq, dup, nil
 }
 
-// Cancel appends a cancel request, which the session's driver applies to the turn running when
-// it reads it. It commits after the inputs of the prompts this connection read before it, so it
-// cancels the turn they start. session/cancel is a notification, with no JSON-RPC id to derive a
-// delivery id from, so each gets a new one.
 func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) (err error) {
 	defer c.asRefusal(&err)
 	actor, err := c.actorOf(params.Meta)
@@ -645,25 +316,6 @@ func (c *conn) cancelRequest(ctx context.Context, params acp.CancelNotification,
 	body := event.CancelRequested{DeliveryID: "acp:" + c.id.String() + ":cancel:" + uuid.NewString()}
 	_, _, err = c.appendRequest(context.WithoutCancel(ctx), sid, actor, event.KindCancelRequested, body, sessionlog.AppendOpts{})
 	return err
-}
-
-// CloseSession asks the session's driver to end it, as legionacp.MethodClose does.
-func (c *conn) CloseSession(ctx context.Context, params acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
-	defer c.asRefusal(&err)
-	actor, err := c.actorOf(params.Meta)
-	if err != nil {
-		return acp.CloseSessionResponse{}, actorError(string(params.SessionId), actor, err)
-	}
-	var deliveryID string
-	if err := metaValue(params.Meta, legionacp.KeyDeliveryID, &deliveryID); err != nil {
-		return acp.CloseSessionResponse{}, err
-	}
-	committed, err := c.closeSession(ctx, actor, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
-	var resp acp.CloseSessionResponse
-	if err == nil && committed.QuarantineReason != "" {
-		err = resp.Meta.Set(legionacp.KeyQuarantineReason, committed.QuarantineReason)
-	}
-	return resp, err
 }
 
 func (c *conn) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {

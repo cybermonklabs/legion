@@ -126,7 +126,7 @@ func (l *PG) setAside(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch, faile
 		if err != nil {
 			return err
 		}
-		if _, _, err := appendEvents(ctx, tx, *parent, nil, gatewayDoor, event.SessionActor(sid), l.operators, AppendOpts{}, []event.Event{in}); err != nil && !errors.Is(err, ErrEnded) {
+		if _, _, err := appendEvents(ctx, tx, *parent, nil, gatewayDoor, event.SessionActor(sid), l.operators, AppendOpts{}, []event.Event{in}); err != nil {
 			return fmt.Errorf("notify parent %s of quarantine: %w", *parent, err)
 		}
 	}

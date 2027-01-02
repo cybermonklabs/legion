@@ -1,0 +1,7 @@
+stop_requested 1 "root"
+children_stopping 2 1 "child" 11
+child_stopped 3 "child" 11
+stop_complete 4 1
+input 5 wake
+hold_released 6 "root"
+turn_started 7 1

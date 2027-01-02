@@ -7,16 +7,26 @@ model=$3
 archive=$4
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir "$scratch/random" "$scratch/lease" "$scratch/toolwrap"
-bounds=(--main=agentsession --n-traces=200 --max-samples=200 --max-steps=60)
+mkdir "$scratch/random" "$scratch/lease" "$scratch/toolwrap" "$scratch/reconcile"
+# The replay drives the harness through the gateway, the driver, the executor, lease expiry and
+# the faults; it has no step for the stop, reaper, launch-ticket or model-attempt actions the
+# model's full `step` also takes. So the sample walks the model's own `replayStep` (ImplA1, in the
+# model since 83871bfca2c4): those components only, seven progress to one fault. This is the
+# replay's population, a subset of the model's states, and no substitute for the model's own
+# verification of its full step.
+traces=200 steps=60
+bounds=(--n-traces=$traces --max-samples=$traces --max-steps=$steps)
 sample() {
-    "$quint" run "$model" "${bounds[@]}" --seed="$1" --mbt \
-        --out-itf="$2/trace_{seq}.itf.json" --n-threads=1 --backend=rust --verbosity=0
+    local n=${3:-$traces}
+    "$quint" run "$model" --main=agentsession --step=replayStep --n-traces="$n" --max-samples="$n" --max-steps=$steps \
+        --seed="$1" --mbt --out-itf="$2/trace_{seq}.itf.json" --n-threads=1 --backend=rust --verbosity=0
 }
 sample 0x1234 "$scratch/random"
 sample 0x51a7 "$scratch/lease"
 sample 0xA33 "$scratch/toolwrap"
-printf '%s %s --seed=0x1234\n' "$model" "${bounds[*]}" > "$scratch/random/options.txt"
+# The original three pools miss the retry after the executor loses a reconciliation request.
+sample 0x9156 "$scratch/reconcile" 800
+printf '%s --main=agentsession --step=replayStep %s --seed=0x1234\n' "$model" "${bounds[*]}" > "$scratch/random/options.txt"
 witness() {
     local action=$1 pool=$2
     if ! "$jq" -cen --arg action "$action" '
@@ -32,7 +42,7 @@ witness() {
     fi
 }
 witness exRunCrash lease
-witness resendReconcile lease
+witness resendReconcile reconcile
 witness toolwrapDie toolwrap
 witness toolwrapGateClosed toolwrap
 "$jq" -cen '
@@ -43,7 +53,7 @@ witness toolwrapGateClosed toolwrap
             $s[$i]["mbt::nondetPicks"].c.value as $call |
             $s[$i]["agentsession::P::leaseEpoch"] as $epoch |
             range($i + 1; $s|length) as $j |
-            select($s[$j]["mbt::actionTaken"] == "exRun") |
+            select($s[$j]["mbt::actionTaken"] == "exRun" or $s[$j]["mbt::actionTaken"] == "exRunOpensOnly") |
             $s[$j]["mbt::nondetPicks"].cmd.value as $cmd |
             select($cmd.call == $call and $cmd.epoch == $epoch and
                 $s[$j-1]["agentsession::P::leaseLive"] and

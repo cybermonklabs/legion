@@ -1,0 +1,17 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -266,10 +266,10 @@
+     i < currentInc or lost.exists(g => g.inc == i) or not(reaperAlive.get(i)),
+     val closed = CALLS.filter(c => callInc.get(c) == i and planned(c) and not(finished(c)))
+     all {
+-      results' = CALLS.mapBy(c => if (closed.contains(c)) results.get(c) + 1 else results.get(c)),
+-      statuses' = CALLS.mapBy(c => if (closed.contains(c)) statuses.get(c).union(Set("may_have_run")) else statuses.get(c)),
+-      unreachableSettled' = unreachableSettled.union(closed),
+-      fenceClosedCalls' = fenceClosedCalls.union(closed),
++      results' = results,
++      statuses' = statuses,
++      unreachableSettled' = unreachableSettled,
++      fenceClosedCalls' = fenceClosedCalls,
+       busyCall' = if (closed.contains(busyCall)) "" else busyCall,
+       busyEpoch' = if (closed.contains(busyCall)) 0 else busyEpoch,
+     },

@@ -1,24 +1,22 @@
 # Agent session model
 
-This model covers one session of the Legion agent harness: its ordered log of events in Postgres, the lease row, the gateway that commits inputs, two drivers that take the lease in turn, one executor with its records, the tool processes, and the clients.
+This model covers one Legion agent session, its log and lease, gateway, drivers, executor incarnations, reapers and processes.
 The Go code it describes is under `packages/daemon/internal/agentsession/` and `packages/daemon/internal/core/agentsession/`.
 
 ## Files and modules
 
-[`protocol.qnt`](protocol.qnt), module `protocol`, is the protocol with its bounds as constants (`DRIVERS`, `CALLS`, `DELIVERIES`, `MAX_SENDS`, `MAX_EPOCH`, `MAX_CRASHES`).
-It reads the log only as a summary: one variable per fact a reader of the log reads (the table below).
-No definition names a driver, call or delivery, and `assume SendsCoverDeliveries` is the one assumption about the constants.
-It holds the actions, the properties and `Holds`, their conjunction, the witnesses, the inductive invariant's clauses (`Inv`), and the steps.
+[`protocol.qnt`](protocol.qnt) composes the finite [`protocol_state.qnt`](protocol_state.qnt) with the gateway, driver, executor, stop and reaper transition modules. It defines the properties, witnesses, inductive invariant and steps.
+Each transition module imports `protocol_state` and exports it again, because Quint 0.35.0 needs that export. Without it, the copies of `protocol_state`'s definitions in a transition module stay hidden, and `protocol`'s own export of them is skipped as already added. Then a module that imports `protocol` as `P`, such as `agentsessionInd`, fails to flatten with `QNT404` on the first state variable it names, for example `P::drvEpoch`.
 
-[`agentsession.qnt`](agentsession.qnt) holds five modules:
+[`bounds.qnt`](bounds.qnt) holds module `bounds`, the instance the inductive, scripted, simulated and TLC checks read (the liveness model sets its own smaller bounds): 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2.
+[`agentsession_ind.qnt`](agentsession_ind.qnt) holds module `agentsessionInd`, the inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. It has its own file so that compiling it reads only the protocol and the bounds, not the scripted runs.
+[`agentsession.qnt`](agentsession.qnt) holds the other three modules:
 
 | Module | What reads it |
 | --- | --- |
-| `bounds` | Every other module: 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2. |
 | `agentsession` | The manifest's `quint.module`: the scripted runs, `Agrees`, and `TestSimulation`'s replay (`packages/daemon/internal/agentsession/sim`). It keeps the session's log (`log`) and the tool starts (`startList`) as history no guard reads. |
 | `agentsessionSim` | Sampled runs: `init` and `protocol`'s `stepWeighted`, the 9 holds and the 8 witnesses. |
 | `agentsessionTlc` | TLC: `protocol`'s `stepOnce`, the holds, the witnesses and `ViewSym`, which counts a state and its swap of `d1` and `d2` as one. |
-| `agentsessionInd` | The inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. |
 
 Each instance module imports `protocol` as `P` and declares again each property and witness it checks (`val NoLostInput = P::NoLostInput`): the manifest validator reads the main module's own text, and a TLA+ transpile drops an imported module's definitions that the main module does not use.
 A trace names `protocol`'s variables `agentsession::P::<name>`, and the main module's own variables by their names.
@@ -53,7 +51,118 @@ And `step` takes `stepWeighted`'s branches with its weights.
 | `exCrash`, `exRunCrash`, `machineLost` | The executor restarts and loses its memory; the records, `toolwrap` and the epoch file stay. A crash inside a `Run` after the fenced write comes after the go line (the tool runs, record running) or before it (`toolwrap` holds the tool at its gate, record starting); `exRunCrash` is a crash after the spawn and before the fenced write. At the restart the executor scans its records: it follows each starting record whose `toolwrap` lives, and drops each one whose `toolwrap` died while it was down (the crash's `dropped` set), which then counts as no record. The machine dies with its processes, records and epoch file. |
 | `toolwrapGateClosed`, `toolwrapDie` | A followed `toolwrap` that holds its tool at the gate reads the end of its input and records the call not started, or dies and the follower's `markLost` records the call not started. Both give not started: the record never said running, so the tool never ran. |
 
+
+## Launch tickets, retirement and the drain
+
+Every fork-capable admission takes a durable ticket before anything forks, and a stop closes those
+tickets before it believes an empty cgroup.
+
+| Model | Harness |
+| --- | --- |
+| `reserveLaunch(c)` | `ReserveToolAttempt`: the accepted reservation commits `launch_reserved` with its own log sequence, binds the admission to the executor incarnation, generation and cgroup instance, and raises the reservation watermark (`lastReserve`). An empty `c` is the reaper or helper launch kind, which plans no call. |
+| `dupReserveLaunch(t)` | The same `AttemptID` reserved again: the log returns the receipt it already holds. No watermark, and no second fork right. |
+| `claimLaunch(t)` | The single-use consume. One designated launcher takes the fork right once; a second claim, a revoked ticket, a sealed admission and a fenced incarnation all refuse it. |
+| `handoffLaunch(t)` | The launcher proves the child exists and hands it over, which closes the right and makes the child a tracked process. A call's fork carries its own start record, so only the reaper and helper kind takes this path. |
+| `abortLaunch(t)` | The launcher proves no process was forked, which closes the right. A launcher that cannot prove it leaves the right open. |
+| `cgroupRetired(i, k)` | Pending request `k` retires incarnation `i`'s instance. Retirement seals admission for that incarnation: no reservation and no claim passes it, and every reservation no launcher consumed is revoked. Each pending request retires under its own request and head (`retirements`). |
+| `confirmDrained(i, k)` | `ConfirmDrained`, under the stop's own serialization and only once every matching fork right is closed. The log mints the challenge (`DrainID` and cutoff) bound to this session, pending request `k`, incarnation, instance and that request's retirement. |
+| `cgroupKill(i, k)`, `cgroupObserveEmpty(i, k)` | The kill through the pinned handle and the populated-zero read, both of which need request `k`'s challenge first. An observation taken before its challenge cannot be relabelled later. |
+
+Stop requests overlap, as `stoptree.go`'s `requestStop` lets them: `stopRequest` adds the next
+request to `pendingStops` whether or not one is pending, keeps the first request's cut, and makes
+the inputs waiting now stop inputs too. `completeStop(d, k)` completes one pending request, in
+either order, and the last one clears the stop inputs. Each pending request has its own
+challenges: `endProcesses` answers every pending request under its own `{inc, generation, request}`
+identity with the one generation cutoff, and each request's retirement carries its own head, so
+one request's answer can never stand for another's. An answer that arrives after an earlier one
+settled the incarnation is accepted and settles nothing again. The runs
+`overlappingStopsLaterAnswerFirstTest`, `overlappingStopsEarlierAnswerFirstTest` and
+`overlappingStopsGroupChallengesTest` cover both answer orders, both completion orders, the
+refused replay of an answer with another cutoff, and one launch and one settlement throughout.
+
+An exact duplicate reservation returns the receipt the first one got. The model represents that
+receipt by its binding and its watermark: `dupReserveLaunch` leaves `lastReserve`, `reservedLaunch`
+and `claimedLaunch` as they are, so the duplicate adds no admission and no right.
+
+A crash loses records, not children. `exCrash` and `exRunCrash` drop the start records their
+`dropped` set names and leave the forked processes alive, because a crashed executor kills nothing.
+Only `toolwrapGateClosed` and `toolwrapDie`, where the gate proves the tool never ran, and the kill
+and the fence, end a process.
+
+Every executor start is a new incarnation. `exCrash` and `exRunCrash` restart the executor over the
+same record directory, so they advance `currentInc` and keep the records the directory still
+holds; `machineLost` advances it and loses the directory as well. This follows the executor, which
+registers each start with a fresh `Incarnation` and carries the record directory across a crash
+restart. The old incarnation keeps its generations, its reaper (a child, which a crash does not
+kill), its live children and its reports, so its obligations are discharged under its own number.
+A reservation an `exRunCrash` committed belongs to the incarnation that wrote it.
+
+`exRunCrash` is a new admission: it commits the reservation and consumes the right in one step.
+A Stop closes admission, because the log refuses a new reservation and a consume once a Stop is
+pending (P1006), so `exRunCrash` is enabled only while no Stop is pending. Work admitted before the Stop keeps its
+crashes. `exRunCrash` taken before `stopRequest` reaches the same state as a reservation, the Stop
+and then the crash, because the Stop revokes only unconsumed tickets and this one is consumed in
+the step. `exCrashWith` crashes a busy Run during the Stop. A replayed reservation of an attempt
+admitted before the Stop is `dupReserveLaunch`, which writes nothing and checks no Stop.
+`runCrashDuringStopAdmitsNothingTest` ends on the refused step with the reaper alive and
+`canSpawn` true. `consumedRightSurvivesStopTest` keeps a consumed right open through the Stop, and
+`unconsumedReservationRevokedByStopTest` shows the Stop revoking an unconsumed one.
+
+A Run opens the session's generation before the log decides the call's own reservation, as
+`executor/admit.go`'s `openGeneration` does before `admitLaunch`. So a Run whose call the log
+refuses (a result exists, the call started, its turn was cancelled) may already have opened the
+generation: that is `exRunOpensOnly`, one reaper-kind `launch_reserved` under the Run's epoch and
+nothing for the call. It happens only when no generation is open and the reaper-kind reservation
+itself is allowed. The executor's own refusals (a stale epoch, an existing record) come first and
+open nothing, and so do the reaper reservation's refusals (a lease that is not live, a pending
+Stop, the spawn rules, the bound, `ErrStaleGeneration`). `runAdmits` is the call's decision and
+`runOpensGeneration` the generation's; `exRun` takes every Run the second does not open.
+
+The bound on admissions is one per call per incarnation: `reserveLaunch` requires
+`lastReserve.get(currentInc) < CALLS.size()`, which keeps the watermark inside `TypeOK`'s range.
+
+## Sequences and counts
+
+The log's own sequence is `rowSeq`: the number of rows committed so far, so the sequence of a
+transaction's last row is `rowSeq` after it. `Agrees` holds `rowSeq` to `log.length()` in every
+state, which is what makes the number a real position rather than a tally, multirow transactions
+included.
+
+A reaper's cutoff is the log sequence of the last `tool_started` **of its own generation**, and 0
+where that generation started none. `genStarts` records it in the same transition as the start,
+against the generation's `{inc, generation, instance}` identity, so a later generation's start
+cannot move an earlier generation's number and a call's current placement is never read for it.
+`deliverReportOne` requires the report to **equal** that number: an inflated cutoff would cover
+work the generation never did, and a stale one would leave work uncovered.
+
+`lastStart` and `lastReserve` count starts and reservations. They are the aggregate's watermarks
+and are never compared with a cutoff: `watermarkOf` and the settlement read them, and nothing
+else does. The drain carries a third number again - each retirement's `cutoff` in `retirements` is
+the log head where that request's retirement sealed admission, which `cgroupRetired` takes from
+`rowSeq`.
+
 The model treats an unreadable executor record as missing: the driver cannot establish the result from corrupted bytes, even when a file still exists.
+
+A death is not evidence. A kill, through the group or through one running call, ends processes but
+proves nothing, so the incarnation and the cgroup instance it happened in carry a mark
+(`pendingDeath`) that only a later durable positive observation of that same instance clears: an
+accepted group report for the instance, or an accepted reaper report whose generation ran in it.
+A report about another generation's instance answers nothing, and a group kill is answerable only
+by a group report: a reaper report carries an observation its generation made before the kill and
+merely delivered after it. A gate that closes, or a wrapper that dies, proves only that the tool
+never execed: a child that was forked still owes positive evidence that it exited, so it leaves a
+mark like any other death. Only where no child was forked at all is there nothing to observe. The
+discharge of an incarnation therefore needs every generation covered, every reservation closed,
+no live process, and no unanswered death. Every reservation, not only the consumed ones: an open
+reservation can still be consumed and handed off, and a settlement over it would cover a
+generation that has not started.
+
+A generation belongs to a reaper launch: `reserveLaunch("")` opens the next one and is refused
+while the one before it still owes evidence and was not lost. That refusal is
+`ErrStaleGeneration`, and it is a disabled action here, not a flag: `staleGenerationRefusedTest`
+ends on the refused step and `coveredGenerationAdvancesTest` opens the next generation once the
+report is in.
+
 
 The bounds are 2 drivers, 2 deliveries, 2 tool calls, 1 checkpoint, 1 cancel, 2 lease epochs (`MAX_EPOCH`) and 2 crashes of any part in one run (`MAX_CRASHES`).
 A crash can happen at every step, and a lease can run out at every step of its holder.
@@ -88,6 +197,10 @@ So `protocol` keeps one variable per field, and each read of the log is a read o
 | `checkpointed`, `coveredReplies`, `coveredResults` | a checkpoint exists; the calls whose reply, and whose result, it covers | the checkpoint entry, `pairsKept(covers)` |
 | `crashes`, `reconciledAt`, `dupSeen` | crashes so far; the newest epoch that reconciled each call; the deliveries committed again | `crashes`, `ghost.reconciledAt`, `ghost.dupSeen` |
 | `starts`, `startedAfterOutcome`, `startedAfterNewer`, `startedAfterCancel` | tool starts per call, and whether some start had each flag | `ghost.starts` |
+| `reservedLaunch`, `claimedLaunch`, `closedLaunch` | the admissions the log accepted, the fork rights one launcher consumed, and the rights closed by handoff, proven abort, revocation or fence | `launch_reserved` entries and their outcomes |
+| `dupLaunch` | admissions reserved again, which took the receipt the log already held | the idempotent `ReserveToolAttempt` answer |
+| `drainIssued` | the challenges `ConfirmDrained` minted, each bound to its incarnation, instance, request and cutoff | `ProcessesEnded.DrainID` |
+| `badLaunch`, `badDrain` | a fork rule broken (admission after the seal, a second claim) or a drain rule broken (a challenge over an open right, an observation without one) | — |
 
 Each guard keeps the log model's conjuncts in its order, with only the reads replaced.
 Every driver write runs `noteWrite(e)`, which raises `maxEpoch` and records whether the fence failed. `markMayHaveRun` runs it only for a nonempty set; `settleUnreachable` writes one result under the same fence.
@@ -138,6 +251,15 @@ Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness
 | `NotStartedOnlyWithoutStart` | An executor result says not started only for a call whose tool was never released. |
 | `NoStartAfterNewerReconcile` | No process starts after a newer epoch reconciled its call or wrote in the session. |
 | `NoStartAfterCancel` | No process starts whose `tool_started` committed after its turn's `cancel_applied`. A call whose `tool_started` came first was running at the cancel, and its `Kill` waits behind its `Run`. |
+| `NoTurnFromInputAfterStop` | No turn, and no model call, comes from an input the stop's cut already took. |
+| `NoLiveProcessAtStopComplete` | No stop completes while a process of the session still lives. |
+| `NoStartInRetiredInstance` | No tool starts in a cgroup instance retirement has closed. |
+| `FenceClosesOpenCalls` | A fence closes every planned call of the fenced incarnation that has no result. |
+| `ChargesOnce` | A stopped model attempt is charged at most once, and only for usage it sent. |
+| `NoUnticketedFork` | Every live process came from a fork right that one launcher consumed, under a reservation the log holds. |
+| `NoLaunchAfterSeal` | No admission is accepted or consumed after retirement sealed it, and one reservation never grants a second fork right. |
+| `NoUnchallengedDrain` | No challenge is minted while a fork right is still open, and no empty observation is taken without one. |
+| `EmptyAfterChallenge` | Every recorded empty observation is one a challenge of the log covers. |
 
 R2 does not say the tool failed or did not run. It says the driver could not establish its outcome. `NoSecondStart` and `OneResultPerCall` require the harness to leave the call settled even if its actual result becomes available later.
 
@@ -204,7 +326,7 @@ Random simulation did not find this trace, before or after the fix's fault was p
 
 ## Fault patches
 
-The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
+The patches in [`faults/`](faults/) change the protocol modules or `agentsession.qnt`.
 
 | Patch | Change | Refutes |
 | --- | --- | --- |
@@ -223,8 +345,26 @@ The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 | `summary-drifts` | A model reply leaves the summary's `unseen` as it was. | `Agrees` |
 | `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
 | `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
+| `fork-without-ticket` | A tool forks with no launch ticket consumed for its admission. | `NoUnticketedFork`, in `toolStartRecordsReaperTest` |
+| `claim-after-seal` | A launcher takes a fork right that retirement sealed and revoked. | `NoLaunchAfterSeal`, in `lateForkRefusedAfterSealTest` |
+| `second-claim-allowed` | One reservation hands out its fork right twice. | `NoLaunchAfterSeal`, in `duplicateReservationGivesNoNewRightTest` |
+| `drain-with-open-right` | `ConfirmDrained` mints its challenge while a fork right is still open. | `NoUnchallengedDrain`, in `openRightBlocksDrainTest` |
+| `empty-without-challenge` | The kill and the populated-zero read run with no challenge, so an observation nobody asked for becomes evidence. | `EmptyAfterChallenge`, in `emptyWithoutChallengeRefusedTest` |
+| `turn-from-input-after-stop` | A turn starts on an input the stop's cut already took. | `NoTurnFromInputAfterStop`, in `preCutEndsAndPostCutContinuesTest` |
+| `stopped-turn-calls-model` | A stopped turn calls the model again. | `NoTurnFromInputAfterStop`, in `stoppedTurnRefusesModelRequestTest` |
+| `refusal-forgotten` | A refused completion drops the inputs it was settling. | `NoLostInput`, in `refusalRestoresInputsThenRetriesTest` and `refusalWithOutstandingChildTest` |
+| `result-counts-as-evidence` | A call's result counts as evidence that its process ended. | `NoLiveProcessAtStopComplete`, in `resultIsNotProcessEvidenceTest` |
+| `complete-without-evidence` | The stop completes with no process evidence at all. | `NoLiveProcessAtStopComplete`, in `resultIsNotProcessEvidenceTest` |
+| `stale-report-counts` | A reaper report from an earlier cycle settles the current one. | `NoLiveProcessAtStopComplete`, in `oldReportCannotCoverSecondCycleTest` |
+| `replacement-reaper-counts` | A replacement reaper reports for a generation it never watched. | `NoLiveProcessAtStopComplete`, in `replacementReaperCannotCoverLostGenerationTest` |
+| `cgroup-report-after-settle` | A cgroup receipt minted before a new instance settles the new one. | `NoLiveProcessAtStopComplete`, in `oldCgroupReceiptCannotCoverNewInstanceTest` |
+| `cgroup-report-while-alive` | The kill leaves the processes alive and the empty read ignores them. | `NoLiveProcessAtStopComplete`, in `cgroupCoversLostGenerationTest` |
+| `start-in-retired-instance` | A tool starts in the cgroup instance retirement closed. | `NoStartInRetiredInstance`, in `oldCgroupReceiptCannotCoverNewInstanceTest` |
+| `serial-stop-requests` | A Stop request is refused while another is pending. | `NoTurnFromInputAfterStop`, in `overlappingStopsLaterAnswerFirstTest`, `overlappingStopsEarlierAnswerFirstTest` and `overlappingStopsGroupChallengesTest` |
+| `run-crash-admits-during-stop` | `exRunCrash` admits during a pending Stop whenever the instance is not yet retired. | `NoLaunchAfterSeal`, in `runCrashDuringStopAdmitsNothingTest` |
+| `fence-leaves-open-calls` | A fence leaves a planned call of the fenced incarnation with no result. | `FenceClosesOpenCalls`, in `reaperLossThenFenceClosesCallTest` |
 
-Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply and that offset hunks stay in their named scopes.
+Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply. Each hunk must match exactly one place in its file, the place git applies it, and all its edits must lie in one module. In a file with more than one module, and wherever git applies a hunk off its stated line, the hunk's header must name that module exactly. Each section of a patch edits a different file, the one git checks for it, and a patch holds nothing else but git headers and `#` comments before its first section, so a binary section or a second section for one file is refused. A `\ No newline at end of file` marker must end its side of the last hunk in its section, since git joins the marked line to any later line of that side; Here and wherever a control or fault patch is applied (`control-run.sh` and the models runner), git runs with whitespace ignoring and fixing off, no inherited `GIT_` variable, no user or system config, no attributes file, and no repository (`GIT_DIR` names a path under `/dev/null`, which cannot exist), so neither git's settings nor the checkout's attributes, such as `text` or `core.autocrlf`, can move a hunk or change the edit. `control-run.sh` applies each patch to private copies of the files, puts each result in place by a rename from a new file beside it, and on exit, or after the summary fault, restores the saved files byte for byte the same way instead of reversing the patch, whose reverse the check does not place. Before each put, it checks again that every path is still a regular model file reached through real directories; if it cannot restore the files, it fails and keeps the saved originals. A patch may not declare a mode other than a regular file's, and a model file may not be a symlink outside `bazel test`, since git patches a link as a link; under `bazel test` the controls run in a `cp -RL` copy, where every file is regular. No hunk may create or delete a file, name two different files, change a file's mode or name, edit a line outside every module, or add or remove a line where a module starts or ends, so no control can move a fault's edit into another module. So that the module of each line is exact, the check refuses a model file that breaks the layout these files use: each module starts with `module NAME {` and ends with `}` alone, both at column 0, with no block comments, no string that continues on a later line, no carriage return before the end of a line, and no code between modules. The check ignores the text inside strings and `//` comments. Quint accepts other layouts; this check does not. Finally, whatever git's parsing does, the check applies each patch to a copy of the files git checked and compares each file before and after: it must hold the same modules in the same order and keep the layout, its text outside every module must not change, and exactly one module must change, the one the section's hunk headers name.
 
 Each of the twelve faults on a property also breaks `IndInv`.
 The runner applies each test-stage patch and reruns its named scripted run, which must fail.
@@ -268,9 +408,10 @@ Install the pinned tools as [Tools](../README.md#tools) says (`tools --java` for
 ```sh
 MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth ci --enforce-limit
 quint typecheck tests/models/agentsession/agentsession.qnt
+quint typecheck tests/models/agentsession/agentsession_ind.qnt
 quint test tests/models/agentsession/agentsession.qnt --main agentsession
 bash tests/models/agentsession/steps-agree.sh tests/models/agentsession/protocol.qnt \
-  tests/models/agentsession/agentsession.qnt tests/models/manifest.json
+  tests/models/agentsession/agentsession_ind.qnt tests/models/manifest.json
 bash tests/models/agentsession/proof-controls-applies.sh
 ```
 
@@ -284,7 +425,7 @@ The inductive check runs against an Apalache server of its own, on a port no oth
 
 ```sh
 JVM_ARGS='-Xmx3g -Xss16m' "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=28822 &
-quint verify tests/models/agentsession/agentsession.qnt --main agentsessionInd --server-endpoint localhost:28822 \
+quint verify tests/models/agentsession/agentsession_ind.qnt --main agentsessionInd --server-endpoint localhost:28822 \
   --inductive-invariant IndInv --invariants NoLostInput OneResultPerCall NoSecondStart FencedWrites \
   CheckpointKeepsPairs MayHaveRunOnlyWithoutRecord NoStartAfterNewerReconcile NoStartAfterCancel \
   NotStartedOnlyWithoutStart

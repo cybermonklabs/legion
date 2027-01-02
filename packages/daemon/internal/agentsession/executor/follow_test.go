@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -45,8 +48,11 @@ func (r *rig) panicOnResults(panics int32) {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
-	inc, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
-		ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	inc, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
+		Executor:    sessionlog.Executor{ID: cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
+		HostRef:     "rig-host",
+		Evidence:    "reaper",
+		RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -185,7 +191,7 @@ func TestARecordThatStaysUnreadableLosesTheExecutor(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the executor is not lost 10 s after the call's record stopped reading")
 	}
-	if err := r.e.Err(); !errors.Is(err, ErrRecordDirLost) || !strings.Contains(err.Error(), "held") ||
+	if err := r.e.Err(); !errors.Is(err, command.ErrRecordDirLost) || !strings.Contains(err.Error(), "held") ||
 		!strings.Contains(err.Error(), "invalid character") {
 		t.Fatalf("Err() = %v, want ErrRecordDirLost naming the call and the read's failure", err)
 	}

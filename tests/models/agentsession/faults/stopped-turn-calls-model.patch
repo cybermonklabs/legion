@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_driver.qnt
++++ b/tests/models/agentsession/protocol_driver.qnt
+@@ -149,7 +149,7 @@
+ 
+   action sendModel(d: str, a: str): bool = all {
+     MODEL_ATTEMPTS.contains(a), not(sentAttempts.contains(a)), pendingAttempts == Set(),
+-    drvPhase.get(d) == "active", fenceOk(drvEpoch.get(d)), running > 0, not(stopPending),
++    drvPhase.get(d) == "active", fenceOk(drvEpoch.get(d)), running > 0,
+     sentAttempts' = sentAttempts.union(Set(a)), pendingAttempts' = pendingAttempts.union(Set(a)),
+     modelCharges' = modelCharges, badModelAfterStop' = (badModelAfterStop or stopPending),
+     keepStopCore, keepStopInputs, keepStopNonModelHistory, keepReaper,

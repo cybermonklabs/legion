@@ -1,0 +1,20 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -179,7 +179,7 @@
+     INCARNATIONS.contains(i), pendingStops.contains(k), retired.contains(i), retiredFor(i, k),
+     val r = cgroupReceipt(i, k)
+     all {
+-      drainIssued.contains(r),
++      true,
+       not(cgroupKilled.contains(r)),
+       cgroupKilled' = cgroupKilled.union(Set(r)),
+       physicalLive' = physicalLive.filter(p => p.inc != i or p.instance != r.instance),
+@@ -199,7 +199,7 @@
+     val r = cgroupReceipt(i, k)
+     all {
+       cgroupKilled.contains(r), not(cgroupEmpty.contains(r)), not(groupHasProcesses(r)),
+-      drainIssued.contains(r),
++      true,
+       cgroupEmpty' = cgroupEmpty.union(Set(r)),
+       badDrain' = (badDrain or not(drainIssued.contains(r)) or openRights(r.inc, r.instance) != Set()),
+     },

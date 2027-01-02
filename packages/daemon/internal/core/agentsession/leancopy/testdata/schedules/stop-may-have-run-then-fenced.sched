@@ -1,0 +1,14 @@
+input 1 wake
+turn_started 2 1
+reply 3 1 1 2 more none "call" executor
+tool_planned 4 "call"
+tool_started 5 "call" "executor" "incarnation"
+stop_requested 6
+children_stopping 7 6
+cancel_applied 8 1 cancelled
+recovered live exited missing "call"
+tool_result 9 "call" may_have_run
+turn_ended 10 1 cancelled
+evidence_asked 11 6
+calls_fenced 12 "executor" "incarnation"
+stop_complete 13 6

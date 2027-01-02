@@ -1,0 +1,12 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -40,8 +40,7 @@
+   // A reaper report is accepted only for the incarnation's current generation, with exactly the
+   // cutoff that generation's own record holds, and never for a generation recorded lost.
+   def reportAccepted(r: ReaperReport): bool =
+-    r.generation == gen.get(r.inc) and r.cutoff == cutoffOf(r.inc, r.generation) and
+-    not(lost.exists(g => g.inc == r.inc and g.generation == r.generation))
++    true
+ 
+   action deliverReportOne(r: ReaperReport): bool = all {
+     reportsSent.contains(r),

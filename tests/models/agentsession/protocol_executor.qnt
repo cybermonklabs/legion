@@ -1,0 +1,513 @@
+module protocol_executor {
+  import protocol_state.* from "./protocol_state"
+  export protocol_state.* // Quint 0.35.0 needs this export: README, "Files and modules".
+  def stale(cmd: Cmd): bool = cmd.epoch < newest
+
+  def newestWith(cmd: Cmd): int = max(cmd.epoch, newest)
+
+  def nextGeneration(i: int): int = if (reaperAlive.get(i)) gen.get(i) else gen.get(i) + 1
+  def nextInstance(i: int): int = if (retired.contains(i)) instance.get(i) + 1 else instance.get(i)
+  // The admission a Run command would take: one call, this incarnation, and the generation and
+  // cgroup instance its fork would land in.
+  def runTicket(c: str): Process =
+    { call: c, inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) }
+
+  def canSpawn(i: int): bool =
+    not(fenced.contains(i)) and nextGeneration(i) <= GENERATIONS.size() and
+    (gen.get(i) == 0 or reaperAlive.get(i) or
+      lost.exists(x => x.inc == i and x.generation == gen.get(i)) or
+      reportsSent.exists(x => x.inc == i and x.generation == gen.get(i)) or
+      cgroupSent.exists(x => x.inc == i and x.instance == instance.get(i)))
+
+  // ErrStaleGeneration: a reaper-kind reservation opens the next generation, and only the next.
+  // It is refused while the generation before it still owes evidence and was not lost.
+  def nextGenerationAllowed(i: int): bool =
+    gen.get(i) == 0 or
+    lost.exists(g => g.inc == i and g.generation == gen.get(i)) or
+    generationsOf(i).filter(g => g.generation == gen.get(i)).forall(g => genCoveredIn(g, reportsDelivered, cgroupAccepted))
+
+  // The reaper a Run opens when the session has no open generation on this incarnation.
+  def runReaperTicket: Process =
+    { call: "", inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) }
+
+  // A Run opens the session's generation before the log decides the call's own reservation
+  // (`executor/admit.go`, `openGeneration`: the reaper-kind reservation, its consume, the reaper's
+  // fork and its handoff; then `admitLaunch`). The executor's own checks come first and write
+  // nothing: a stale epoch, an existing record. The reaper-kind reservation's refusals open
+  // nothing either: a lease that is not live, a pending Stop, the spawn rules, the bound and
+  // ErrStaleGeneration. So a Run whose call the log then refuses (a result exists, the call
+  // started, its turn was cancelled) may already have opened the generation, and nothing else.
+  def runOpensGeneration(cmd: Cmd): bool = all {
+    not(stale(cmd)),
+    records.get(cmd.call) == "none",
+    fenceOk(cmd.epoch),
+    not(reaperAlive.get(currentInc)),
+    lastReserve.get(currentInc) < CALLS.size(),
+    not(stopPending),
+    canSpawn(currentInc),
+    not(reservedLaunch.contains(runReaperTicket)),
+    nextGenerationAllowed(currentInc),
+  }
+
+  // The log's decision on the Run's own call: the executor's checks first, then the call's
+  // reservation and fenced `tool_started`, which refuse a call whose turn was cancelled, which
+  // started or which has a result, under the lease, a pending Stop and the spawn rules.
+  def runAdmits(cmd: Cmd): bool =
+    val c = cmd.call
+    all {
+      not(stale(cmd)),
+      records.get(c) == "none",
+      fenceOk(cmd.epoch),
+      not(cancelled(turnOf(c))),
+      not(startedIn(c)),
+      not(finished(c)),
+      not(stopPending), canSpawn(currentInc),
+    }
+
+  action exRun(cmd: Cmd): bool = all {
+    cmd.kind == "run",
+    inbox.contains(cmd),
+    busyCall == "",
+    val c = cmd.call
+    val writes = runAdmits(cmd)
+    val tkt = { call: c, inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) }
+    all {
+      // A Run that opens the generation and then has its call refused is `exRunOpensOnly`.
+      writes or not(runOpensGeneration(cmd)),
+      inbox' = inbox.exclude(Set(cmd)),
+      newest' = if (stale(cmd)) newest else newestWith(cmd),
+      gen' = if (writes) gen.set(currentInc, nextGeneration(currentInc)) else gen,
+      reaperAlive' = if (writes) reaperAlive.set(currentInc, true) else reaperAlive,
+      // This transaction commits launch_reserved and tool_started, so both advance.
+      lastStart' = if (writes) lastStart.set(currentInc, lastStart.get(currentInc) + 1) else lastStart,
+      lastReserve' = if (writes) lastReserve.set(currentInc, lastReserve.get(currentInc) + 1) else lastReserve,
+      usedGenerations' = if (writes) usedGenerations.union(Set({ inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) })) else usedGenerations,
+      callInc' = if (writes) callInc.set(c, currentInc) else callInc,
+      callGeneration' = if (writes) callGeneration.set(c, nextGeneration(currentInc)) else callGeneration,
+      callInstance' = if (writes) callInstance.set(c, nextInstance(currentInc)) else callInstance,
+      physicalLive' = if (writes) physicalLive.union(Set(tkt)) else physicalLive,
+      instance' = if (writes) instance.set(currentInc, nextInstance(currentInc)) else instance,
+      retired' = if (writes) retired.exclude(Set(currentInc)) else retired,
+      reservedLaunch' = if (writes) reservedLaunch.union(Set(tkt)) else reservedLaunch,
+      claimedLaunch' = if (writes) claimedLaunch.union(Set(tkt)) else claimedLaunch,
+      closedLaunch' = if (writes) closedLaunch.union(Set(tkt)) else closedLaunch,
+      badLaunch' = (badLaunch or (writes and sealedAdmission(currentInc))),
+      badRetiredStart' = (badRetiredStart or (writes and retired.contains(currentInc) and nextInstance(currentInc) == instance.get(currentInc))),
+      busyCall' = if (writes) c else busyCall,
+      busyEpoch' = if (writes) cmd.epoch else busyEpoch,
+      records' = if (writes) records.set(c, "starting") else records,
+      startEpoch' = if (writes) startEpoch.set(c, cmd.epoch) else startEpoch,
+      startCancelled' =
+        if (writes and cancelled(turnOf(c))) startCancelled.union(Set(c))
+        else if (writes) startCancelled.exclude(Set(c))
+        else startCancelled,
+      maxEpoch' = if (writes) max(maxEpoch, cmd.epoch) else maxEpoch,
+      // Two rows: the reservation, then this generation's `tool_started`, whose sequence the
+      // generation keeps under its own identity.
+      if (writes) advanceLogStart(2, { inc: tkt.inc, generation: tkt.generation, instance: tkt.instance })
+      else keepSeq,
+    },
+    unfenced' = unfenced,
+    keepInputs, keepTurns, keepPlans, keepResults, keepCheckpoint,
+    keepGw, keepLease, keepDrivers, keepCrashes, keepGhostOnly, keepStop,
+    currentInc' = currentInc, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered, fenced' = fenced,
+    retirements' = retirements, cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+    badStopComplete' = badStopComplete,
+    dupLaunch' = dupLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+    drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+  }
+
+  // A Run whose call the log refuses after the Run opened the session's generation: one
+  // reaper-kind `launch_reserved` under the Run's epoch, consumed and handed off to the reaper,
+  // and nothing for the call: no ticket, no record, no `tool_started`. The generation drains at
+  // the next Stop with cutoff 0, since it started nothing.
+  action exRunOpensOnly(cmd: Cmd): bool = all {
+    cmd.kind == "run",
+    inbox.contains(cmd),
+    busyCall == "",
+    not(runAdmits(cmd)),
+    runOpensGeneration(cmd),
+    val rt = runReaperTicket
+    all {
+      inbox' = inbox.exclude(Set(cmd)),
+      newest' = newestWith(cmd),
+      gen' = gen.set(currentInc, rt.generation),
+      reaperAlive' = reaperAlive.set(currentInc, true),
+      lastReserve' = lastReserve.set(currentInc, lastReserve.get(currentInc) + 1),
+      usedGenerations' = usedGenerations.union(Set({ inc: rt.inc, generation: rt.generation, instance: rt.instance })),
+      physicalLive' = physicalLive.union(Set(rt)),
+      instance' = instance.set(currentInc, rt.instance),
+      retired' = retired.exclude(Set(currentInc)),
+      reservedLaunch' = reservedLaunch.union(Set(rt)),
+      claimedLaunch' = claimedLaunch.union(Set(rt)),
+      closedLaunch' = closedLaunch.union(Set(rt)),
+    },
+    busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records,
+    lastStart' = lastStart, callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance,
+    badLaunch' = badLaunch, badRetiredStart' = badRetiredStart,
+    keepInputs, keepTurns, keepPlans, keepStarted, keepResults, keepWriter, keepCheckpoint,
+    keepGw, keepLease, keepDrivers, keepCrashes, keepGhostOnly, keepStop,
+    currentInc' = currentInc, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered, fenced' = fenced,
+    retirements' = retirements, cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+    badStopComplete' = badStopComplete,
+    dupLaunch' = dupLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+    drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+    // One row: the reaper-kind reservation. Its consume and handoff write none.
+    advanceLog(1),
+  }
+
+  action recordStart(c: str, e: int): bool = all {
+    starts' = starts.set(c, starts.get(c) + 1),
+    startedAfterOutcome' = (startedAfterOutcome or finished(c)),
+    startedAfterNewer' = (startedAfterNewer or newerThan(c, e)),
+    startedAfterCancel' = (startedAfterCancel or startCancelled.contains(c)),
+  }
+
+  action exStart: bool = all {
+    busyCall != "",
+    busyCall' = "", busyEpoch' = 0, records' = records.set(busyCall, "running"),
+    recordStart(busyCall, busyEpoch),
+    inbox' = inbox, newest' = newest,
+    reconciledAt' = reconciledAt, dupSeen' = dupSeen,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepStop, keepReaper, keepSeq,
+  }
+
+  action toolwrapGateClosed(c: str): bool = all {
+    records.get(c) == "starting",
+    busyCall != c,
+    records' = records.set(c, "not_started"),
+    inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+    // The gate proves the tool never execed. It does not prove there was no child: one that was
+    // forked still owes positive evidence that it exited.
+    setPhysicalDying(withoutTracked(Set(c)),
+      if (hasPhysical(c)) Set({ inc: callInc.get(c), instance: callInstance.get(c) }) else Set()),
+  }
+
+  action toolwrapDie(c: str): bool = all {
+    records.get(c) == "starting",
+    busyCall != c,
+    records' = records.set(c, "not_started"),
+    inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+    // The wrapper died before the exec. A child that was forked still owes exit evidence.
+    setPhysicalDying(withoutTracked(Set(c)),
+      if (hasPhysical(c)) Set({ inc: callInc.get(c), instance: callInstance.get(c) }) else Set()),
+  }
+
+  action exReconcile(cmd: Cmd): bool = all {
+    cmd.kind == "reconcile",
+    inbox.contains(cmd),
+    busyCall == "",
+    val d = cmd.driver
+    val mine = drvPhase.get(d) == "reconciling" and drvEpoch.get(d) == cmd.epoch
+    val missing = cmd.calls.filter(c => records.get(c) == "none")
+    val refused = stale(cmd)
+    all {
+      inbox' = inbox.exclude(Set(cmd)),
+      newest' = if (refused) newest else newestWith(cmd),
+      drvEpoch' = if (refused and mine) drvEpoch.set(d, 0) else drvEpoch,
+      drvPhase' = if (mine) drvPhase.set(d, if (refused) "idle" else "reconciled") else drvPhase,
+      drvSent' = if (refused and mine) drvSent.set(d, Set()) else drvSent,
+      drvKilled' = if (refused and mine) drvKilled.set(d, Set()) else drvKilled,
+      drvMissing' = if (mine) drvMissing.set(d, if (refused) Set() else missing) else drvMissing,
+      reconciledAt' = if (refused) reconciledAt else CALLS.mapBy(c =>
+        if (cmd.calls.contains(c) and cmd.epoch > reconciledAt.get(c)) cmd.epoch else reconciledAt.get(c)),
+    },
+    busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records,
+    dupSeen' = dupSeen, keepStarts,
+    keepGw, keepLease, keepLog, keepCrashes, keepStop, keepReaper, keepSeq,
+  }
+
+  action exKill(cmd: Cmd): bool = all {
+    cmd.kind == "kill",
+    inbox.contains(cmd),
+    busyCall == "",
+    val r = records.get(cmd.call)
+    all {
+      inbox' = inbox.exclude(Set(cmd)),
+      newest' = if (stale(cmd)) newest else newestWith(cmd),
+      records' =
+        if (stale(cmd)) records
+        else if (r == "running") records.set(cmd.call, "cancelled")
+        else if (r == "starting") records.set(cmd.call, "not_started")
+        else records,
+    },
+    busyCall' = busyCall, busyEpoch' = busyEpoch,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+    setPhysicalDying(
+      if (not(stale(cmd)) and (records.get(cmd.call) == "running" or records.get(cmd.call) == "starting"))
+        withoutTracked(Set(cmd.call)) else physicalLive,
+      // A running call's kill ends a real process; a starting one dies at its gate, which proves it.
+      if (not(stale(cmd)) and records.get(cmd.call) == "running")
+        Set({ inc: callInc.get(cmd.call), instance: callInstance.get(cmd.call) }) else Set()),
+  }
+
+  action procExit(c: str): bool = all {
+    records.get(c) == "running",
+    records' = records.set(c, "ok"),
+    inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhost, keepSeq,
+  }
+
+  pure def exited(r: str): bool = r == "ok" or r == "cancelled" or r == "not_started"
+
+  action exCollect(c: str): bool = exCollectEnding(c, false)
+
+  action exCollectEnding(c: str, ends: bool): bool = all {
+    exited(records.get(c)),
+    not(finished(c)),
+    results' = results.set(c, results.get(c) + 1),
+    statuses' = statuses.set(c, statuses.get(c).union(Set(records.get(c)))),
+    unreachableSettled' = unreachableSettled,
+    turns' = turns,
+    turnOver' = (turnOver or ends),
+    cancelAsked' = cancelAsked,
+    cancelledTurns' = cancelledTurns,
+    keepInputs, keepPlans, keepStarted, keepCheckpoint,
+    if (ends) noteWrite(leaseEpoch) else keepWriter,
+    keepGw, keepLease, keepDrivers, keepEx, keepCrashes, keepGhost,
+    // The result row, and the `turn_ended` that comes with it when this result ends the turn.
+    advanceLog(if (ends) 2 else 1),
+  }
+
+  val EndsTurnAfterAllResults =
+    (turnOver and not(cancelled(turns))) implies
+      CALLS.forall(c => turnOf(c) == turns implies finished(c))
+
+  action exForget(c: str): bool = all {
+    exited(records.get(c)),
+    finished(c),
+    records' = records.set(c, "none"),
+    inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
+    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhost, keepSeq,
+  }
+
+  def startingIn(recs: str -> str): Set[str] = CALLS.filter(c => recs.get(c) == "starting")
+
+  def without(recs: str -> str, dropped: Set[str]): str -> str =
+    CALLS.mapBy(c => if (dropped.contains(c)) "none" else recs.get(c))
+
+  def crashRecords(released: bool): str -> str =
+    if (released and busyCall != "") records.set(busyCall, "running") else records
+
+  // An executor crash and its restart over the same record directory. The restart registers a
+  // fresh incarnation (`executor/prepared.go`: every start gets a new `Incarnation`, the record
+  // directory carries over), so `currentInc` advances. The old incarnation keeps every obligation
+  // it had: its generations, its reaper, which is a child and survives, its live children and the
+  // records the directory still holds. A crash loses records, not children.
+  action exCrashWith(released: bool, dropped: Set[str]): bool = all {
+    crashes < MAX_CRASHES,
+    currentInc < MAX_CRASHES + 1,
+    inbox != Set() or busyCall != "",
+    released implies busyCall != "",
+    dropped.subseteq(startingIn(crashRecords(released))),
+    inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = newest,
+    records' = without(crashRecords(released), dropped),
+    if (released) recordStart(busyCall, busyEpoch) else keepStarts,
+    reconciledAt' = reconciledAt, dupSeen' = dupSeen,
+    crashes' = crashes + 1,
+    keepGw, keepLease, keepDrivers, keepLog, keepStop, keepSeq,
+    currentInc' = currentInc + 1,
+    gen' = gen, reaperAlive' = reaperAlive, lastStart' = lastStart, usedGenerations' = usedGenerations, lost' = lost,
+    reportsSent' = reportsSent, reportsDelivered' = reportsDelivered, fenced' = fenced,
+    callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance, physicalLive' = physicalLive,
+    instance' = instance, retired' = retired, retirements' = retirements,
+    cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+    badStopComplete' = badStopComplete, badRetiredStart' = badRetiredStart, keepLaunch,
+  }
+
+  pure val RELEASED = Set(false, true)
+
+  def crashPicks(released: bool): Set[Set[str]] = startingIn(crashRecords(released)).powerset()
+
+  action exCrash: bool =
+    nondet released = RELEASED.oneOf()
+    nondet dropped = crashPicks(released).oneOf()
+    exCrashWith(released, dropped)
+
+  def runCrashRecords(cmd: Cmd): str -> str =
+    if (cmd.kind == "run") records.set(cmd.call, "starting") else records
+
+  def runCrashPicks(cmd: Cmd): Set[Set[str]] = startingIn(runCrashRecords(cmd)).powerset()
+
+  // A crash after the reservation committed and before the start. The reservation belongs to the
+  // incarnation that wrote it; the restart then registers the next one.
+  //
+  // This step makes a new admission: it commits the reservation and takes the right in the step
+  // itself. A Stop closes admission (a new reservation and a consume are refused, P1006), so the
+  // step needs no Stop pending. Work admitted before the Stop keeps its crashes: this step taken
+  // before `stopRequest` reaches the same state as a reservation, the Stop and then the crash,
+  // because the Stop revokes only unconsumed tickets and this one is consumed in the step;
+  // `exCrashWith` crashes a busy Run during the Stop; and a replayed reservation of an attempt
+  // admitted before the Stop is `dupReserveLaunch`, which writes nothing and checks no Stop.
+  action exRunCrash(cmd: Cmd, dropped: Set[str]): bool = all {
+    crashes < MAX_CRASHES,
+    currentInc < MAX_CRASHES + 1,
+    cmd.kind == "run",
+    inbox.contains(cmd),
+    busyCall == "",
+    not(stale(cmd)),
+    records.get(cmd.call) == "none",
+    canSpawn(currentInc), not(stopPending),
+    dropped.subseteq(startingIn(runCrashRecords(cmd))),
+    inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = newestWith(cmd),
+    records' = without(runCrashRecords(cmd), dropped),
+    crashes' = crashes + 1,
+    keepGw, keepLease, keepDrivers, keepLog, keepGhostOnly, keepStop, advanceLog(1),
+    currentInc' = currentInc + 1,
+    gen' = gen.set(currentInc, nextGeneration(currentInc)), reaperAlive' = reaperAlive.set(currentInc, true),
+    // The transaction commits launch_reserved and no tool_started, so only the reservation moves.
+    lastStart' = lastStart,
+    lastReserve' = lastReserve.set(currentInc, lastReserve.get(currentInc) + 1),
+    usedGenerations' = usedGenerations.union(Set({ inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) })),
+    callInc' = callInc.set(cmd.call, currentInc), callGeneration' = callGeneration.set(cmd.call, nextGeneration(currentInc)),
+    callInstance' = callInstance.set(cmd.call, nextInstance(currentInc)),
+    physicalLive' = physicalLive.union(Set(runTicket(cmd.call))),
+    reservedLaunch' = reservedLaunch.union(Set(runTicket(cmd.call))),
+    claimedLaunch' = claimedLaunch.union(Set(runTicket(cmd.call))),
+    closedLaunch' = closedLaunch.union(Set(runTicket(cmd.call))), dupLaunch' = dupLaunch,
+    // Its consume is a launch, which a Stop forbids as `claimLaunch` does.
+    badLaunch' = (badLaunch or stopPending), badDrain' = badDrain, drainIssued' = drainIssued,
+    instance' = instance.set(currentInc, nextInstance(currentInc)), retired' = retired.exclude(Set(currentInc)),
+    badRetiredStart' = (badRetiredStart or (retired.contains(currentInc) and nextInstance(currentInc) == instance.get(currentInc))),
+    lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered, fenced' = fenced,
+    retirements' = retirements, cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+    badStopComplete' = badStopComplete,
+    drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+  }
+
+  action machineLost: bool = all {
+    crashes < MAX_CRASHES,
+    currentInc < MAX_CRASHES + 1,
+    inbox != Set() or busyCall != "" or CALLS.exists(c => records.get(c) != "none"),
+    inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = 0, records' = CALLS.mapBy(_ => "none"),
+    crashes' = crashes + 1,
+    keepGw, keepLease, keepDrivers, keepLog, keepGhostOnly, keepStop, keepSeq,
+    currentInc' = currentInc + 1, reaperAlive' = reaperAlive.set(currentInc, false),
+    gen' = gen, lastStart' = lastStart, usedGenerations' = usedGenerations, lost' = lost,
+    reportsSent' = reportsSent, reportsDelivered' = reportsDelivered, fenced' = fenced,
+    callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance, physicalLive' = physicalLive,
+    instance' = instance, retired' = retired, retirements' = retirements,
+    cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted, badStopComplete' = badStopComplete, badRetiredStart' = badRetiredStart, keepLaunch,
+  }
+
+  // --- Launch tickets ---
+  // An accepted reservation is durable before any fork. It binds one admission to the executor
+  // incarnation, the generation and the cgroup instance it may fork into, and it advances the
+  // evidence watermark, so a report whose cutoff predates it cannot settle the session. An empty
+  // call names a reaper or helper launch, which has no planned call and no start record.
+  action reserveLaunch(c: str): bool = all {
+    c == "" or CALLS.contains(c),
+    // The finite bound on admissions per incarnation: the watermark stays inside its range.
+    lastReserve.get(currentInc) < CALLS.size(),
+    not(stopPending),
+    canSpawn(currentInc),
+    val tkt = { call: c, inc: currentInc, generation: nextGeneration(currentInc), instance: instance.get(currentInc) }
+    all {
+      not(reservedLaunch.contains(tkt)),
+      // A call admission comes from a Run of a call the log planned; a reaper or helper launch
+      // plans no call.
+      c != "" implies (planned(c) and records.get(c) == "none" and not(startedIn(c)) and not(finished(c))),
+      // A reaper launch opens the next generation, and only the next: ErrStaleGeneration.
+      c == "" implies nextGenerationAllowed(currentInc),
+      reservedLaunch' = reservedLaunch.union(Set(tkt)),
+      badLaunch' = (badLaunch or sealedAdmission(currentInc)),
+    },
+    lastStart' = lastStart,
+    lastReserve' = lastReserve.set(currentInc, lastReserve.get(currentInc) + 1),
+    drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+    claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch, dupLaunch' = dupLaunch,
+    badDrain' = badDrain, drainIssued' = drainIssued,
+    currentInc' = currentInc, gen' = gen, reaperAlive' = reaperAlive,
+    usedGenerations' = usedGenerations, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+    fenced' = fenced, callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance,
+    physicalLive' = physicalLive, instance' = instance, retired' = retired,
+    retirements' = retirements,
+    cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+    badStopComplete' = badStopComplete, badRetiredStart' = badRetiredStart,
+    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop, advanceLog(1),
+  }
+
+  // The same reservation again returns the receipt the log already holds: no second fork right,
+  // and no new watermark.
+  action dupReserveLaunch(t: Process): bool = all {
+    reservedLaunch.contains(t),
+    not(dupLaunch.contains(t)),
+    dupLaunch' = dupLaunch.union(Set(t)),
+    reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch,
+    badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+    lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+    reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+    physicalLive' = physicalLive, keepReaperFixedNoLaunch,
+    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+  }
+
+  // The single-use consume. One designated launcher takes the fork right once; a sealed admission
+  // or a revoked ticket refuses it.
+  action claimLaunch(t: Process): bool = all {
+    reservedLaunch.contains(t),
+    not(claimedLaunch.contains(t)),
+    not(closedLaunch.contains(t)),
+    // A stop, a hold or an ancestor block refuses the consume, not only a retirement.
+    not(stopPending),
+    not(sealedAdmission(t.inc)),
+    not(fenced.contains(t.inc)),
+    claimedLaunch' = claimedLaunch.union(Set(t)),
+    badLaunch' = (badLaunch or claimedLaunch.contains(t) or closedLaunch.contains(t) or stopPending),
+    reservedLaunch' = reservedLaunch, closedLaunch' = closedLaunch, dupLaunch' = dupLaunch,
+    badDrain' = badDrain, drainIssued' = drainIssued,
+    lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+    reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+    physicalLive' = physicalLive, keepReaperFixedNoLaunch,
+    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+  }
+
+  // A tracked handoff closes the right: the launcher proves the child exists and hands it over.
+  // Only a reaper or helper launch takes this path; a call's fork carries its own start record.
+  action handoffLaunch(t: Process): bool = all {
+    launchOpen(t),
+    t.call == "",
+    t.inc == currentInc,
+    nextGeneration(t.inc) == t.generation,
+    instance.get(t.inc) == t.instance,
+    not(physicalLive.contains(t)),
+    closedLaunch' = closedLaunch.union(Set(t)),
+    physicalLive' = physicalLive.union(Set(t)),
+    usedGenerations' = usedGenerations.union(Set({ inc: t.inc, generation: t.generation, instance: t.instance })),
+    gen' = gen.set(t.inc, t.generation), reaperAlive' = reaperAlive.set(t.inc, true),
+    reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, dupLaunch' = dupLaunch,
+    badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+    currentInc' = currentInc, lastStart' = lastStart, lost' = lost,
+    lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
+    reportsSent' = reportsSent, reportsDelivered' = reportsDelivered, fenced' = fenced,
+    callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance,
+    instance' = instance, retired' = retired, retirements' = retirements,
+    cgroupKilled' = cgroupKilled, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+    badStopComplete' = badStopComplete, badRetiredStart' = badRetiredStart,
+    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+  }
+
+  // An abort closes the right only where no process was forked. A disconnected launcher that
+  // cannot prove this leaves the right open.
+  action abortLaunch(t: Process): bool = all {
+    launchOpen(t),
+    not(physicalLive.contains(t)),
+    val cl = closedLaunch.union(Set(t))
+    // An abort that closes the last open right is itself a final discharge, so it carries the
+    // aggregate in the same transition.
+    val settles = dischargedAfter(t.inc, reportsDelivered, cgroupAccepted, cl, physicalLive, pendingDeath) and
+      settledThrough.get(t.inc) < watermarkOf(t.inc)
+    all {
+      closedLaunch' = cl,
+      settledThrough' = if (settles) settledThrough.set(t.inc, watermarkOf(t.inc)) else settledThrough,
+      settledBasis' = if (settles) settledBasis.set(t.inc, basisWith(t.inc, cgroupAccepted)) else settledBasis,
+    },
+    reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, dupLaunch' = dupLaunch,
+    badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+    lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = pendingDeath,
+    reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
+    physicalLive' = physicalLive, keepReaperFixedNoLaunch,
+    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly, keepStop, keepSeq,
+  }
+}

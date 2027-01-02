@@ -1,0 +1,20 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -227,15 +227,12 @@
+   // every start this incarnation committed. The drain's private coverage must hold every sealed
+   // reservation.
+   def cgroupReportAccepted(r: CgroupReport): bool =
+-    cgroupEmpty.contains(r) and pendingStops.contains(r.request) and retired.contains(r.inc) and
+-    retirements.contains(r) and r.instance == instance.get(r.inc) and
+-    drainIssued.contains(r) and drainCovers.get(r.inc) >= lastReserve.get(r.inc) and
+-    r.cutoff >= lastStartSeqOf(r.inc)
++    stopPending
+ 
+   action deliverCgroupReportOne(r: CgroupReport): bool = all {
+     cgroupSent.contains(r),
+     val accepted = cgroupReportAccepted(r)
+-    val ca = if (accepted) cgroupAccepted.union(Set(r)) else cgroupAccepted
++    val ca = if (accepted) cgroupAccepted.union(Set(cgroupReceipt(r.inc, stopCount))) else cgroupAccepted
+     // The aggregate commits with the discharge that completes it, and an accepted group report is
+     // the durable positive observation that answers the kill.
+     val cleared = if (accepted) pendingDeath.exclude(Set({ inc: r.inc, instance: r.instance })) else pendingDeath

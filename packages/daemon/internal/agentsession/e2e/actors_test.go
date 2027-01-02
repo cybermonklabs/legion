@@ -53,7 +53,7 @@ func TestActorsAcceptance(t *testing.T) {
 			params any
 		}{
 			{legionacp.MethodSubmit, legionacp.SubmitParams{SessionID: id, Prompt: []acp.ContentBlock{acp.TextBlock("peer submit")}}},
-			{legionacp.MethodClose, legionacp.CloseParams{SessionID: id, Reason: "peer close"}},
+			{legionacp.MethodStop, legionacp.StopParams{SessionID: id, Reason: "peer stop", DeliveryID: "peer-stop"}},
 			{legionacp.MethodCompact, legionacp.CompactParams{SessionID: id}},
 			{legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: id, Reason: legionacp.WorkspaceRelease}},
 		} {
@@ -90,18 +90,21 @@ func TestActorsAcceptance(t *testing.T) {
 		})
 		shown := actorCall[legionacp.HistoryResult](t, owner, legionacp.MethodHistory, history)
 		input := historyAt(shown, submitted.Seq)
-		if submitted.Seq <= 0 || submitted.Dup || input.Kind != "input" || input.Actor != "service:e2e-dispatch" || input.Via != "" {
+		if submitted.Seq <= 0 || submitted.Dup || input.Kind != string(event.KindInput) || input.Actor != "service:e2e-dispatch" || input.Via != "" {
 			t.Fatalf("the service's submit answered %+v and history shows %+v, want a new input from service:e2e-dispatch", submitted, input)
 		}
 		if in, err := event.Decode[event.Input](input.Body); err != nil || in.Wake {
 			t.Fatalf("the service's input is %+v (%v), want a quiet input", in, err)
 		}
-		closeFor := legionacp.CloseParams{SessionID: id, Reason: "end the actor acceptance session"}
-		if err := closeFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-peer@example.com"); err != nil {
+		stopFor := legionacp.StopParams{SessionID: id, Reason: "stop the actor acceptance session", DeliveryID: "relayed-peer-stop"}
+		if err := stopFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-peer@example.com"); err != nil {
 			t.Fatal(err)
 		}
-		_, err = service.conn.CallExtension(service.ctx, legionacp.MethodClose, closeFor)
-		assertForbidden(t, id, "the service acting for the peer must not close the owner's session", legionacp.MethodClose, err)
+		_, err = service.conn.CallExtension(service.ctx, legionacp.MethodStop, stopFor)
+		assertForbidden(t, id, "the service acting for the peer must not stop the owner's session", legionacp.MethodStop, err)
+		if n := len(ofKind(r.events(sid), event.KindStopRequested)); n != 0 {
+			t.Fatalf("the refused Stop requests committed %d stop_requested events, want none", n)
+		}
 
 		if err := operator.conn.Cancel(operator.ctx, cancel); err != nil {
 			t.Fatalf("the operator's session/cancel notification: %v", err)
@@ -113,22 +116,49 @@ func TestActorsAcceptance(t *testing.T) {
 			return errors.Is(syscall.Kill(-running.PGID, 0), syscall.ESRCH)
 		})
 
-		if err := closeFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-operator@example.com"); err != nil {
+		if err := stopFor.Meta.Set(legionacp.KeyActingFor, "person:e2e-operator@example.com"); err != nil {
 			t.Fatal(err)
 		}
-		closed := actorCall[legionacp.Committed](t, service, legionacp.MethodClose, closeFor)
-		ended := r.waitEvent(sid, "the service acting for the operator to end the session", event.KindSessionEnded, nil)
+		// The local executor has no delegated cgroup. Even after Cancel, it owes evidence.
+		stopFor.DeliveryID = "cancelled-tool"
+		pending := actorCall[legionacp.StopResult](t, service, legionacp.MethodStop, stopFor)
+		asked := r.waitEvent(sid, "the executor to report missing cleanup evidence", event.KindEvidenceAsked, func(ev event.Event) bool {
+			return decode[event.EvidenceAsked](t, ev).RequestSeq == pending.Seq
+		})
+		if pending.CompleteSeq != 0 || len(decode[event.EvidenceAsked](t, asked).Unresolved) == 0 || len(ofKind(r.events(sid), event.KindStopComplete)) != 0 {
+			t.Fatalf("Stop completed or lost its missing evidence after Cancel: %+v", pending)
+		}
+
+		// A session that never ran a tool has no outstanding process evidence.
+		sid = r.session(owner)
+		history.SessionID = sid.String()
+		stopFor.SessionID = sid.String()
+		stopFor.DeliveryID = "idle-session"
+		stopped := actorCall[legionacp.StopResult](t, service, legionacp.MethodStop, stopFor)
+		if stopped.Seq <= 0 || stopped.Dup || stopped.Migrated {
+			t.Fatalf("the operator's Stop answered %+v, want a new stop_requested seq that is not a duplicate or migrated", stopped)
+		}
+		complete := r.waitEvent(sid, "the operator's Stop to complete", event.KindStopComplete, func(ev event.Event) bool {
+			return decode[event.StopComplete](t, ev).RequestSeq == stopped.Seq
+		})
+		if stopped.CompleteSeq != 0 && stopped.CompleteSeq != complete.Seq {
+			t.Fatalf("the operator's Stop answered completeSeq %d, want 0 or the stop_complete at %d", stopped.CompleteSeq, complete.Seq)
+		}
 		shown = actorCall[legionacp.HistoryResult](t, owner, legionacp.MethodHistory, history)
-		request := historyAt(shown, closed.Seq)
-		if closed.Dup || request.Kind != "close_requested" || request.Actor != "person:e2e-operator@example.com" || request.Via != "e2e-dispatch" {
-			t.Fatalf("the service's close answered %+v and history shows %+v, want close_requested from person:e2e-operator@example.com via e2e-dispatch", closed, request)
+		request := historyAt(shown, stopped.Seq)
+		if request.Kind != string(event.KindStopRequested) || request.Actor != "person:e2e-operator@example.com" || request.Via != "e2e-dispatch" {
+			t.Fatalf("history shows %+v at the Stop's seq %d, want stop_requested from person:e2e-operator@example.com via e2e-dispatch", request, stopped.Seq)
 		}
-		end := historyAt(shown, ended.Seq)
-		if end.Kind != "session_ended" || end.Seq <= request.Seq {
-			t.Fatalf("history shows %+v after close_requested at %d, want a subsequent session_ended", end, request.Seq)
+		requested, err := event.Decode[event.StopRequested](request.Body)
+		if err != nil || requested.DeliveryID != stopFor.DeliveryID || requested.Reason != stopFor.Reason || requested.ReleaseWorkspace {
+			t.Fatalf("history shows stop_requested %+v (%v), want a delivery id and reason %q without a workspace release", requested, err, stopFor.Reason)
 		}
-		if body, err := event.Decode[event.SessionEnded](end.Body); err != nil || body.Code != "closed" {
-			t.Fatalf("history shows session_ended %+v (%v), want code closed", body, err)
+		end := historyAt(shown, complete.Seq)
+		if end.Kind != string(event.KindStopComplete) || end.Seq <= request.Seq {
+			t.Fatalf("history shows %+v after stop_requested at %d, want a subsequent stop_complete", end, request.Seq)
+		}
+		if body, err := event.Decode[event.StopComplete](end.Body); err != nil || body.RequestSeq != stopped.Seq || body.DeliveryID != requested.DeliveryID || body.Migrated {
+			t.Fatalf("history shows stop_complete %+v (%v), want request %d with delivery id %q, not migrated", body, err, stopped.Seq, requested.DeliveryID)
 		}
 
 		parent := r.session(owner)
@@ -142,11 +172,16 @@ func TestActorsAcceptance(t *testing.T) {
 		if want := "session:" + parent.String(); task.Actor.String() != want || task.Actor.Via != "" {
 			t.Errorf("the child's task has actor %+v, want %s directly", task.Actor, want)
 		}
-		childEnd := r.waitEvent(parent, "the child's end in the parent's log", event.KindInput, func(ev event.Event) bool {
-			return decode[event.Input](t, ev).DeliveryID == event.ChildEndDeliveryID(child)
+		resultPlan := r.waitEvent(child, "the child to plan send_result", event.KindToolPlanned, func(ev event.Event) bool {
+			return decode[event.ToolPlanned](t, ev).Name == "send_result"
 		})
-		if want := "session:" + child.String(); childEnd.Actor.String() != want || childEnd.Actor.Via != "" {
-			t.Errorf("the child-end input has actor %+v, want %s directly", childEnd.Actor, want)
+		resultCall := decode[event.ToolPlanned](t, resultPlan).CallID
+		childResult := r.waitEvent(parent, "the child's result in the parent's log", event.KindInput, func(ev event.Event) bool {
+			in := decode[event.Input](t, ev)
+			return in.Source == event.SourceChildResult && resultCall != "" && in.SourceCall == resultCall && in.DeliveryID == event.ChildResultDeliveryID(child, resultCall)
+		})
+		if want := "session:" + child.String(); childResult.Actor.String() != want || childResult.Actor.Via != "" {
+			t.Errorf("the child result input has actor %+v, want %s directly", childResult.Actor, want)
 		}
 	})
 }

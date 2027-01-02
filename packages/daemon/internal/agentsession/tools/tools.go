@@ -1,7 +1,3 @@
-// Package tools holds the harness's tools: the built-in ones and any compiled-in Go tool a driver
-// adds, in one Registry. The workspace tools run as the tool user: a held child of
-// legion-toolwrap execs bash or runs the built-in file tool itself. The log tools (task, notes
-// and history) and every compiled-in tool run in the driver, which holds the session's log.
 package tools
 
 import (
@@ -19,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
-// Tool is one tool as the model is offered it, and where it runs.
 type Tool struct {
 	Name, Description string
 	Schema            json.RawMessage
@@ -29,7 +24,6 @@ type Tool struct {
 	Run               func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
 }
 
-// The built-in tools' names.
 const (
 	Bash       = "bash"
 	Read       = filetool.Read
@@ -39,10 +33,9 @@ const (
 	Task       = "task"
 	Notes      = "notes"
 	History    = "history"
+	SendResult = "send_result"
 )
 
-// DefaultCompiledDeadline is the deadline of a compiled-in tool that sets none: its call holds the
-// session's loop while it runs, so it is bounded as Codex bounds an MCP tool call by default.
 const DefaultCompiledDeadline = 60 * time.Second
 
 var builtin = []Tool{
@@ -73,12 +66,13 @@ var builtin = []Tool{
 			"Every section is checked before any file is changed. If a later write fails, the result names any files already changed.",
 		Schema: schema(`{"input":{"type":"string","description":"The whole patch."}}`, "input")},
 	{Name: Task, Placement: event.PlacementDriver,
-		Description: "Starts a subagent: a session of its own that works on the task and ends with a final message, which wakes this session. " +
-			"It returns the child's session id at once. Its tools are a subset of this session's.",
+		Description: "Starts a subagent: a session of its own that works on the task. It returns the child's session id at once. The child sends you its results with send_result; you hear nothing when its turn ends. Its tools are a subset of this session's.",
 		Schema: schema(`{"agent":{"type":"string","description":"The agent definition the child runs."},`+
 			`"task":{"type":"string","description":"Everything the child needs to know to do its work."},`+
-			`"tools":{"type":"array","items":{"type":"string"},"description":"The tools the child may call, each one this session holds; this session's when omitted."},`+
-			`"detached":{"type":"boolean","description":"Keep the child running when this session closes."}}`, "agent", "task")},
+			`"tools":{"type":"array","items":{"type":"string"},"description":"The tools the child may call, each one this session holds; this session's when omitted."}}`, "agent", "task")},
+	{Name: SendResult, Placement: event.PlacementDriver,
+		Description: "Sends a result to the session that started you (your parent). Your parent hears only what you send with this tool; nothing reaches it when your turn ends. Call it when you have a result your parent needs. You may call it more than once.",
+		Schema:      schema(`{"text":{"type":"string"}}`, "text")},
 	{Name: Notes, Placement: event.PlacementDriver,
 		Description: "Saves the whole new text of your notes document, your working memory. It survives compaction: after one, its latest text opens the next context window.",
 		Schema:      schema(`{"text":{"type":"string","description":"The document's whole new text."}}`, "text")},
@@ -94,14 +88,10 @@ func schema(properties string, required ...string) json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":` + properties + `,"required":` + string(req) + `,"additionalProperties":false}`)
 }
 
-// Registry is a driver's tools: the built-in ones, then the compiled-in tools it adds, in that
-// order, which is the order a request offers them in.
 type Registry struct {
 	tools []Tool
 }
 
-// NewRegistry is the built-in tools and extra. An extra tool runs in the driver through its Run,
-// and its name is no other tool's; one with no deadline gets DefaultCompiledDeadline.
 func NewRegistry(extra ...Tool) (*Registry, error) {
 	r := &Registry{tools: slices.Clone(builtin)}
 	for _, t := range extra {
@@ -124,7 +114,6 @@ func NewRegistry(extra ...Tool) (*Registry, error) {
 	return r, nil
 }
 
-// Lookup finds a tool by name.
 func (r *Registry) Lookup(name string) (Tool, bool) {
 	for _, t := range r.tools {
 		if t.Name == name {
@@ -134,11 +123,6 @@ func (r *Registry) Lookup(name string) (Tool, bool) {
 	return Tool{}, false
 }
 
-// Allowed is the tools a session may call: those its definition lists (every one when the
-// definition sets no list), within each bound a configuration overlay sets (nil bounds nothing).
-// Holding edit brings apply_patch, the same change in another format. History and notes are the
-// session's own log and working memory, so every session holds them, whatever its definition
-// lists; only an overlay's bound takes them away.
 func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 	out := []string{}
 	for _, t := range r.tools {
@@ -160,33 +144,33 @@ func (r *Registry) Allowed(defined []string, bounds ...[]string) []string {
 	return out
 }
 
-func sessionOwn(name string) bool { return name == History || name == Notes }
+func sessionOwn(name string) bool { return name == History || name == Notes || name == SendResult }
 
-// Narrow is a child's tools: those it asks for, each of which its parent holds, or the parent's
-// own when it asks for none, and always the history and notes tools its parent holds. A child
-// never holds a tool its parent lacks.
 func Narrow(parent, requested []string) ([]string, error) {
 	if requested == nil {
-		return slices.Clone(parent), nil
+		out := slices.Clone(parent)
+		if !slices.Contains(out, SendResult) {
+			out = append(out, SendResult)
+		}
+		return out, nil
 	}
 	out := []string{}
 	for _, name := range requested {
-		if !slices.Contains(parent, name) {
+		if name != SendResult && !slices.Contains(parent, name) {
 			return nil, fmt.Errorf("this session cannot give a child the tool %q, which it does not hold itself", name)
 		}
 		if !slices.Contains(out, name) {
 			out = append(out, name)
 		}
 	}
-	for _, name := range parent {
-		if sessionOwn(name) && !slices.Contains(out, name) {
+	for _, name := range []string{History, Notes, SendResult} {
+		if (name == SendResult || slices.Contains(parent, name)) && !slices.Contains(out, name) {
 			out = append(out, name)
 		}
 	}
 	return out, nil
 }
 
-// Specs is the named tools as a request offers them, in the registry's order.
 func (r *Registry) Specs(names []string) []agentloop.ToolSpec {
 	var out []agentloop.ToolSpec
 	for _, t := range r.tools {
@@ -197,10 +181,6 @@ func (r *Registry) Specs(names []string) []agentloop.ToolSpec {
 	return out
 }
 
-// Plan is the tool_planned body of a call the model made, recorded before it runs, and the problem
-// that keeps it from running: a tool the session does not hold, or arguments the tool refuses. A
-// call with a problem is placed in the driver, which answers it with the problem as an error
-// result rather than run it. Arguments that are no JSON are recorded as one JSON string.
 func (r *Registry) Plan(callID, name string, args json.RawMessage, allowed []string) (event.ToolPlanned, error) {
 	planned := event.ToolPlanned{CallID: callID, Name: name, Args: args, Placement: event.PlacementDriver}
 	switch {
@@ -249,6 +229,9 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 		return t.Deadline, filetool.Check(t.Name, args)
 	case Task:
 		_, err := toolargs.Decode[taskArgs](args)
+		return 0, err
+	case SendResult:
+		_, err := toolargs.Decode[sendResultArgs](args)
 		return 0, err
 	case Notes:
 		_, err := toolargs.Decode[notesArgs](args)

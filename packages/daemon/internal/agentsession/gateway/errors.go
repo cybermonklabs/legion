@@ -46,13 +46,9 @@ func actorError(sid string, actor event.Actor, err error) error {
 	return err
 }
 
-func endedError(sid uuid.UUID, detail string) error {
-	return refusal(codeInvalidRequest, "Invalid request", legionacp.ErrorData{Code: legionacp.ErrSessionEnded, SessionID: sid.String(), State: string(sessionlog.StateEnded), Detail: detail})
-}
-
 func quarantinedError(sid uuid.UUID, reason string) error {
 	return refusal(codeInvalidRequest, "Session set aside", legionacp.ErrorData{
-		Code: legionacp.ErrSessionQuarantined, SessionID: sid.String(), State: "quarantined", Detail: reason,
+		Code: legionacp.ErrSessionQuarantined, SessionID: sid.String(), Detail: reason,
 	})
 }
 
@@ -70,8 +66,6 @@ func logError(sid uuid.UUID, err error) error {
 		return actorRefusal(sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
 	case errors.Is(err, sessionlog.ErrNoSession):
 		return refusal(codeResourceNotFound, "Resource not found", legionacp.ErrorData{Code: legionacp.ErrSessionNotFound, SessionID: sid.String()})
-	case errors.Is(err, sessionlog.ErrEnded):
-		return endedError(sid, "the session has ended and takes no input")
 	case errors.Is(err, sessionlog.ErrForbidden):
 		id := ""
 		if sid != uuid.Nil {
@@ -80,6 +74,8 @@ func logError(sid uuid.UUID, err error) error {
 		return actorRefusal(id, legionacp.ErrForbidden, err.Error())
 	case errors.Is(err, sessionlog.ErrDeliveryTaken):
 		return actorRefusal(sid.String(), legionacp.ErrDeliveryTaken, err.Error())
+	case errors.Is(err, sessionlog.ErrCompactionBusy):
+		return actorRefusal(sid.String(), "compaction_busy", err.Error())
 	case errors.Is(err, sessionlog.ErrIdle):
 		return err
 	}

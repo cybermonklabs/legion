@@ -1,3 +1,5 @@
+//go:build linux
+
 package executor
 
 import (
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/credentialtest/identityprobe"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -141,7 +144,7 @@ func TestToolIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.log.plan(t, r.sid, call)
-			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Dir: r.work, Args: raw, Reply: 1}); err != nil {
+			if err := r.e.Run(testwait.Context(t), command.Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Dir: r.work, Args: raw, Reply: 1}); err != nil {
 				t.Fatal(err)
 			}
 			return r.result(call)

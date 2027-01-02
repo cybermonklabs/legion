@@ -106,7 +106,7 @@ func TestCallerActors(t *testing.T) {
 	load := acp.LoadSessionRequest{SessionId: created.SessionId, Cwd: "/w/a", McpServers: []acp.McpServer{}}
 	history := legionacp.HistoryParams{SessionID: id, From: 1, To: 100}
 	compact := legionacp.CompactParams{SessionID: id}
-	closeSession := legionacp.CloseParams{SessionID: id}
+	stopSession := legionacp.StopParams{SessionID: id}
 	quiet := false
 	submit := legionacp.SubmitParams{SessionID: id, Prompt: []acp.ContentBlock{acp.TextBlock("message")}, Wake: &quiet, DeliveryID: "message"}
 
@@ -120,7 +120,7 @@ func TestCallerActors(t *testing.T) {
 		{legionacp.MethodState, state},
 		{legionacp.MethodSubmit, submit},
 		{legionacp.MethodCompact, compact},
-		{legionacp.MethodClose, closeSession},
+		{legionacp.MethodStop, stopSession},
 		{legionacp.MethodSteering, legionacp.SteeringParams{SessionID: id, Prompt: submit.Prompt}},
 		{legionacp.MethodWorkspace, legionacp.WorkspaceParams{SessionID: id, Reason: legionacp.WorkspaceRelease}},
 	} {
@@ -183,7 +183,7 @@ func TestCallerActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.waitEvent(sid, event.KindCancelRequested, nil)
-	actorExtension[legionacp.Committed](carol, legionacp.MethodClose, closeSession)
+	actorExtension[legionacp.StopResult](carol, legionacp.MethodStop, stopSession)
 
 	unknown := uuid.NewString()
 	history.SessionID = unknown
@@ -235,34 +235,64 @@ func TestActingFor(t *testing.T) {
 	dispatch := r.connectActor(addr, "dispatch-token")
 	sid := alice.newSession()
 	carol := requestMeta(t, map[string]any{legionacp.KeyActingFor: carolActor})
-	p := legionacp.CloseParams{SessionID: sid.String(), Meta: carol}
+	p := legionacp.StopParams{SessionID: sid.String(), Meta: carol}
 
-	_, err := bob.conn.CallExtension(bob.ctx, legionacp.MethodClose, p)
+	_, err := bob.conn.CallExtension(bob.ctx, legionacp.MethodStop, p)
 	requireRefusal(t, err, -32600, "forbidden", sid.String())
 	p.Meta = requestMeta(t, map[string]any{legionacp.KeyActingFor: bobActor})
-	_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodClose, p)
+	_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodStop, p)
 	requireRefusal(t, err, -32600, "forbidden", sid.String())
 	for _, value := range []any{"service:daemon", nil} {
 		p.Meta = requestMeta(t, map[string]any{legionacp.KeyActingFor: value})
-		_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodClose, p)
+		_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodStop, p)
 		rpcCode, data := errorData(t, err)
 		if rpcCode != -32602 || data.Code != "invalid_params" {
 			t.Fatalf("actingFor %v: got JSON-RPC %d with %+v, want invalid_params", value, rpcCode, data)
 		}
 	}
 	p.Meta = carol
-	actorExtension[legionacp.Committed](dispatch, legionacp.MethodClose, p)
-	if _, err := dispatch.conn.CloseSession(dispatch.ctx, acp.CloseSessionRequest{SessionId: acp.SessionId(sid.String()), Meta: carol}); err != nil {
-		t.Fatalf("session/close acting for Carol: %v", err)
+	firstStop := actorExtension[legionacp.StopResult](dispatch, legionacp.MethodStop, p)
+	closeDone := make(chan error, 1)
+	go func() {
+		_, err := dispatch.conn.CloseSession(dispatch.ctx, acp.CloseSessionRequest{SessionId: acp.SessionId(sid.String()), Meta: carol})
+		closeDone <- err
+	}()
+	closeEvent := r.waitEvent(sid, event.KindStopRequested, func(ev event.Event) bool {
+		stop, err := event.Decode[event.StopRequested](ev.Body)
+		return err == nil && stop.Reason == acp.AgentMethodSessionClose
+	})
+	firstEvent := r.waitEvent(sid, event.KindStopRequested, func(ev event.Event) bool { return ev.Seq == firstStop.Seq })
+	firstBody, err := event.Decode[event.StopRequested](firstEvent.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeBody, err := event.Decode[event.StopRequested](closeEvent.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(sid, mustEvent(t, event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: firstEvent.Seq, DeliveryID: firstBody.DeliveryID}))
+	r.write(sid, mustEvent(t, event.KindStopComplete, event.AuthorDriver, event.StopComplete{RequestSeq: closeEvent.Seq, DeliveryID: closeBody.DeliveryID}))
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("session/close acting for Carol: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("session/close did not answer after completion")
 	}
 	got := actorExtension[legionacp.HistoryResult](dispatch, legionacp.MethodHistory, legionacp.HistoryParams{SessionID: sid.String(), From: 1, To: 100, Meta: carol}).Events
-	if len(got) != 2 {
-		t.Fatalf("history = %+v, want only the two authorized close requests", got)
-	}
+	var stops int
 	for _, ev := range got {
-		if ev.Kind != "close_requested" || ev.Actor != carolActor || ev.Via != "dispatch" {
-			t.Fatalf("history event = %+v, want close_requested by %s via dispatch", ev, carolActor)
+		if ev.Kind != string(event.KindStopRequested) {
+			continue
 		}
+		stops++
+		if ev.Actor != carolActor || ev.Via != "dispatch" {
+			t.Fatalf("stop event = %+v, want actor %s via dispatch", ev, carolActor)
+		}
+	}
+	if stops != 2 {
+		t.Fatalf("history = %+v, want exactly two authorized stop requests", got)
 	}
 
 	aliceMeta := requestMeta(t, map[string]any{legionacp.KeyActingFor: aliceActor})
@@ -420,7 +450,7 @@ func TestReservedNamesRefusedAtEachEntry(t *testing.T) {
 	t.Run("actingFor", func(t *testing.T) {
 		r := newRig(t)
 		service := r.connectActor(r.serveActors(), "dispatch-token")
-		_, err := service.conn.CallExtension(service.ctx, legionacp.MethodClose, legionacp.CloseParams{
+		_, err := service.conn.CallExtension(service.ctx, legionacp.MethodStop, legionacp.StopParams{
 			SessionID: uuid.NewString(),
 			Meta:      requestMeta(t, map[string]any{legionacp.KeyActingFor: marker.String()}),
 		})

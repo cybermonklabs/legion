@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package executor runs a harness session's tools beside its workspace. It writes tool_started
 // fenced by the epoch of the driver's Run before any tool runs, runs each tool under toolwrap (a
 // supervisor that outlives the executor) in a process group of its own, and appends the tool's
@@ -37,7 +39,6 @@ import (
 	"io/fs"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -50,6 +51,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -64,88 +67,68 @@ type Log interface {
 	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
 	CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error)
+	// ReserveToolAttempt admits one fork before it is made. A reaper-kind reservation is the
+	// only launch that opens a generation; a call must name the generation its reaper recorded.
+	ReserveToolAttempt(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, req sessionlog.LaunchRequest) (sessionlog.LaunchTicket, error)
+	// ConsumeLaunchTicket takes an admitted attempt's fork right, once, recording the identity
+	// of the process that will fork. A repeat, a replaced reporter, a seal or a stop answers
+	// false, and then nothing may fork.
+	ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error)
+	// AbortLaunchTicket closes a right with the proof that no fork followed it.
+	AbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, proof string) error
+	// HandoffLaunchTicket closes the reaper's own right against the child it became, binding
+	// every inside right of that generation to the child's identity rather than to the
+	// executor's, which is the process that consumed the reaper's right before the reaper
+	// existed.
+	HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error
+	// StopStatus reads the session's pending stop and what still owes evidence for it.
+	StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error)
+	// ConfirmDrained issues the challenge a trusted observer must hold before it reads
+	// emptiness, and refuses while any outside right of the sealed instance can still fork.
+	ConfirmDrained(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, req sessionlog.DrainRequest) (sessionlog.Drain, error)
+	// AppendEvidence writes authenticated evidence about an incarnation's processes.
+	AppendEvidence(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, ev event.Event) (int64, error)
 }
-
-// Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
-// (a built-in file tool) is set. Stdin supplies its input.
-type Program struct {
-	Argv  []string
-	File  string
-	Stdin []byte
-}
-
-// Resolver turns a call's tool name and arguments into the process that runs it. An error means
-// the call cannot run here: nothing starts and nothing is written.
-type Resolver func(name string, args json.RawMessage) (Program, error)
 
 // Config is an executor's setting.
 type Config struct {
-	ID                   string
-	Dir                  string
-	OutputDir            string
-	Toolwrap             string
-	User                 *toolwrap.Identity
-	EnableToolNamespaces bool
-	Resolve              Resolver
-	Log                  Log
-	Start                procgroup.Starter
-	Grace                time.Duration
-	Poll                 time.Duration
-	FollowGiveUp         time.Duration
-	Logf                 func(format string, args ...any)
-	Activity             func(delta int)
+	ID string
+	// Token is this executor's bearer, which the log authenticates on every admission. It is the
+	// same token the registration carries.
+	Token string
+	// URL is where the driver reaches this executor, as the registration records it.
+	URL string
+	// CgroupRoot is the delegated cgroup v2 subtree this executor places a session's processes
+	// in. Empty means this executor runs where it has none, and a generation then names the
+	// cgroup this executor is itself in, as a scope it may never kill as a group.
+	CgroupRoot string
+	Dir        string
+	OutputDir  string
+	Toolwrap   string
+	// Reaper is the supervisor binary that forks this executor's tools. Empty takes it from
+	// beside this executable, as the helper is taken.
+	Reaper string
+	// TrustReadOnlyUnmapped starts each reaper with reaper.Supervisor.TrustReadOnlyUnmapped. It
+	// is for a test under a sandbox that hides root, such as Bazel's linux-sandbox; a production
+	// executor leaves it off, so its reapers trust only what root or they themselves own.
+	TrustReadOnlyUnmapped bool
+	User                  *toolwrap.Identity
+	EnableToolNamespaces  bool
+	Resolve               command.Resolver
+	Log                   Log
+	Start                 procgroup.Starter
+	Grace                 time.Duration
+	Poll                  time.Duration
+	FollowGiveUp          time.Duration
+	Logf                  func(format string, args ...any)
+	Activity              func(delta int)
 }
 
-// Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
-// sets none; Env is the tool process's whole environment.
-type Run struct {
-	Session   uuid.UUID         `json:"session"`
-	Call      string            `json:"call"`
-	Reply     int64             `json:"reply"`
-	Epoch     int64             `json:"epoch"`
-	Name      string            `json:"name"`
-	Args      json.RawMessage   `json:"args,omitempty"`
-	Dir       string            `json:"dir"`
-	Deadline  time.Duration     `json:"deadline"`
-	Env       map[string]string `json:"env,omitempty"`
-	SecretEnv []string          `json:"secret_env,omitempty"`
-}
-
-// Kill stops the named call, or every call in the session when All is set.
-type Kill struct {
-	Session uuid.UUID `json:"session"`
-	Call    string    `json:"call"`
-	Epoch   int64     `json:"epoch"`
-	All     bool      `json:"all,omitempty"`
-}
-
-// Reconcile asks where each of a session's unfinished calls stands.
-type Reconcile struct {
-	Session uuid.UUID `json:"session"`
-	Epoch   int64     `json:"epoch"`
-	Calls   []string  `json:"calls"`
-}
-
-// Reconciliation sorts the calls of a Reconcile as the core's Recovered takes them: Live calls
-// run still and their results will come, Exited calls ended and their results are in the log or
-// on their way, and Missing calls have no record, so the driver shows them as may-have-run.
-type Reconciliation struct {
-	Live    []string `json:"live"`
-	Exited  []string `json:"exited"`
-	Missing []string `json:"missing"`
-}
+var _ command.Commander = (*Executor)(nil)
 
 var (
-	// ErrStale is a command whose epoch is older than the newest this executor has seen for the
-	// session: a driver that lost its lease.
-	ErrStale = errors.New("executor: the epoch is older than the newest this executor has seen for the session")
-	// ErrHasRecord is a Run of a call this executor already has a record of.
-	ErrHasRecord = errors.New("executor: the call already has a record")
 	// ErrDirHeld means another executor holds the record or output directory.
 	ErrDirHeld = errors.New("executor: another executor holds the directory")
-	// ErrRecordDirLost means the records were removed, replaced or could not be read; the executor
-	// must restart.
-	ErrRecordDirLost = errors.New("executor: the record directory was removed, replaced or damaged; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
 )
@@ -167,7 +150,7 @@ const ToolwrapName = "legion-toolwrap"
 // per session.
 type Executor struct {
 	cfg             Config
-	locks           []*os.File
+	locks           []lockedDirectory
 	identityPath    string
 	identity        string
 	lost            chan struct{}
@@ -180,6 +163,12 @@ type Executor struct {
 	told            map[uuid.UUID]struct{}
 
 	directoryFallback sync.Once
+
+	// generationsMu guards the per-session generation state. A session's own lock inside it
+	// serialises opening that session's generation, so one admission happens at a time and the
+	// instance is recorded before anything of that generation forks.
+	generationsMu sync.Mutex
+	generations   map[uuid.UUID]*sessionState
 
 	mu               sync.Mutex
 	sessions         map[uuid.UUID]*session
@@ -210,12 +199,33 @@ func New(cfg Config) (*Executor, error) {
 }
 
 func newOnOS(cfg *Config, goos string) (*Executor, error) {
+	settled, err := settleConfig(cfg, goos)
+	if err != nil {
+		return nil, err
+	}
+	locks, err := lockDirs(settled...)
+	if err != nil {
+		return nil, err
+	}
+	return newWithLocks(cfg, locks)
+}
+
+// settleConfig checks what an executor cannot run without and fills in what it may default, then
+// settles its directories. Every constructor calls it before anything is locked or registered,
+// so a second way of building an executor cannot start one with, say, a zero poll interval that
+// panics the first time a call is followed.
+func settleConfig(cfg *Config, goos string) ([]string, error) {
 	if goos != "linux" {
 		return nil, fmt.Errorf("executor: the harness executor runs on Linux only, not %s: it reads each process's start time from /proc", goos)
 	}
 	switch {
 	case cfg.ID == "", cfg.Dir == "", cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
 		return nil, errors.New("executor: the config needs ID, Dir, Resolve, Log and Start")
+	case cfg.Token == "":
+		// The log authenticates this bearer on every admission. An empty one fails at the first
+		// reservation with nothing logged on either side, which cost someone else a day, so it
+		// is refused here where the field can be named.
+		return nil, errors.New("executor: the config needs Token, the bearer the log authenticates, equal to the registration's")
 	}
 	if cfg.Toolwrap == "" {
 		self, err := os.Executable()
@@ -239,6 +249,12 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
 	}
+	return settleDirs(cfg)
+}
+
+// settleDirs makes the record and output directories absolute and present, and answers the paths
+// whose locks this executor must hold.
+func settleDirs(cfg *Config) ([]string, error) {
 	if cfg.OutputDir == "" {
 		cfg.OutputDir = cfg.Dir
 	}
@@ -254,15 +270,18 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 			return nil, fmt.Errorf("executor: %w", err)
 		}
 	}
-	locks, err := lockDirs(cfg.Dir, cfg.OutputDir)
-	if err != nil {
-		return nil, err
-	}
+	return []string{cfg.Dir, cfg.OutputDir}, nil
+}
+
+// newWithLocks builds the executor over directory locks the caller already holds, which is how
+// Prepared hands over the directories it took before registration.
+func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Executor{
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
 		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, told: map[uuid.UUID]struct{}{},
+		generations: map[uuid.UUID]*sessionState{},
 	}
 	if cfg.EnableToolNamespaces {
 		var err error
@@ -348,7 +367,7 @@ func (e *Executor) lose(reason string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.lostErr == nil {
-		e.lostErr = fmt.Errorf("%w: %s: %s", ErrRecordDirLost, e.cfg.Dir, reason)
+		e.lostErr = fmt.Errorf("%w: %s: %s", command.ErrRecordDirLost, e.cfg.Dir, reason)
 		close(e.lost)
 		e.cancel()
 	}
@@ -401,7 +420,7 @@ func (e *Executor) Close() error {
 	if graceful {
 		e.logLiveBoundaries()
 	}
-	return closeLocks(e.locks)
+	return closePreparedDirs(e.locks)
 }
 
 func (e *Executor) resume() error {
@@ -417,7 +436,7 @@ func (e *Executor) resume() error {
 			if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
 				e.cfg.Logf("executor: could not check session state while recovering %s: %v", sid, err)
 			}
-			if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+			if head.QuarantineReason != "" {
 				s := e.session(sid)
 				err := e.stopScopes(sid)
 				s.unlock()
@@ -491,7 +510,7 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 		s.loaded = true
 	}
 	if epoch < s.newest {
-		return fmt.Errorf("%w: epoch %d, newest %d", ErrStale, epoch, s.newest)
+		return fmt.Errorf("%w: epoch %d, newest %d", command.ErrStale, epoch, s.newest)
 	}
 	if epoch == s.newest {
 		return nil
@@ -513,14 +532,11 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 // BindRegistration installs this process's registry incarnation before serving commands.
 func (e *Executor) BindRegistration(incarnation uuid.UUID) { e.incarnation = incarnation.String() }
 
-// ErrNotStarted means the held child could not run and the executor did not release it.
-var ErrNotStarted = errors.New("executor: the tool did not start")
-
 // Run starts a planned call: a starting record, toolwrap with the tool held at its gate, the
 // fenced tool_started, and only then the tool. If the fenced write fails, the tool never runs and
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
-func (e *Executor) Run(ctx context.Context, r Run) error {
+func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	if err := e.ctx.Err(); err != nil {
 		if cause := e.Err(); cause != nil {
 			return cause
@@ -546,7 +562,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	if rec, err := toolwrap.ReadRecord(path); err != nil {
 		return err
 	} else if rec != nil {
-		return fmt.Errorf("%w: %s is %s", ErrHasRecord, r.Call, rec.State)
+		return fmt.Errorf("%w: %s is %s", command.ErrHasRecord, r.Call, rec.State)
 	}
 	prog, err := e.cfg.Resolve(r.Name, r.Args)
 	if err != nil {
@@ -556,10 +572,10 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		return fmt.Errorf("executor: tool %s must resolve to exactly one of argv or a file tool", r.Name)
 	}
 	if prog.File != "" && r.Reply <= 0 {
-		return fmt.Errorf("%w: file tool %s needs a positive model reply sequence", ErrNotStarted, r.Name)
+		return fmt.Errorf("%w: file tool %s needs a positive model reply sequence", command.ErrNotStarted, r.Name)
 	}
 	if !filepath.IsAbs(r.Dir) || filepath.Clean(r.Dir) != r.Dir {
-		return fmt.Errorf("%w: workspace directory %q is not an absolute, clean path", ErrNotStarted, r.Dir)
+		return fmt.Errorf("%w: workspace directory %q is not an absolute, clean path", command.ErrNotStarted, r.Dir)
 	}
 	spec := toolwrap.Spec{
 		Session: r.Session, Call: r.Call, Reply: r.Reply, Epoch: r.Epoch, Record: path,
@@ -580,14 +596,42 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
-	sup, err := e.startToolwrap(ctx, &spec)
+	// Nothing of this session forks until the log has opened its generation, named the cgroup
+	// instance that generation's processes belong to, and granted this call's fork right. Every
+	// refusal here is definitive: the fork happens only after a granted consume, so a call
+	// refused before that demonstrably never ran. It ends as a durable not_started, which is the
+	// half a driver cannot author for itself.
+	gen, err := e.openGeneration(ctx, e.sessionState(r.Session), r.Session, r.Epoch)
 	if err != nil {
+		return e.refuseStart(ctx, r, spec.Output, err)
+	}
+	// A call's fork right is inside the reaper's generation, so the reaper must be the process
+	// that takes it. Until this executor hands the tool to its reaper, it refuses rather than
+	// forking the tool itself: a record that says a process came from the reaper when the
+	// executor forked it is worse than a call that did not run.
+	if gen.launcher == nil {
+		return e.refuseStart(ctx, r, spec.Output, ErrNoReaperLaunch)
+	}
+	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
+	if err != nil {
+		return e.refuseStart(ctx, r, spec.Output, err)
+	}
+	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
+	if err != nil {
+		// Two shapes, told apart by proof rather than by where the failure happened. A failure
+		// carrying ErrNoFork cloned nothing, so there is nothing to release and the call ends as
+		// a durable not_started. Anything else may have run — a helper started whose ready line
+		// never came, a release that could not be confirmed — and the driver must reconcile.
+		if errors.Is(err, ErrNoFork) {
+			return e.refuseStart(ctx, r, spec.Output, err)
+		}
 		e.removeCall(r.Session, r.Call, spec.Output)
-		return fmt.Errorf("%w: start in workspace directory %q: %w", ErrNotStarted, r.Dir, err)
+		return fmt.Errorf("executor: %s may have run in workspace directory %q: %w", r.Call, r.Dir, err)
 	}
 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
 		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
 		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
+		AttemptID: &attempt, Generation: gen.number, CgroupID: gen.cgroupID,
 		Namespace: e.namespaced,
 	})
 	if err == nil {
@@ -595,12 +639,17 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
 	}
 	if err != nil {
+		// The tool is still held at its gate, so it never ran. That is definitive, not
+		// ambiguous: the call ends with a durable not_started result written through the
+		// executor's own door, which is the only door the log admits it through, and the error
+		// satisfies errors.Is(err, ErrNotStarted) so a driver asks for no reconciliation and
+		// never records that the tool may have run.
 		sup.abort(e.cfg.Grace)
 		e.removeCall(r.Session, r.Call, spec.Output)
-		if errors.Is(err, sessionlog.ErrWriter) {
-			return fmt.Errorf("%w: %w", ErrNotStarted, err)
+		if resErr := e.writeNotStarted(ctx, r.Session, r.Call, err); resErr != nil {
+			e.cfg.Logf("executor: record that %s did not start: %v", r.Call, resErr)
 		}
-		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
+		return fmt.Errorf("%w: tool_started for %s, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
 	}
 	if err := sup.release(); err != nil {
 		sup.abort(e.cfg.Grace)
@@ -645,23 +694,29 @@ func (e *Executor) markRemoved(sid uuid.UUID, call string) {
 }
 
 type supervisor struct {
-	cmd     *exec.Cmd
 	in      *os.File
 	pid     int
+	attempt uuid.UUID
 	answers chan toolwrap.Ready
 	exited  chan struct{}
 }
 
-func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*supervisor, error) {
+// startToolwrap starts the call's helper and follows it. The helper is forked by this
+// generation's reaper, never by this process: the fork right admitted for the call is the
+// reaper's, and the reaper is what waits for the child, because it is the parent.
+func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *generation, attempt uuid.UUID) (*supervisor, error) {
+	if gen == nil || gen.launcher == nil {
+		return nil, ErrNoReaperLaunch
+	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
 	}
 	defer inR.Close()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		_ = inW.Close()
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
 	}
 	defer func() {
 		if outR != nil {
@@ -672,27 +727,38 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 	if err != nil {
 		_ = inW.Close()
 		_ = outW.Close()
-		return nil, fmt.Errorf("executor: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
 	}
 	defer stderr.Close()
-	cmd := exec.Command(e.cfg.Toolwrap)
-	cmd.Env = []string{}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	argv := []string{e.cfg.Toolwrap}
 	if e.namespaced {
-		cmd.Args = append(cmd.Args, toolwrap.ModeNamespace)
-		cmd.SysProcAttr = toolwrap.NamespaceAttrs()
+		argv = append(argv, toolwrap.ModeNamespace)
 	}
-	done, err := e.cfg.Start(cmd)
+	// The helper's three streams are handed to the reaper as descriptors, and the namespace mode
+	// is named rather than supplied as process attributes.
+	// The helper is launched with no working directory of its own: it enters the workspace
+	// itself, after reading its spec, so a workspace it cannot enter is reported as that rather
+	// than as the reaper failing to exec its own binary.
+	child, err := e.launchToolwrap(gen, attempt, argv, "", [3]*os.File{inR, outW, stderr}, e.namespaced)
 	_ = outW.Close()
 	if err != nil {
+		// The reaper refused before anything could be cloned, or it did not: only its own named
+		// refusals prove the first, and ImplA9 measured why the difference is not cosmetic. A
+		// program missing at the moment of the exec is a child that was cloned, failed to exec
+		// and was reaped — no process survives it, but "nothing was cloned" is still false, and
+		// a not_started written on it would be a true outcome resting on a false proof.
 		_ = inW.Close()
-		return nil, fmt.Errorf("executor: start toolwrap: %w", err)
+		if reaper.RefusedBeforeFork(err) {
+			return nil, fmt.Errorf("%w: launch toolwrap through the reaper: %w", ErrNoFork, err)
+		}
+		return nil, fmt.Errorf("launch toolwrap through the reaper: %w", err)
 	}
-	sup := &supervisor{cmd: cmd, in: inW, answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
+	// Past this line a process exists. No failure below may claim nothing was cloned.
+	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
+		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{})}
 	key := callKey{session: spec.Session, call: spec.Call}
 	if e.namespaced {
-		spec.NamespacePID = cmd.Process.Pid
+		spec.NamespacePID = child.PID
 		spec.NamespaceStart, _ = toolwrap.StartTime(spec.NamespacePID)
 		if spec.NamespaceStart != 0 {
 			e.mu.Lock()
@@ -704,9 +770,12 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec) (*sup
 			e.mu.Unlock()
 		}
 	}
+	// The reaper is the helper's parent and the only process that can wait for it. The executor
+	// follows the attempt instead: it asks the reaper what became of that attempt's child, which
+	// answers from a durable record, so a restarted executor reads the result rather than waiting
+	// on a process that is not its child and never relaunches on an unclear answer.
 	go func() {
-		_ = cmd.Wait()
-		done()
+		e.followExit(gen, attempt)
 		if e.namespaced {
 			e.mu.Lock()
 			delete(e.activeNamespaces, key)
@@ -778,12 +847,17 @@ func (s *supervisor) answer(ctx context.Context) (toolwrap.Ready, error) {
 	}
 }
 
+// abort shuts the gate and, if the helper outlives its grace, signals it. The helper is the
+// reaper's child, so this signals the pid rather than waiting on a process this executor does
+// not own: the ending still comes from the reaper's record, through s.exited.
 func (s *supervisor) abort(grace time.Duration) {
 	_ = s.in.Close()
 	select {
 	case <-s.exited:
 	case <-time.After(grace + toolwrap.KillBound):
-		_ = s.cmd.Process.Kill()
+		if s.pid > 0 {
+			_ = syscall.Kill(s.pid, syscall.SIGKILL)
+		}
 		<-s.exited
 	}
 }
@@ -804,7 +878,7 @@ func (s *supervisor) release() error {
 // Kill ends a running call's process group, for a cancel: through its toolwrap, which records the
 // call as cancelled, or, where toolwrap is gone, by itself. A call with no running process is
 // left as it is.
-func (e *Executor) Kill(ctx context.Context, k Kill) error {
+func (e *Executor) Kill(ctx context.Context, k command.Kill) error {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
@@ -828,7 +902,7 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("%w: epoch %d cannot stop the session", ErrStale, k.Epoch)
+			return fmt.Errorf("%w: epoch %d cannot stop the session", command.ErrStale, k.Epoch)
 		}
 	}
 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
@@ -929,12 +1003,12 @@ func (e *Executor) killStarting(sid uuid.UUID, call string, rec *toolwrap.Record
 // exited call to its result. A starting record is live while its toolwrap lives, and missing
 // once no toolwrap of it is left, when the record is dropped. A running record whose toolwrap and
 // tool are both gone with no exit recorded is exited, as a call whose end is unknown.
-func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error) {
+func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.Reconciliation, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
 		defer e.cfg.Activity(-1)
 	}
-	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
+	out := command.Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
 	defer s.unlock()
 	if err := e.checkIdentity(); err != nil {
@@ -947,7 +1021,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
 		return out, err
 	}
-	if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+	if head.QuarantineReason != "" {
 		if err := e.stopScopes(r.Session); err != nil {
 			return out, err
 		}
@@ -998,6 +1072,28 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 		}
 	}
 	return out, nil
+}
+
+// EndProcesses ends every process of a session's incarnation(s) for the given stop request. It
+// validates that requestSeq names an exact pending stop, takes the log's drain challenge, kills
+// the generation's group, reads emptiness through the pinned descriptor under that challenge,
+// and appends the authenticated evidence for each owed incarnation.
+//
+// The outcomes are a progress report, never evidence: a stop settles only on the durable
+// evidence appended here, so an incarnation whose processes could not be examined is reported as
+// still owing evidence rather than as ended.
+func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
+	if e.cfg.Activity != nil {
+		e.cfg.Activity(1)
+		defer e.cfg.Activity(-1)
+	}
+	if err := e.ctx.Err(); err != nil {
+		if cause := e.Err(); cause != nil {
+			return nil, cause
+		}
+		return nil, err
+	}
+	return e.endProcesses(ctx, r)
 }
 
 func (e *Executor) dropStarting(rec *toolwrap.Record) {

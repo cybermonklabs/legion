@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_preflight.go
+@@ -28,11 +28,13 @@
+ 			coalesce(s.workspace ->> 'executor_id', 'none recorded'))
+ 		from public.events e join public.sessions s on s.id = e.session_id
+-		where e.kind = 'close_requested' and not exists (select 1 from public.events ended
++		where e.kind = 'close_requested' and exists (select 1 from public.executors x where x.id = s.workspace ->> 'executor_id')
++		and not exists (select 1 from public.events ended
+ 			where ended.session_id = e.session_id and ended.kind = 'session_ended' and ended.seq > e.seq)
+ 		union all
+ 		select format('open call %s in session %s (executor %s)', e.call_id, e.session_id,
+ 			coalesce(e.body ->> 'executor_id', 'none recorded'))
+ 		from public.events e where e.kind = 'tool_started' and e.author = 'executor'
++		and exists (select 1 from public.executors x where x.id = e.body ->> 'executor_id')
+ 		and not exists (select 1 from public.events result where result.session_id = e.session_id
+ 			and result.call_id = e.call_id and result.kind = 'tool_result' and result.seq > e.seq)
+ 		order by 1`))

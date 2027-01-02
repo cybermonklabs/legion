@@ -1,8 +1,8 @@
 # mark-may-have-run-with-record: a new driver marks every started call may-have-run without asking
 # the executor, also one whose process runs: refutes MayHaveRunOnlyWithoutRecord.
---- a/tests/models/agentsession/protocol.qnt
-+++ b/tests/models/agentsession/protocol.qnt
-@@ -207,8 +207,8 @@ module protocol {
+--- a/tests/models/agentsession/protocol_driver.qnt
++++ b/tests/models/agentsession/protocol_driver.qnt
+@@ -9,8 +9,8 @@
      val u = unfinishedStarted
      all {
        leaseEpoch' = e, leaseLive' = true,
@@ -12,4 +12,4 @@
 +      inbox' = inbox,
      },
      busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
-     keepGw, keepLog, keepCrashes, keepGhost,
+     keepGw, keepLog, keepCrashes, keepGhost, keepSeq,

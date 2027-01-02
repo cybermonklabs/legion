@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The harness reads named agent definitions only from the configured agents directory. Relative
+  symlinks within that directory still work.
+time: 2026-12-27T07:32:15Z
+custom:
+  Issue: INFRA-9156

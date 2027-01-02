@@ -1,0 +1,11 @@
+input 1 wake
+turn_started 2 1
+reply 3 1 1 2 final none
+turn_ended 4 1 done
+context_full "shake"
+stop_requested 5
+recovered live exited missing
+compact_failed stopping
+children_stopping 6 5
+recovered live exited missing
+stop_complete 7 5

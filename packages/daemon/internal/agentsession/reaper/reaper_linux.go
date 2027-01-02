@@ -1,0 +1,1103 @@
+// Package reaper is the independent process supervisor of one executor generation. It owns every
+// tool process of its generation, outlives the executor that started it, and answers one captured
+// socket. A fork right is claimed once; an abort is irreversible; a started child is tracked by
+// pid and start time, so a pid the kernel reused is never taken for it.
+package reaper
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/procreap"
+)
+
+var (
+	// ErrGeneration is a client of another generation reaching this reaper.
+	ErrGeneration = errors.New("reaper: the socket belongs to another generation")
+	// ErrClaimed is a second claim of one attempt's fork right.
+	ErrClaimed = errors.New("reaper: the attempt's fork right is already claimed")
+	// ErrNoClaim is a start of an attempt whose fork right was never claimed.
+	ErrNoClaim = errors.New("reaper: the attempt has no claimed fork right")
+	// ErrAborted is a start of an attempt whose fork right was irrevocably aborted.
+	ErrAborted = errors.New("reaper: the attempt was aborted and can never start a process")
+	// ErrStarted is a second start of one attempt: its child is already tracked.
+	ErrStarted = errors.New("reaper: the attempt already started its process")
+	// ErrNoAnswer is a reaper that did not answer within the client's deadline, as a stopped or
+	// wedged one does not. It is a refusal, never a reason to wait.
+	ErrNoAnswer = errors.New("reaper: the reaper did not answer")
+	// ErrNoProgram is a launch whose program could not be opened. It is raised before anything
+	// is recorded or cloned, so it is one of the refusals that prove a call never started.
+	ErrNoProgram = errors.New("reaper: the program cannot be opened, so nothing was cloned")
+)
+
+// RefusedBeforeFork says whether an error from a launch is one of this reaper's refusals, every
+// one of which is raised before a clone is attempted. It is the proof an executor needs to end a
+// call as never started; anything else — a transport failure, a start that failed inside the
+// child — leaves a process that may have existed, and must be reconciled rather than settled.
+func RefusedBeforeFork(err error) bool {
+	for _, refusal := range []error{
+		ErrNoProgram, ErrNoClaim, ErrAborted, ErrNotSealed, ErrNoInstance, ErrRights, ErrGeneration,
+	} {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
+// State is where one attempt's fork right stands. The transitions are claimed → aborted and
+// claimed → started, and both ends are final.
+type State string
+
+const (
+	StateClaimed State = "claimed"
+	StateAborted State = "aborted"
+	StateStarted State = "started"
+)
+
+// Child is a tracked tool process: its pid and the start time that tells it from a later process
+// the kernel gave the same pid.
+type Child struct {
+	PID      int    `json:"pid"`
+	Start    uint64 `json:"start"`
+	BootID   string `json:"boot_id"`
+	PIDNS    uint64 `json:"pid_ns"`
+	CgroupNS uint64 `json:"cgroup_ns"`
+}
+
+// consumeIdentity reads, at the moment the right was consumed, what tells this process from a
+// later one the kernel gives the same pid: its start time, the boot it belongs to, and the pid
+// and cgroup namespaces it was placed in.
+func consumeIdentity(pid int) Child {
+	child := Child{PID: pid}
+	child.Start, _ = procreap.StartTime(pid)
+	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		child.BootID = trimLine(string(boot))
+	}
+	child.PIDNS = namespaceInode(pid, "pid")
+	child.CgroupNS = namespaceInode(pid, "cgroup")
+	return child
+}
+
+func namespaceInode(pid int, kind string) uint64 {
+	var stat syscall.Stat_t
+	if err := syscall.Stat("/proc/"+strconv.Itoa(pid)+"/ns/"+kind, &stat); err != nil {
+		return 0
+	}
+	return stat.Ino
+}
+
+func trimLine(s string) string { return strings.TrimSpace(s) }
+
+// Attempt is one attempt's fork right as the reaper still holds it, for an executor that
+// reconnects after its own restart.
+type Attempt struct {
+	AttemptID uuid.UUID `json:"attempt_id"`
+	State     State     `json:"state"`
+	Child     Child     `json:"child,omitzero"`
+	Live      bool      `json:"live"`
+}
+
+type attempt struct {
+	state State
+	child Child
+	// cloned says a clone was attempted for this attempt, set before the call that makes it.
+	// A start that fails inside the child — an exec refused, a cgroup that would not take it —
+	// leaves state short of StateStarted, so state alone cannot prove that nothing was cloned.
+	cloned bool
+	// leaf is this call's own cgroup, which the tool was cloned into. The reaper is never in it,
+	// so ending it cannot end the reaper.
+	leaf *Instance
+}
+
+// Supervisor owns one generation's attempts and children.
+type Supervisor struct {
+	generation     int64
+	listener       net.Listener
+	reportsPath    string
+	generationPath string
+	exitsPath      string
+	// bookkeeping counts the per-child goroutines that write an exit record and retire a leaf,
+	// so Close can wait for them rather than leaving writes behind it.
+	bookkeeping sync.WaitGroup
+
+	// Hold leaves for reading from snapshot through the last descriptor use.
+	// Retirement takes the write lock before mu and retains it through detachment.
+	leaves sync.RWMutex
+
+	mu sync.Mutex
+	// asked binds a drain id to the challenge it was first asked with, so a differing tuple
+	// under that id is refused while the drain is still pending, not only once it has settled.
+	asked    map[string]Challenge
+	attempts map[uuid.UUID]*attempt
+	clients  int
+	since    time.Time
+	reports  map[string]Observation
+	exits    map[uuid.UUID]Exit
+	// generationRecord is the durable record of this generation and the cgroup instance its
+	// children belong to, written before any fork.
+	generationRecord *generationRecord
+	// instance is this generation's pinned cgroup, held by the reaper itself so every reading
+	// and kill is made by the process that owns it.
+	instance *Instance
+	paused   bool
+	// sealed closes admission: no new call may be launched into this generation after it, so
+	// the set of calls an emptiness reading covers is fixed before anything is counted.
+	sealed bool
+	// trustReadOnlyUnmapped is the test sandbox's opt-in to trustedPath's one exception. It is
+	// set before Serve and never after, so the launches that read it need no lock.
+	trustReadOnlyUnmapped bool
+}
+
+// logf writes the reaper's own failures where its operator can see them. A reaper that cannot
+// keep a result says so rather than losing it quietly.
+func (s *Supervisor) logf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+// Listen captures a socket for generation and owns it until Close. It reads back what an earlier
+// reaper on this socket recorded: the cgroup instance this generation is bound to, the drain
+// reports it already answered, and what became of the children it reaped, so a restart answers
+// from the record rather than afresh.
+func Listen(socket string, generation int64) (*Supervisor, error) {
+	kept, asked, err := readReports(reportsPath(socket))
+	if err != nil {
+		return nil, err
+	}
+	ended, err := readExits(exitsPath(socket))
+	if err != nil {
+		return nil, err
+	}
+	var bound *generationRecord
+	var pinned *Instance
+	switch record, err := readGeneration(generationPath(socket)); {
+	case err == nil:
+		bound = &record
+		// A restarted reaper pins the same cgroup again, so it keeps answering for the instance
+		// its children are in rather than losing it. A path that no longer names that instance
+		// is left unpinned: the generation is then known but unobservable, which is reported
+		// rather than guessed at.
+		if record.Path != "" {
+			again, err := Pin(record.Path)
+			switch {
+			case err != nil:
+			case again.KernelID == record.InstanceID:
+				pinned = again
+			default:
+				_ = again.Close()
+			}
+		}
+	case !errors.Is(err, ErrNoInstance):
+		return nil, err
+	}
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		return nil, fmt.Errorf("reaper: listen: %w", err)
+	}
+	if err := os.Chmod(socket, 0o600); err != nil {
+		_ = l.Close()
+		return nil, fmt.Errorf("reaper: socket mode: %w", err)
+	}
+	return &Supervisor{
+		generation:       generation,
+		listener:         l,
+		reportsPath:      reportsPath(socket),
+		generationPath:   generationPath(socket),
+		exitsPath:        exitsPath(socket),
+		attempts:         map[uuid.UUID]*attempt{},
+		since:            time.Now(),
+		reports:          kept,
+		asked:            asked,
+		exits:            ended,
+		generationRecord: bound,
+		instance:         pinned,
+	}, nil
+}
+
+// TrustReadOnlyUnmapped lets this supervisor launch a program beneath directories owned by an id
+// its user namespace does not map, when each is on a read-only mount and no group or other may
+// write it. Bazel's linux-sandbox hides root that way: every directory root owns, such as /home,
+// shows the overflow uid, and nothing inside can say who really owns it. The owner could still
+// write it from outside the namespace, so this is for a sandboxed test, which accepts that
+// risk, and never for a production executor. It must be called before Serve.
+func (s *Supervisor) TrustReadOnlyUnmapped() {
+	s.trustReadOnlyUnmapped = true
+}
+
+// pause and resume make the supervisor stop answering without closing its socket, as a stopped
+// reaper does. They exist for the tests of the client's deadline.
+func (s *Supervisor) pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = true
+}
+
+func (s *Supervisor) resume() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = false
+}
+
+// Close stops answering. It kills nothing: the children outlive the socket, and the next
+// executor of this generation reattaches to them.
+//
+// It waits for the bookkeeping of children that have already exited — their durable exit record
+// and the retirement of their leaf — so a closed supervisor writes nothing more. Without that a
+// caller that closes and then removes the directory races those writes, and the files reappear
+// under it.
+func (s *Supervisor) Close() error {
+	err := s.listener.Close()
+	s.bookkeeping.Wait()
+	return err
+}
+
+// Clients is how many clients are connected now.
+func (s *Supervisor) Clients() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clients
+}
+
+// Idle is how long the supervisor has had no client. It is zero while one is connected.
+func (s *Supervisor) Idle() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.clients > 0 {
+		return 0
+	}
+	return time.Since(s.since)
+}
+
+// Serve answers connections until Close.
+func (s *Supervisor) Serve() {
+	for {
+		conn, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		s.clients++
+		s.mu.Unlock()
+		go func() {
+			defer func() {
+				s.mu.Lock()
+				s.clients--
+				if s.clients == 0 {
+					s.since = time.Now()
+				}
+				s.mu.Unlock()
+			}()
+			s.answer(conn)
+		}()
+	}
+}
+
+type request struct {
+	Op         string    `json:"op"`
+	Generation int64     `json:"generation"`
+	Attempt    uuid.UUID `json:"attempt,omitzero"`
+	Argv       []string  `json:"argv,omitempty"`
+	// Env is the environment this launch asks for, carried over the authenticated socket
+	// rather than through argv, where its values would be readable by every process. EnvSet
+	// tells an empty environment, which a caller may ask for, from none named, which inherits.
+	Env      []string `json:"env,omitempty"`
+	EnvSet   bool     `json:"env_set,omitempty"`
+	Dir      string   `json:"dir,omitempty"`
+	Instance uint64   `json:"instance,omitempty"`
+	// Namespace asks for the one approved set of process attributes: the tool namespaces the
+	// helper is started with. The caller names the mode it wants, never the attributes
+	// themselves, so a client cannot ask this reaper to fork with attributes of its choosing.
+	Namespace bool `json:"namespace,omitempty"`
+	// Path is the cgroup a bind pins, so the reaper holds the descriptor rather than the caller.
+	Path string `json:"path,omitempty"`
+	// Challenge is the drain challenge a report must answer under, and RequestSeq the pending
+	// stop it was issued for.
+	Challenge  *Challenge `json:"challenge,omitempty"`
+	RequestSeq int64      `json:"request_seq,omitempty"`
+}
+
+type response struct {
+	Error    string       `json:"error,omitempty"`
+	Child    Child        `json:"child,omitzero"`
+	Live     bool         `json:"live,omitempty"`
+	Attempts []Attempt    `json:"attempts,omitempty"`
+	Instance uint64       `json:"instance,omitempty"`
+	NoFork   bool         `json:"no_fork,omitempty"`
+	Exit     *Exit        `json:"exit,omitempty"`
+	Report   *Observation `json:"report,omitempty"`
+}
+
+// answer serves one client. Every read takes the request and any descriptors that came with it
+// in the same message, so a launch's rights can never be attributed to another request.
+func (s *Supervisor) answer(conn net.Conn) {
+	defer conn.Close()
+	unixConn, isUnix := conn.(*net.UnixConn)
+	if !isUnix {
+		return
+	}
+	enc := json.NewEncoder(conn)
+	var pending []byte
+	data := make([]byte, 64<<10)
+	oob := make([]byte, unix.CmsgSpace(stdioRights*4)+unix.CmsgSpace(4))
+	for {
+		n, oobn, flags, _, err := unixConn.ReadMsgUnix(data, oob)
+		if err != nil {
+			return
+		}
+		var stdio [stdioRights]*os.File
+		var rightsErr error
+		if oobn > 0 {
+			stdio, rightsErr = filesFromRights(oob[:oobn], flags)
+		}
+		pending = append(pending, data[:n]...)
+		for {
+			cut := bytes.IndexByte(pending, '\n')
+			if cut < 0 {
+				break
+			}
+			line := pending[:cut]
+			pending = pending[cut+1:]
+			var req request
+			if err := json.Unmarshal(line, &req); err != nil {
+				_ = enc.Encode(response{Error: err.Error()})
+				closeRights(stdio)
+				return
+			}
+			if req.Generation != s.generation {
+				_ = enc.Encode(response{Error: ErrGeneration.Error()})
+				closeRights(stdio)
+				return
+			}
+			if req.Op == "launch" {
+				if rightsErr != nil {
+					_ = enc.Encode(response{Error: rightsErr.Error()})
+					continue
+				}
+				if stdio[0] == nil {
+					_ = enc.Encode(response{Error: fmt.Errorf("%w: none arrived", ErrRights).Error()})
+					continue
+				}
+				res := s.doLaunch(req, stdio)
+				stdio = [stdioRights]*os.File{}
+				if err := enc.Encode(res); err != nil {
+					return
+				}
+				continue
+			}
+			// A request that is not a launch must carry no descriptors: an unused right would
+			// otherwise sit in this process until the connection closed.
+			closeRights(stdio)
+			stdio = [stdioRights]*os.File{}
+			if err := enc.Encode(s.do(req)); err != nil {
+				return
+			}
+		}
+		closeRights(stdio)
+	}
+}
+
+func closeRights(stdio [stdioRights]*os.File) {
+	for _, f := range stdio {
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+}
+
+// doLaunch forks the attempt's tool with the caller's three descriptors as its stdio. The
+// descriptors are closed here whatever happens, so a refused or failed launch leaks none.
+func (s *Supervisor) doLaunch(req request, stdio [stdioRights]*os.File) response {
+	child, err := s.forkWithRights(req, stdio)
+	if err != nil {
+		return fail(err)
+	}
+	return response{Child: child}
+}
+
+func (s *Supervisor) do(req request) response {
+	s.mu.Lock()
+	stopped := s.paused
+	s.mu.Unlock()
+	if stopped {
+		// A stopped reaper answers nothing at all. What ends the caller's ask is its own
+		// deadline, which is the behaviour under test.
+		select {}
+	}
+	switch req.Op {
+	case "hello":
+		return response{}
+	case "identity":
+		return response{Child: s.Identity()}
+	case "exit":
+		if exit, found := s.Exit(req.Attempt); found {
+			return response{Exit: &exit}
+		}
+		return response{}
+	case "claim":
+		return fail(s.Claim(req.Attempt))
+	case "abort":
+		return fail(s.Abort(req.Attempt))
+	case "start":
+		child, err := s.Start(req.Attempt, req.Argv, req.Dir)
+		if err != nil {
+			return fail(err)
+		}
+		return response{Child: child}
+	case "live":
+		return response{Live: s.Live()}
+	case "attempts":
+		return response{Attempts: s.Attempts()}
+	case "bind":
+		return fail(s.Bind(req.Instance, req.Path))
+	case "report":
+		if req.Challenge == nil {
+			return fail(ErrNoChallenge)
+		}
+		seen, err := s.ReportOwn(*req.Challenge, req.Generation, req.RequestSeq)
+		if err != nil {
+			return fail(err)
+		}
+		return response{Report: &seen}
+	case "kill":
+		return fail(s.KillOwn())
+	case "seal":
+		s.Seal()
+		return response{}
+	case "instance":
+		instance, err := s.Instance()
+		if err != nil {
+			return fail(err)
+		}
+		return response{Instance: instance}
+	case "no-fork":
+		proof, err := s.NoFork(req.Attempt)
+		if err != nil {
+			return fail(err)
+		}
+		return response{NoFork: proof}
+	}
+	return response{Error: fmt.Sprintf("reaper: unknown operation %q", req.Op)}
+}
+
+func fail(err error) response {
+	if err != nil {
+		return response{Error: err.Error()}
+	}
+	return response{}
+}
+
+// Claim takes the attempt's one fork right. A second claim is refused, so no retry and no
+// replacement launcher can fork again.
+func (s *Supervisor) Claim(id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, held := s.attempts[id]; held {
+		return ErrClaimed
+	}
+	s.attempts[id] = &attempt{state: StateClaimed}
+	return nil
+}
+
+// Abort gives up the attempt's fork right for good. It is idempotent, and it refuses to undo a
+// start: a tracked child is evidence of a process, not a right to abandon.
+func (s *Supervisor) Abort(id uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, held := s.attempts[id]
+	if !held {
+		return ErrNoClaim
+	}
+	switch at.state {
+	case StateStarted:
+		return ErrStarted
+	default:
+		at.state = StateAborted
+		return nil
+	}
+}
+
+// Start forks the attempt's process and tracks it. It refuses an unclaimed attempt, an aborted
+// one, and a second start. It also refuses before the generation has durably named the cgroup
+// instance its children belong to, so no process can exist that no record covers.
+func (s *Supervisor) Start(id uuid.UUID, argv []string, dir string) (Child, error) {
+	return s.startWith(id, argv, dir, [stdioRights]*os.File{}, false)
+}
+
+// startWith forks the attempt's process with the given stdio, which is what a launch over the
+// socket supplies. A zero stdio leaves the child with none, which is what a caller in this
+// process asks for.
+func (s *Supervisor) startWith(id uuid.UUID, argv []string, dir string, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
+	return s.startWithEnv(id, argv, dir, nil, false, stdio, namespaced)
+}
+
+// startWithEnv is startWith with the launch's own environment. envSet distinguishes an empty
+// environment, which a caller may ask for, from none named, which inherits this reaper's.
+func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env []string, envSet bool, stdio [stdioRights]*os.File, namespaced bool) (Child, error) {
+	if len(argv) == 0 {
+		return Child{}, errors.New("reaper: the attempt names no program")
+	}
+	// The program is opened, tested for execute permission, and then executed **through that
+	// descriptor**, before anything is recorded or cloned. Two separate things rest on this.
+	//
+	// A program that is missing or not executable is refused here, with nothing cloned and no
+	// record of a fork: Go's Start clones first and execs inside the child, so a failure found
+	// there is a process that existed and was reaped, which cannot be called a call that never
+	// started — the outcome would be right and the proof behind it false.
+	//
+	// What runs must also be the file this reaper checked. Main named two ways to hold that:
+	// execute the descriptor, or verify that the program and every directory above it is owned
+	// by root or by this process and writable by nobody else. Execing the descriptor through
+	// /proc/self/fd was measured to break the namespaced launch — the helper dies before it
+	// answers — so this takes the second: the ownership of the path is verified here, and a
+	// program nobody else can replace cannot be swapped between this check and the exec.
+	program, err := os.OpenFile(argv[0], os.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
+	}
+	defer program.Close()
+	if err := unix.Faccessat(int(program.Fd()), "", unix.X_OK, unix.AT_EMPTY_PATH|unix.AT_EACCESS); err != nil {
+		return Child{}, fmt.Errorf("%w: %s: %w", ErrNoProgram, argv[0], err)
+	}
+	s.mu.Lock()
+	at, held := s.attempts[id]
+	switch {
+	case s.sealed:
+		s.mu.Unlock()
+		return Child{}, fmt.Errorf("%w: this generation is sealed", ErrNotSealed)
+	case !held:
+		s.mu.Unlock()
+		return Child{}, ErrNoClaim
+	case at.state == StateAborted:
+		s.mu.Unlock()
+		return Child{}, ErrAborted
+	case at.state == StateStarted:
+		s.mu.Unlock()
+		return Child{}, ErrStarted
+	case s.generationRecord == nil:
+		s.mu.Unlock()
+		return Child{}, ErrNoInstance
+	}
+	// The record says this generation has forked, written before the fork rather than after it,
+	// so a crash in between cannot leave a child no record covers.
+	if err := s.markStarted(); err != nil {
+		s.mu.Unlock()
+		return Child{}, err
+	}
+	s.mu.Unlock()
+	if err := trustedPath(argv[0], s.trustReadOnlyUnmapped); err != nil {
+		return Child{}, fmt.Errorf("%w: %w", ErrNoProgram, err)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = dir
+	if envSet {
+		cmd.Env = env
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdio[0], stdio[1], stdio[2]
+	// The only attributes this reaper applies are its own: a process group of its own always,
+	// and the one approved namespace set when the caller asked for that mode. A caller never
+	// supplies attributes, so it cannot ask this reaper to fork with any of its choosing.
+	if namespaced {
+		cmd.SysProcAttr = toolwrap.NamespaceAttrs()
+	} else {
+		// A session of its own, not merely a process group. The helper identifies its call's
+		// surviving group members by their session id, so a tool started with Setpgid alone
+		// leaves a group that cannot be verified from the exited record.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
+	// The tool is cloned straight into a leaf of its own under the session's instance, never
+	// moved into one afterwards: a process written to cgroup.procs after it exists has already
+	// had a window in which it could fork outside the group, and a descendant made in that
+	// window would survive a kill of the group. The reaper is in none of these leaves, so the
+	// kill that ends a call can never end the witness that has to report it.
+	leaf, err := s.callLeaf(id)
+	if err != nil {
+		return Child{}, err
+	}
+	if leaf != nil {
+		cmd.SysProcAttr.UseCgroupFD = true
+		cmd.SysProcAttr.CgroupFD = leaf.FD()
+	}
+	// From here a clone is attempted, so this attempt can no longer prove that none happened.
+	// Start clones and execs inside the child: when it fails, a process may have existed and
+	// been reaped here, and only this flag — set before the call, not after it — keeps a later
+	// reader from reading the failure as a call that never started.
+	s.mu.Lock()
+	at.cloned = true
+	s.mu.Unlock()
+	if err := cmd.Start(); err != nil {
+		return Child{}, fmt.Errorf("reaper: start: %w", err)
+	}
+	child := consumeIdentity(cmd.Process.Pid)
+	// The reaper is the parent, so the reaper waits. What became of the child is kept durably
+	// under its attempt, for an executor that asks later or after its own restart. The call's
+	// leaf goes only once nothing is left in it: a call that returns while leaving a process
+	// behind keeps its leaf, so KillCalls still ends it and callsEnded still reads it. Dropping
+	// it on the child's exit alone would make the drain report ended while that process ran.
+	s.mu.Lock()
+	at.state, at.child, at.leaf = StateStarted, child, leaf
+	s.bookkeeping.Add(1)
+	s.mu.Unlock()
+	go func() {
+		defer s.bookkeeping.Done()
+		s.recordExit(id, cmd)
+		s.leaves.Lock()
+		defer s.leaves.Unlock()
+		s.mu.Lock()
+		at, held := s.attempts[id]
+		var candidate *Instance
+		if held {
+			candidate = at.leaf
+		}
+		s.mu.Unlock()
+		retired, err := retireCallLeaf(candidate)
+		if err != nil {
+			s.logf("reaper: %v", err)
+		}
+		if !retired {
+			return
+		}
+		s.mu.Lock()
+		if at, held := s.attempts[id]; held && at.leaf == candidate {
+			at.leaf = nil
+		}
+		s.mu.Unlock()
+	}()
+	return child, nil
+}
+
+// NoFork answers whether this attempt's right proves no process of it can exist: the right was
+// claimed and never consumed, or it was irreversibly aborted. A started attempt is never such a
+// proof, whatever became of its child. An attempt this reaper never held is refused rather than
+// answered, so a caller cannot read silence as a proof.
+func (s *Supervisor) NoFork(id uuid.UUID) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, held := s.attempts[id]
+	if !held {
+		return false, ErrNoClaim
+	}
+	// The proof is that no clone was ever attempted under this right, not that the attempt
+	// failed to reach StateStarted: a clone whose exec fails leaves exactly that state behind,
+	// and a process did exist. ImplA9 measured one against a build where this answered from the
+	// state alone — strace showed the clone, the ENOENT, and this reaper's own wait4.
+	return !at.cloned, nil
+}
+
+// Report answers the drain's observation of the instance. The first answer for a DrainID is kept
+// and re-sent for every later ask, including after this reaper has restarted, so a retry can
+// never produce a second, different observation of the same drain.
+func (s *Supervisor) Report(i *Instance, c Challenge, generation int64, requestSeq int64) (Observation, error) {
+	return s.report(c, generation, requestSeq, func() (Observation, error) { return i.Observe(c, generation, requestSeq) })
+}
+
+// reportAs keeps and replays a report whose emptiness the caller established, for the normal
+// path, where the reaper cannot use the instance's own `populated` because it is inside it.
+func (s *Supervisor) reportAs(i *Instance, c Challenge, generation, requestSeq int64, empty bool) (Observation, error) {
+	return s.report(c, generation, requestSeq, func() (Observation, error) { return i.ObserveAs(c, generation, requestSeq, empty) })
+}
+
+// report is the durable half both share: the first answer for a DrainID is written and then
+// replayed for every later ask, so a retry, or a crash and a retry, can never produce a second,
+// different observation of the same drain.
+// report answers a drain once and replays that answer for every later ask of the same drain id.
+// The replay is exact: a later ask under the same drain id with any other tuple — another
+// request, another generation, another instance — is refused rather than answered, because the
+// kept observation is the answer to the challenge that produced it and to no other. The hosted
+// probe run 52098162537 caught this answering a challenge for another request with a nil error,
+// which is the worst shape a refusal can fail in: the caller reads a report it never earned.
+func (s *Supervisor) report(c Challenge, generation, requestSeq int64, observe func() (Observation, error)) (Observation, error) {
+	if c.DrainID == "" {
+		return Observation{}, ErrNoChallenge
+	}
+	s.mu.Lock()
+	kept, found := s.reports[c.DrainID]
+	asked, seenBefore := s.asked[c.DrainID]
+	s.mu.Unlock()
+	switch {
+	case found:
+		// A terminal answer is frozen: the drain is settled and every later ask of it gets the
+		// same bytes, including after this reaper restarts.
+		if err := sameChallenge(kept.Challenge, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
+		return kept, nil
+	case seenBefore:
+		// Pending: nothing is frozen yet, but the drain id is already bound to its challenge, so
+		// a differing tuple under it is refused now rather than when it settles.
+		if err := sameChallenge(asked, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
+	}
+	seen, err := observe()
+	if err != nil {
+		return Observation{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if kept, found := s.reports[c.DrainID]; found {
+		if err := sameChallenge(kept.Challenge, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
+		return kept, nil
+	}
+	if asked, seenBefore := s.asked[c.DrainID]; seenBefore {
+		if err := sameChallenge(asked, c, generation, requestSeq); err != nil {
+			return Observation{}, err
+		}
+	} else {
+		if err := s.keepChallenge(c.DrainID, c); err != nil {
+			return Observation{}, err
+		}
+		s.asked[c.DrainID] = c
+	}
+	if !seen.Empty {
+		// A still-populated reading is not an answer to keep. Freezing it would make a caller
+		// polling one drain id — which N4 requires it to keep stable — read the same crowded
+		// cgroup forever, which is how the hosted run never saw its group empty. Only the
+		// terminal reading settles a drain.
+		return seen, nil
+	}
+	if err := s.keepReport(c.DrainID, seen); err != nil {
+		return Observation{}, err
+	}
+	s.reports[c.DrainID] = seen
+	return seen, nil
+}
+
+// Attempts is every attempt this reaper still owns, for an executor that reconnects after its
+// own restart. Live says whether a started attempt's child is the process the reaper recorded.
+func (s *Supervisor) Attempts() []Attempt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := make([]Attempt, 0, len(s.attempts))
+	for id, at := range s.attempts {
+		found = append(found, Attempt{
+			AttemptID: id, State: at.state, Child: at.child,
+			Live: at.state == StateStarted && procreap.Alive(at.child.PID, at.child.Start),
+		})
+	}
+	return found
+}
+
+// Live reports whether any child of this generation is still running.
+func (s *Supervisor) Live() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, at := range s.attempts {
+		if at.state == StateStarted && procreap.Alive(at.child.PID, at.child.Start) {
+			return true
+		}
+	}
+	return false
+}
+
+// Client talks to one generation's captured socket.
+type Client struct {
+	// Deadline bounds every ask. A reaper that cannot answer within it, because it was stopped
+	// or is wedged, is refused with ErrNoAnswer rather than waited for: the executor turns that
+	// into missing evidence, and nothing blocks on a reaper.
+	Deadline time.Duration
+
+	generation int64
+	conn       *net.UnixConn
+	lines      *bufio.Reader
+	enc        *json.Encoder
+	mu         sync.Mutex
+}
+
+// AskDeadline is how long a client waits for an answer before refusing.
+const AskDeadline = 5 * time.Second
+
+// Dial reaches the reaper of generation on socket, and refuses a reaper of another generation.
+func Dial(socket string, generation int64) (*Client, error) {
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("reaper: dial: %w", err)
+	}
+	c := &Client{
+		Deadline:   AskDeadline,
+		generation: generation,
+		conn:       conn,
+		lines:      bufio.NewReader(conn),
+		enc:        json.NewEncoder(conn),
+	}
+	if _, err := c.ask(request{Op: "hello"}); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Client) Close() error { return c.conn.Close() }
+
+func (c *Client) ask(req request) (response, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	req.Generation = c.generation
+	if c.Deadline > 0 {
+		if err := c.conn.SetDeadline(time.Now().Add(c.Deadline)); err != nil {
+			return response{}, fmt.Errorf("reaper: %s: %w", req.Op, err)
+		}
+		defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
+	}
+	if err := c.enc.Encode(req); err != nil {
+		return response{}, noAnswer(req.Op, err)
+	}
+	line, err := c.lines.ReadBytes('\n')
+	if err != nil {
+		return response{}, noAnswer(req.Op, err)
+	}
+	var res response
+	if err := json.Unmarshal(line, &res); err != nil {
+		return response{}, fmt.Errorf("reaper: decode %s: %w", req.Op, err)
+	}
+	return res, named(res.Error)
+}
+
+// noAnswer names a reaper that did not answer in time as exactly that, so the caller refuses
+// instead of waiting. A connection error is the same case: the reaper is not answering.
+func noAnswer(op string, err error) error {
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return fmt.Errorf("%w: %s: %w", ErrNoAnswer, op, err)
+	}
+	return fmt.Errorf("reaper: %s: %w", op, err)
+}
+
+// named turns the reaper's answer back into this package's sentinels, so a caller can tell an
+// aborted attempt from a claimed one across the socket.
+func named(text string) error {
+	switch text {
+	case "":
+		return nil
+	case ErrGeneration.Error():
+		return ErrGeneration
+	case ErrClaimed.Error():
+		return ErrClaimed
+	case ErrNoClaim.Error():
+		return ErrNoClaim
+	case ErrAborted.Error():
+		return ErrAborted
+	case ErrStarted.Error():
+		return ErrStarted
+	case ErrNoInstance.Error():
+		return ErrNoInstance
+	}
+	// A rights, seal or challenge refusal carries what was wrong with it, so each is matched by prefix
+	// rather than by the whole text and still answers errors.Is against its sentinel.
+	for _, sentinel := range []error{ErrRights, ErrNotSealed, ErrChallengeBinding} {
+		if after, found := strings.CutPrefix(text, sentinel.Error()); found {
+			return fmt.Errorf("%w%s", sentinel, after)
+		}
+	}
+	return errors.New(text)
+}
+
+func (c *Client) Claim(id uuid.UUID) error {
+	_, err := c.ask(request{Op: "claim", Attempt: id})
+	return err
+}
+
+func (c *Client) Abort(id uuid.UUID) error {
+	_, err := c.ask(request{Op: "abort", Attempt: id})
+	return err
+}
+
+func (c *Client) Start(id uuid.UUID, argv []string, dir string) (Child, error) {
+	res, err := c.ask(request{Op: "start", Attempt: id, Argv: argv, Dir: dir})
+	return res.Child, err
+}
+
+func (c *Client) Live() (bool, error) {
+	res, err := c.ask(request{Op: "live"})
+	return res.Live, err
+}
+
+// Attempts is every attempt the reaper still owns, for an executor reconnecting after a restart.
+func (c *Client) Attempts() ([]Attempt, error) {
+	res, err := c.ask(request{Op: "attempts"})
+	return res.Attempts, err
+}
+
+// Instance is the cgroup instance the reaper's generation is bound to. A reaper that recorded
+// none answers ErrNoInstance: unknown, not none.
+func (c *Client) Instance() (uint64, error) {
+	res, err := c.ask(request{Op: "instance"})
+	return res.Instance, err
+}
+
+// NoFork answers whether the attempt's right proves no process of it can exist.
+func (c *Client) NoFork(id uuid.UUID) (bool, error) {
+	res, err := c.ask(request{Op: "no-fork", Attempt: id})
+	return res.NoFork, err
+}
+
+// sameChallenge says whether a later ask is the same drain the kept observation answered. A kept
+// report survives this reaper's restart, so this is what stops a restart from laundering a
+// changed tuple into an answer it was never given.
+func sameChallenge(kept, asked Challenge, generation, requestSeq int64) error {
+	switch {
+	case kept != asked:
+		return fmt.Errorf("%w: drain %s was answered for %+v, and this asks %+v",
+			ErrChallengeBinding, asked.DrainID, kept, asked)
+	case asked.Generation != generation:
+		return fmt.Errorf("%w: the challenge names generation %d, this observer serves %d",
+			ErrChallengeBinding, asked.Generation, generation)
+	case asked.RequestSeq != requestSeq:
+		return fmt.Errorf("%w: the challenge names request %d, the pending request is %d",
+			ErrChallengeBinding, asked.RequestSeq, requestSeq)
+	}
+	return nil
+}
+
+// trustedPath says whether the program and every directory above it can be replaced by anyone
+// but root or this process. A program under a directory a stranger may write could be swapped
+// between the executability check and the exec, and this reaper would then fork something other
+// than what it checked. Refusing is the point: a path nobody else can rewrite needs no window
+// closed, and a path somebody else can rewrite is not one to fork a session's tool from.
+//
+// readOnlyUnmapped is TrustReadOnlyUnmapped's opt-in. Without it, which is every production
+// executor, an owner this namespace does not map is a stranger like any other.
+func trustedPath(program string, readOnlyUnmapped bool) error {
+	// The components walked must be the ones the kernel will use. Walking the given path's
+	// lexical ancestors while stat resolves symlinks checks a different chain: a symlink to a
+	// world-writable directory is then trusted under one name and refused under another, and
+	// the trusted name is the one an attacker would hand you. ReviewA45 measured exactly that.
+	resolved, err := filepath.EvalSymlinks(program)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", program, err)
+	}
+	me, ns := uint32(os.Getuid()), thisUserNamespace()
+	for path := resolved; ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("read %s on the way to the program: %w", path, err)
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%s gives no ownership", path)
+		}
+		c := component{path: path, uid: stat.Uid, mode: info.Mode()}
+		if readOnlyUnmapped && !ns.rootMapped && stat.Uid == ns.overflowUID {
+			var fs unix.Statfs_t
+			if err := unix.Statfs(path, &fs); err != nil {
+				return fmt.Errorf("read the mount of %s on the way to the program: %w", path, err)
+			}
+			c.readOnly = fs.Flags&unix.ST_RDONLY != 0
+		}
+		if err := trustedComponent(c, me, ns, readOnlyUnmapped); err != nil {
+			return err
+		}
+		if path == "/" || filepath.Dir(path) == path {
+			return nil
+		}
+	}
+}
+
+// component is one directory on the way to the program, or the program itself.
+type component struct {
+	path string
+	uid  uint32
+	mode os.FileMode
+	// readOnly says the mount it is on is read-only in this namespace. It is read only where
+	// the opt-in could accept the component.
+	readOnly bool
+}
+
+// userNamespace is what trustedPath needs to know of the user namespace this process is in.
+type userNamespace struct {
+	// rootMapped says whether the parent namespace's root has an id here. Where it has none, the
+	// kernel shows every file root owns as overflowUID.
+	rootMapped  bool
+	overflowUID uint32
+}
+
+// thisUserNamespace reads this process's user namespace once: a process's uid_map cannot change
+// after it is written. A map it cannot read counts as mapping root, which only refuses more.
+var thisUserNamespace = sync.OnceValue(func() userNamespace {
+	ns := userNamespace{rootMapped: true, overflowUID: 65534}
+	if data, err := os.ReadFile("/proc/sys/kernel/overflowuid"); err == nil {
+		if id, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32); err == nil {
+			ns.overflowUID = uint32(id)
+		}
+	}
+	if data, err := os.ReadFile("/proc/self/uid_map"); err == nil {
+		if mapped, err := mapsParentRoot(string(data)); err == nil {
+			ns.rootMapped = mapped
+		}
+	}
+	return ns
+})
+
+// mapsParentRoot says whether a uid_map gives the parent namespace's uid 0 an id in this one.
+// Each line is "inside outside count", and the outside ids are the parent's.
+func mapsParentRoot(uidMap string) (bool, error) {
+	for _, line := range strings.Split(strings.TrimSpace(uidMap), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return false, fmt.Errorf("uid_map line %q is not three ids", line)
+		}
+		outside, err := strconv.ParseUint(fields[1], 10, 32)
+		if err != nil {
+			return false, fmt.Errorf("uid_map line %q: %w", line, err)
+		}
+		count, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil {
+			return false, fmt.Errorf("uid_map line %q: %w", line, err)
+		}
+		if outside == 0 && count > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// trustedComponent is trustedPath's rule for one directory or the program itself.
+func trustedComponent(c component, me uint32, ns userNamespace, readOnlyUnmapped bool) error {
+	switch {
+	case c.uid == 0 || c.uid == me:
+	case readOnlyUnmapped && !ns.rootMapped && c.uid == ns.overflowUID:
+		// In a user namespace that gives the parent's root no id, as Bazel's linux-sandbox does,
+		// every file root owns shows this uid, and so does every file of any other owner the
+		// namespace does not map, and of any user the namespace maps to this number. Which one
+		// owns this component cannot be read from inside. It is accepted only on a read-only
+		// mount that no group or other may write, so nothing in this namespace, whatever id it
+		// holds, can replace the program. An owner outside the namespace still could; that is
+		// the risk a sandboxed test accepts by opting in. The initial namespace maps root, so
+		// a real uid of this number is refused there as any stranger is.
+		if c.mode.Perm()&0o022 != 0 {
+			return fmt.Errorf("%s is owned by an id this namespace does not map (shown as %d) and is writable by its group or others (%04o)",
+				c.path, c.uid, c.mode.Perm())
+		}
+		if !c.readOnly {
+			return fmt.Errorf("%s is owned by an id this namespace does not map (shown as %d) and is on a writable mount", c.path, c.uid)
+		}
+	default:
+		return fmt.Errorf("%s is owned by uid %d, neither root nor this process", c.path, c.uid)
+	}
+	// World-writable without the sticky bit is the case that lets a stranger replace the
+	// program. Group-writable is not, for an owner this process can name: the directory is owned
+	// by root or by this process, so its group is one the owner chose, and a member of it could
+	// replace the binary by any route anyway. Refusing that would refuse every ordinary install
+	// and every test tree.
+	if c.mode.Perm()&0o002 != 0 && c.mode&os.ModeSticky == 0 {
+		return fmt.Errorf("%s is world-writable (%04o), so the program can be replaced", c.path, c.mode.Perm())
+	}
+	return nil
+}

@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 # keep
 HARNESS_CLI_CONFIG_TESTS = [
     "TestAHarnessFlagWinsOverTheConfigFile",
+    "TestAgentDefinitionsStayInsideTheirDirectory",
     "TestAModelCallsSpanReachesTheCollector",
+    "TestConfiguredCallersKeepToolUsers",
     "TestHarnessConfigActors",
     "TestHarnessConfigReadsTheRecordAndOutputDirs",
     "TestHarnessExecutorCallTimeoutConfig",
@@ -16,10 +18,24 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessToolUserRefusesRootGroup",
     "TestHarnessTreeGolden",
     "TestHeapReleaseFollowsWorkThatNeverGoesQuiet",
+    "TestHostPeerUsersJoinTheToolUsersAndTheirPeople",
+    "TestPeerUsersFileMustBeRoots",
+    "TestPeerUsersFileNeedsPeopleOnly",
     "TestReservedActorRefused",
+    "TestRelayCarriesBothWaysAndHalfCloses",
+    "TestRelayIsNotDumpable",
+    "TestRelayOnlyWithoutConfigurationOrDatabase",
+    "TestRelayWithoutAServiceNamesTheSetup",
     "TestRunEndsWhenItsDriverStops",
+    "TestSetupHost",
+    "TestSetupHostKeepsCredentials",
+    "TestSetupHostRefusesAnExecutableOthersMayWrite",
+    "TestSetupHostRefusesBadUsers",
+    "TestSetupHostRefusesWithoutRoot",
     "TestTheBinaryCompactsWithOhMyPisDefaults",
     "TestTheBinarysDriverSetsItsGCPercentAndSoftLimit",
+    "TestTheHostServiceRunsOnlyTheInstalledBinaries",
+    "TestUnitSettings",
 ]
 
 # keep
@@ -36,20 +52,40 @@ HARNESS_CLI_RUNTIME_TESTS = [
 ]
 
 # keep
-HARNESS_TEST_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"}
+HARNESS_TEST_ENV = {
+    "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+    "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+}
 
 go_library(
     name = "legion-harness_lib",
     srcs = [
+        "executor_service_linux.go",
         "harness.go",
         "harness_client.go",
         "harness_config.go",
         "harness_driver.go",
+        "harness_executor_linux.go",
+        "harness_host_linux.go",
+        "harness_pods_linux.go",
         "harness_quarantine.go",
+        "harness_run_linux.go",
+        "harness_run_relay_linux.go",
+        "harness_setup_host_cmd_linux.go",
+        "harness_setup_host_linux.go",
         "harness_tracing.go",
         "heap.go",
         "main.go",
     ],
+    embedsrcs = select({
+        "@rules_go//go/platform:android": [
+            "legion-harness.service",
+        ],
+        "@rules_go//go/platform:linux": [
+            "legion-harness.service",
+        ],
+        "//conditions:default": [],
+    }),
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion-harness",
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
@@ -57,10 +93,9 @@ go_library(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
-        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/executor/command",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/sessionlog",
-        "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/cli",
         "//packages/daemon/internal/procgroup",
@@ -75,8 +110,33 @@ go_library(
         "@io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp//:otlptracehttp",
         "@io_opentelemetry_go_otel_sdk//resource",
         "@io_opentelemetry_go_otel_sdk//trace",
-        "@org_golang_x_sys//unix",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/agentsession/executor",
+            "//packages/daemon/internal/agentsession/hosttrust",
+            "//packages/daemon/internal/agentsession/tools",
+            "//packages/daemon/internal/agentsession/toolusers",
+            "@io_k8s_api//core/v1:core",
+            "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+            "@io_k8s_apimachinery//pkg/watch",
+            "@io_k8s_client_go//kubernetes",
+            "@io_k8s_client_go//tools/clientcmd",
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/agentsession/executor",
+            "//packages/daemon/internal/agentsession/hosttrust",
+            "//packages/daemon/internal/agentsession/tools",
+            "//packages/daemon/internal/agentsession/toolusers",
+            "@io_k8s_api//core/v1:core",
+            "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+            "@io_k8s_apimachinery//pkg/watch",
+            "@io_k8s_client_go//kubernetes",
+            "@io_k8s_client_go//tools/clientcmd",
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_binary(
@@ -91,17 +151,22 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "harness_caller_test.go",
         "harness_client_test.go",
         "harness_collector_test.go",
         "harness_compaction_test.go",
-        "harness_config_test.go",
-        "harness_dirs_test.go",
+        "harness_config_linux_test.go",
+        "harness_dirs_linux_test.go",
+        "harness_host_linux_test.go",
         "harness_interfaces_test.go",
-        "harness_run_test.go",
+        "harness_run_linux_test.go",
+        "harness_run_relay_linux_test.go",
+        "harness_setup_host_linux_test.go",
         "harness_test.go",
         "harness_tracing_test.go",
         "heap_test.go",
         "main_test.go",
+        "tree_linux_test.go",
     ],
     args = [
         "-test.run",
@@ -109,6 +174,7 @@ go_test(
         "-test.parallel=4",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/daemon/cmd/legion-toolreap",  # keep
         "//packages/daemon/cmd/legion-toolwrap",  # keep
     ],
     deadline = 55,
@@ -127,10 +193,12 @@ go_test(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/executor/command",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/agentsession/toolusers",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",

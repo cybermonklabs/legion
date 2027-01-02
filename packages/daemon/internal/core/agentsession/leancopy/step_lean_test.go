@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,8 +61,13 @@ func firstDifference(t testing.TB, step stepFunc, r run, seen map[string]int) (i
 			}
 			if seen != nil {
 				seen[fmt.Sprintf("%T", e)]++
-				if cf, ok := e.(agentsession.CompactFailed); ok && cf.HistoryRefused && len(effects) > 0 {
-					seen[stoppedByRefusedRepair]++
+				if cf, ok := e.(agentsession.CompactFailed); ok {
+					if cf.HistoryRefused && len(effects) > 0 {
+						seen[stoppedByRefusedRepair]++
+					}
+					if cf.Interrupted {
+						seen[clearedByInterruption]++
+					}
 				}
 				for _, effect := range effects {
 					seen[fmt.Sprintf("%T", effect)]++
@@ -137,21 +144,23 @@ func runsForSeed(seed uint64) [2]run {
 var stepTypes = []any{
 	agentsession.Opened{}, agentsession.Input{}, agentsession.TurnStarted{}, agentsession.Reply{},
 	agentsession.ToolPlanned{}, agentsession.ToolStarted{}, agentsession.ToolResult{}, agentsession.CancelRequested{},
-	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{}, agentsession.SessionEnded{},
-	agentsession.ChildEndPublished{}, agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
-	agentsession.CompactFailed{}, agentsession.CloseRequested{}, agentsession.LimitReached{},
+	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{},
+	agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
+	agentsession.CompactFailed{}, agentsession.LimitReached{}, agentsession.StopRequested{},
+	agentsession.ChildrenStopping{}, agentsession.ChildStopped{}, agentsession.StopComplete{},
+	agentsession.HoldSet{}, agentsession.HoldReleased{}, agentsession.ProcessesEnded{},
+	agentsession.ProcessesLost{}, agentsession.CallsFenced{}, agentsession.EvidenceAsked{},
+	agentsession.CompleteRefused{}, agentsession.RetryStops{}, agentsession.LaunchReserved{},
 	agentsession.StartTurn{}, agentsession.CallModel{}, agentsession.PlanTool{}, agentsession.RunTool{},
 	agentsession.KillTool{}, agentsession.ApplyCancel{}, agentsession.MarkMayHaveRun{}, agentsession.Attach{},
-	agentsession.CompactSkipped{},
-	agentsession.EndTurn{}, agentsession.Compact{}, agentsession.EndSession{}, agentsession.PublishChildEnd{},
+	agentsession.CompactSkipped{}, agentsession.EndTurn{}, agentsession.Compact{},
+	agentsession.EndProcesses{}, agentsession.CompleteStop{},
 }
 
 const stoppedByRefusedRepair = "CompactFailed{HistoryRefused} stopping a turn"
 
-// The Go step and its Lean copy (Cores/AgentSession/Step.lean) agree on the whole next state and
-// every effect after each event of the fixed seeds' runs and of each saved schedule, which between
-// them reach every event and effect type; the planted fault in the Go step makes them differ first
-// at the first event where the fault answers otherwise than the step.
+const clearedByInterruption = "CompactFailed{Interrupted} retiring a compaction on takeover"
+
 func TestStepAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	if os.Getenv("LEANCOPY_SEED") != "" || os.Getenv("LEANCOPY_COUNT") != "" ||
@@ -160,28 +169,36 @@ func TestStepAgreesWithLean(t *testing.T) {
 		return
 	}
 	all := runs()
-	seen := map[string]int{}
+	generated := map[string]int{}
 	for i, r := range all {
-		if at, diff := firstDifference(t, agentsession.Step, r, seen); at >= 0 {
+		if at, diff := firstDifference(t, agentsession.Step, r, generated); at >= 0 {
 			t.Fatalf("run %d: the Go step and its Lean copy differ first at %s\n%s", i,
 				diff, leancopy.FormatSchedule(r.start, r.events[:at+1]))
 		}
 	}
 	saved := schedules(t)
+	pinned := map[string]int{}
 	for name, r := range saved {
-		if at, diff := firstDifference(t, agentsession.Step, r, seen); at >= 0 {
+		if at, diff := firstDifference(t, agentsession.Step, r, pinned); at >= 0 {
 			t.Fatalf("schedule %s: the Go step and its Lean copy differ first at %s", name, diff)
 		}
+	}
+	seen := maps.Clone(generated)
+	for name, n := range pinned {
+		seen[name] += n
 	}
 	for _, typ := range stepTypes {
 		if name := fmt.Sprintf("%T", typ); seen[name] == 0 {
 			t.Errorf("no run or schedule reached %s, so the comparison says nothing of it", name)
 		}
 	}
-	if seen[stoppedByRefusedRepair] == 0 {
-		t.Errorf("no run or schedule reached %s, so the comparison says nothing of its code", stoppedByRefusedRepair)
+	for _, outcome := range []string{stoppedByRefusedRepair, clearedByInterruption} {
+		if pinned[outcome] == 0 {
+			t.Errorf("no saved schedule reached %s, so its comparison rests on random runs", outcome)
+		}
 	}
-	t.Logf("compared %d runs and %d saved schedules; events and effects answered alike: %v", len(all), len(saved), seen)
+	t.Logf("compared %d runs and %d saved schedules; the runs reached %v; the schedules reached %v",
+		len(all), len(saved), generated, pinned)
 	for _, f := range plantedFaults() {
 		t.Run(f.name, func(t *testing.T) {
 			r, want := firstChange(t, all, f.step)
@@ -193,6 +210,26 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Logf("the comparison failed as planted: %s", diff)
 		})
 	}
+}
+
+func TestStopSchedulesAgreeWithLean(t *testing.T) {
+	requireLean(t)
+	saved := schedules(t)
+	compared := 0
+	for _, name := range slices.Sorted(maps.Keys(saved)) {
+		if !strings.HasPrefix(name, "stop-") {
+			continue
+		}
+		compared++
+		r := saved[name]
+		if at, diff := firstDifference(t, agentsession.Step, r, nil); at >= 0 {
+			t.Fatalf("schedule %s: Go and Lean differ first at %s", name, diff)
+		}
+	}
+	if compared == 0 {
+		t.Fatal("UNKNOWN: no stop schedules were found")
+	}
+	t.Logf("compared %d stop schedules", compared)
 }
 
 func compareSeedRange(t *testing.T) {
@@ -329,8 +366,6 @@ func firstChange(t *testing.T, all []run, step stepFunc) (run, int) {
 	return run{}, 0
 }
 
-// Accept and Admit agree with the copy's accept and admit on heads, writes and clock values at
-// and around each edge, and a planted Accept that ignores expiry differs from the copy.
 func TestRulesAgreeWithLean(t *testing.T) {
 	requireLean(t)
 	edges := []int64{-1 << 63, -1, 0, 1, 2, 999, 1000, 1001, 1<<63 - 1}
@@ -388,10 +423,6 @@ func TestRulesAgreeWithLean(t *testing.T) {
 	})
 }
 
-// Each value of the core's types that the fixed runs reach crosses to the copy and back marked as
-// Cores/AgentSessionCodec.lean marks it, so the Go encoding and the copy's agree field by field; and each state
-// reached encodes as agentsession.EncodeState writes a checkpoint's core_state, so the copy loads a
-// checkpoint's own bytes.
 func TestCodecAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	var (
@@ -470,9 +501,6 @@ func residentBytes(t *testing.T) int64 {
 	return pages * int64(os.Getpagesize())
 }
 
-// Lean 4.35 leaks the string if the wire writer calls String.toByteArray instead of
-// String.toUTF8. Each round trip decodes, marks and re-encodes a 16 KiB ID, so a leak
-// retains at least 64 MiB of marked IDs over 4,096 calls.
 func TestLeanEncodeFreesStrings(t *testing.T) {
 	requireLean(t)
 	const size, calls, bound = 16 << 10, 4096, 16 << 20
@@ -496,5 +524,54 @@ func TestLeanEncodeFreesStrings(t *testing.T) {
 	if grown > bound {
 		t.Fatalf("resident bytes grew by %d over %d round trips of a %d-byte ID, above %d: the copy keeps the strings it encodes",
 			grown, calls, size, bound)
+	}
+}
+
+func stepOnce(start agentsession.State, event []byte) (got []byte, err error) {
+	leanlink.Batch("agent-session witness", func() {
+		var h *leanlink.Handle
+		if h, err = leancopy.AgentSession.Load(agentsession.EncodeState(start)); err != nil {
+			return
+		}
+		defer h.Close()
+		got, err = h.Step(event)
+	})
+	return got, err
+}
+
+func TestLeanReadsReservationAndInterruption(t *testing.T) {
+	requireLean(t)
+	incarnation := agentsession.Incarnation{Executor: "executor", ID: "incarnation"}
+	compacting := agentsession.State{Seq: 4, Shown: 4, Compacting: true, Method: "shake", CoversTo: 3}
+	for _, tc := range []struct {
+		name  string
+		start agentsession.State
+		event agentsession.Event
+		holds func(agentsession.State, []agentsession.Effect) bool
+	}{
+		{"launch reserved", agentsession.State{Seq: 4}, agentsession.LaunchReserved{Seq: 5, Incarnation: incarnation},
+			func(s agentsession.State, effects []agentsession.Effect) bool {
+				return len(effects) == 0 && len(s.AwaitingEvidence) == 1 && s.AwaitingEvidence[0].LastStarted == 5
+			}},
+		{"interrupted compaction", compacting, agentsession.CompactFailed{Interrupted: true},
+			func(s agentsession.State, effects []agentsession.Effect) bool {
+				return len(effects) == 0 && !s.Compacting && s.Method == "" && s.CoversTo == 0 && s.Phase == compacting.Phase
+			}},
+	} {
+		next, effects := agentsession.Step(tc.start, tc.event)
+		if !tc.holds(next, effects) {
+			t.Fatalf("%s: the Go step does not show the contract: %+v %v", tc.name, next, effects)
+		}
+		got, err := stepOnce(tc.start, leancopy.EncodeEvent(tc.event))
+		if err != nil {
+			t.Fatalf("%s: the linked copy refused %s: %v", tc.name, leancopy.FormatEvent(tc.event), err)
+		}
+		if want := leancopy.EncodeStep(next, effects); !bytes.Equal(got, want) {
+			t.Fatalf("%s: the copy answered differently: %s", tc.name, differ(t, want, got))
+		}
+	}
+	current := leancopy.EncodeEvent(agentsession.CompactFailed{HistoryRefused: true, Stopping: true})
+	if _, err := stepOnce(compacting, current[:len(current)-1]); err == nil {
+		t.Fatal("the copy read a CompactFailed in the two-field layout of the previous codec")
 	}
 }

@@ -1,0 +1,23 @@
+input 1 wake
+turn_started 2 1
+reply 3 1 1 2 more none "call-1" executor "call-2" driver
+tool_planned 4 "call-1" ends_turn
+tool_planned 5 "call-2"
+tool_started 6 "call-1"
+tool_result 7 "call-1" ok
+tool_started 8 "call-2"
+tool_result 9 "call-2" ok
+turn_ended 10 1 done
+input 11 wake
+turn_started 12 2
+reply 13 2 1 12 more none "call-3" executor "call-4" executor
+tool_planned 14 "call-3"
+tool_planned 15 "call-4"
+tool_started 16 "call-3"
+limit_reached 2
+cancel_applied 17 2 cost_limit
+tool_result 18 "call-3" cancelled
+turn_ended 19 2 cost_limit
+stop_requested 20
+children_stopping 21 20
+stop_complete 22 20

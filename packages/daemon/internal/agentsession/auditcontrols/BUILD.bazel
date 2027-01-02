@@ -79,7 +79,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             _HARNESS + "sessionlog",
             "sessionlog",
             "TestCrossSessionAppendNeedsNoSourceLease",
-            "the first permitted cross-session append failed",
+            "stopping a child required a live parent lease",
         ),
         (
             "capacity-counts-open",

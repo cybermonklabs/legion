@@ -1,3 +1,5 @@
+//go:build linux
+
 package driver
 
 import (
@@ -23,7 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -476,7 +478,7 @@ func TestReviewResumeShrinksTheReservation(t *testing.T) {
 func TestReviewABudgetBelowOneTurnIsRefused(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	cfg := Config{Log: r.log, Model: r.model.call, Owner: "x",
-		Executor: func(context.Context, string) (executor.Commander, error) { return nil, nil },
+		Executor: func(context.Context, string) (command.Commander, error) { return nil, nil },
 		Agents:   func(string) ([]byte, string, error) { return nil, "", nil },
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent",
 			Models: map[string]agentdef.ModelEntry{"m1": {ContextWindow: 1_000_000}}}}},
@@ -496,7 +498,7 @@ func TestADriverSetsItsGCPercentUnlessGOGCIsSet(t *testing.T) {
 		var set []int
 		var logged bytes.Buffer
 		cfg := Config{Log: r.log, Model: r.model.call, Owner: "x",
-			Executor: func(context.Context, string) (executor.Commander, error) { return nil, nil },
+			Executor: func(context.Context, string) (command.Commander, error) { return nil, nil },
 			Agents:   func(string) ([]byte, string, error) { return nil, "", nil },
 			Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent",
 				Models: map[string]agentdef.ModelEntry{"m1": {ContextWindow: 200_000}}}}},

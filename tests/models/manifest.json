@@ -230,6 +230,15 @@
         { "name": "NotStartedOnlyWithoutStart", "kind": "hold", "stage": "inductive" },
         { "name": "NoStartAfterNewerReconcile", "kind": "hold", "stage": "inductive" },
         { "name": "NoStartAfterCancel", "kind": "hold", "stage": "inductive" },
+        { "name": "NoTurnFromInputAfterStop", "kind": "hold", "stage": "simulate" },
+        { "name": "NoLiveProcessAtStopComplete", "kind": "hold", "stage": "simulate" },
+        { "name": "NoStartInRetiredInstance", "kind": "hold", "stage": "simulate" },
+        { "name": "FenceClosesOpenCalls", "kind": "hold", "stage": "simulate" },
+        { "name": "ChargesOnce", "kind": "hold", "stage": "simulate" },
+        { "name": "NoUnticketedFork", "kind": "hold", "stage": "simulate" },
+        { "name": "NoLaunchAfterSeal", "kind": "hold", "stage": "simulate" },
+        { "name": "NoUnchallengedDrain", "kind": "hold", "stage": "simulate" },
+        { "name": "EmptyAfterChallenge", "kind": "hold", "stage": "simulate" },
         { "name": "EndsTurnAfterAllResults", "kind": "hold", "stage": "simulate" },
         { "name": "Agrees", "kind": "hold", "stage": "simulate", "depths": ["deep"] },
         { "name": "duplicateAcknowledged", "kind": "witness" },
@@ -239,7 +248,9 @@
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
         { "name": "attachedWhileStarting", "kind": "witness", "depths": ["deep"] },
-        { "name": "notStartedReported", "kind": "witness" }
+        { "name": "notStartedReported", "kind": "witness" },
+        { "name": "launchRightOpen", "kind": "witness", "depths": ["ci"] },
+        { "name": "drainChallenged", "kind": "witness", "depths": ["ci"] }
       ],
       "faults": [
         {
@@ -320,6 +331,124 @@
           "name": "summary-drifts",
           "patch": "tests/models/agentsession/faults/summary-drifts.patch",
           "violates": "Agrees"
+        },
+        {
+          "name": "fork-without-ticket",
+          "patch": "tests/models/agentsession/faults/fork-without-ticket.patch",
+          "violates": "NoUnticketedFork",
+          "tests": ["toolStartRecordsReaperTest"]
+        },
+        {
+          "name": "claim-after-seal",
+          "patch": "tests/models/agentsession/faults/claim-after-seal.patch",
+          "violates": "NoLaunchAfterSeal",
+          "tests": ["lateForkRefusedAfterSealTest"]
+        },
+        {
+          "name": "second-claim-allowed",
+          "patch": "tests/models/agentsession/faults/second-claim-allowed.patch",
+          "violates": "NoLaunchAfterSeal",
+          "tests": ["duplicateReservationGivesNoNewRightTest"]
+        },
+        {
+          "name": "drain-with-open-right",
+          "patch": "tests/models/agentsession/faults/drain-with-open-right.patch",
+          "violates": "NoUnchallengedDrain",
+          "tests": ["openRightBlocksDrainTest"]
+        },
+        {
+          "name": "empty-without-challenge",
+          "patch": "tests/models/agentsession/faults/empty-without-challenge.patch",
+          "violates": "EmptyAfterChallenge",
+          "tests": ["emptyWithoutChallengeRefusedTest"]
+        },
+        {
+          "name": "turn-from-input-after-stop",
+          "patch": "tests/models/agentsession/faults/turn-from-input-after-stop.patch",
+          "violates": "NoTurnFromInputAfterStop",
+          "tests": ["preCutEndsAndPostCutContinuesTest"]
+        },
+        {
+          "name": "stopped-turn-calls-model",
+          "patch": "tests/models/agentsession/faults/stopped-turn-calls-model.patch",
+          "violates": "NoTurnFromInputAfterStop",
+          "tests": ["stoppedTurnRefusesModelRequestTest"]
+        },
+        {
+          "name": "refusal-forgotten",
+          "patch": "tests/models/agentsession/faults/refusal-forgotten.patch",
+          "violates": "NoLostInput",
+          "tests": ["refusalRestoresInputsThenRetriesTest", "refusalWithOutstandingChildTest"]
+        },
+        {
+          "name": "result-counts-as-evidence",
+          "patch": "tests/models/agentsession/faults/result-counts-as-evidence.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["resultIsNotProcessEvidenceTest"]
+        },
+        {
+          "name": "complete-without-evidence",
+          "patch": "tests/models/agentsession/faults/complete-without-evidence.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["resultIsNotProcessEvidenceTest", "completesOverLiveChildRefusedTest"]
+        },
+        {
+          "name": "stale-report-counts",
+          "patch": "tests/models/agentsession/faults/stale-report-counts.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["oldReportCannotCoverSecondCycleTest"]
+        },
+        {
+          "name": "replacement-reaper-counts",
+          "patch": "tests/models/agentsession/faults/replacement-reaper-counts.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["replacementReaperCannotCoverLostGenerationTest"]
+        },
+        {
+          "name": "cgroup-report-after-settle",
+          "patch": "tests/models/agentsession/faults/cgroup-report-after-settle.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["oldCgroupReceiptCannotCoverNewInstanceTest"]
+        },
+        {
+          "name": "fence-leaves-open-calls",
+          "patch": "tests/models/agentsession/faults/fence-leaves-open-calls.patch",
+          "violates": "FenceClosesOpenCalls",
+          "tests": ["reaperLossThenFenceClosesCallTest"]
+        },
+        {
+          "name": "gate-omits-exit-evidence",
+          "patch": "tests/models/agentsession/faults/gate-omits-exit-evidence.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["gatedChildStillOwesExitTest"]
+        },
+        {
+          "name": "cgroup-report-while-alive",
+          "patch": "tests/models/agentsession/faults/cgroup-report-while-alive.patch",
+          "violates": "NoLiveProcessAtStopComplete",
+          "tests": ["cgroupCoversLostGenerationTest"]
+        },
+        {
+          "name": "start-in-retired-instance",
+          "patch": "tests/models/agentsession/faults/start-in-retired-instance.patch",
+          "violates": "NoStartInRetiredInstance",
+          "tests": ["oldCgroupReceiptCannotCoverNewInstanceTest"]
+        },
+        {
+          "name": "serial-stop-requests",
+          "patch": "tests/models/agentsession/faults/serial-stop-requests.patch",
+          "violates": "NoTurnFromInputAfterStop",
+          "tests": [
+            "overlappingStopsLaterAnswerFirstTest",
+            "overlappingStopsEarlierAnswerFirstTest",
+            "overlappingStopsGroupChallengesTest"
+          ]
+        },
+        {
+          "name": "run-crash-admits-during-stop",
+          "patch": "tests/models/agentsession/faults/run-crash-admits-during-stop.patch",
+          "violates": "NoLaunchAfterSeal",
+          "tests": ["runCrashDuringStopAdmitsNothingTest"]
         }
       ],
       "depths": {
@@ -333,6 +462,7 @@
             "trace_module": "agentsessionSim"
           },
           "inductive": {
+            "main": "agentsession_ind.qnt",
             "invariant": "IndInv",
             "module": "agentsessionInd",
             "timeout": "4m",
@@ -380,6 +510,18 @@
               "step": "proofCrash"
             },
             {
+              "name": "inductive-stop",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofStop"
+            },
+            {
+              "name": "inductive-launch",
+              "part": "inductive",
+              "obligation": "preserve",
+              "step": "proofLaunch"
+            },
+            {
               "name": "inductive-log",
               "part": "inductive",
               "obligation": "implies",
@@ -418,7 +560,11 @@
               "members": ["mayHaveRunMarked", "checkpointCoversCall"]
             },
             { "name": "witness-four", "part": "witness", "members": ["cancelKilledRunning"] },
-            { "name": "witness-five", "part": "witness", "members": ["notStartedReported"] },
+            {
+              "name": "witness-five",
+              "part": "witness",
+              "members": ["notStartedReported", "launchRightOpen", "drainChallenged"]
+            },
             { "name": "witness-six", "part": "witness" },
             {
               "name": "fault-fence",
@@ -465,12 +611,55 @@
             "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
           },
           "inductive": {
+            "main": "agentsession_ind.qnt",
             "invariant": "IndInv",
             "module": "agentsessionInd",
             "timeout": "4m",
             "heap": "3G",
             "faults": true
-          }
+          },
+          "legs": [
+            {
+              "name": "holds",
+              "stages": ["typecheck", "test", "simulate", "exhaustive", "inductive"],
+              "properties": [
+                "NoLostInput",
+                "NoSecondStart",
+                "OneResultPerCall",
+                "FencedWrites",
+                "CheckpointKeepsPairs",
+                "MayHaveRunOnlyWithoutRecord",
+                "NotStartedOnlyWithoutStart",
+                "NoStartAfterNewerReconcile",
+                "NoStartAfterCancel",
+                "NoTurnFromInputAfterStop",
+                "NoLiveProcessAtStopComplete",
+                "NoStartInRetiredInstance",
+                "FenceClosesOpenCalls",
+                "ChargesOnce",
+                "NoUnticketedFork",
+                "NoLaunchAfterSeal",
+                "NoUnchallengedDrain",
+                "EmptyAfterChallenge",
+                "EndsTurnAfterAllResults",
+                "Agrees"
+              ]
+            },
+            {
+              "name": "witnesses",
+              "stages": ["typecheck", "simulate", "exhaustive"],
+              "properties": [
+                "duplicateAcknowledged",
+                "staleDriverActive",
+                "attachedAfterReconcile",
+                "mayHaveRunMarked",
+                "checkpointCoversCall",
+                "cancelKilledRunning",
+                "attachedWhileStarting",
+                "notStartedReported"
+              ]
+            }
+          ]
         }
       },
       "inputs": []
@@ -509,7 +698,37 @@
         }
       },
       "inputs": [
-        { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" }
+        { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" },
+        {
+          "path": "tests/models/agentsession/protocol_state.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_stop.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_reaper.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_gateway.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_driver.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_executor.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        }
       ]
     },
     {
@@ -6147,6 +6366,100 @@
             "steps": 60,
             "trace_module": "publish_order_role_service_straight"
           }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "agentstop",
+      "kind": "quint",
+      "protocol": "This model covers the stop tree: atomic stop requests that cover the active tree, wake holds that read ancestors and write in one step, completions that release holds when the origin's last request completes, child request reuse across overlapping stops, and driver crashes.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentstop",
+      "code": [],
+      "quint": { "main": "agentstop.qnt", "module": "agentstop", "tests": ["agentstop.qnt"] },
+      "properties": [
+        { "name": "RootCompletesAfterTree", "kind": "hold" },
+        { "name": "NoNewWorkWhileHeld", "kind": "hold" },
+        { "name": "NoChildAfterRequest", "kind": "hold" },
+        { "name": "AckNamesItsRequest", "kind": "hold" },
+        { "name": "NoCompleteBeforeRecord", "kind": "hold" },
+        { "name": "NoHoldWithoutStop", "kind": "hold" },
+        { "name": "treeStoppedThenContinued", "kind": "witness" },
+        { "name": "secondStopKeptTheHold", "kind": "witness" },
+        { "name": "idleRootWaitedForChild", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "ack-before-complete",
+          "patch": "tests/models/agentstop/faults/ack-before-complete.patch",
+          "violates": "AckNamesItsRequest"
+        },
+        {
+          "name": "complete-unasked",
+          "patch": "tests/models/agentstop/faults/complete-unasked.patch",
+          "violates": "NoCompleteBeforeRecord"
+        },
+        {
+          "name": "create-child-while-stopping",
+          "patch": "tests/models/agentstop/faults/create-child-while-stopping.patch",
+          "violates": "NoChildAfterRequest"
+        },
+        {
+          "name": "tree-skips-a-descendant",
+          "patch": "tests/models/agentstop/faults/tree-skips-a-descendant.patch",
+          "violates": "RootCompletesAfterTree"
+        },
+        {
+          "name": "release-by-request",
+          "patch": "tests/models/agentstop/faults/release-by-request.patch",
+          "violates": "NoNewWorkWhileHeld"
+        },
+        {
+          "name": "hold-after-release",
+          "patch": "tests/models/agentstop/faults/hold-after-release.patch",
+          "violates": "NoHoldWithoutStop"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": {
+            "seed": "0x51a7",
+            "samples": 10000,
+            "steps": 40,
+            "trace_module": "agentstopSim"
+          },
+          "exhaustive": { "workers": 2, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 60 },
+          "exhaustive": { "workers": 2, "heap": "2G" },
+          "legs": [
+            {
+              "name": "tree",
+              "stages": ["typecheck", "test", "simulate", "exhaustive"],
+              "properties": [
+                "RootCompletesAfterTree",
+                "NoNewWorkWhileHeld",
+                "treeStoppedThenContinued"
+              ]
+            },
+            {
+              "name": "admission",
+              "stages": ["typecheck", "simulate", "exhaustive"],
+              "properties": ["NoChildAfterRequest", "AckNamesItsRequest", "secondStopKeptTheHold"]
+            },
+            {
+              "name": "completion",
+              "stages": ["typecheck", "simulate", "exhaustive"],
+              "properties": [
+                "NoCompleteBeforeRecord",
+                "NoHoldWithoutStop",
+                "idleRootWaitedForChild"
+              ]
+            }
+          ]
         }
       },
       "inputs": []

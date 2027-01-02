@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -39,6 +40,9 @@ func (s *session) do(eff core.Effect) error {
 		}
 		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
 	case core.MarkMayHaveRun:
+		if status := s.callStatus(e.Call); status != core.Started && status != core.Marking {
+			return nil
+		}
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
 	case core.Attach:
@@ -52,16 +56,10 @@ func (s *session) do(eff core.Effect) error {
 	case core.CompactSkipped:
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
 			Reason: e.Reason})
-	case core.EndSession:
-		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
-			return err
-		}
-		if err := s.stopToolScopes(); err != nil {
-			return err
-		}
-		return s.closeChildren()
-	case core.PublishChildEnd:
-		return s.publishChildEnd(e)
+	case core.EndProcesses:
+		return s.endProcesses(e)
+	case core.CompleteStop:
+		return s.completeStop(e)
 	}
 	return fmt.Errorf("an effect the driver does not know: %T", eff)
 }
@@ -79,7 +77,7 @@ func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64)
 		callCtx, cancel := d.cfg.Clock.WithTimeout(ctx, DefaultExecutorCallTimeout)
 		ex, err := d.cfg.CurrentExecutor(callCtx, id)
 		if err == nil {
-			err = ex.Kill(callCtx, executor.Kill{Session: sid, Epoch: epoch, All: true})
+			err = ex.Kill(callCtx, command.Kill{Session: sid, Epoch: epoch, All: true})
 		}
 		cancel()
 		if err != nil {
@@ -109,7 +107,21 @@ func (s *session) writeEvent(ev event.Event) error {
 
 func (s *session) commit(evs ...event.Event) (int64, error) {
 	ev := evs[0]
-	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
+	var seqs []int64
+	var err error
+	delay := 100 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		seqs, err = s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
+		if !errors.Is(err, sessionlog.ErrCommitOutcomeUnknown) || !hasAttemptIdentity(ev) {
+			break
+		}
+		if attempt > 0 {
+			if waitErr := s.d.cfg.Clock.Sleep(s.ctx(), delay); waitErr != nil {
+				return 0, fmt.Errorf("write %s after unknown commit outcome: %w", ev.Kind, waitErr)
+			}
+			delay = min(delay*2, 5*time.Second)
+		}
+	}
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
 	}
@@ -119,6 +131,18 @@ func (s *session) commit(evs ...event.Event) (int64, error) {
 		s.d.live.Committed(ev)
 	}
 	return seqs[0], nil
+}
+
+func hasAttemptIdentity(ev event.Event) bool {
+	switch ev.Kind {
+	case event.KindModelReply:
+		b, err := event.Decode[event.ModelReply](ev.Body)
+		return err == nil && b.AttemptID != ""
+	case event.KindModelCharge:
+		b, err := event.Decode[event.ModelCharge](ev.Body)
+		return err == nil && b.AttemptID != ""
+	}
+	return false
 }
 
 func (s *session) planTool(e core.PlanTool) error {
@@ -169,6 +193,9 @@ func (s *session) runTool(call core.CallID) error {
 	env, secret := s.runEnv()
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, env)
 	run.SecretEnv = secret
+	if s.head.ToolUser != nil {
+		run.ToolUser = *s.head.ToolUser
+	}
 	for _, planned := range s.state.Calls {
 		if planned.ID == call {
 			run.Reply = planned.Opened
@@ -176,13 +203,16 @@ func (s *session) runTool(call core.CallID) error {
 		}
 	}
 	runErr := ex.Run(s.ctx(), run)
+	if runErr != nil {
+		s.d.cfg.Logger.Debug("driver: the executor did not take the run", "session", s.id, "call", call, "error", runErr)
+	}
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
-		errors.Is(runErr, sessionlog.ErrResultExists), errors.Is(runErr, executor.ErrHasRecord):
+		errors.Is(runErr, sessionlog.ErrResultExists), errors.Is(runErr, command.ErrHasRecord):
 		return s.catchUp()
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
-	case errors.Is(runErr, executor.ErrNotStarted):
+	case errors.Is(runErr, command.ErrNotStarted):
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
 			Result: event.TextResult(runErr.Error(), true)})
 	}
@@ -212,7 +242,7 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	return s.settle(rec)
 }
 
-func (s *session) settle(rec executor.Reconciliation) error {
+func (s *session) settle(rec command.Reconciliation) error {
 	if err := s.catchUp(); err != nil {
 		return err
 	}
@@ -374,8 +404,8 @@ func (s *session) killTool(call core.CallID) error {
 	if !ok {
 		return nil
 	}
-	kill := executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
-	attempt := func(lookup func(context.Context, string) (executor.Commander, error)) error {
+	kill := command.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
+	attempt := func(lookup func(context.Context, string) (command.Commander, error)) error {
 		ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
 		defer cancel()
 		ex, err := lookup(ctx, id)
@@ -400,7 +430,7 @@ func (s *session) killTool(call core.CallID) error {
 		if s.callStatus(call) != core.Started {
 			return nil
 		}
-		var rec executor.Reconciliation
+		var rec command.Reconciliation
 		rec, err = s.reconcileOnce(id, []string{string(call)})
 		if err == nil {
 			return s.settle(rec)

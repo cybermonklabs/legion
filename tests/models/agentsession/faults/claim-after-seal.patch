@@ -1,0 +1,16 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -448,10 +448,10 @@
+   action claimLaunch(t: Process): bool = all {
+     reservedLaunch.contains(t),
+     not(claimedLaunch.contains(t)),
+-    not(closedLaunch.contains(t)),
++    true,
+     // A stop, a hold or an ancestor block refuses the consume, not only a retirement.
+-    not(stopPending),
+-    not(sealedAdmission(t.inc)),
++    true,
++    true,
+     not(fenced.contains(t.inc)),
+     claimedLaunch' = claimedLaunch.union(Set(t)),
+     badLaunch' = (badLaunch or claimedLaunch.contains(t) or closedLaunch.contains(t) or stopPending),

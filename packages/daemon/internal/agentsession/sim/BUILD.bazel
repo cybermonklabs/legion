@@ -1,7 +1,9 @@
+load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel:controls.bzl", "go_control_run_test")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# gazelle:build_tags simparts
+# gazelle:build_tags simparts,simstop
+# gazelle:exclude stop_entry_test.go
 
 # keep
 QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
@@ -9,7 +11,14 @@ QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
 # keep
 QUINT_INPUTS = [
     QUINT_MAIN,
+    "//tests/models:agentsession/bounds.qnt",
     "//tests/models:agentsession/protocol.qnt",
+    "//tests/models:agentsession/protocol_state.qnt",
+    "//tests/models:agentsession/protocol_gateway.qnt",
+    "//tests/models:agentsession/protocol_driver.qnt",
+    "//tests/models:agentsession/protocol_executor.qnt",
+    "//tests/models:agentsession/protocol_stop.qnt",
+    "//tests/models:agentsession/protocol_reaper.qnt",
 ]
 
 # keep
@@ -20,6 +29,12 @@ SIM_TAGS = [
 
 # keep
 QUINT_TRACE_ENV = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"}
+
+# keep
+TOOLREAP = "//packages/daemon/cmd/legion-toolreap"
+
+# keep
+TOOLREAP_ENV = {"LEGION_TEST_TOOLREAP": "$(rlocationpath %s)" % TOOLREAP}
 
 # keep
 SIM_PARTS = {
@@ -76,15 +91,29 @@ go_test(
     name = "sim_test",
     size = "small",  # keep
     srcs = [
+        "advance_check_test.go",
+        "aggregate_check_test.go",
         "check_test.go",
         "checkpoint_check_test.go",
         "checkpoint_invariant_test.go",
+        "control_coverage_check_test.go",
+        "cutoff_check_test.go",
+        "launch_model_check_test.go",
+        "lostchild_check_test.go",
+        "model_rules_check_test.go",
         "model_test.go",
+        "parentage_check_test.go",
+        "parentage_sim_test.go",
+        "parentage_test.go",
         "random_test.go",
         "replay_test.go",
+        "scripted_check_test.go",
         "sim_native_test.go",  # keep
         "sim_parts_test.go",
         "sim_test.go",
+        "stop_model_check_test.go",
+        "stop_rows_check_test.go",
+        "stop_sim_test.go",
         "trace_invariants_check_test.go",
         "trace_invariants_test.go",
         "world_test.go",
@@ -93,18 +122,102 @@ go_test(
         "-test.skip",
         anchored([name for _, _, _, name in SIM_PART_TESTS]),
     ],  # keep
+    data = glob(["testdata/**"]),
     deadline = 59,  # keep
     embed = [":sim"],
+    embedsrcs = glob([
+        "testdata/n7-advance/*.itf.json",
+        "testdata/n7-aggregate/*.itf.json",
+        "testdata/n7-aggregate-fixed/*.itf.json",
+        "testdata/n7-controls/*.itf.json",
+        "testdata/n7-launch/*.itf.json",
+        "testdata/n7-lostchild/*.itf.json",
+        "testdata/n7-rows/*.itf.json",
+        "testdata/n7-scripted/*.itf.json",
+    ]),  # keep
     gotags = ["simparts"],  # keep
     shards = 1,  # keep
     shared_inner = True,  # keep
     tags = SIM_TAGS,  # keep
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/modelreplay",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/daemon/internal/agentsession/agentdef",
+            "//packages/daemon/internal/agentsession/driver",
+            "//packages/daemon/internal/agentsession/event",
+            "//packages/daemon/internal/agentsession/executor",
+            "//packages/daemon/internal/agentsession/executor/command",
+            "//packages/daemon/internal/agentsession/filetool",
+            "//packages/daemon/internal/agentsession/gateway",
+            "//packages/daemon/internal/agentsession/sessionlog",
+            "//packages/daemon/internal/agentsession/toolwrap",
+            "//packages/daemon/internal/core/agentsession",
+            "//packages/daemon/internal/core/agentsession/leancopy",
+            "//packages/daemon/internal/procgroup",
+            "//packages/daemon/internal/testbuild",
+            "//packages/daemon/internal/testpg/testdb",
+            "//packages/daemon/internal/testwait",
+            "//packages/envoy/agentloop",
+            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/legionacp",
+            "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+            "@com_github_google_uuid//:uuid",
+            "@com_github_jackc_pgx_v5//pgxpool",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/daemon/internal/agentsession/agentdef",
+            "//packages/daemon/internal/agentsession/driver",
+            "//packages/daemon/internal/agentsession/event",
+            "//packages/daemon/internal/agentsession/executor",
+            "//packages/daemon/internal/agentsession/executor/command",
+            "//packages/daemon/internal/agentsession/filetool",
+            "//packages/daemon/internal/agentsession/gateway",
+            "//packages/daemon/internal/agentsession/sessionlog",
+            "//packages/daemon/internal/agentsession/toolwrap",
+            "//packages/daemon/internal/core/agentsession",
+            "//packages/daemon/internal/core/agentsession/leancopy",
+            "//packages/daemon/internal/procgroup",
+            "//packages/daemon/internal/testbuild",
+            "//packages/daemon/internal/testpg/testdb",
+            "//packages/daemon/internal/testwait",
+            "//packages/envoy/agentloop",
+            "//packages/envoy/clock/clocktest",
+            "//packages/envoy/legionacp",
+            "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+            "@com_github_google_uuid//:uuid",
+            "@com_github_jackc_pgx_v5//pgxpool",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# The Stop schedules' guest: this package's tests built with the simstop tag, run only as a raw
+# executable inside //packages/daemon/internal/agentsession/credentialtest:stop_test, which gives it
+# a delegated cgroup v2 subtree (LEGION_TEST_CGROUP_ROOT), a PG18 container (LEGION_TEST_PG_DSN) and
+# the reaper binary (LEGION_TEST_TOOLREAP), and runs -test.run '^TestSimulationStop$'. The sources are
+# a glob because only Bazel compiles this list: a source left out would be a case the binary cannot
+# run, and no local go test would show it.
+# keep
+go_test_binary(
+    name = "stop_guest",
+    testonly = True,
+    srcs = glob(["*_test.go"]),
+    embed = [":sim"],
+    embedsrcs = glob(["testdata/**/*.itf.json"]),
+    gotags = ["simstop"],
+    tags = [
+        "ci-inner",
+        "manual",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
+    deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/executor/command",
         "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -112,6 +225,7 @@ go_test(
         "//packages/daemon/internal/core/agentsession",
         "//packages/daemon/internal/core/agentsession/leancopy",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",
@@ -139,8 +253,8 @@ go_test(
             "-sim-part-index=%d" % part,
             "-sim-part-count=%d" % count,
         ],
-        data = [":quint_replay_traces"] if kind == "quint" else None,
-        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        data = [TOOLREAP] + ([":quint_replay_traces"] if kind == "quint" else []),
+        env = TOOLREAP_ENV | (QUINT_TRACE_ENV if kind == "quint" else {}),
         services = ["postgres"],
         shared = True,
     )
@@ -153,7 +267,7 @@ go_test(
         name = "control_sim_%s_run" % control.replace("-", "_"),
         size = "small",
         deadline = 59,
-        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        env = TOOLREAP_ENV | (QUINT_TRACE_ENV if kind == "quint" else {}),
         filter = "TestSimulation%s%d/%s" % (
             kind.capitalize(),
             shard,
@@ -178,7 +292,7 @@ go_test(
     for control, library, kind, shard, witness, message in [
         ("ack-before-commit", "//packages/daemon/internal/agentsession/gateway", "quint", 1, "trace_0.itf.json", "answered before the model acknowledged"),
         ("fence-without-epoch", "//packages/daemon/internal/agentsession/sessionlog", "quint", 1, "trace_0.itf.json", "want ErrFenced"),
-        ("start-without-fenced-write", "//packages/daemon/internal/agentsession/executor", "quint", 11, "witness_settleLostRun.itf.json", "returned before its tool_started held"),
+        ("start-without-fenced-write", "//packages/daemon/internal/agentsession/executor", "quint", 11, "witness_settleLostRun.itf.json", "ended well without its fenced write"),
         ("act-before-saving", "//packages/daemon/internal/agentsession/driver", "saved", 1, "kill-during-tool", "SavedBeforeActed:"),
         ("rerun-in-doubt", "//packages/daemon/internal/agentsession/driver", "saved", 1, "lost-record", "NoSecondStart:"),
         ("result-after-cancel", "//packages/daemon/internal/core/agentsession", "saved", 4, "cancel-running", "CancelEndsTurn:"),

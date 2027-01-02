@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_stop.qnt
++++ b/tests/models/agentsession/protocol_stop.qnt
+@@ -18,7 +18,7 @@
+     stoppedOnce' = stoppedOnce, continuedAfterCompletion' = continuedAfterCompletion,
+     badTurnAfterCut' = badTurnAfterCut, stopCancelledTurns' = stopCancelledTurns, completedWithFence' = completedWithFence,
+     fenceClosedCalls' = fenceClosedCalls, oldReportRedelivered' = oldReportRedelivered,
+-    pendingStops' = pendingStops.union(Set(stopCount + 1)), stopCount' = stopCount + 1,
++    pendingStops' = pendingStops.union(Set(stopCount + 1)), stopCount' = 3,
+     keepModel,
+     keepReaperFixedNoLaunch,
+     reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,

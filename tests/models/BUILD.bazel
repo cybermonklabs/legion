@@ -504,6 +504,7 @@ filegroup(
     srcs = ["manifest.json"] + glob([
         "agentsession/**",
         "agentsession-liveness/**",
+        "agentstop/**",
         "dispatch-intake/**",
         "lock-order/**",
         "notice-delivery/**",

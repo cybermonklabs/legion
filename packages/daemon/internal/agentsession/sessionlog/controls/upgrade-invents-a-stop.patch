@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_legacy.go
++++ b/packages/daemon/internal/agentsession/sessionlog/upgrade_stop_legacy.go
+@@ -143,7 +143,9 @@
+ func appendLegacyStops(ctx context.Context, tx pg.Tx) error {
+ 	rows, err := tx.Query(ctx, pg.Read(`select session_id, seq, body ->> 'delivery_id', coalesce(body ->> 'reason',''),
+ 		body ->> 'migrated_actor', body ->> 'migrated_actor_via' from public.events
+-		where migrated_from_kind = 'close_requested' order by session_id, seq`))
++		where migrated_from_kind = 'close_requested' union all
++		select id, head_seq, 'invented-stop', 'invalid legacy stop', 'service:migration', null from public.sessions
++		where parent_id is not null and state = 'ended' order by 1,2`))
+ 	if err != nil {
+ 		return err
+ 	}

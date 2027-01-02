@@ -26,6 +26,7 @@ IMAGE_TAGS = {
 POSTGRES_FIXTURE_LOADER = "//bazel/images/postgres:postgres_built_load"
 
 BUILT_IMAGE_LOADERS = [
+    "//bazel/images/harness-systemd:ubuntu_built_load",
     POSTGRES_FIXTURE_LOADER,
     "//packages/envoy/internal/fanout/fanouttest/pace:replica_image_built_load",
     "//packages/envoy:dispatch_proof_image_built_load",

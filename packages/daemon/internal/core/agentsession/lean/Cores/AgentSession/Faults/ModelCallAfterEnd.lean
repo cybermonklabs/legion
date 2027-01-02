@@ -27,4 +27,13 @@ theorem valid :
     (stepCallsAgain ready (.toolResult 9 "b" .ok)).2 = [.endTurn .done [1] "a", .callModel 1 2] := by
   decide
 
+/--
+info: 'AgentSession.Faults.ModelCallAfterEnd.breaks_endsTurnAfterAllResults' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms breaks_endsTurnAfterAllResults
+/-- info: 'AgentSession.Faults.ModelCallAfterEnd.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
+
 end AgentSession.Faults.ModelCallAfterEnd
