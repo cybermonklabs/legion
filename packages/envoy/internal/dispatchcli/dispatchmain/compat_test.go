@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clikit/compat"
 	"github.com/sjawhar/envoy/dispatchwire/tools"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
@@ -142,7 +144,8 @@ func TestCompatibilityDiffPartTwo(t *testing.T) {
 }
 
 // TestTheWholeCatalogueCarriesEveryToolDeclaration runs help --json on the program that main
-// builds: its member tools holds each declaration of dispatchwire/tools once, in catalogue order.
+// builds: its member tools holds one declaration of each tool spec that the server serves, and
+// each printed declaration is whole, with its commands, steps, guards and right.
 func TestTheWholeCatalogueCarriesEveryToolDeclaration(t *testing.T) {
 	t.Parallel()
 	var stdout bytes.Buffer
@@ -150,25 +153,52 @@ func TestTheWholeCatalogueCarriesEveryToolDeclaration(t *testing.T) {
 		t.Fatalf("help --json: exit %d", code)
 	}
 	var catalogue struct {
-		Tools []struct {
-			Tool  string            `json:"tool"`
-			Steps []json.RawMessage `json:"steps"`
-		} `json:"tools"`
+		Tools []json.RawMessage `json:"tools"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &catalogue); err != nil {
 		t.Fatalf("help --json: %v", err)
 	}
-	want := tools.All()
-	if len(want) == 0 {
-		t.Fatal("UNKNOWN: dispatchwire/tools declares no tool")
+	if len(toolspec.DispatchTools) == 0 {
+		t.Fatal("UNKNOWN: the server serves no tool spec, so no printed declaration was compared")
 	}
-	if len(catalogue.Tools) != len(want) {
-		t.Fatalf("help --json prints %d tools, and dispatchwire/tools declares %d", len(catalogue.Tools), len(want))
+	printed := map[string]any{}
+	for _, raw := range catalogue.Tools {
+		var tool map[string]any
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			t.Fatalf("help --json: a member of tools: %v", err)
+		}
+		name, _ := tool["tool"].(string)
+		if _, twice := printed[name]; twice {
+			t.Errorf("help --json prints the tool %q twice", name)
+		}
+		printed[name] = tool
 	}
-	for i, decl := range want {
-		if got := catalogue.Tools[i]; got.Tool != decl.Tool || len(got.Steps) != len(decl.Steps) {
-			t.Errorf("tool %d: printed %s with %d steps, declared %s with %d", i, got.Tool, len(got.Steps), decl.Tool, len(decl.Steps))
+	for _, spec := range toolspec.DispatchTools {
+		got, ok := printed[spec.Name]
+		if !ok {
+			t.Errorf("help --json prints no declaration of the tool spec %s", spec.Name)
+			continue
+		}
+		delete(printed, spec.Name)
+		decl, ok := tools.Lookup(spec.Name)
+		if !ok {
+			t.Errorf("help --json prints %s, which dispatchwire/tools does not declare", spec.Name)
+			continue
+		}
+		encoded, err := json.Marshal(decl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want any
+		if err := json.Unmarshal(encoded, &want); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("help --json prints %s as %v, and its declaration is %s", spec.Name, got, encoded)
 		}
 	}
-	t.Logf("help --json prints %d tool declarations", len(catalogue.Tools))
+	for name := range printed {
+		t.Errorf("help --json prints the tool %q, which is no tool spec of the server", name)
+	}
+	t.Logf("help --json prints the declarations of %d tool specs", len(toolspec.DispatchTools))
 }

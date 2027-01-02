@@ -90,6 +90,7 @@ go_test(
         "//packages/envoy/clikit/compat",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/testcheckout",
     ],
