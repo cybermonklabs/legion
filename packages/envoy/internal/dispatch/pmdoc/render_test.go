@@ -279,7 +279,7 @@ func TestRenderTableEscapedPipeMapsToFlattenedText(t *testing.T) {
 		want, _ := doc.JSON()
 		t.Fatalf("Parse(Render(table)) changed escaped-pipe text\n got: %s\nwant: %s", got, want)
 	}
-	r, err := FindQuote(doc, "a|b", nil, nil)
+	r, err := FindQuote(doc, "a|b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1438,7 +1438,7 @@ func TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference(t *testing.T) {
 				t.Fatalf("ParseRendering(%q) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
 					rendering, len(back.Children), back.Children[0].Type, TextContent(back.Children[0]), test.text)
 			}
-			_, read, err := ParseWritten(test.markdown, nil)
+			_, _, read, err := ParseWritten(test.markdown, nil)
 			if err != nil {
 				t.Fatalf("ParseWritten(%q): %v, want the write accepted", test.markdown, err)
 			}
@@ -1467,7 +1467,7 @@ func TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs(t *testing.T) {
 			if rendering := mustRender(t, doc); rendering != test.want || strings.Contains(rendering, "&#xFEFF;") {
 				t.Fatalf("Render() of %q = %q, want %q, the U+FEFF written as it is", test.markdown, rendering, test.want)
 			}
-			_, read, err := ParseWritten(test.markdown, nil)
+			_, _, read, err := ParseWritten(test.markdown, nil)
 			if err != nil {
 				t.Fatalf("ParseWritten(%q): %v, want the write accepted", test.markdown, err)
 			}

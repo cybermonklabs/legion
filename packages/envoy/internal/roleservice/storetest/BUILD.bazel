@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "storetest",
+    srcs = [
+        "bucket.go",
+        "contract.go",
+        "contract_groups.go",
+        "contract_held.go",
+        "contract_notices.go",
+        "contract_presence.go",
+        "contract_projects.go",
+        "facts.go",
+        "faults.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/roleservice/storetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolemailbox/rolemailboxtest",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/rolelease",
+    ],
+)
+
+go_test(
+    name = "storetest_test",
+    size = "small",
+    srcs = ["contract_test.go"],
+    embed = [":storetest"],
+    deps = [
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/rolelease",
+    ],
+)

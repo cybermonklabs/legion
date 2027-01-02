@@ -205,7 +205,6 @@ class FakeDispatch {
       who === "agent" ? (body?.actor as Actor) : { kind: "user", id: `${who}@example.invalid` };
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
     const routes: [RegExp, (id: string, second: string) => Response][] = [
-      [/^PUT \/api\/v1\/projects\/[^/]+\/default-repository$/, () => json({})],
       [
         /^POST \/api\/v1\/projects$/,
         () => {
@@ -214,8 +213,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^PUT \/api\/v1\/projects\/([^/]+)\/default-assignee$/,
-        (key) => (key === this.project ? json(body) : json({ code: "PROJECT_NOT_FOUND" }, 404)),
+        /^PATCH \/api\/v2\/projects\/([^/]+)$/,
+        (key) =>
+          key === this.project || body?.default_assignee === undefined
+            ? json({ key, ...body })
+            : json({ code: "PROJECT_NOT_FOUND" }, 404),
       ],
       [
         /^GET \/api\/v1\/issues$/,
@@ -397,13 +399,24 @@ class FakeDispatch {
         (id) => json({ ask: this.asks.find((a) => a.id === id), replies: [] }),
       ],
       [
-        /^GET \/api\/v1\/artifacts\/([^/]+)\/blocks$/,
+        /^GET \/api\/v2\/artifacts\/([^/]+)$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          return json([
-            { id: "p-1", type: "paragraph" },
-            ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
-          ]);
+          const include = url.searchParams.get("include")?.split(",") ?? [];
+          if (!include.includes("text"))
+            return json({
+              id,
+              blocks: [
+                { id: "p-1", type: "paragraph" },
+                ...(artifact?.askBlocks ?? []).map((block) => ({ id: block, type: "ask" })),
+              ],
+            });
+          const parsed = storedText(artifact?.markdown ?? "");
+          return json({
+            id,
+            markdown: parsed.markdown,
+            ...(include.includes("blocks") && !this.omitBlocks ? { blocks: parsed.blocks } : {}),
+          });
         },
       ],
       [
@@ -446,10 +459,6 @@ class FakeDispatch {
         /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
-          if (url.searchParams.get("blocks") === "true" && !this.omitBlocks) {
-            const parsed = storedText(artifact?.markdown ?? "");
-            return json({ markdown: parsed.markdown, blocks: parsed.blocks });
-          }
           return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
         },
       ],
@@ -486,20 +495,26 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/handoffs$/,
-        (issue) =>
-          json(
-            this.handoffs
-              .filter((h) => h.issue_key === issue)
-              .reverse()
-              .map(({ body: _body, ...summary }) => summary)
-          ),
-      ],
-      [
-        /^GET \/api\/v1\/handoffs\/([^/]+)$/,
-        (id) => {
-          const record = this.handoffs.find((h) => h.id === id);
-          return record === undefined ? json({ code: "HANDOFF_NOT_FOUND" }, 404) : json(record);
+        /^GET \/api\/v2\/issues\/([^/]+)\/handoffs$/,
+        (issue) => {
+          const limit = Number(url.searchParams.get("limit") ?? 20);
+          if (url.searchParams.get("include") === "body" && limit > 20)
+            return json(
+              { code: "INVALID_LIMIT", detail: "limit must be one integer from 1 to 20" },
+              400
+            );
+          const held = this.handoffs.filter((h) => h.issue_key === issue).reverse();
+          const offset = Number(url.searchParams.get("offset"));
+          return json({
+            items: held
+              .slice(offset, offset + 1)
+              .map(({ body, ...summary }) =>
+                url.searchParams.get("include") === "body" ? { ...summary, body } : summary
+              ),
+            total: held.length,
+            limit: 1,
+            offset,
+          });
         },
       ],
       [
@@ -523,7 +538,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^PUT \/api\/v1\/issues\/([^/]+)\/role-holders$/,
+        /^PUT \/api\/v2\/issues\/([^/]+)\/role-holder-set$/,
         (issue) => {
           const holders = (body?.holders ?? []) as { role: string; session: string }[];
           this.roleHolders.set(issue, holders);
@@ -531,7 +546,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/results$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/results$/,
         (issue) => {
           const recorder = actor();
           const held =
@@ -1243,7 +1258,7 @@ describe("tester-proof", () => {
     expect(dispatch.calls.filter((call) => call.method === "PUT")).toEqual([
       {
         method: "PUT",
-        path: `/api/v1/issues/${worldIssueKey(2)}/role-holders`,
+        path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
         who: "agent",
         body: {
           holders: [{ role: "implementer", session: seedDispatch.IMPLEMENTER.id }],
@@ -1296,7 +1311,7 @@ describe("tester-proof", () => {
     await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
-      path: `/api/v1/issues/${worldIssueKey(2)}/role-holders`,
+      path: `/api/v2/issues/${worldIssueKey(2)}/role-holder-set`,
       who: "agent",
       body: {
         holders: [{ role: "tester", session: runSession.id }],
@@ -1862,10 +1877,10 @@ describe("controller-p0 seed", () => {
         body: { key: project, name: expect.any(String) },
       },
       {
-        method: "PUT",
-        path: `/api/v1/projects/${project}/default-assignee`,
+        method: "PATCH",
+        path: `/api/v2/projects/${project}`,
         who: "alice",
-        body: { assignee: "alice" },
+        body: { default_assignee: "alice" },
       },
     ]);
     const consolidation = writes.find(

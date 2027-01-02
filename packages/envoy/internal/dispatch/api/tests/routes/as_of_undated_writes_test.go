@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,34 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func memberOf(doc any, path ...string) (any, bool) {
-	value := doc
-	for _, step := range path {
-		switch held := value.(type) {
-		case map[string]any:
-			next, ok := held[step]
-			if !ok {
-				return nil, false
-			}
-			value = next
-		case []any:
-			index := 0
-			for _, digit := range step {
-				index = index*10 + int(digit-'0')
-			}
-			if index >= len(held) {
-				return nil, false
-			}
-			value = held[index]
-		default:
-			return nil, false
-		}
-	}
-	return value, true
-}
 
 func commentAnchorEvents(t *testing.T, database *store.Store, id string, afterID int64) []bool {
 	t.Helper()
@@ -77,7 +55,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 	orphanedAt := func(t *testing.T, target string, cut asof.Cut, path ...string) (bool, []string) {
 		t.Helper()
 		doc, absent := world.ReadAt(t, target, cut)
-		flag, ok := memberOf(doc, path...)
+		flag, ok := apitest.MemberOf(doc, path...)
 		if !ok {
 			t.Fatalf("GET %s at the cut holds no %s: %v", target, strings.Join(path, "/"), doc)
 		}
@@ -87,11 +65,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 	t.Run("an accept that finds the mark gone dates the orphaning with its event", func(t *testing.T) {
 		const words = "zarquonaccept"
 		issue := apitest.CreateInteractionIssue(t, handler, "AOAA", "Accepted at a 409", "The "+words+" brown fox")
-		apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-			Kind:  docs.MarkSuggestion,
-			ID:    "m-accept",
-			Attrs: apitest.BrowserSuggestionAttrs("m-accept", "user:alice", "insert"),
-		}, words+" ")
+		apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-accept", "user:alice", "insert"), words+" ")
 		suggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 			"body":       "Add this word.",
 			"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-accept"},
@@ -162,10 +136,10 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 				if !apitest.NamedAbsent(absent, read.member) {
 					t.Errorf("%s: GET %s at the cut names %v absent, want %s among them", when, read.target, absent, read.member)
 				}
-				if _, held := memberOf(doc, path...); held {
+				if _, held := apitest.MemberOf(doc, path...); held {
 					t.Errorf("%s: GET %s at the cut gives %s, which no record dates", when, read.target, read.member)
 				}
-				if _, held := memberOf(doc, path[:len(path)-1]...); !held {
+				if _, held := apitest.MemberOf(doc, path[:len(path)-1]...); !held {
 					t.Errorf("%s: GET %s at the cut gives no anchor at %s: %v", when, read.target, read.member, doc)
 				}
 			}
@@ -180,7 +154,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 func elementWhere(list any, value string, key ...string) int {
 	elements, _ := list.([]any)
 	for index, element := range elements {
-		if member, _ := memberOf(element, key...); member == value {
+		if member, _ := apitest.MemberOf(element, key...); member == value {
 			return index
 		}
 	}
@@ -204,11 +178,12 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		map[string]string{"label": "No", "description": "Later."})
 	answered := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
 	if tag, err := database.Pool.Exec(context.Background(), `
-		update events set published_destinations = array[$2::text], published_at = now()
-		where type = 'ask.answered' and payload->>'id' = $1
+		update event_delivery_state set published_destinations = array[$2::text], published_at = now()
+		where id in (select id from events where type = 'ask.answered' and payload->>'id' = $1)
 	`, ask.ID, contracts.LegacyAgentSubject(apitest.AsOfAgentSession)); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark the answer delivered to the asking session: %s, %v", tag, err)
 	}
+	(&testserver.AnswersFixture{Database: database}).PublishedRecipient(t, "ask.answered", ask.ID, apitest.AsOfAgentSession)
 	beforeRewording := takeCut()
 
 	reworded := answered
@@ -244,19 +219,19 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 	}
 	for _, member := range wording {
-		if value, held := memberOf(doc, strings.Split(strings.TrimPrefix(member, "/"), "/")...); held {
+		if value, held := apitest.MemberOf(doc, strings.Split(strings.TrimPrefix(member, "/"), "/")...); held {
 			t.Errorf("at a cut after the restore the ask read gives %s = %v, which no record gives", member, value)
 		}
 	}
 	if apitest.NamedAbsent(absent, "/ask/question_tree") {
 		t.Errorf("at a cut after the restore the ask read with no display trees names %v absent, the question's tree among them, which it does not hold", absent)
 	}
-	if question, _ := memberOf(world.ReadNow(t, target), "ask", "question"); question != "Ship on Monday?" {
+	if question, _ := apitest.MemberOf(world.ReadNow(t, target), "ask", "question"); question != "Ship on Monday?" {
 		t.Errorf("the present ask reads the question %v, want the restored one", question)
 	}
 
 	doc, absent = world.ReadAt(t, target, beforeRewording)
-	if question, _ := memberOf(doc, "ask", "question"); question != "Ship on Monday?" {
+	if question, _ := apitest.MemberOf(doc, "ask", "question"); question != "Ship on Monday?" {
 		t.Errorf("at a cut before the rewording the ask reads the question %v, want the decided one", question)
 	}
 	for _, member := range wording {
@@ -270,17 +245,16 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		if !apitest.NamedAbsent(absent, "/ask/question_tree") {
 			t.Errorf("at a cut after the restore the ask read with trees names %v absent, want /ask/question_tree among them", absent)
 		}
-		if tree, held := memberOf(doc, "ask", "question_tree"); held {
+		if tree, held := apitest.MemberOf(doc, "ask", "question_tree"); held {
 			t.Errorf("at a cut after the restore the ask read with trees gives the question's tree %v, which no record gives", tree)
 		}
 		doc, absent = world.ReadTreesAt(t, target, beforeRewording)
-		if _, held := memberOf(doc, "ask", "question_tree"); !held || apitest.NamedAbsent(absent, "/ask/question_tree") {
+		if _, held := apitest.MemberOf(doc, "ask", "question_tree"); !held || apitest.NamedAbsent(absent, "/ask/question_tree") {
 			t.Errorf("at a cut before the rewording the ask read with trees holds the question's tree %t, with %v absent; want it given", held, absent)
 		}
 	})
 
-	t.Run("an agent's answers leave out the question of the answered ask", func(t *testing.T) {
-		answers := "/api/v1/agents/" + apitest.AsOfAgentSession + "/answers"
+	agentAnswers := func(t *testing.T, answers string) {
 		askAt := func(t *testing.T, cut asof.Cut, trees bool) (question any, held bool, tree any, treeHeld bool, at string, absent []string) {
 			t.Helper()
 			read := world.ReadAt
@@ -288,14 +262,14 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 				read = world.ReadTreesAt
 			}
 			doc, absent := read(t, answers, cut)
-			items, _ := memberOf(doc, "items")
+			items, _ := apitest.MemberOf(doc, "items")
 			index := elementWhere(items, ask.ID, "ask", "id")
 			if index < 0 {
 				t.Fatalf("at the cut %s the asking session's answers (trees %t) hold no item on the ask: %v", cut, trees, doc)
 			}
 			item := strconv.Itoa(index)
-			question, held = memberOf(doc, "items", item, "ask", "question")
-			tree, treeHeld = memberOf(doc, "items", item, "ask", "question_tree")
+			question, held = apitest.MemberOf(doc, "items", item, "ask", "question")
+			tree, treeHeld = apitest.MemberOf(doc, "items", item, "ask", "question_tree")
 			return question, held, tree, treeHeld, "/items/" + item + "/ask", absent
 		}
 		if question, held, _, _, at, absent := askAt(t, afterRestore, false); held || !apitest.NamedAbsent(absent, at+"/question") {
@@ -317,7 +291,12 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 			t.Errorf("at a cut before the rewording the session's answers with trees give the ask's question %v and its tree %v (%t), with %v absent; "+
 				"want the decided one and its tree, given", question, tree, treeHeld, absent)
 		}
-	})
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run("an agent's answers leave out the question of the answered ask, "+version, func(t *testing.T) {
+			agentAnswers(t, "/api/"+version+"/agents/"+apitest.AsOfAgentSession+"/answers")
+		})
+	}
 
 	t.Run("a search for a word of the undone wording leaves out the ask hit's snippet", func(t *testing.T) {
 		apitest.FillTextVersionsPast(t, database, afterRestore)
@@ -328,17 +307,17 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 				read = world.ReadTreesAt
 			}
 			doc, absent := read(t, search, afterRestore)
-			results, _ := memberOf(doc, "results")
+			results, _ := apitest.MemberOf(doc, "results")
 			index := elementWhere(results, ask.ID, "id")
 			if index < 0 {
 				t.Fatalf("the search at a cut after the restore (trees %t) does not find the ask by the wording of its newest event: %v", trees, doc)
 			}
 			hit := strconv.Itoa(index)
-			if snippet, held := memberOf(doc, "results", hit, "snippet"); held || !apitest.NamedAbsent(absent, "/results/"+hit+"/snippet") {
+			if snippet, held := apitest.MemberOf(doc, "results", hit, "snippet"); held || !apitest.NamedAbsent(absent, "/results/"+hit+"/snippet") {
 				t.Errorf("the search at a cut after the restore (trees %t) gives the ask hit's snippet %v (%t), with %v absent; want it left out, and named",
 					trees, snippet, held, absent)
 			}
-			tree, held := memberOf(doc, "results", hit, "snippet_tree")
+			tree, held := apitest.MemberOf(doc, "results", hit, "snippet_tree")
 			switch named := apitest.NamedAbsent(absent, "/results/"+hit+"/snippet_tree"); {
 			case trees && (held || !named):
 				t.Errorf("the search with trees at a cut after the restore gives the ask hit's snippet tree %v (%t), with %v absent; want it left out, and named",
@@ -359,10 +338,10 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	}
 	world.Settle(t)
 	doc, absent = world.ReadAt(t, "/api/v1/asks/"+open.ID, beforeEdit)
-	if question, _ := memberOf(doc, "ask", "question"); question != "Ship on Wednesday?" {
+	if question, _ := apitest.MemberOf(doc, "ask", "question"); question != "Ship on Wednesday?" {
 		t.Errorf("at a cut before the edit the ask reads the question %v, want the one it had then", question)
 	}
-	if urgency, _ := memberOf(doc, "ask", "urgency"); urgency != "med" {
+	if urgency, _ := apitest.MemberOf(doc, "ask", "urgency"); urgency != "med" {
 		t.Errorf("at a cut before the edit the ask reads the urgency %v, want the one it had then", urgency)
 	}
 	for _, member := range wording {
@@ -393,7 +372,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		documentService.SettleNow(spec)
 		testserver.AwaitSettled(t, database, spec)
 	}
-	legacy := func(t *testing.T, commentQuote, askQuote string) (model.Comment, model.Ask) {
+	anchored := func(t *testing.T, commentQuote, askQuote string) (model.Comment, model.Ask) {
 		t.Helper()
 		comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 			"body": "On this passage.", "anchor": map[string]any{"artifact": "spec", "quote": commentQuote},
@@ -403,12 +382,16 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}))
 		for _, anchor := range []*model.Anchor{comment.Anchor, ask.Anchor} {
 			if anchor == nil || anchor.NamesNoBlock() {
-				t.Fatalf("a create pinned no block of the anchor %+v, so the backfill would have nothing to write", anchor)
+				t.Fatalf("a create pinned no block of the anchor %+v, so there is no block to pin again", anchor)
 			}
 		}
 		world.Settle(t)
 		settleSpec(t)
-		for _, item := range []struct{ table, id string }{{"comments", comment.ID}, {"asks", ask.ID}} {
+		return comment, ask
+	}
+	makeLegacy := func(t *testing.T, commentID, askID string) {
+		t.Helper()
+		for _, item := range []struct{ table, id string }{{"comments", commentID}, {"asks", askID}} {
 			if _, err := database.Pool.Exec(context.Background(),
 				`update `+item.table+` set anchor = anchor - 'block_id' where id = $1`, item.id); err != nil {
 				t.Fatalf("take the block id off the %s row: %v", item.table, err)
@@ -420,30 +403,23 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 				t.Fatalf("take the block id out of the events of the %s row: %v", item.table, err)
 			}
 		}
-		return comment, ask
 	}
-	backfill := func(t *testing.T, askBlock string) {
+	pinWithNoEvent := func(t *testing.T, comment model.Comment, ask model.Ask) {
 		t.Helper()
-		settleSpec(t)
 		world.Settle(t)
-		before := apitest.LastEventID(t, database)
-		report, err := documentService.BackfillAnchorBlocks(context.Background())
-		if err != nil || report.Comments != 1 {
-			t.Fatalf("the backfill pinned %+v (%v), want the one comment that names no block", report, err)
-		}
-		if tag, err := database.Pool.Exec(context.Background(), `
-			update asks set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true)
-			where issue_key = $1 and anchor is not null and anchor->>'block_id' is null
-		`, issue.Key, askBlock); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("pin the one ask that names no block as an earlier release did, with no event: %v, %v", tag, err)
-		}
-		if after := apitest.LastEventID(t, database); after != before {
-			t.Fatalf("the backfill appended the events %d to %d, want none", before+1, after)
+		for _, item := range []struct{ table, id, block string }{
+			{"comments", comment.ID, *comment.Anchor.BlockID}, {"asks", ask.ID, *ask.Anchor.BlockID},
+		} {
+			if _, err := database.Pool.Exec(context.Background(),
+				`update `+item.table+` set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true) where id = $1`,
+				item.id, item.block); err != nil {
+				t.Fatalf("pin the %s row as an earlier release did, with no event: %v", item.table, err)
+			}
 		}
 	}
 	presentAnchor := func(t *testing.T, target, object string) map[string]any {
 		t.Helper()
-		anchor, _ := memberOf(world.ReadNow(t, target), object, "anchor")
+		anchor, _ := apitest.MemberOf(world.ReadNow(t, target), object, "anchor")
 		given, ok := anchor.(map[string]any)
 		if !ok {
 			t.Fatalf("the present read of %s gives the anchor %s", target, apitest.AbbreviateValue(anchor))
@@ -506,7 +482,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		place := []string{read.object}
 		headerPlace := "/" + read.object
 		if read.object == "" {
-			list, _ := memberOf(doc, read.list...)
+			list, _ := apitest.MemberOf(doc, read.list...)
 			index := elementWhere(list, id, "id")
 			if index < 0 {
 				t.Fatalf("GET %s at the cut lists no item %s: %s", read.target, id, apitest.AbbreviateValue(doc))
@@ -532,31 +508,32 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		if !slices.Equal(got, named) {
 			t.Errorf("GET %s at the cut names %v of its anchors absent, want %v", read.target, got, named)
 		}
-		if anchor, _ := memberOf(doc, append(slices.Clone(place), "anchor")...); !reflect.DeepEqual(anchor, want) {
+		if anchor, _ := apitest.MemberOf(doc, append(slices.Clone(place), "anchor")...); !reflect.DeepEqual(anchor, want) {
 			t.Errorf("GET %s at the cut gives %s/anchor %s, want %s", read.target, pointer, apitest.AbbreviateValue(anchor), apitest.AbbreviateValue(want))
 		}
 		if read.object == "" {
 			return
 		}
-		if value, held := memberOf(doc, read.object, "anchor_block"); held {
+		if value, held := apitest.MemberOf(doc, read.object, "anchor_block"); held {
 			t.Errorf("GET %s at the cut gives %s/anchor_block %s, which only the live document gives", read.target, pointer, apitest.AbbreviateValue(value))
 		}
 	}
 
-	comment, ask := legacy(t, "Alpha passage", "Bravo passage")
+	comment, ask := anchored(t, "Alpha passage", "Bravo passage")
+	makeLegacy(t, comment.ID, ask.ID)
 	beforeThePin := takeCut()
-	backfill(t, *ask.Anchor.BlockID)
+	pinWithNoEvent(t, comment, ask)
 	commentAnchor := presentAnchor(t, "/api/v1/comments/"+comment.ID, "comment")
 	askAnchor := presentAnchor(t, "/api/v1/asks/"+ask.ID, "ask")
 	if commentAnchor["block_id"] != *comment.Anchor.BlockID || askAnchor["block_id"] != *ask.Anchor.BlockID {
-		t.Fatalf("after the backfill the rows' anchors read %s and %s, want the blocks %s and %s that the creates pinned",
+		t.Fatalf("after the pin the rows' anchors read %s and %s, want the blocks %s and %s that the creates pinned",
 			apitest.AbbreviateValue(commentAnchor), apitest.AbbreviateValue(askAnchor), *comment.Anchor.BlockID, *ask.Anchor.BlockID)
 	}
 	for _, read := range []struct{ target, object string }{
 		{"/api/v1/comments/" + comment.ID, "comment"},
 		{"/api/v1/asks/" + ask.ID, "ask"},
 	} {
-		if place, _ := memberOf(world.ReadNow(t, read.target), read.object, "anchor_block"); place == nil {
+		if place, _ := apitest.MemberOf(world.ReadNow(t, read.target), read.object, "anchor_block"); place == nil {
 			t.Fatalf("the present read of %s gives no place of the pinned block", read.target)
 		}
 	}
@@ -567,7 +544,7 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		if want := []string{"/comment/anchor/block_id", "/comment/anchor_block"}; !slices.Equal(absent, want) {
 			t.Errorf("the comment's read at the cut names %v absent, want exactly %v", absent, want)
 		}
-		if body, _ := memberOf(doc, "comment", "body"); body != "On this passage." {
+		if body, _ := apitest.MemberOf(doc, "comment", "body"); body != "On this passage." {
 			t.Errorf("the comment's read at the cut gives the body %v, want the one it had then", body)
 		}
 		for _, read := range commentReads(comment.ID) {
@@ -605,17 +582,20 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 	})
 
-	second, secondAsk := legacy(t, "Charlie passage", "Delta passage")
+	second, secondAsk := anchored(t, "Charlie passage", "Delta passage")
 	beforeTheResolves := takeCut()
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/comments/"+second.ID+"/resolve", map[string]any{}, "alice")
 	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/asks/"+secondAsk.ID+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	settleSpec(t)
+	world.Settle(t)
+	makeLegacy(t, second.ID, secondAsk.ID)
 	eventBlockID(t, second.ID, "comment.resolved", "")
 	eventBlockID(t, secondAsk.ID, "ask.resolved", "")
-	backfill(t, *secondAsk.Anchor.BlockID)
+	pinWithNoEvent(t, second, secondAsk)
 	secondAnchor := presentAnchor(t, "/api/v1/comments/"+second.ID, "comment")
 	secondAskAnchor := presentAnchor(t, "/api/v1/asks/"+secondAsk.ID, "ask")
 	if secondAnchor["block_id"] != *second.Anchor.BlockID || secondAskAnchor["block_id"] != *secondAsk.Anchor.BlockID {
-		t.Fatalf("after the backfill the rows' anchors read %s and %s, want the blocks %s and %s that the creates pinned",
+		t.Fatalf("after the pin the rows' anchors read %s and %s, want the blocks %s and %s that the creates pinned",
 			apitest.AbbreviateValue(secondAnchor), apitest.AbbreviateValue(secondAskAnchor), *second.Anchor.BlockID, *secondAsk.Anchor.BlockID)
 	}
 
@@ -627,4 +607,450 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 			requireAnchor(t, beforeTheResolves, read, secondAsk.ID, with(secondAskAnchor, nil), blockNone)
 		}
 	})
+}
+
+const clearedAnchorSpec = "Intro.\n\nAlpha beta.\n\nOutro.\n"
+
+type itemAtTheCut struct{ target, object string }
+
+func commentAtTheCut(id string) itemAtTheCut {
+	return itemAtTheCut{"/api/v1/comments/" + id, "comment"}
+}
+
+func askAtTheCut(id string) itemAtTheCut { return itemAtTheCut{"/api/v1/asks/" + id, "ask"} }
+
+type clearedAnchorWorld struct {
+	world     *testserver.AsOfThreadWorld
+	documents *docs.Service
+	database  *store.Store
+	handler   http.Handler
+	key, spec string
+}
+
+func newClearedAnchorWorld(t *testing.T, project, title string) *clearedAnchorWorld {
+	t.Helper()
+	documents, handler, database, served := testserver.BrowserDocumentServer(t)
+	issue := apitest.CreateInteractionIssue(t, handler, project, title, clearedAnchorSpec)
+	return &clearedAnchorWorld{
+		world: &testserver.AsOfThreadWorld{Handler: handler, Served: served}, documents: documents,
+		database: database, handler: handler, key: issue.Key, spec: issue.PrimaryArtifactID,
+	}
+}
+
+func (w *clearedAnchorWorld) comment(t *testing.T, quote string) model.Comment {
+	t.Helper()
+	created := apitest.CreateThreadComment(t, w.handler, w.key, map[string]any{
+		"body": "On " + quote + ".", "anchor": map[string]any{"artifact": "spec", "quote": quote},
+	}, "alice")
+	if created.Anchor.NamesNoBlock() {
+		t.Fatalf("the create of the comment on %q pinned no block: %+v", quote, created.Anchor)
+	}
+	return created
+}
+
+func (w *clearedAnchorWorld) ask(t *testing.T, quote string) model.Ask {
+	t.Helper()
+	created := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, w.handler, http.MethodPost,
+		"/api/v1/issues/"+w.key+"/asks", map[string]any{
+			"question": "Is " + quote + " right?", "anchor": map[string]any{"artifact": "spec", "quote": quote},
+		}))
+	if created.Anchor.NamesNoBlock() {
+		t.Fatalf("the create of the ask on %q pinned no block: %+v", quote, created.Anchor)
+	}
+	return created
+}
+
+func (w *clearedAnchorWorld) edit(t *testing.T, what string, ops ...map[string]any) {
+	t.Helper()
+	response := apitest.EditDocument(t, w.handler, w.spec, map[string]any{"ops": ops})
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
+	}
+}
+
+func (w *clearedAnchorWorld) deleteTheBlock(t *testing.T, id string) {
+	t.Helper()
+	w.edit(t, "delete the anchored block", map[string]any{"op": "delete", "block": id})
+}
+
+func (w *clearedAnchorWorld) editBody(t *testing.T, id, body string) {
+	t.Helper()
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
+}
+
+func (w *clearedAnchorWorld) settleSpec(t *testing.T) {
+	t.Helper()
+	w.documents.SettleNow(w.spec)
+	testserver.AwaitSettled(t, w.database, w.spec)
+}
+
+func (w *clearedAnchorWorld) cut(t *testing.T) asof.Cut {
+	t.Helper()
+	w.world.Settle(t)
+	return apitest.DatabaseCut(t, w.database)
+}
+
+func (w *clearedAnchorWorld) peer(t *testing.T) *apitest.SyncedPeer {
+	t.Helper()
+	peer := apitest.ConnectBrowserPeer(t, w.documents, w.spec)
+	testcleanup.Add(t, peer.Close)
+	return peer
+}
+
+func (w *clearedAnchorWorld) peerEdit(t *testing.T, peer *apitest.SyncedPeer, change func(*pmdoc.Node) error) {
+	t.Helper()
+	peer.Edit(t, change)
+	peer.Barrier(t)
+	testwait.UntilPolling(t, 20*time.Millisecond,
+		"the document to owe a settlement for the peer's update (its pending settlement rows)", func() (int, bool) {
+			var pending int
+			if err := w.database.Pool.QueryRow(context.Background(),
+				`select count(*) from doc_settlements_pending where artifact_id = $1`, w.spec).Scan(&pending); err != nil {
+				t.Fatalf("count the document's pending settlements: %v", err)
+			}
+			return pending, pending > 0
+		})
+	w.settleSpec(t)
+}
+
+func (w *clearedAnchorWorld) legacy(t *testing.T, table, id string) {
+	t.Helper()
+	if _, err := w.database.Pool.Exec(context.Background(),
+		`update `+table+` set anchor = anchor - 'block_id' where id = $1`, id); err != nil {
+		t.Fatalf("take the block id off the %s row: %v", table, err)
+	}
+	if _, err := w.database.Pool.Exec(context.Background(), `
+		update events set payload = jsonb_set(payload, '{anchor}', (payload->'anchor') - 'block_id')
+		where payload->>'id' = $1 and jsonb_typeof(payload->'anchor') = 'object'
+	`, id); err != nil {
+		t.Fatalf("take the block id out of the events of the %s row: %v", table, err)
+	}
+}
+
+func (w *clearedAnchorWorld) orphanWithNoEvent(t *testing.T, table, id string) {
+	t.Helper()
+	if _, err := w.database.Pool.Exec(context.Background(),
+		`update `+table+` set anchor = jsonb_set(anchor, '{orphaned}', to_jsonb(true)) where id = $1`, id); err != nil {
+		t.Fatalf("orphan the %s row as an old 409 did: %v", table, err)
+	}
+}
+
+func (w *clearedAnchorWorld) pinWithNoEvent(t *testing.T, table, id, block string) {
+	t.Helper()
+	if _, err := w.database.Pool.Exec(context.Background(),
+		`update `+table+` set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true) where id = $1`,
+		id, block); err != nil {
+		t.Fatalf("pin the %s row as the base's backfill did: %v", table, err)
+	}
+}
+
+func (w *clearedAnchorWorld) requireNoBlockAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut) {
+	t.Helper()
+	doc, absent := w.world.ReadAt(t, item.target, cut)
+	value, given := apitest.MemberOf(doc, item.object, "anchor", "block_id")
+	if !given || value != nil || apitest.NamedAbsent(absent, "/"+item.object+"/anchor/block_id") {
+		t.Errorf("%s: %s gives block_id %s (given=%t), with %v absent; want the null id, given",
+			when, item.target, apitest.AbbreviateValue(value), given, absent)
+	}
+	if place, held := apitest.MemberOf(doc, item.object, "anchor_block"); held {
+		t.Errorf("%s: %s names the block %s, want none", when, item.target, apitest.AbbreviateValue(place))
+	}
+}
+
+func (w *clearedAnchorWorld) requireBlockLeftOutAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut) {
+	t.Helper()
+	doc, absent := w.world.ReadAt(t, item.target, cut)
+	value, given := apitest.MemberOf(doc, item.object, "anchor", "block_id")
+	if given || !apitest.NamedAbsent(absent, "/"+item.object+"/anchor/block_id") {
+		t.Errorf("%s: %s gives block_id %s (given=%t), with %v absent; want it left out and named",
+			when, item.target, apitest.AbbreviateValue(value), given, absent)
+	}
+}
+
+func (w *clearedAnchorWorld) requireHeldOrLeftOutAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut, held string) {
+	t.Helper()
+	doc, absent := w.world.ReadAt(t, item.target, cut)
+	value, given := apitest.MemberOf(doc, item.object, "anchor", "block_id")
+	leftOut := apitest.NamedAbsent(absent, "/"+item.object+"/anchor/block_id")
+	if (given && value == held) || (!given && leftOut) {
+		return
+	}
+	t.Errorf("%s: %s gives block_id %s (given=%t), with %v absent; want the %q it held then, or the id left out",
+		when, item.target, apitest.AbbreviateValue(value), given, absent, held)
+}
+
+func (w *clearedAnchorWorld) requireOrphanedAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut, want bool) {
+	t.Helper()
+	doc, absent := w.world.ReadAt(t, item.target, cut)
+	value, given := apitest.MemberOf(doc, item.object, "anchor", "orphaned")
+	if !given || value != want || apitest.NamedAbsent(absent, "/"+item.object+"/anchor/orphaned") {
+		t.Errorf("%s: %s gives orphaned %v (given=%t), with %v absent; want %t, given",
+			when, item.target, value, given, absent, want)
+	}
+}
+
+func (w *clearedAnchorWorld) requireOrphanedLeftOutAtTheCut(t *testing.T, when string, item itemAtTheCut, cut asof.Cut) {
+	t.Helper()
+	doc, absent := w.world.ReadAt(t, item.target, cut)
+	value, given := apitest.MemberOf(doc, item.object, "anchor", "orphaned")
+	if given || !apitest.NamedAbsent(absent, "/"+item.object+"/anchor/orphaned") {
+		t.Errorf("%s: %s gives orphaned %v (given=%t), with %v absent; want it left out and named",
+			when, item.target, value, given, absent)
+	}
+}
+
+func markedParagraphs(markID, words string, across bool) func(*pmdoc.Node) error {
+	return func(tree *pmdoc.Node) error {
+		marked := func(text string) *pmdoc.Node {
+			return &pmdoc.Node{Type: "text", Text: text, Marks: []pmdoc.Mark{{
+				Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(markID)}},
+			}}}
+		}
+		first := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
+			{Type: "text", Text: "Restored "}, marked(words),
+		}}
+		tree.Children = append(tree.Children, first)
+		if across {
+			tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
+				marked("Tail"), {Type: "text", Text: " of the restored words."},
+			}})
+		}
+		return nil
+	}
+}
+
+func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the clear, then a callout under the deleted block's id", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCA", "An orphan's cleared block")
+		comment := world.comment(t, "beta")
+		ask := world.ask(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		beforeTheClear := world.cut(t)
+
+		world.deleteTheBlock(t, held)
+		afterTheClear := world.cut(t)
+		world.edit(t, "write a callout under the deleted block's id",
+			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
+		afterTheInsert := world.cut(t)
+
+		for _, item := range []itemAtTheCut{commentAtTheCut(comment.ID), askAtTheCut(ask.ID)} {
+			world.requireHeldOrLeftOutAtTheCut(t, "at a cut before the clear", item, beforeTheClear, held)
+			world.requireNoBlockAtTheCut(t, "at a cut after the clear", item, afterTheClear)
+			world.requireNoBlockAtTheCut(t, "at a cut after the callout was written", item, afterTheInsert)
+		}
+	})
+
+	t.Run("the clear, then the mark restored", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCB", "A mark restored after the clear")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.deleteTheBlock(t, held)
+		afterTheClear := world.cut(t)
+
+		world.peerEdit(t, world.peer(t), markedParagraphs(comment.Anchor.MarkID, "beta", false))
+
+		world.requireNoBlockAtTheCut(t, "at a cut between the clear and the restoration",
+			commentAtTheCut(comment.ID), afterTheClear)
+	})
+
+	t.Run("a backfill's pin, then the clear", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCC", "A pin a backfill wrote, then the clear")
+		comment := world.comment(t, "beta")
+		ask := world.ask(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.legacy(t, "comments", comment.ID)
+		world.legacy(t, "asks", ask.ID)
+		world.pinWithNoEvent(t, "comments", comment.ID, *comment.Anchor.BlockID)
+		world.pinWithNoEvent(t, "asks", ask.ID, *ask.Anchor.BlockID)
+		afterThePin := world.cut(t)
+
+		world.deleteTheBlock(t, held)
+
+		for _, item := range []itemAtTheCut{commentAtTheCut(comment.ID), askAtTheCut(ask.ID)} {
+			world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin)
+		}
+	})
+
+	t.Run("a legacy orphan pinned with no event, then the clear", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCD", "A legacy orphan pinned with no event")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.legacy(t, "comments", comment.ID)
+		world.orphanWithNoEvent(t, "comments", comment.ID)
+		world.pinWithNoEvent(t, "comments", comment.ID, held)
+		afterThePin := world.cut(t)
+
+		world.deleteTheBlock(t, held)
+
+		world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear",
+			commentAtTheCut(comment.ID), afterThePin)
+	})
+
+	t.Run("the clear, a body edit, then the mark restored", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCE", "A body edit after the clear")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.deleteTheBlock(t, held)
+		world.editBody(t, comment.ID, "On beta, rewritten.")
+		afterTheEdit := world.cut(t)
+
+		world.peerEdit(t, world.peer(t), markedParagraphs(comment.Anchor.MarkID, "beta", false))
+
+		world.requireNoBlockAtTheCut(t, "at a cut after the body edit that names no block",
+			commentAtTheCut(comment.ID), afterTheEdit)
+	})
+
+	t.Run("the clear, the mark restored across two paragraphs, then their merge", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCF", "A mark restored across two paragraphs")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.deleteTheBlock(t, held)
+		peer := world.peer(t)
+		world.peerEdit(t, peer, markedParagraphs(comment.Anchor.MarkID, "beta", true))
+		afterTheRestoration := world.cut(t)
+
+		world.peerEdit(t, peer, func(tree *pmdoc.Node) error { return apitest.JoinPeerBlock(tree, "Tail", "Restored ") })
+
+		world.requireNoBlockAtTheCut(t, "at a cut after a restoration that wrote no block id",
+			commentAtTheCut(comment.ID), afterTheRestoration)
+	})
+
+	t.Run("an accept that writes a callout under another id", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCG", "An accept that clears the block")
+		created := apitest.SessionRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.key+"/comments", map[string]any{
+			"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "quote": "Alpha beta."},
+			"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": apitest.CalloutHolding("written-callout", "Replaced.")},
+		})
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the suggestion over the whole block: status=%d body=%s", created.Code, created.Body.String())
+		}
+		suggestion := apitest.DecodeBody[model.Comment](t, created)
+		world.settleSpec(t)
+
+		apitest.AsOfWrite(t, world.handler, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{}, "alice")
+		afterTheAccept := world.cut(t)
+
+		world.requireNoBlockAtTheCut(t, "at a cut after the accept that replaced the suggestion's block",
+			commentAtTheCut(suggestion.ID), afterTheAccept)
+	})
+
+	t.Run("a backfill's pin, then the clear of an attached row", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCH", "A clear of an attached row")
+		comment := world.comment(t, "Alpha beta")
+		ask := world.ask(t, "Alpha beta")
+		world.settleSpec(t)
+		world.legacy(t, "comments", comment.ID)
+		world.legacy(t, "asks", ask.ID)
+		world.pinWithNoEvent(t, "comments", comment.ID, *comment.Anchor.BlockID)
+		world.pinWithNoEvent(t, "asks", ask.ID, *ask.Anchor.BlockID)
+		afterThePin := world.cut(t)
+
+		world.peerEdit(t, world.peer(t), func(tree *pmdoc.Node) error {
+			if err := apitest.SplitPeerBlock(tree, "beta", "later-half"); err != nil {
+				return err
+			}
+			return apitest.RepeatPeerBlockID(tree, "Alpha", "first-half")
+		})
+
+		for _, item := range []itemAtTheCut{commentAtTheCut(comment.ID), askAtTheCut(ask.ID)} {
+			world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin)
+			world.requireOrphanedAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin, false)
+		}
+	})
+
+	t.Run("a peer's deletion, then a body edit before the settlement", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCI", "A body edit before the settlement")
+		comment := world.comment(t, "beta")
+		world.settleSpec(t)
+		peer := world.peer(t)
+		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
+		peer.Barrier(t)
+
+		world.editBody(t, comment.ID, "On beta, rewritten.")
+		afterTheEdit := world.cut(t)
+
+		world.requireNoBlockAtTheCut(t, "at a cut after the body edit whose refresh cleared the block",
+			commentAtTheCut(comment.ID), afterTheEdit)
+	})
+
+	t.Run("a legacy orphaning with no event, then a restoration that pins the block", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCJ", "A restoration that pins the block")
+		comment := world.comment(t, "beta")
+		world.settleSpec(t)
+		world.legacy(t, "comments", comment.ID)
+		world.orphanWithNoEvent(t, "comments", comment.ID)
+		afterTheOrphaning := world.cut(t)
+
+		world.edit(t, "edit the document elsewhere",
+			map[string]any{"op": "replace", "find": "Outro.", "with": "Outro, revised."})
+
+		world.requireOrphanedLeftOutAtTheCut(t, "at a cut between the orphaning and the restoration",
+			commentAtTheCut(comment.ID), afterTheOrphaning)
+	})
+
+	t.Run("an undated orphaning, then the mark restored in another block", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCK", "A mark restored in another block")
+		comment := world.comment(t, "beta")
+		world.settleSpec(t)
+		world.orphanWithNoEvent(t, "comments", comment.ID)
+		afterTheOrphaning := world.cut(t)
+
+		world.peerEdit(t, world.peer(t), func(tree *pmdoc.Node) error { return apitest.MovePeerMark(tree, "Alpha", "Outro.") })
+
+		world.requireOrphanedLeftOutAtTheCut(t, "at a cut between the orphaning and the restoration",
+			commentAtTheCut(comment.ID), afterTheOrphaning)
+	})
+
+	t.Run("an undated orphaning, then the block deleted", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCL", "A clear of an already orphaned row")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.orphanWithNoEvent(t, "comments", comment.ID)
+		afterTheOrphaning := world.cut(t)
+
+		world.deleteTheBlock(t, held)
+
+		world.requireOrphanedLeftOutAtTheCut(t, "at a cut between the orphaning and the clear",
+			commentAtTheCut(comment.ID), afterTheOrphaning)
+	})
+
+	t.Run("an attached anchor, then its block deleted", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCM", "A first orphaning")
+		comment := world.comment(t, "beta")
+		ask := world.ask(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		beforeTheOrphaning := world.cut(t)
+
+		world.deleteTheBlock(t, held)
+
+		for _, item := range []itemAtTheCut{commentAtTheCut(comment.ID), askAtTheCut(ask.ID)} {
+			world.requireOrphanedAtTheCut(t, "at a cut before the first orphaning", item, beforeTheOrphaning, false)
+		}
+	})
+}
+
+func TestAnAnchorsBlockMoveIsNotReadAsARestorationAtTheCut(t *testing.T) {
+	t.Parallel()
+	world := newClearedAnchorWorld(t, "AOBM", "A block id a split moved")
+	comment := world.comment(t, "beta")
+	world.settleSpec(t)
+	beforeTheSplit := world.cut(t)
+
+	world.peerEdit(t, world.peer(t), func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", "later-half") })
+
+	if read := testserver.ReadThreadComment(t, world.handler, comment.ID); read.Anchor == nil || read.Anchor.Orphaned {
+		t.Fatalf("the comment reads %+v after the split, want it attached on the later half", read.Anchor)
+	}
+	world.requireOrphanedAtTheCut(t, "at a cut before the split that moved the block id",
+		commentAtTheCut(comment.ID), beforeTheSplit, false)
 }

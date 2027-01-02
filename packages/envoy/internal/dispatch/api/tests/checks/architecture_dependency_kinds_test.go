@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,9 +50,8 @@ var dependencyKindEdges = map[string]string{
 //   - GET /api/v1/references and GET /api/v2/references with kind=depends_on, from the source and
 //     to each target, each edge's dependency_kind.
 //
-// Two readers count depends_on edges and return no edge, so they have no row:
-// refs/backlink_counts.go (a node's backlink counts) and graphcensus/sizing_kinds.go (the sizes of
-// the graph census). A new reader of component_depends that returns an edge gets a row here.
+// refs/backlink_counts.go (a node's backlink counts) counts depends_on edges and returns no edge, so
+// it has no row. A new reader of component_depends that returns an edge gets a row here.
 func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 	t.Parallel()
 	fake := &apitest.FakeGitHubApp{
@@ -285,37 +285,6 @@ func referenceEdgeLines(t *testing.T, answer map[string]any, list string) []stri
 	return lines
 }
 
-// TestTheReferencesReadAnswersADependsOnEdgeWithItsKind holds GET /api/v1/references and GET
-// /api/v2/references with kind=depends_on to every edge of the notes, out of each component that
-// holds edges and into each target, each edge with its kind as its note writes it.
-func TestTheReferencesReadAnswersADependsOnEdgeWithItsKind(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newDependencyKindServer(t, map[string]string{
-		"api.md":    "---\ntitle: HTTP API\ndepends_on: {store: build, events: runtime}\n---\nThe API.\n",
-		"worker.md": "---\ntitle: Worker\ndepends_on: {events: runtime, store: build}\n---\nThe worker.\n",
-		"events.md": "---\ntitle: Events\n---\nThe event stream.\n",
-		"store.md":  "---\ntitle: Store\n---\nThe store.\n",
-	})
-	for _, read := range referencesReads {
-		for _, row := range []struct {
-			direction, id string
-			want          []string
-		}{
-			{"from", "api", []string{"depends_on out CORE/events runtime", "depends_on out CORE/store build"}},
-			{"from", "worker", []string{"depends_on out CORE/events runtime", "depends_on out CORE/store build"}},
-			{"to", "events", []string{"depends_on in CORE/api runtime", "depends_on in CORE/worker runtime"}},
-			{"to", "store", []string{"depends_on in CORE/api build", "depends_on in CORE/worker build"}},
-		} {
-			target := referencesTarget(read.path, row.direction, row.id, url.Values{"kind": {"depends_on"}})
-			t.Run(target, func(t *testing.T) {
-				if got := referenceEdgeLines(t, getJSONObject(t, handler, target), read.list); !slices.Equal(got, row.want) {
-					t.Errorf("GET %s answers the edges %q, want %q", target, got, row.want)
-				}
-			})
-		}
-	}
-}
-
 // TestTheReferencesReadKeepsOneDependencyKind holds dependency_kind on GET /api/v1/references and
 // GET /api/v2/references: build or runtime keeps the depends_on edges of that kind alone, out and
 // in, and drops every edge of another relation, as the affects edge of an issue that names the
@@ -390,7 +359,7 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 			namesKey := !row.undecodable || read.list == "edges"
 			t.Run(target, func(t *testing.T) {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
 					!strings.Contains(refusal.Error, row.names) || namesKey && !strings.Contains(refusal.Error, "dependency_kind") {
 					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming %q, and dependency_kind where %t", target, response.Code, refusal.Code, refusal.Error, row.names, namesKey)
@@ -533,7 +502,7 @@ func alwaysWrittenFields(value any) []string {
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
-		edgeFields, nodeFields := alwaysWrittenFields(core.GraphEdgeReadForTest{}), alwaysWrittenFields(model.GraphNode{})
+		edgeFields, nodeFields := alwaysWrittenFields(graph.GraphEdgeReadForTest{}), alwaysWrittenFields(model.GraphNode{})
 		object, _ := answer.(map[string]any)
 		items, _ := object[list].([]any)
 		for index, item := range items {
@@ -737,7 +706,7 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 			Optional string `json:"optional,omitzero"`
 		}
 		for name, zero := range map[string]any{
-			"an edge": core.GraphEdgeReadForTest{},
+			"an edge": graph.GraphEdgeReadForTest{},
 			"a node":  model.GraphNode{},
 			"a struct that embeds a required and an optional field": struct {
 				promoted

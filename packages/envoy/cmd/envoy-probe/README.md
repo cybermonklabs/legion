@@ -7,7 +7,8 @@ The envoy image carries it as `/usr/local/bin/envoy-probe`.
 
 ## Settings
 
-Every setting is a variable of its environment; the probe takes no command-line argument.
+Every setting is a variable of its environment.
+The probe starts with no command-line argument, and refuses any but its one command, [`role-send`](#role-send).
 
 | Variable | Meaning |
 | --- | --- |
@@ -21,6 +22,7 @@ Every setting is a variable of its environment; the probe takes no command-line 
 | `ENVOY_PROBE_METRICS_ADDR` | Required. The address `/metrics` is served on, such as `:9090`; port 0 binds a port of the system's choosing, which the probe writes. |
 | `ENVOY_PROBE_TOKEN_FILE` | The file holding a bearer the listener admits (its `ENVOY_API_TOKEN`), presented by both sessions and read again for each request. Unset, each session presents a broker session credential instead. |
 | `ENVOY_PROBE_NATIVE_SESSION_ID` | The session the probe holds on the native path, a third id. Unset, the probe holds none, and serves, writes and logs nothing of it. It needs broker credentials, so it is refused beside `ENVOY_PROBE_TOKEN_FILE`. |
+| `NATIVE_NATS_URLS` | The NATS servers that the session of `ENVOY_PROBE_NATIVE_SESSION_ID` dials, in the form of `NATS_URLS`. Empty, that session dials `NATS_URLS`. The other two sessions, the receipts and `role-send` stay on `NATS_URLS`. Refused without `ENVOY_PROBE_NATIVE_SESSION_ID`, and where it is not empty and names no server. |
 | `ENVOY_MACHINE_ID`, `AGENTBOX_HOST`, `ENVOY_MACHINE_LABEL` | The machine and its label in that session's presence, as an agent's plugin reads them. The machine is `ENVOY_MACHINE_ID`, else `AGENTBOX_HOST`, else the host's name. The label is left out by default. |
 | `ENVOY_PROBE_CONTROL_ADDR` | The observation build's control server, a loopback address; every other build refuses it at the start. |
 
@@ -55,6 +57,8 @@ The probe dials the hub with `bus.Dial` (`internal/bus`), so the hub's rules are
 
 - A NATS URL the bus would read other than as written is refused before any dial; the connection reconnects for ever once it has connected.
 
+The rules on other machines, the proxy and the form of a URL hold for `NATIVE_NATS_URLS` too, and the probe checks them before it dials any server.
+
 A hub it cannot connect to within the bus's ten first tries ends the probe, exit 1.
 
 ### The credential of the session on the native path
@@ -64,7 +68,9 @@ The broker's answer names the session's path, and what the session may do.
 The probe makes the first of these trades once it has connected its first session and subscribed for it, and no refusal of it ends the probe.
 
 The probe dials the hub for this session only while the broker names the path `native`, since the hub stores the path of a session at its first login for good.
-It then connects as the session, on a connection of its own to one server of `NATS_URLS` at a time, through the same proxy and with the same rule on other machines as above.
+It then connects as the session, on a connection of its own to one server at a time of `NATIVE_NATS_URLS`, or of `NATS_URLS` where that is empty, through the same proxy and with the same rule on other machines as above.
+Where one server of that list is written with `tls` or `wss`, it asks each of them for TLS, as `bus.Dial` does.
+It dials no address that only a server names, so a server on another machine is dialled only where the list names it.
 A new token brings the session's new rights, and other rights bring a new connection.
 A connection that runs goes on when a token request fails, and the probe writes no line of that.
 The same is true when the broker names the path `native` with the problem `another_list`: the token brings another list of projects than the login that runs, and the hub admits it once the last login with the older list is over (`infra/docs/nats-hub.md`, "One list of projects").
@@ -75,7 +81,7 @@ Before a deployment sets `ENVOY_PROBE_NATIVE_SESSION_ID`:
 
 - the broker admits that id for the machine identity of the probe, as it admits the other two;
 
-- the read service answers heartbeats at the hub.
+- the read service answers heartbeats at the servers that this session dials.
 
 A stack that offers the path `native` to every session may start this one there, and then no further step is needed.
 A stack that offers it to named sessions alone may not.
@@ -120,7 +126,10 @@ A probe with a session on the native path serves three more, with no `path`:
 | `envoy_probe_native_heartbeats_total` | counter | Each heartbeat, by `result`: `stands`, `refused`, `unanswered`, or `other` for an answer that cannot be read and for a heartbeat whose connection ended, or that the session gave up, while it waited. |
 | `envoy_probe_native_changes_total` | counter | Each change of what the probe says of the session, by `state`: `stands`, `lost`, `refused`, `not_offered`, or `other`, which the probe never writes. |
 
-`testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less these three.
+A fleet reading adds each of the two counters.
+
+`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves from its start and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less the series of these three.
+The alert rules' check (`packages/envoy/alerts/check`) reads each label matcher of `packages/envoy/alerts/delivery.rules.yaml` against the file.
 
 ## Standard output
 
@@ -152,6 +161,53 @@ A login that the hub ends shows as `lost` with the code `connection` and `stands
 
 The probe exits 0 at SIGTERM or an interrupt.
 With a session on the native path it first tells the read service that the session ends and waits for the answer, for up to 5 s more.
+
+## `role-send`
+
+`envoy-probe role-send` sends one message to a role through the role service and prints the service's answer.
+It proves the whole path after a deployment: the auth service's grant, the role service, the hand-over to a listener and the listener's answer.
+It starts no probe, serves nothing and reads no `ENVOY_PROBE_` setting.
+
+Run it in the environment of a session.
+It sends as that session, with the sign-in that the session's own clients use: the broker that `AGENT_SECRETS_URL` names, the identity that `AGENT_SECRETS_MACHINE_IDENTITY` and its own variables name, the session `AGENT_SECRETS_SESSION`, and in a pod the key in `AGENT_SECRETS_KEY_DIR`.
+A session whose tokens its runtime renews in a file (`token-file`) cannot run it.
+`NATS_URLS` names the hub, and a hub on another machine needs `ENVOY_ALLOW_REMOTE_NATS=1`, as for the probe.
+No flag takes a secret, and the command prints none.
+
+| Flag | Meaning |
+| --- | --- |
+| `--project` | Required. The project of the role, or `_` for a role of no project. |
+| `--role` | Required. The role, as its topic names it after the project. |
+| `--text` | The message. Without it, the text says that this is a test send. |
+| `--id` | The `publication_id` of an earlier send, to make the same send again. Without it, the command makes a new one. An empty one is refused, since a script with an empty variable would send a second message. |
+
+**The message is real.** A holder of the role gets it in its conversation, and a role with no holder keeps it for the next one.
+So name a role whose holder expects it, or one that nobody uses.
+
+Standard output holds one JSON object: `publication_id`, `outcome`, `reason` and `event_id`, each empty where the answer has none, and `holder`, the session that got the message, where the answer names it.
+Everything else goes to standard error, the id among it before the message is sent.
+
+```console
+$ envoy-probe role-send --project EXAMPLE --role reviewer
+envoy-probe role-send: sending publish.6a5e0007d684146c0b8148abbd12f177 as session example-worker-session
+{"publication_id":"publish.6a5e0007d684146c0b8148abbd12f177","outcome":"stored","reason":"","event_id":"b5c624654ef311a5642f4b0c54bb3cb9"}
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | `delivered` or `stored`, and nothing else. |
+| 2 | Nothing was sent: a wrong argument or setting, `--help`, a sign-in that failed, or a session that may not send. An auth service of an earlier release gives no session the right, and the command says to upgrade it. |
+| 3 | The role service answered something else. `outcome` is `refused` with its `reason`; `unavailable`, with the reason `maybe_stored` where nobody can tell whether the message is stored; `ended`, where the first message under this id has ended unread, so do not send it again; or `error`, where the service refused the request itself and `reason` is its status and text. |
+| 4 | No answer came: the hub cannot be reached, it has no role service, or the wait of 12 seconds ended, which is 3 seconds longer than the role service waits for a listener. `outcome` is empty. |
+
+`refused` with `forbidden_caller` means that the role service did not take the rights that the session stated, which is a fault of the setup and not of the message: bring this program, the auth service and the role service to releases that know the same members of `authority`.
+
+**A repeat with the same `--id` and the same text is the same message.** The stream drops the second copy, and the answer names the event id of the first.
+So after exit 4, or after `unavailable`, send it again with the printed id: the role gets the message once.
+That holds for 72 hours after the first send, after which the stream no longer knows the id.
+A message that was kept for the role's next holder is an exception: once it has been handed over or has expired, a repeat to a role with no live holder is kept as a new message with an event id of its own.
+If another session took the role in between, that session gets the message too, with an event id of its own, unless it is the sender itself.
+An id that another session's message holds, or this session's with another text, is refused with `key_taken`.
 
 ## The observation build
 

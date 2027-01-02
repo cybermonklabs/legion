@@ -7,27 +7,44 @@ go_library(
     srcs = [
         "doc.go",
         "errors.go",
+        "list.go",
         "presence.go",
         "read.go",
+        "seen.go",
+        "service_record.go",
         "stop.go",
     ],
     importpath = "github.com/sjawhar/envoy/presence",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
 go_test(
     name = "presence_test",
     srcs = [
+        "absence_known_test.go",
+        "api_error_line_test.go",
+        "list_test.go",
         "read_test.go",
         "refused_test.go",
         "rig_test.go",
+        "seen_live_test.go",
+        "service_record_test.go",
+        "service_write_test.go",
         "session_account_test.go",
+        "sessions_test.go",
+        "state_test.go",
         "stop_test.go",
         "write_test.go",
     ],
@@ -35,12 +52,19 @@ go_test(
     data = [
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
     ],
+    shards = 1,  # keep
     deps = [
         ":presence",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
@@ -60,6 +84,7 @@ go_tagged_test(
         anchored(_DELETE_MARKERS),
     ],
     deadline = 60,
+    shards = 2,
     tag = "natslive",
 )
 

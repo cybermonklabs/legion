@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { z } from "zod";
+import type { LedgerState } from "../delivery-ledger";
 import {
   attemptKey,
   decideDelivery,
@@ -13,6 +15,7 @@ import {
   encodeRecords,
   type HostRecord,
   hostRecord,
+  InvalidRecordError,
   type PersonRowAttribution,
   projectRecords,
   receiptCoversRow,
@@ -30,7 +33,7 @@ import {
   ROW,
   T0,
 } from "./records-test-fixtures";
-import { savedFollows } from "./saved-follows";
+import { followChange, savedFollows } from "./saved-follows";
 
 describe("a new record", () => {
   const outcome = { kind: "passed-over", shown: false, reason: "late" } as const;
@@ -42,16 +45,56 @@ describe("a new record", () => {
     expect(made().id).not.toBe(made().id);
   });
 
+  test("is not made where its schema refuses it", () => {
+    const follows = (topic: string) => () =>
+      hostRecord(BINDING, "follow-change", { operation: "replace", topics: [topic] }, T0);
+    expect(follows("notifications.team.alpha")).not.toThrow();
+    expect(follows("")).toThrow(InvalidRecordError);
+  });
+
   test("lets a build that does not know its kind pass over it only where nothing is lost by that", () => {
     const debt: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." } };
     const process = { pid: 1 };
     const queued = { identity: PERSON, thread: "thread-a", digest: "digest-a", process };
+    const word = { noticeId: "word", effect: EFFECT };
+    const replay = { messageId: "message-a", givenAt: T0, effect: EFFECT };
     expect(hostRecord(BINDING, "completion", passedOver, T0).required).toBe(true);
     expect(hostRecord(BINDING, "owed", { identity: PERSON, debt }, T0).required).toBe(false);
     expect(hostRecord(BINDING, "queued-input", queued, T0).required).toBe(false);
     expect(hostRecord(BINDING, "hand-over", { identity: PERSON }, T0).required).toBe(false);
     expect(hostRecord(BINDING, "session-thread", { thread: "a" }, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "native-session", {}, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "notice-shown", word, T0).required).toBe(false);
+    expect(hostRecord(BINDING, "operator-replay", replay, T0).required).toBe(false);
   });
+});
+
+describe("the process that started a command", () => {
+  const process = { pid: 7, started: "then" };
+  const command = { identity: PERSON, command: "!once" };
+
+  test("leaves the command when a Stop takes back its start", () => {
+    const started = { ...command, state: "started", process } as const;
+    const start = hostRecord(BINDING, "command-state", started, T0);
+    const commandsOf = (...records: readonly HostRecord[]) => [
+      ...found(projectRecords(BINDING, records)).commands.values(),
+    ];
+    expect(commandsOf(start)).toEqual([started]);
+    const withdrawn = { kind: "withdrawn", shown: false, reason: "a Stop" } as const;
+    const takenBack = commandsOf(start, completion(PERSON, withdrawn));
+    expect(takenBack).toEqual([{ ...command, state: "queued" }]);
+  });
+
+  test.each(["queued", "result-not-known"] as const)(
+    "is passed over where an older record names it on a command that is %s",
+    (state) => {
+      const record = hostRecord(BINDING, "command-state", { ...command, state }, T0);
+      const older = JSON.stringify({ ...record, payload: { ...record.payload, process } });
+      expect(found(decodeHostRecord(older)).record?.payload).toMatchObject({ ...command, state });
+      const read = found(createRecordProjection(BINDING).append([older]));
+      expect([...read.commands.values()]).toMatchObject([{ ...command, state }]);
+    }
+  );
 });
 
 describe("append only record projection", () => {
@@ -587,6 +630,188 @@ test("a topic that was left keeps its follow time until a position says when tha
   const drained = record("drained", "relay-position", position({ follows: {} }));
   const later = savedFollows(found(projectRecords(BINDING, [...killedBeforeTheEnd, drained])));
   expect(later.position?.follows).toEqual({});
+});
+
+describe("the time of a follow, where more than one process saves it", () => {
+  const T = "notifications.team.deploys";
+  const followed = { operation: "change", added: { topics: [T] }, removed: {} };
+  const left = { operation: "change", added: {}, removed: { topics: [T] } };
+  const at = (since?: number) => ({
+    consumer: "mail",
+    sequence: 1,
+    follows: since === undefined ? {} : { [T]: since },
+  });
+
+  test.each([
+    ["the other process follows the topic too", [followed, at(10), followed, at(30)], 10],
+    ["the other process saves a later time with its position", [followed, at(10), at(30)], 10],
+    ["the other process saves a position without the topic", [followed, at(10), at()], 10],
+    ["the topic was left and followed again", [followed, at(10), left, followed, at(50)], 50],
+    [
+      "the other process saves the earlier time after that of the new follow",
+      [followed, at(10), left, followed, at(50), at(10)],
+      50,
+    ],
+    [
+      "the other process saves the earlier time before that of the new follow",
+      [followed, at(10), left, followed, at(10), at(50)],
+      50,
+    ],
+    [
+      "the topic was left twice",
+      [followed, at(10), left, followed, left, followed, at(10), at(70), at(90)],
+      70,
+    ],
+    ["the topic was left for good", [followed, at(10), left, at()], undefined],
+  ] as const)("where %s", (_what, payloads, since) => {
+    const lines = payloads.map((payload, index) =>
+      JSON.stringify({
+        format: 1,
+        required: true,
+        ...BINDING,
+        recordedAt: T0,
+        id: `record-${index}`,
+        kind: "operation" in payload ? "follow-change" : "relay-position",
+        payload,
+      })
+    );
+    const { position } = savedFollows(found(projectRecords(BINDING, lines)));
+    expect(position?.follows).toEqual(since === undefined ? {} : { [T]: since });
+  });
+});
+
+test("a topic has the time of the line that left it last", () => {
+  const T = "notifications.team.deploys";
+  const follow = { operation: "change", added: { topics: [T] }, removed: {} };
+  const leave = { operation: "change", added: {}, removed: { topics: [T] } };
+  const replace = { operation: "replace", topics: [] };
+  const made = (fields: object = {}) => ({ ...replace, takenFrom: "state", ...fields });
+  const fileAt = (ms: number) => `state@${ms}000000`;
+  const leftAt = (...payloads: readonly unknown[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0 + index,
+              id: `record-${index}`,
+              kind: "follow-change",
+              payload,
+            })
+          )
+        )
+      )
+    ).leftAt.get(T);
+  expect([
+    leftAt(follow),
+    leftAt(follow, leave, leave),
+    leftAt(follow, leave, follow, leave),
+    leftAt(follow, replace),
+    leftAt(follow, leave, follow, made()),
+    leftAt(follow, made({ unfollowed: [T] })),
+    leftAt(follow, made({ unfollowed: [T], takenFrom: fileAt(T0 - HOUR) })),
+    leftAt(follow, made({ unfollowed: [T], takenFrom: fileAt(T0 + HOUR) })),
+    leftAt(follow, made({ since: {}, ended: { [T]: T0 - HOUR } })),
+  ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1, undefined, T0 + 1, T0 - HOUR, T0 + 1, undefined]);
+});
+
+describe("the names that the agent asked for", () => {
+  const TOPIC = "notifications.team.deploys";
+  const WIDE = `${TOPIC}.>`;
+  const both = {
+    operation: "change",
+    added: { topics: [TOPIC, WIDE], asked: [TOPIC, WIDE] },
+    removed: {},
+  };
+  const change = (added: object, removed: object) => ({ operation: "change", added, removed });
+  const saved = (payloads: readonly unknown[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0,
+              id: `follow-${index}`,
+              kind: "follow-change",
+              payload,
+            })
+          )
+        )
+      )
+    ).state;
+
+  const rows: readonly (readonly [string, readonly unknown[], LedgerState])[] = [
+    [
+      "a record without names gives none",
+      [{ operation: "replace", topics: [TOPIC, WIDE] }],
+      { topics: [TOPIC, WIDE] },
+    ],
+    [
+      "a change of the names alone counts",
+      [change({ topics: [TOPIC, WIDE], asked: [WIDE] }, {}), change({ asked: [TOPIC] }, {})],
+      { topics: [TOPIC, WIDE], asked: [WIDE, TOPIC] },
+    ],
+    [
+      "a removed wide form leaves the name of its topic",
+      [both, change({}, { topics: [WIDE], asked: [WIDE] })],
+      { topics: [TOPIC], asked: [TOPIC] },
+    ],
+    [
+      "a removal that says nothing about names ends the names of its topics, also for a later follow",
+      [both, change({}, { topics: [TOPIC, WIDE] }), change({ topics: [TOPIC, WIDE] }, {})],
+      { topics: [TOPIC, WIDE] },
+    ],
+    [
+      "a new list without names ends each name",
+      [both, { operation: "replace", topics: [TOPIC, WIDE] }],
+      { topics: [TOPIC, WIDE] },
+    ],
+  ];
+  test.each(rows)("%s", (_, payloads, state) => {
+    expect(saved(payloads)).toEqual(state);
+  });
+
+  test("a reader whose form has no names follows the same topics, in each record of a run", () => {
+    const text = z.string();
+    const lists = z.object({
+      topics: z.array(text).optional(),
+      unfollowed: z.array(text).optional(),
+      unreleasedShortKeys: z.array(text).optional(),
+    });
+    const withoutNames = z.discriminatedUnion("operation", [
+      lists.extend({ operation: z.literal("replace"), topics: z.array(text) }),
+      z.object({ operation: z.literal("change"), added: lists, removed: lists }),
+    ]);
+    const states: readonly LedgerState[] = [
+      { topics: [TOPIC, WIDE], asked: [WIDE] },
+      { topics: [TOPIC, WIDE], asked: [WIDE, TOPIC] },
+      { topics: [TOPIC], asked: [TOPIC], unfollowed: [WIDE] },
+      { topics: [], unfollowed: [WIDE, TOPIC] },
+    ];
+    const written = states.map((state, index) => followChange(states[index - 1], state));
+    for (const [index, { asked: _names, ...state }] of states.entries()) {
+      const run = written.slice(0, index + 1);
+      expect(saved(run)).toEqual(states[index]);
+      expect(saved(run.map((payload) => withoutNames.parse(payload)))).toEqual(state);
+    }
+  });
+
+  test("a save holds only the names that changed", () => {
+    const before = { topics: [TOPIC, WIDE], asked: [WIDE] };
+    expect(followChange(before, { ...before, asked: [TOPIC, WIDE] })).toEqual({
+      operation: "change",
+      added: { asked: [TOPIC] },
+      removed: {},
+    });
+  });
 });
 
 test("a damaged list of owed frames refuses the append instead of forgetting what a topic is owed", () => {

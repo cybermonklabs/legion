@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func (f *senderTest) signOut(sessions *peoplestore.PgSessionStore, generation int64) func() *httptest.ResponseRecorder {
@@ -65,7 +66,7 @@ func (f *senderTest) signOut(sessions *peoplestore.PgSessionStore, generation in
 func blockedSends(cfg *Config) (sending <-chan struct{}, release func()) {
 	base := cfg.Client.Transport
 	reached, released := make(chan struct{}, 1), make(chan struct{})
-	cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		reached <- struct{}{}
 		<-released
 		return base.RoundTrip(req.WithContext(context.WithoutCancel(req.Context())))
@@ -190,16 +191,16 @@ func TestASenderThatWaitedOnAClaimLeavesItStanding(t *testing.T) {
 	first := f.config()
 	checking, checked := make(chan int32, 1), make(chan struct{})
 	check := sync.OnceFunc(func() { close(checked) })
-	first.AskWaitsOn = func(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
+	first.atWaitsRead(0, func(ctx context.Context, q store.Queryer, read func() ([]WaitingPair, error)) ([]WaitingPair, error) {
 		var backend int32
 		err := q.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend)
 		checking <- backend
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		<-checked
-		return api.AskWaitsOn(ctx, q, askID, login, now)
-	}
+		return read()
+	})
 	sending, release := blockedSends(&first)
 	firstDone, firstErr := f.sendDueIn(first, f.waiting, func() { check(); release() })
 	holder := testwait.Receive(t, "the first sender holds the delivery's locks", checking)
@@ -288,7 +289,7 @@ func TestASendHasItsFullTimeOnTheSendersClock(t *testing.T) {
 			cfg := f.config()
 			cfg.DB = storetest.Traced(t, f.db, &lateClaimReply{clock: f.clock, by: row.late}, nil)
 			base := cfg.Client.Transport
-			cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				f.clock.Advance(row.takes)
 				if err := req.Context().Err(); err != nil {
 					return nil, err
@@ -325,11 +326,11 @@ func TestASendWhoseDeliveryIsFoundAgainLeavesTheNewDeliveryToBeSent(t *testing.T
 			cfg := f.config()
 			base := cfg.Client.Transport
 			var due time.Time
-			cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				response, err := base.RoundTrip(req)
 				f.answer(ask)
 				f.reconcile()
-				f.exec(`update asks set state = 'open', answer = null where id = $1`, ask)
+				f.exec(`select by_hand.settle($1, 'open')`, ask)
 				f.clock.Advance(time.Microsecond)
 				f.reconcile()
 				due = f.clock.Now()
@@ -388,7 +389,7 @@ func TestASendWhoseDeviceRegistersAgainLeavesTheNewRegistrationItsPush(t *testin
 				cfg := f.config()
 				base := cfg.Client.Transport
 				var registered pushstore.Subscription
-				cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 					response, err := base.RoundTrip(req)
 					registered = again.register(f, device)
 					f.put(registered)

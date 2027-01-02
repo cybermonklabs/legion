@@ -24,7 +24,7 @@ func (o reanchorOutcome) skipped() bool {
 }
 
 type reanchorStats struct {
-	placed, reanchored, missed int
+	reanchored, missed int
 }
 
 func textblockAt(doc *Node, position int) *Node {
@@ -46,20 +46,16 @@ func sameError(left, right error) bool {
 	return left.Error() == right.Error()
 }
 
-func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int64, corpus bool) reanchorStats {
+func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int64) reanchorStats {
 	t.Helper()
-	refuse := t.Fatalf
-	if corpus {
-		refuse = t.Skipf
-	}
 	marked, err := Parse(markdown)
 	if err != nil {
-		refuse("%s: Parse refused it (%T)", name, err)
+		t.Fatalf("%s: Parse refused it (%T)", name, err)
 	}
 	refs := placeAnchorMarks(marked, count, seed)
 	target, err := Parse(markdown)
 	if err != nil {
-		refuse("%s: Parse refused it (%T)", name, err)
+		t.Fatalf("%s: Parse refused it (%T)", name, err)
 	}
 
 	type anchor struct {
@@ -112,9 +108,8 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 			return err
 		}
 		for index, anchor := range anchors {
-			near := anchor.near
 			outcome := &perCallOutcomes[index]
-			outcome.r, outcome.findErr = FindQuote(target, anchor.quote, nil, &near)
+			outcome.r, outcome.findErr = findNear(NewQuoteFinder(target), anchor.quote, anchor.near)
 			if outcome.findErr == nil {
 				outcome.markErr = MarkRange(txn, perCallFragment, outcome.r, anchor.mark)
 			}
@@ -122,7 +117,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 		return nil
 	})
 	if err != nil {
-		refuse("%s: Update refused the upload (%T)", name, err)
+		t.Fatalf("%s: Update refused the upload (%T)", name, err)
 	}
 
 	reusedOutcomes := make([]reanchorOutcome, len(anchors))
@@ -133,9 +128,8 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 			return err
 		}
 		for index, anchor := range anchors {
-			near := anchor.near
 			outcome := &reusedOutcomes[index]
-			outcome.r, outcome.findErr = finder.Find(anchor.quote, nil, &near)
+			outcome.r, outcome.findErr = findNear(finder, anchor.quote, anchor.near)
 			if !reflect.DeepEqual(outcome.findErr, perCallOutcomes[index].findErr) {
 				t.Errorf("%s: mark %d: the finder's Find returned %T, FindQuote %T", name, index, outcome.findErr, perCallOutcomes[index].findErr)
 			}
@@ -157,7 +151,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	}
 
 	var stats reanchorStats
-	stats.placed = len(refs)
 	for index := range anchors {
 		perCallOutcome, reusedOutcome := perCallOutcomes[index], reusedOutcomes[index]
 		if perCallOutcome.skipped() != reusedOutcome.skipped() {
@@ -187,7 +180,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 		outcome := reusedOutcomes[index]
 		written := outcome.findErr == nil && outcome.markErr == nil
 		want, hasText := textWithin(target, outcome.r)
-		spans := MarkSpans(readBack, ref.Type, ref.ID)
+		spans := frozenMarkSpans(readBack, ref.Type, ref.ID)
 		if written && (!hasText || len(spans) != 1 || spans[0] != want) || !written && len(spans) != 0 {
 			t.Errorf("%s: mark %d (%s): reads back as %d spans, first %v; written %t over the text at %v", name, index, ref.Type, len(spans), append(spans, Range{})[0], written, want)
 		}
@@ -218,32 +211,18 @@ func TestReanchorReuseMatchesPerCall(t *testing.T) {
 	for _, document := range corpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
 			t.Parallel()
-			checkReanchorReuse(t, document.name, document.markdown, 47, 47, false)
+			for _, count := range []int{12, 47, 80} {
+				checkReanchorReuse(t, fmt.Sprintf("%s at %d marks", document.name, count), document.markdown, count, int64(count))
+			}
 		})
 	}
 	for _, size := range realSizeDocuments {
 		t.Run(size.name, func(t *testing.T) {
 			t.Parallel()
-			stats := checkReanchorReuse(t, size.name, realSizeMarkdown(size.bytes, size.seed), 47, size.seed, false)
+			stats := checkReanchorReuse(t, size.name, realSizeMarkdown(size.bytes, size.seed), 47, size.seed)
 			if stats.reanchored == 0 || stats.missed == 0 {
 				t.Fatalf("%d marks re-anchored and %d missed: want both", stats.reanchored, stats.missed)
 			}
-		})
-	}
-}
-
-func TestReanchorReuseMatchesPerCallOnAnchorCorpus(t *testing.T) {
-	t.Parallel()
-	for _, document := range anchorCorpusMarkdown(t) {
-		t.Run(document.name, func(t *testing.T) {
-			var total reanchorStats
-			for _, count := range []int{12, 47, 80} {
-				stats := checkReanchorReuse(t, fmt.Sprintf("%s at %d marks", document.name, count), document.markdown, count, int64(count), true)
-				total.placed += stats.placed
-				total.reanchored += stats.reanchored
-				total.missed += stats.missed
-			}
-			t.Logf("%s: %d marks placed, %d re-anchored, %d missed", document.name, total.placed, total.reanchored, total.missed)
 		})
 	}
 }
@@ -295,8 +274,12 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 	var hits, misses, ambiguous int
 	for round := range 2 {
 		for index, query := range queries {
-			wantRange, wantErr := FindQuote(doc, query.quote, query.occurrence, query.near)
-			gotRange, gotErr := finder.Find(query.quote, query.occurrence, query.near)
+			wantRange, wantErr := FindQuote(doc, query.quote, query.occurrence)
+			gotRange, gotErr := finder.Find(query.quote, query.occurrence)
+			if query.near != nil {
+				wantRange, wantErr = findNear(NewQuoteFinder(doc), query.quote, *query.near)
+				gotRange, gotErr = findNear(finder, query.quote, *query.near)
+			}
 			if gotRange != wantRange || !reflect.DeepEqual(gotErr, wantErr) {
 				t.Errorf("round %d, query %d (%q): Find = %v, %v; FindQuote = %v, %v", round, index, query.quote, gotRange, gotErr, wantRange, wantErr)
 			}
@@ -326,15 +309,15 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			finder := NewQuoteFinder(test.doc)
 			for round := range 2 {
-				_, want := FindQuote(test.doc, "quick", nil, nil)
+				_, want := FindQuote(test.doc, "quick", nil)
 				if want == nil {
 					t.Fatal("FindQuote answered; want a refusal")
 				}
-				if _, got := finder.Find("quick", nil, nil); !reflect.DeepEqual(got, want) {
+				if _, got := finder.Find("quick", nil); !reflect.DeepEqual(got, want) {
 					t.Errorf("round %d: Find refused with %v, FindQuote with %v", round, got, want)
 				}
-				if _, got := finder.NearestFirst("quick", 0); !reflect.DeepEqual(got, want) {
-					t.Errorf("round %d: NearestFirst refused with %v, FindQuote with %v", round, got, want)
+				if _, got := finder.Matches("quick"); !reflect.DeepEqual(got, want) {
+					t.Errorf("round %d: Matches refused with %v, FindQuote with %v", round, got, want)
 				}
 			}
 		})
@@ -425,7 +408,7 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		doc, frag := writeTree(t, tree)
-		code, err := FindQuote(tree, "code", nil, nil)
+		code, err := FindQuote(tree, "code", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

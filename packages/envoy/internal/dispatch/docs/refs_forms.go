@@ -24,11 +24,15 @@ type RefsFormsTick struct {
 	OwedTexts int
 	Cursor    refs.Owed
 	Full      bool
+	// Unfinished says that the pass of a document ended with batches left, so that the next tick
+	// comes soon. The cursor moves on past the document all the same: a queue whose ticks have a
+	// budget would else stand still until its pass is complete.
+	Unfinished bool
 }
 
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	duties := newFormsDuty()
-	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, func(ctx context.Context) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, RefsFormsLease, s.formsDutyIdleWait(), interval, duty.BetweenTicks{}, func(ctx context.Context) time.Duration {
 		return s.refsFormsTick(ctx, duties)
 	})
 }
@@ -193,18 +197,13 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain, budget 
 		s.log().Info("dispatch: refs forms index found its bootstrap queue empty, which only its seed writes, and reads it no more",
 			"queue", drain.queue.Table())
 	}
-	return tick.Full, spent
+	return tick.Full || tick.Unfinished, spent
 }
 
-func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
-	tick, _, err := s.reconcileRefsForms(ctx, queue, after, liveAhead, 0, clock.Real())
-	return tick, err
-}
-
-// reconcileRefsForms is ReconcileRefsForms bounded by budget as well as by its batches: once the
+// reconcileRefsForms takes queue from after, bounded by budget as well as by its batches: once the
 // rows it has taken have run for budget on clk, timed from the pass's start, it ends after the row
 // it is on, reports itself full and leaves its cursor there, so the next pass, which comes after
-// blockIndexStep, takes the rows after it. A zero budget bounds nothing (ReconcileRefsForms).
+// blockIndexStep, takes the rows after it. A zero budget bounds nothing.
 //
 // Why a time and not a count. A row's cost is that of the text it indexes again, a document's its
 // whole markdown and blocks, and a count that keeps one queue's passes short holds another's long;
@@ -232,7 +231,7 @@ rows:
 	for index, source := range owed {
 		switch source.Kind {
 		case "comment", "ask", "message":
-			indexed, err := refs.ReindexOwed(ctx, s.store.Pool, source, s.origins)
+			indexed, err := s.reindexOwed(ctx, source)
 			switch {
 			case ctx.Err() != nil:
 				return tick, elapsed(), ctx.Err()
@@ -262,6 +261,8 @@ rows:
 				switch {
 				case ctx.Err() != nil:
 					return tick, elapsed(), ctx.Err()
+				case errors.Is(err, errPassUnfinished):
+					tick.Unfinished = true
 				case errors.Is(err, ErrDocNewerContent):
 					s.log().Warn("dispatch: refs forms index skipped a document holding an element this build cannot read",
 						"queue", queue.Table(), "artifact", source.ID, "error", LoggedError(err))
@@ -362,7 +363,7 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 		}
 		return formsDocumentGone, nil
 	}
-	if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
+	if owes, err := s.oweListedDocumentIndex(ctx, source); err != nil || !owes {
 		return formsDocumentUnindexed, err
 	}
 	cold := s.srv.GetDoc(document.id) == nil
@@ -379,6 +380,22 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 		return formsDocumentIndexed, nil
 	}
 	return formsDocumentUnindexed, nil
+}
+
+func (s *Service) oweListedDocumentIndex(ctx context.Context, source refs.Owed) (bool, error) {
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
+		return false, err
+	}
+	owes, err := refs.StillOwed(ctx, tx, source)
+	if err != nil || !owes {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 var latestDocumentVersionRead = `

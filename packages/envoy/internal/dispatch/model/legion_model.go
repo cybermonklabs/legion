@@ -2,6 +2,8 @@ package model
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -16,10 +18,10 @@ import (
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
 // handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
-// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff of this release waits for no check state and stores none (issues.recordHandoff), so every
 // handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
 // Legion daemon of the issue's own project names when it writes the handoff a step's completion
-// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// carries as itself (issues.HandoffStepSession, handoffs.step_session); a handoff an agent writes of
 // its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
@@ -57,22 +59,26 @@ type HandoffRecordedEventPayload struct {
 // stored as text and keeps an escaped U+0000 (`\u0000`) as written. The event is jsonb, which
 // cannot hold U+0000, so the event replaces each decoded U+0000 with U+FFFD
 // (text.StorableReplacement). The handoff still waits, and the null character does not fail the write.
+// The read passes over the other members and ends at the first entry of the list that is neither a
+// text nor null.
 func HandoffWaitsFor(body string) []string {
-	var object map[string]json.RawMessage
-	if json.Unmarshal([]byte(body), &object) != nil {
+	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false), json.ReportErrorsWithLegacySemantics(false))
+	var handoff struct {
+		WaitsFor jsontext.Value `json:"waits_for"`
+	}
+	if jsonv2.Unmarshal([]byte(body), &handoff, options) != nil {
 		return nil
 	}
-	var members []any
-	if json.Unmarshal(object["waits_for"], &members) != nil || len(members) == 0 {
+	var members []*string
+	if jsonv2.Unmarshal(handoff.WaitsFor, &members, options) != nil || len(members) == 0 {
 		return nil
 	}
 	waits := make([]string, 0, len(members))
 	for _, member := range members {
-		wait, ok := member.(string)
-		if !ok {
+		if member == nil {
 			return nil
 		}
-		waits = append(waits, text.StorableReplacement(wait))
+		waits = append(waits, text.StorableReplacement(*member))
 	}
 	return waits
 }
@@ -188,15 +194,16 @@ type PlannedStep struct {
 }
 
 // IssueSteps is GET /api/v1/issues/{key}/steps, and what /api/v2 reads page
-// (api.issueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
+// (issues.IssueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
 // /api/v2/issues/{key}/steps its runs, task after task. Its Tasks are the tasks of the issue's
 // newest plan, in the plan's order, each with its needs, its planned steps and every run of them;
 // then every other task with a run, in the order of each such task's first run. An issue with no
 // plan and no run answers no task; a key no issue carries answers 404 NOT_FOUND on /api/v1, and no
 // IssueSteps.
 type IssueSteps struct {
-	Issue string     `json:"issue"`
-	Tasks []StepTask `json:"tasks"`
+	Issue                string     `json:"issue"`
+	Tasks                []StepTask `json:"tasks"`
+	ConversationSessions []string   `json:"conversation_sessions,omitempty" description:"Recorded run and handoff session IDs whose agent conversation the reader can open."`
 }
 
 // PlanTask describes either a role and its attested tasks or a list of positional
@@ -221,14 +228,13 @@ type PlanAttester = report.PlanAttester
 // run's work started and replaced it at each later version of the owner's plan that Legion took
 // (PUT /api/v1/issues/{key}/plans/{id}, and PUT /api/v2/issues/{key}/plans/{id}): its run
 // (Generation), its source, the owner's document and the version of it the plan was read from
-// (both null for the source default, the default steps of an issue whose owner gave none, or
-// whose experiment's group takes none from its owner), and its tasks.
+// (both null for the source default, a plan the Legion daemon selected itself), and its tasks.
 type PlanRecord = report.PlanRecord
 
 // PlanAttemptSummary names the attempt of one plan task and whether it is running or waiting.
 type PlanAttemptSummary = report.PlanAttemptSummary
 
-// PlanRating is the rating of one retro of a finished issue: the rating, 1 to 5, the agent that did
+// PlanRating is the rating of one retro of an issue: the rating, 1 to 5, the agent that did
 // the retro gave the plan, its reason, the retro's step record and the moment it ended, null where
 // its end never reached Dispatch.
 type PlanRating struct {
@@ -239,32 +245,46 @@ type PlanRating struct {
 }
 
 // FinishedIssue is one issue of a project that is done and closed, as GET
-// /api/v1/projects/{key}/plans and GET /api/v2/projects/{key}/plans list it: its plan (that of its
-// newest run, null for an issue whose work started before Legion wrote plans or that Legion never
-// ran), the rating of each of its retros in the order they ran, the earliest start and the latest
-// end of its step records and the whole seconds between them (each null where no record holds one,
-// and the seconds null too where that end is before that start), its count of step records of kind
-// step that failed, the experiment a draw put it in and the variant it drew there, as the step
-// records of its newest run name them (each null where they name none), and its count of fixes,
-// the step records that name a fix_check. SetModelSteps counts its step records that name an agent
-// against their set model.
+// /api/v1/projects/{key}/plans and GET /api/v2/projects/{key}/plans list it: its PlanFacts and
+// beside them its plan (that of its newest run, null for an issue whose work started before Legion
+// wrote plans or that Legion never ran), the whole seconds between StartedAt and EndedAt (null where
+// either is, and where that end is before that start) and its count of step records of kind step that
+// failed (FailedSteps).
 type FinishedIssue struct {
-	Issue           string        `json:"issue"`
-	Title           string        `json:"title"`
-	ClosedAt        time.Time     `json:"closed_at"`
-	Plan            *PlanRecord   `json:"plan"`
-	Ratings         []PlanRating  `json:"ratings"`
-	StartedAt       *time.Time    `json:"started_at"`
-	EndedAt         *time.Time    `json:"ended_at"`
-	DurationSeconds *int64        `json:"duration_seconds"`
-	FailedSteps     int           `json:"failed_steps"`
-	Experiment      *string       `json:"experiment"`
-	Variant         *string       `json:"variant"`
-	SetModelSteps   SetModelSteps `json:"set_model_steps"`
-	Fixes           int           `json:"fixes"`
+	Issue           string      `json:"issue"`
+	Title           string      `json:"title"`
+	ClosedAt        time.Time   `json:"closed_at"`
+	Plan            *PlanRecord `json:"plan"`
+	DurationSeconds *int64      `json:"duration_seconds"`
+	FailedSteps     int         `json:"failed_steps"`
+	PlanFacts
 }
 
-// SetModelSteps counts the step records of one finished issue that name an agent, each record in
+// PlanFacts is what the plans and the runs of one issue say of its work, as a FinishedIssue holds it
+// and as a row of GET /api/v2/issues?include=plan_facts does: every plan selection its runs recorded
+// (Plans, newest first: the selections of its newest run's plan, then those of each older run's,
+// each version as it was written, [] for none), the rating of each of its retros in the order they
+// ran, the earliest start and the latest end of its runs (each null where no run holds one), its
+// count of runs (Attempts: its step records and its task attempts, an attempt that both hold counted
+// once), its count of those runs of kind step that failed (Failures: a step record whose result is
+// failed, or a task attempt whose report Dispatch decided as fail), the experiment a draw put it in
+// and the variant it drew there, as the step records of its newest run name them (each null where
+// they name none), and its count of fixes, the runs that name a fix_check. SetModelSteps counts its
+// step records that name an agent against their set model.
+type PlanFacts struct {
+	Plans         []PlanRecord  `json:"plans"`
+	Ratings       []PlanRating  `json:"ratings"`
+	StartedAt     *time.Time    `json:"started_at"`
+	EndedAt       *time.Time    `json:"ended_at"`
+	Attempts      int           `json:"attempts"`
+	Failures      int           `json:"failures"`
+	Experiment    *string       `json:"experiment"`
+	Variant       *string       `json:"variant"`
+	SetModelSteps SetModelSteps `json:"set_model_steps"`
+	Fixes         int           `json:"fixes"`
+}
+
+// SetModelSteps counts the step records of one issue that name an agent, each record in
 // one count. On counts a record that names its set model, knows its answers and names no other
 // model, [] included. Off counts a record that names its set model, knows its answers and names
 // another model. Unknown counts every other record.

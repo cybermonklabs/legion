@@ -80,12 +80,12 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 		`update pg_class set reltuples = -1, relpages = 0, relallvisible = 0, relallfrozen = 0
 			where relnamespace = 'public'::regnamespace and relkind in ('r', 'i')`,
 	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+		if err := storetest.RunScript(t.Context(), database.Pool, statement); err != nil {
 			t.Fatalf("clear the statistics: %v", err)
 		}
 	}
 	roster := startV1Roster(t, v1SessionRoutes(t, database))
-	server := startV1ListServer(t, database.Pool.Config().ConnString(), head, roster)
+	server := startV1ListServer(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: head}, roster)
 	project := v1Query("project", corpus.LargestProject)
 	label := mostCarriedLabel(t, database)
 	forms := []v1ListForm{
@@ -96,7 +96,7 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 		{name: "route_status=live", query: "route_status=live", where: "route = any($1) and closed_at is null", arguments: []any{liveRoutes(t, roster)}},
 		{name: "route_status=unknown", query: "route_status=unknown", where: "route is not null and closed_at is null", listenerDown: true},
 	}
-	report := &strings.Builder{}
+	report := newV1Report(t, database)
 	fmt.Fprintf(report, "| list | issues by SQL | reads whole | first byte ms, highest | full time ms, highest | db_ms, highest |\n|---|---|---|---|---|---|\n")
 	for _, form := range forms {
 		var want, whole int
@@ -130,82 +130,95 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 }
 
 // TestNoV1ListTakesMoreDatabaseTimeThanTheBase reads each list in turns from a server of the head
-// and one of the base, over v1PairIssues issues and over Tenfold's, with statistics. Each server
-// reaches PostgreSQL through a proxy of its own that adds v1PairRoundTrip to each round trip and counts
-// them, as the load test's stack does: over a network a list pays for each. A list passes
-// when the upper end of the 99% confidence interval of its mean paired difference in db_ms, head
-// less base, is below a tenth of the base's mean, or below v1PairSmallMS for a list that fits in one
-// block. A list that does not pass is read once more, and that reading alone counts. At
-// v1PairIssues the list of one priority is held to the same rule on its full time. At Tenfold's size
-// a list the base does not answer whole is read no further. The lists of the largest priority are read
-// again once one project is private, when each answer hides that project's keys from its reader.
+// and one of the base, over v1PairIssues issues with statistics. Each server reaches PostgreSQL
+// through a proxy of its own that adds v1PairRoundTrip to each round trip and counts them, as the
+// load test's stack does: over a network a list pays for each. A list passes when the upper end of
+// the 99% confidence interval of its mean paired difference in db_ms, head less base, is below a
+// tenth of the base's mean, or below v1PairSmallMS for a list that fits in one block. A list that
+// does not pass is read once more, and that reading alone counts. The list of one priority is held
+// to the same rule on its full time. The lists of the largest priority are read again once one
+// project is private: from then on the server judges each answer by its reader, who owns that
+// project and still sees every issue.
 //
 // It runs in the load test's Job alone (issue-list-run.sh v1-tenfold), which names the servers.
 //
 //nolint:paralleltest // it times two servers' reads in turns.
 func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
+	compareV1Lists(t, issuelistseed.Sized(v1PairIssues), "pairs.md")
+}
+
+// TestNoV1TenfoldListTakesMoreDatabaseTimeThanTheBase compares the same lists over Tenfold's corpus,
+// where a list the base does not answer whole is read no further and no full time is judged. Its
+// PostgreSQL needs room for one lock for each issue of the corpus (max_locks_per_transaction), so it
+// is a test of its own, which issue-list-run.sh runs once it has raised that value.
+//
+//nolint:paralleltest // it times two servers' reads in turns.
+func TestNoV1TenfoldListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
+	compareV1Lists(t, issuelistseed.Tenfold, "pairs-tenfold.md")
+}
+
+func compareV1Lists(t *testing.T, profile issuelistseed.Profile, name string) {
+	t.Helper()
 	head, base, loadgen := os.Getenv(v1TenfoldHeadServerEnv), os.Getenv(v1TenfoldBaseServerEnv), os.Getenv(v1TenfoldLoadgenEnv)
 	if head == "" || base == "" || loadgen == "" {
 		t.Skip(v1TenfoldHeadServerEnv + ", " + v1TenfoldBaseServerEnv + " or " + v1TenfoldLoadgenEnv + " is unset: issue-list-run.sh v1-tenfold builds each and sets them")
 	}
-	report := &strings.Builder{}
+	database, corpus := seedV1Lists(t, profile)
+	report := newV1Report(t, database)
 	fmt.Fprintf(report, "| corpus | list | issues | reading | pairs | time | head p50 | head p95 | base p50 | base p95 | base mean | head less base, mean | 99%% interval | most allowed | round trips, head | round trips, base |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
-	for _, profile := range []issuelistseed.Profile{issuelistseed.Sized(v1PairIssues), issuelistseed.Tenfold} {
-		t.Run(profile.String(), func(t *testing.T) {
-			database, corpus := seedV1Lists(t, profile)
-			if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
-				t.Fatal(err)
-			}
-			roster := startV1Roster(t, v1SessionRoutes(t, database))
-			pair := v1ListPair{corpus: profile.String(), report: report}
-			for side, binary := range []string{head, base} {
-				pair.proxies[side] = startV1Proxy(t, loadgen, database)
-				pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, binary, roster)
-			}
-			tenfold := profile == issuelistseed.Tenfold
-			small := 200
-			if tenfold {
-				small = 20
-			}
-			priority := v1Query("advances", corpus.Priorities[0].ID)
-			readForms := func(forms []v1ListForm) {
-				for _, form := range forms {
-					if tenfold && form.baseEnds && !pair.baseAnswersWhole(t, form) {
-						continue
-					}
-					if again := pair.read(t, form, 1); again > 0 {
-						form.reads = again
-						if pair.read(t, form, 2) > 0 {
-							t.Errorf("%s: %s takes more time than the base's twice", profile, form.name)
-						}
+	t.Run(profile.String(), func(t *testing.T) {
+		if _, err := database.Pool.Exec(t.Context(), "vacuum (analyze)"); err != nil {
+			t.Fatal(err)
+		}
+		roster := startV1Roster(t, v1SessionRoutes(t, database))
+		pair := v1ListPair{corpus: profile.String(), report: report}
+		for side, build := range []dispatchOptions{{Binary: head}, {Binary: base, EarlierBuild: true}} {
+			pair.proxies[side] = startV1Proxy(t, loadgen, database)
+			pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, build, roster)
+		}
+		tenfold := profile == issuelistseed.Tenfold
+		small := 200
+		if tenfold {
+			small = 20
+		}
+		priority := v1Query("advances", corpus.Priorities[0].ID)
+		readForms := func(forms []v1ListForm) {
+			for _, form := range forms {
+				if tenfold && form.baseEnds && !pair.baseAnswersWhole(t, form) {
+					continue
+				}
+				if again := pair.read(t, form, 1); again > 0 {
+					form.reads = again
+					if pair.read(t, form, 2) > 0 {
+						t.Errorf("%s: %s takes more time than the base's twice", profile, form.name)
 					}
 				}
 			}
-			readForms([]v1ListForm{
-				{name: "all issues", reads: 20, baseEnds: true},
-				{name: "open=true", query: "open=true", reads: 20, baseEnds: true},
-				{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20, baseEnds: true},
-				{name: "advances=any", query: "advances=any", reads: 20},
-				{name: "advances=none", query: "advances=none", reads: 20},
-				{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},
-				{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
-				{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
-				{name: "the smallest project", query: v1Query("project", smallestProject(t, corpus)), reads: small},
-				{name: "a label in the largest project", query: v1Query("project", corpus.LargestProject) + "&" + v1Query("label", mostCarriedLabel(t, database)), reads: 20},
-				{name: "pinned=true", query: "pinned=true", reads: small},
-			})
-			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = (
-				select project_key from issues where project_key <> $1 group by 1 order by count(*) desc, 1 limit 1)`, corpus.LargestProject); err != nil {
-				t.Fatalf("make the second largest project private: %v", err)
-			}
-			readForms([]v1ListForm{
-				{name: "the largest priority, one project private", query: priority, reads: 20, fullTime: !tenfold},
-				{name: "the largest priority, open=true, one project private", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
-				{name: "advances=any, one project private", query: "advances=any", reads: 20},
-			})
+		}
+		readForms([]v1ListForm{
+			{name: "all issues", reads: 20, baseEnds: true},
+			{name: "open=true", query: "open=true", reads: 20, baseEnds: true},
+			{name: "the largest project", query: v1Query("project", corpus.LargestProject), reads: 20, baseEnds: true},
+			{name: "advances=any", query: "advances=any", reads: 20},
+			{name: "advances=none", query: "advances=none", reads: 20},
+			{name: "the largest priority", query: priority, reads: 20, fullTime: !tenfold},
+			{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
+			{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
+			{name: "the smallest project", query: v1Query("project", smallestProject(t, corpus)), reads: small},
+			{name: "a label in the largest project", query: v1Query("project", corpus.LargestProject) + "&" + v1Query("label", mostCarriedLabel(t, database)), reads: 20},
+			{name: "pinned=true", query: "pinned=true", reads: small},
 		})
-	}
-	writeV1Report(t, "pairs.md", report.String())
+		if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = (
+				select project_key from issues where project_key <> $1 group by 1 order by count(*) desc, 1 limit 1)`, corpus.LargestProject); err != nil {
+			t.Fatalf("make the second largest project private: %v", err)
+		}
+		readForms([]v1ListForm{
+			{name: "the largest priority, one project private", query: priority, reads: 20, fullTime: !tenfold},
+			{name: "the largest priority, open=true, one project private", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
+			{name: "advances=any, one project private", query: "advances=any", reads: 20},
+		})
+	})
+	writeV1Report(t, name, report.String())
 }
 
 type v1ListPair struct {
@@ -331,10 +344,10 @@ func (proxy v1Proxy) roundTrips(t *testing.T) float64 {
 	return *counts.RoundTrips
 }
 
-func startV1ListServer(t *testing.T, databaseURL, binary string, roster *v1Roster) *dispatchProcess {
+func startV1ListServer(t *testing.T, databaseURL string, build dispatchOptions, roster *v1Roster) *dispatchProcess {
 	t.Helper()
-	server := startDispatchProcessWith(t, databaseURL,
-		dispatchOptions{Binary: binary, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
+	build.SigningKey, build.Env = v1CompareSigningKey, map[string]string{"ENVOY_URL": roster.server.URL}
+	server := startDispatchProcessWith(t, databaseURL, build)
 	server.waitHealthy(t)
 	return server
 }
@@ -512,6 +525,17 @@ func mean(values []float64) float64 {
 func quantile(values []float64, percent int) float64 {
 	sorted := slices.Sorted(slices.Values(values))
 	return sorted[(len(sorted)*percent+99)/100-1]
+}
+
+func newV1Report(t *testing.T, database *store.Store) *strings.Builder {
+	t.Helper()
+	var locks string
+	if err := database.Pool.QueryRow(t.Context(), "show max_locks_per_transaction").Scan(&locks); err != nil {
+		t.Fatalf("read max_locks_per_transaction: %v", err)
+	}
+	report := &strings.Builder{}
+	fmt.Fprintf(report, "PostgreSQL ran with max_locks_per_transaction = %s.\n\n", locks)
+	return report
 }
 
 func writeV1Report(t *testing.T, name, report string) {

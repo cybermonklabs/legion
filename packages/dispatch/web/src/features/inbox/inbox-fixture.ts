@@ -1,10 +1,4 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
-import { http } from "msw";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { answerRequests } from "../../__tests__/network";
-import { ApiError, api } from "../../api/client";
 import type {
   Comment,
   CommentRead,
@@ -12,7 +6,12 @@ import type {
   InboxRow,
   MyRepliesResponse,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { http } from "msw";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRequests } from "../../__tests__/network";
+import { ApiError, api } from "../../api/client";
 
 export interface InboxApiMocks {
   whoAmI: Mock<typeof api.whoAmI>;
@@ -34,8 +33,10 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
       pending: [],
     });
-    mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-    mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+    mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
+    mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+      rows: [],
+    });
     mocks.getReferences = spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "", kind: "ask" }),

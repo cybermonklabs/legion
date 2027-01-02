@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -19,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func coveredRepos(answer core.PageForTest[api.CoveredRepositoryForTest]) []string {
+func coveredRepos(answer core.PageForTest[delivery.CoveredRepositoryForTest]) []string {
 	repos := make([]string, 0, len(answer.Items))
 	for _, item := range answer.Items {
 		repos = append(repos, item.Repo)
@@ -27,13 +28,13 @@ func coveredRepos(answer core.PageForTest[api.CoveredRepositoryForTest]) []strin
 	return repos
 }
 
-func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) core.PageForTest[api.CoveredRepositoryForTest] {
+func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) core.PageForTest[delivery.CoveredRepositoryForTest] {
 	t.Helper()
 	response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as a service: %d %s", target, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[core.PageForTest[api.CoveredRepositoryForTest]](t, response)
+	return apitest.DecodeBody[core.PageForTest[delivery.CoveredRepositoryForTest]](t, response)
 }
 
 func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *testing.T) {
@@ -57,15 +58,13 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 
 	want := []string{"acme/gadgets", "acme/old-widgets", "acme/widgets", "beta/merged-only", "omega/defaults-only", "zeta/closed-only"}
 	token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
-	for _, version := range []string{"/api/v2", "/api/v1"} {
-		answer := readCoveredRepositories(t, handler, version+"/covered-repositories", token)
-		if got := coveredRepos(answer); !slices.Equal(got, want) {
-			t.Errorf("GET %s/covered-repositories = %q, want %q", version, got, want)
-		}
-		if answer.Total != len(want) || answer.Limit != 50 || answer.Offset != 0 {
-			t.Errorf("GET %s/covered-repositories answered total %d, limit %d and offset %d, want %d, 50 and 0",
-				version, answer.Total, answer.Limit, answer.Offset, len(want))
-		}
+	answer := readCoveredRepositories(t, handler, "/api/v2/covered-repositories", token)
+	if got := coveredRepos(answer); !slices.Equal(got, want) {
+		t.Errorf("GET /api/v2/covered-repositories = %q, want %q", got, want)
+	}
+	if answer.Total != len(want) || answer.Limit != 50 || answer.Offset != 0 {
+		t.Errorf("GET /api/v2/covered-repositories answered total %d, limit %d and offset %d, want %d, 50 and 0",
+			answer.Total, answer.Limit, answer.Offset, len(want))
 	}
 }
 
@@ -128,15 +127,13 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		}
 	}
 
-	for _, version := range []string{"/api/v2", "/api/v1"} {
-		target := version + "/covered-repositories?repo=acme/widgets"
-		response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
-		refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
-		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
-			refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
-			t.Errorf("GET %s answered %d %s, want 400 QUERY_KEY_UNKNOWN naming repo and [limit offset session]",
-				target, response.Code, response.Body.String())
-		}
+	const target = "/api/v2/covered-repositories?repo=acme/widgets"
+	response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
+	refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+	if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
+		refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
+		t.Errorf("GET %s answered %d %s, want 400 QUERY_KEY_UNKNOWN naming repo and [limit offset session]",
+			target, response.Code, response.Body.String())
 	}
 }
 
@@ -252,7 +249,7 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			}
 			body := response.Body.String()
 			if test.status == http.StatusOK {
-				answer := apitest.DecodeBody[core.PageForTest[api.CoveredRepositoryForTest]](t, response)
+				answer := apitest.DecodeBody[core.PageForTest[delivery.CoveredRepositoryForTest]](t, response)
 				if got, want := coveredRepos(answer), []string{privateRepo, "acme/widgets"}; !slices.Equal(got, want) {
 					t.Fatalf("answered %q, want %q", got, want)
 				}

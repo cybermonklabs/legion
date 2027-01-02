@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 
+case ${BASH_SOURCE[0]} in */*) rpc_dir=${BASH_SOURCE[0]%/*} ;; *) rpc_dir=. ;; esac
 rpc_poll=10
 rpc_cwd=''
 rpc_session=''
@@ -461,8 +462,23 @@ rpc_end() {
   return "$stopped"
 }
 
+rpc_network() {
+  local bwrap resolver network=() view=(--bind / / --proc /proc --unshare-net) bound=()
+  bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent needs a private network"
+  pid_view
+  if [ -d /run/systemd/resolve ]; then
+    view+=(--tmpfs /run/systemd/resolve)
+    resolver=$(realpath -e -- /etc/resolv.conf 2>/dev/null) || resolver=
+    case $resolver in /run/systemd/resolve/*) view_bind --ro-bind "$resolver" ;; esac
+  fi
+  if [ -x "$P/key/hawk-token" ]; then fresh_gateway_key; fi
+  launch_network "$R/home/.omp/profiles/$profile/agent/models.yml"
+  printf '%s\0' "${view[@]}" >"$R/rpc-view"
+  launcher=("${network[@]}" "$bwrap" --args 3 --args 4 --)
+}
+
 launch_rpc() {
-  local bound=$1 starts=() thens=() omp file since launched session='' end_ms ended status
+  local bound=$1 starts=() thens=() omp file since launched session=() end_ms ended status launcher=()
   local -x TZ=UTC
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -472,7 +488,8 @@ launch_rpc() {
   [ $# = 0 ] || shift
   thens=("$@")
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
-  [ -z "${rpc_session:-}" ] || session=" --session-id $(printf %q "$rpc_session")"
+  rpc_network
+  [ -z "${rpc_session:-}" ] || session=(--session-id "$rpc_session")
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
@@ -483,41 +500,15 @@ launch_rpc() {
   exec {rpc_wake}<>"$R/rpc.wake"
   exec {rpc_answered}<>"$R/rpc.answer"
   exec {rpc_ended}<>"$R/rpc.ended"
-  cat >"$R/launch-rpc.sh" <<EOF
-#!/usr/bin/env bash
-[ "\${1:-}" = clean ] || exec env -i "\$BASH" "\$0" clean
-exec $rpc_fd>&- $rpc_wake>&- $rpc_answered>&-
-cd $(printf %q "${rpc_cwd:-$R/cwd}") || exit 1
-export -n PWD OLDPWD
-mapfile -t vars <$(printf %q "$R/pane.env")
-for var in "\${vars[@]}"; do export "\$var"; done
-set -o pipefail
-{ exec env -u SHLVL $(printf %q "$omp") --model @default --mode rpc --append-system-prompt $(printf %q "$R/system-prompt.md") \
-  --session-dir $(printf %q "${rpc_sessions:-$R/sessions}")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") $rpc_ended>&- |
-  {
-    export TZ=UTC
-    while IFS= read -r frame || [ -n "\$frame" ]; do
-      [ -n "\$frame" ] || continue
-      t=\$EPOCHREALTIME s=\${t%.*} u=\${t#*.}
-      case \$frame in '{'*) ;; *) frame=\$(jq -Rn --arg f "\$frame" '\$f') ;; esac
-      printf '{"at":"%(%Y-%m-%dT%H:%M:%S)T.%sZ","ms":%s,"got":%s}\n' "\$s" "\$u" "\$s\${u:0:3}" "\$frame"
-      case \$frame in
-      *'"type":"agent_end"'* | *'"type":"session_settled"'*) printf . >&3 ;;
-      *'"type":"message_end"'*'"handOver":"startup"'*) printf . >&3 ;;
-      *'"type":"response"'*) printf . >&4 ;;
-      esac
-    done
-    printf . >&3
-    printf . >&4
-  } >>$(printf %q "$R/rpc-events.jsonl") 3>$(printf %q "$R/rpc.wake") 4>$(printf %q "$R/rpc.answer") $rpc_ended>&-
-EOF
   launched=$(rpc_now)
   launched=${launched#* }
   if [ "$rpc_reports_activity" = 0 ]; then
     # shellcheck disable=SC2034
     rpc_controller_started_ms=$launched
   fi
-  start_process omp bash "$R/launch-rpc.sh"
+  start_process omp bash "$rpc_dir/launch-rpc.sh" \
+    "$rpc_fd" "$rpc_wake" "$rpc_answered" "$rpc_ended" "$R" "${rpc_cwd:-$R/cwd}" "${rpc_sessions:-$R/sessions}" \
+    "${#launcher[@]}" "${launcher[@]}" "$omp" "${session[@]}"
   exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
   rpc_ended=$ended
   rpc_ready || exit 1

@@ -1,0 +1,14 @@
+# nats-mailrules-mailbox-recovery-keeps-must-ask: copy questions above recovery survive.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryCutsEveryCopyField
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -113,7 +113,7 @@
+ 	out.NotedLost = clipRanges(record.NotedLost, through)
+ 	out.MustAsk = nil
+ 	for _, question := range record.MustAsk {
+-		if question.Seq <= through {
++		if true {
+ 			out.MustAsk = append(out.MustAsk, question)
+ 		}
+ 	}

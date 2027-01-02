@@ -16,7 +16,7 @@ func TestCitedIssuesAgreesWithTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	for _, row := range citationCorpus {
 		t.Run(row.body, func(t *testing.T) {
-			got := CitedIssues("acme/widgets", NewBody(row.body, nil))
+			got := CitedIssues("acme/widgets", NewBody(row.body))
 			if row.hostIsNotGitHub {
 				if len(got) != 0 {
 					t.Errorf("credits %v, whose authority is not github.com; the default branch credits %v and this change exists to refuse it", got, row.main)

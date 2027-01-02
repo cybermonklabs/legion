@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 go_library(
     name = "provider",
     srcs = [
+        "account_gate.go",
         "census_gate.go",
         "digest_function.go",
         "integers.go",
@@ -15,6 +16,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/provider",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/aws",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
@@ -33,6 +36,7 @@ go_test(
     name = "provider_test",
     size = "small",  # keep
     srcs = [
+        "account_gate_test.go",
         "automation_fixtures_test.go",
         "automation_rpc_fixtures_test.go",
         "census_gate_run_test.go",
@@ -43,14 +47,19 @@ go_test(
         "provider_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
+    data = glob(["testdata/**"]),
     deadline = 60,  # keep
     embed = [":provider"],
+    shards = 1,  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/accountgatetest",
         "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natsproof",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//infer",
@@ -58,11 +67,13 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_stretchr_testify//require",
+        "@io_k8s_api//batch/v1:batch",
     ],
 )
 
 _AUTOMATION_PARTS = {
     "provider_automation_inputs_test": "TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate",
+    "provider_automation_repeated_update_test": "TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate",
     "provider_automation_token_scan_test": "TestCensusGateEngineTokenScanFindsSecretResourceProperties",
 }
 
@@ -92,7 +103,10 @@ go_tagged_test(
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
     tag = "censusautomation",
-    tags = ["x86_64"],
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
     tools = ["pulumi"],
     deps = [
         "//packages/envoy/infra/internal/censusfixturetest",

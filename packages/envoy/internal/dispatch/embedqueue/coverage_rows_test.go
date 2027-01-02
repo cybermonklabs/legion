@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func recountCounts(t *testing.T, database *store.Store) {
-	t.Helper()
-	if err := (CountsDeps{Store: database}).recount(context.Background()); err != nil {
-		t.Fatalf("recount the coverage counts: %v", err)
-	}
-}
-
 func foldCounts(t *testing.T, database *store.Store) {
 	t.Helper()
 	if err := (CountsDeps{Store: database}).fold(context.Background()); err != nil {
@@ -124,10 +117,9 @@ type coverageRouteState struct {
 }
 
 var coverageRouteStates = []coverageRouteState{
-	{"recounted and folded", func(t *testing.T, database *store.Store) { recountCounts(t, database); foldCounts(t, database) }, coverageDeltaBound, nil, false},
-	{"not recounted", func(*testing.T, *store.Store) {}, coverageDeltaBound, nil, false},
-	{"at the delta bound", recountCounts, coverageDeltaBound, nil, false},
-	{"above the delta bound", recountCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind, false},
+	{"folded, then at the delta bound", foldCounts, coverageDeltaBound, nil, false},
+	{"never folded, at the delta bound", func(*testing.T, *store.Store) {}, coverageDeltaBound, nil, false},
+	{"above the delta bound", foldCounts, coverageDeltaBound + 1, ErrCoverageFoldBehind, false},
 	{name: "head at the mark bound with shadowed foreign windows", deltas: coverageDeltaBound, head: true},
 	{name: "head above the mark bound", deltas: coverageDeltaBound + 1, head: true, answers: ErrCoverageFoldBehind},
 }
@@ -137,6 +129,7 @@ func seedRouteState(t *testing.T, state coverageRouteState, size int) *store.Sto
 	database := storetest.Open(t)
 	seedRowsCorpus(t, database, "ROWS", 1, size)
 	if state.head {
+		enqueueLegacyFixtures(t, database)
 		stop := headCoverageWorker(t, database, nil)()
 		waitForHeadCoverage(t, database)
 		stop()
@@ -372,7 +365,8 @@ func TestTheCoverageRouteSendsNoStatementOfMains(t *testing.T) {
 					switch {
 					case sent.sql == mainCoverageQuery || sent.sql == mainRouteCoverageStatement:
 						t.Errorf("identity %q: the route sent main's coverage statement", identity)
-					case strings.HasPrefix(text, "begin"), strings.HasPrefix(text, "set local"), text == "rollback":
+					case strings.HasPrefix(text, "begin"), strings.HasPrefix(text, "set local"), text == "rollback",
+						text == "lock table public.search_upkeep_switched in row share mode":
 					case strings.Contains(text, "from search_upkeep_state where id"), strings.Contains(text, "from server_processes"):
 					case strings.HasPrefix(text, "select"), strings.HasPrefix(text, "with"):
 						reads++
@@ -397,7 +391,6 @@ func TestCoverageReadsAtMostTheDeltaBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedEveryCoverageState(t, database)
-	recountCounts(t, database)
 	topUpDeltas(t, database, coverageDeltaBound)
 
 	requireMainsAnswer(t, database, "100,000 delta rows unfolded")

@@ -24,21 +24,21 @@ const (
 )
 
 type ciStreamReading struct {
-	firstSeq, lastSeq   uint64
-	firstTime, lastTime time.Time
-	epoch               int64
-	delivered           uint64
-	ackFloor            uint64
-	metadataOnly        bool
-	consumerCreated     int64
-	now                 time.Time
-	ruleNow             time.Time
-	maxAge              time.Duration
-	quiet               bool
-	oldest              time.Time
-	oldestFound         bool
-	answer              bus.NotificationStreamState
-	oldEnd, wentBack    bool
+	firstSeq, lastSeq uint64
+	epoch             int64
+	delivered         uint64
+	ackFloor          uint64
+	metadataOnly      bool
+	consumerCreated   int64
+	now               time.Time
+	ruleNow           time.Time
+	maxAge            time.Duration
+	quiet             bool
+	oldest            time.Time
+	oldestFound       bool
+	handBackLost      bool
+	answer            bus.NotificationStreamState
+	oldEnd, wentBack  bool
 }
 
 type ciPosition struct {
@@ -99,7 +99,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
-	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq {
+	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq && !reading.handBackLost {
 		tooOld = false
 	}
 	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {
@@ -163,7 +163,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		return ciGapFinding{position: stored}, nil, nil
 	}
 	finding := findCIGaps(stored, reading, now)
-	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
+	watchLoss := positionKey == bus.DispatchCICopiesPosition
 	if !watchLoss {
 		finding.gaps = nil
 	}
@@ -187,12 +187,9 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	}
 	var counted []ciGap
 	// Count and close only the dedicated copy stream's gaps, including its replaced epoch.
-	var gapEpochs []int64
-	if positionKey == bus.DispatchCICopiesPosition {
-		gapEpochs = []int64{reading.epoch}
-		if finding.recreated && stored.epoch != reading.epoch {
-			gapEpochs = append(gapEpochs, stored.epoch)
-		}
+	gapEpochs := []int64{reading.epoch}
+	if finding.recreated && stored.epoch != reading.epoch {
+		gapEpochs = append(gapEpochs, stored.epoch)
 	}
 	if watchLoss {
 		inserted, gaps, changed, err := storeCIGaps(ctx, tx, finding)
@@ -218,7 +215,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		prefixResolved := !reading.metadataOnly || reading.firstSeq <= finding.position.lastAppliedSeq+1
 		if _, err := tx.Exec(ctx, `update ci_event_gaps set closed_at = $1
 			where closed_at is null and (stream_epoch <> $2 or $3)
-				and ($4::bigint[] is null or stream_epoch = any($4))`, closedAt, reading.epoch, prefixResolved, gapEpochs); err != nil {
+				and stream_epoch = any($4)`, closedAt, reading.epoch, prefixResolved, gapEpochs); err != nil {
 			return ciGapFinding{}, nil, err
 		}
 	}
@@ -304,7 +301,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string, epochs []int64) ([]ciGap, error) {
 	rows, err := tx.Query(ctx, `update ci_event_gaps set counted_at = $1 where counted_at is null
-		and ($2::bigint[] is null or stream_epoch = any($2))
+		and stream_epoch = any($2)
 		returning id, stream_epoch, first_seq, last_seq, gap_from, gap_to`, now, epochs)
 	if err != nil {
 		return nil, err

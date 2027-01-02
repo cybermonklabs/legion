@@ -53,6 +53,7 @@ export interface CardWakeDeps {
   readonly isOwnSession: (session: string) => boolean;
   readonly startupTurnCapMs?: number | undefined;
   readonly record?: ((step: CardWakeStep) => void) | undefined;
+  readonly cardTypes?: readonly string[] | undefined;
 }
 
 export type CardWakeStep =
@@ -126,6 +127,7 @@ export function unreadCards(
 
 export class CardWake {
   readonly #deps: CardWakeDeps;
+  readonly #cardTypes: ReadonlySet<string>;
   #run = 0;
   #runActive = false;
   #startupPhase = true;
@@ -137,6 +139,7 @@ export class CardWake {
 
   constructor(deps: CardWakeDeps) {
     this.#deps = deps;
+    this.#cardTypes = new Set(deps.cardTypes ?? ["envoy-message"]);
   }
 
   deliveryFor(targetedAside: boolean, context: CardWakeContext | undefined): CardDelivery {
@@ -173,7 +176,8 @@ export class CardWake {
     if (
       message.role !== "custom" ||
       !("customType" in message) ||
-      message.customType !== "envoy-message" ||
+      typeof message.customType !== "string" ||
+      !this.#cardTypes.has(message.customType) ||
       !("details" in message)
     ) {
       return;

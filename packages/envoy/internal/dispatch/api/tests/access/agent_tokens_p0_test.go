@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -21,7 +21,7 @@ func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 	browser := model.Actor{}
 	answer := httptest.NewRecorder()
 	explicit := []string{"settings"}
-	if scopes, ok := api.TokenScopesForTest(answer, request, browser, &explicit); !ok || !slices.Equal(scopes, explicit) {
+	if scopes, ok := access.TokenScopesForTest(answer, request, browser, &explicit); !ok || !slices.Equal(scopes, explicit) {
 		t.Fatalf("explicit settings: %q, accepted=%t, response=%s", scopes, ok, answer.Body.String())
 	}
 	for _, actor := range []model.Actor{
@@ -29,14 +29,14 @@ func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 		{Act: &model.ActorAct{Scopes: []string{"person", "p0", "settings"}}},
 	} {
 		answer := httptest.NewRecorder()
-		scopes, ok := api.TokenScopesForTest(answer, request, actor, nil)
+		scopes, ok := access.TokenScopesForTest(answer, request, actor, nil)
 		if !ok || slices.Contains(scopes, "settings") || slices.Contains(scopes, "p0") {
 			t.Fatalf("implicit scopes=%q accepted=%t, want neither settings nor p0", scopes, ok)
 		}
 	}
 	readOnly := []string{"read", "settings"}
 	answer = httptest.NewRecorder()
-	if scopes, ok := api.TokenScopesForTest(answer, request, browser, &readOnly); ok || answer.Code != http.StatusBadRequest {
+	if scopes, ok := access.TokenScopesForTest(answer, request, browser, &readOnly); ok || answer.Code != http.StatusBadRequest {
 		t.Fatalf("read with settings: %q accepted=%t status=%d", scopes, ok, answer.Code)
 	}
 }
@@ -44,7 +44,7 @@ func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 // TestAMintGivesP0OnlyWhereItsMakerNamesIt: a browser's mint that names no scopes holds person and
 // approve, and no p0; one naming person, approve and p0 holds the three; one naming p0 alone holds
 // p0 alone. A token holding person, approve and p0 that mints naming no scopes gives person and
-// approve, and naming person and p0 gives those two. GET /api/v1/me/agent-tokens lists each token
+// approve, and naming person and p0 gives those two. GET /api/v2/me/agent-tokens lists each token
 // with the scopes it holds, p0 among them where it is held.
 func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 	t.Parallel()
@@ -184,7 +184,7 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 			if response.Code >= http.StatusInternalServerError {
 				t.Fatalf("status=%d, want 400 and never a 5xx", response.Code)
 			}
-			apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+			apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.TokenScopesInput.Name())
 		})
 	}
 	apitest.RequireTokensUnchanged(t, handler, before)

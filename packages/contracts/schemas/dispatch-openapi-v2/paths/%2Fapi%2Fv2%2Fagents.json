@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each session the caller may read. Project-based visibility fails closed while private projects exist and the session-project backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding matches it and there is no project evidence for the session. A stored session owner takes precedence over the owner attested by the pod. Each session as the listener describes it (live or unresponsive), with open_asks, the open asks it asked on open issues and on documents, and last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session id. limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
+    "description": "The agent sessions that the caller may read. With no ids and no role: each session of Dispatch's copy of the Envoy listener's session list, at most 5 s old. ids=\u003csession_id\u003e,\u003csession_id\u003e... answers those sessions alone, also one that has ended: a session that is not in the copy is listed where Dispatch holds a record of it. role=\u003crole\u003e, which repeats, answers the sessions that hold one of those roles. ids and role together answer each session that one of them names, once; they take 100 values in all. A session that the caller may not read, one that Dispatch does not know and a role that nobody holds have no item and change nothing else in the answer, so an answer with no item is 200 and not 404. Project-based visibility fails closed while private projects exist and the session-project backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding matches it and there is no project evidence for the session. A stored session owner takes precedence over the owner attested by the pod. Each item has the session as the listener describes it, with open_asks, the open asks it asked on open issues and on documents that the caller can open, and last_activity, the time of its newest event other than a check-in reminder (check_in.reminded, which Dispatch records under the session that it reminds), null for none. from_record is true on a session that the listener knows by its stored record alone, with no registration, and is left out of every other row; such a session takes every delivery mode where its capabilities are empty. held_messages: {count, reason}, the number of messages the session holds because its own message records do not answer, and why, as the session last reported them (PATCH /api/v2/agents/{session_id}); left out while it holds none, and while the session is not live. state is live or unresponsive for a session that runs, as the listener judges its last registration; gone for one that has ended, which the copy no longer holds; and unknown where the listener has not answered, so Dispatch cannot tell. A session that is gone or unknown has its last title, last_seen 0, and no dir, machine, host, role or capability. include=pod, only with ids and not for a read-only or a delegated token, gives each item whose session runs in a pod its pod, with the fields of GET /api/v2/agents/pods. include=asks, only with the person scope, gives each item asks: waiting_on_you, waiting_on_agent and issue_keys, as GET /api/v2/me/asks/by-session counts them for the caller. Where one source fails, the list still answers and unread names the part that it lacks: state, role, pod or asks. Where it names state, the listener has not answered, and a named session of which Dispatch holds no record has no item, though it may run. Where it names role, the listener has not answered, and the sessions that hold the named roles are missing. sort=session_id (the default) lists by session_id in byte order; sort=-last_seen lists the newest heartbeat first, then by session_id; sort=-session_id and sort=last_seen reverse every term of those. A heartbeat moves a session in the order of last_seen, and with offset a session that leaves moves those behind it, so a reader of several pages in that order or with offset can miss a session. In the order of session_id, after=\u003cthe last session_id of a page\u003e starts the next page: it keeps the sessions whose session_id is above it, and it may name a session that has left or never was. after with another sort, or with an offset above 0, is 400 INVALID_INPUT. limit 0 to 200 (default 50, also with ids and role, so a request that names more sends a higher limit) and offset; limit=0 answers the count alone. total is the number of sessions in the list, also with after. More than 100 values and one longer than 2048 bytes are 400 CAP_EXCEEDED, an empty value and include=pod without ids are 400 INVALID_INPUT, and an unknown name in include is 400 INVALID_QUERY. With no ids: 503 ENVOY_UNAVAILABLE where Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as long as the listener has not answered.",
     "operationId": "getApiV2Agents",
     "parameters": [
       {
@@ -9,7 +9,7 @@
         "schema": {
           "default": 50,
           "maximum": 200,
-          "minimum": 1,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -23,6 +23,63 @@
         }
       },
       {
+        "name": "sort",
+        "in": "query",
+        "schema": {
+          "default": "session_id",
+          "enum": [
+            "last_seen",
+            "-last_seen",
+            "session_id",
+            "-session_id"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "after",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "ids",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "role",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "include",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "asks",
+              "pod"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -33,7 +90,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -44,9 +101,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -65,7 +122,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/PageOfAgentResponse"
+              "$ref": "#/components/schemas/AgentsPage"
             }
           }
         }
@@ -94,14 +151,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -110,10 +167,20 @@
       }
     },
     "x-auth": "any",
+    "x-authorities": [
+      {
+        "in": "query",
+        "name": "include",
+        "value": "asks",
+        "scopes": [
+          "person"
+        ]
+      }
+    ],
     "x-list": {
       "default_limit": 50,
       "max_limit": 200,
-      "min_limit": 1
+      "min_limit": 0
     },
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
@@ -124,21 +191,27 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "ENVOY_REFILLING": 503,
       "ENVOY_UNAVAILABLE": 503,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_LIMIT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,

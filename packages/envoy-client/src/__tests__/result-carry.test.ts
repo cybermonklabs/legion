@@ -12,8 +12,8 @@ const commit = "1111111111111111111111111111111111111111";
 const source = "2222222222222222222222222222222222222222";
 const reason = "Only an unrelated guide changed.";
 const line = `carried from ${source}: ${reason}`;
-const freshRoute = "/api/v1/issues/DSP-1/results";
-const route = "/api/v1/issues/DSP-1/result-carries";
+const freshRoute = "/api/v2/issues/DSP-1/results";
+const route = "/api/v2/issues/DSP-1/result-carries";
 const carry = ["result", "--issue", "DSP-1", "--check", "k1", "--commit", commit];
 const argv = [...carry, "--carried-from", source, "--reason", reason];
 const requests: { method: string; path: string; body: unknown }[] = [];
@@ -60,7 +60,7 @@ const server = Bun.serve({
       }
       if (refusal === "not offered") {
         return Response.json(
-          { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
+          { code: "NO_ROUTE", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
           { status: 404 }
         );
       }
@@ -175,6 +175,7 @@ for (const [flag, value] of [
   ["--failed", "0"],
   ["--skipped", "0"],
   ["--excluded", "0"],
+  ["--request-id", "step/run-1"],
 ] as const) {
   test(`dispatch result refuses ${flag} with --carried-from before sending anything`, async () => {
     const { code, stdout } = await run([...argv, flag, value]);

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -89,7 +89,7 @@
+ // InfoOf takes an answer about stream only where the stream's leader gave it: a server that has just started
+ // can answer with a count of nothing.
+ func InfoOf(answer *jetstream.StreamInfo, stream string) (Info, error) {
+-	if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
++	if err := bus.RefuseOtherStream(stream, stream); err != nil {
+ 		return Info{}, err
+ 	}
+ 	if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {

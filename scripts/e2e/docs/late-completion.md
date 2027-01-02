@@ -82,7 +82,7 @@ With an OLD tree the implementer's completion starts the tester, and the tester'
 The panes' working directory is the issue's one jj workspace, which every role of the issue shares, as in a pod.
 Its `@-` is first the implementer's commit, on `legion/<issue>` of an origin of the run's own (a bare git repository), with `legion/<issue>@origin` at that commit, which the implementer's completion in `implementing` is held to;
 that commit is the pull request's head, which every record names.
-The origin takes the branch with a fetch of its own from the workspace, and the workspace then fetches the origin, which leaves both where a push leaves them and runs no pre-push hook: a run's own origin under `TMPDIR` publishes nothing for a pod's leak guard (`/opt/legion/bin/git`) to read.
+The origin takes the branch with a fetch of its own from the workspace, and the workspace then fetches the origin, which leaves both where a push leaves them.
 Step 2 then puts the tester's commit on top of it, pushed nowhere.
 
 | step | driven by | read back as |
@@ -243,7 +243,7 @@ The invalid CLI invocation must exit 2 before a host starts.
 ```sh
 python3 -c 'import ast,pathlib; ast.parse(pathlib.Path("scripts/e2e/lib/two-tree-required-pairings.py").read_text())'
 preflight=$(mktemp -d "$TMPDIR/late-completion-preflight.XXXXXXXX")
-go -C packages/daemon test -c -tags=e2e -o "$preflight/daemon.test" ./internal/daemon
+go -C packages/daemon test -c $(packages/envoy/scripts/nats-server-stamp.sh) -tags=e2e -o "$preflight/daemon.test" ./internal/daemon
 bash scripts/e2e/late-completion.sh --via-support
 ```
 

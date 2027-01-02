@@ -554,7 +554,7 @@ func task3RunCLIResult(t *testing.T, h *proofHistory, pairs []task3Pair, config 
 		config.registry = task3Registry(t, entries...)
 	}
 	t.Setenv("EVENT_JOBS_LEAN_WORK", t.TempDir())
-	t.Setenv("EVENT_JOBS_LEAN_READERS", "1")
+	t.Setenv("EVENT_JOBS_LEAN_READERS", fmt.Sprint(max(config.readers, 1)))
 	t.Setenv("EVENT_JOBS_LEAN_TREES", "1")
 	t.Setenv("EVENT_JOBS_LEAN_ENVIRONMENTS", config.registry)
 	makeReader := newLeanEnvFromSettings
@@ -796,6 +796,42 @@ func TestMergeProofsRefusesAPairThatIsNoWholeObjectID(t *testing.T) {
 				err := runMergeProofsWithEnv(t.Context(), t.TempDir(), strings.NewReader(pair+"\n"), io.Discard, &leanEnv{})
 				if err == nil || !strings.HasPrefix(err.Error(), "line 1: ") {
 					t.Errorf("a pair with %s in a %d-digit id: %v, want its line refused", name, len(whole), err)
+				}
+			}
+		}
+	}
+}
+
+func TestMergeProofsTakesAKeptCommitIDInLowerCaseAlone(t *testing.T) {
+	t.Parallel()
+	source := mergeProofSource{Repository: "example/proofs", RepositoryID: 7}
+	row := func(sha, firstParent string) error {
+		kept := mergeProofStoreRow{Repo: source.Repository, RepositoryID: &source.RepositoryID, PRState: noPull, RunAt: factsAt(1).Format(millisLayout)}
+		kept.SHA, kept.FirstParent, kept.Evidence, kept.Files = sha, firstParent, noProofSources, []mergeProofFile{}
+		return kept.validate(source)
+	}
+	for _, whole := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
+		for place, take := range map[string]func(id string) error{
+			"the pin of a Lake package": func(id string) error {
+				return leanRegistryEntry{Sources: leanPackageSources{Packages: []leanPackagePin{
+					{Dir: task3PackageDir, URL: "https://example.test/dep", Commit: id},
+				}}}.validatePackages()
+			},
+			"an attempt of the journal": func(id string) error {
+				dir := t.TempDir()
+				data := fmt.Sprintf(`{"version":1,"attempts":{%q:{"count":1}}}`, id)
+				if err := os.WriteFile(filepath.Join(dir, "merge-proofs-journal-7.json"), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_, err := openMergeProofJournal(dir, source.RepositoryID)
+				return err
+			},
+			"the commit of a stored row":       func(id string) error { return row(id, whole) },
+			"the first parent of a stored row": func(id string) error { return row(whole, id) },
+		} {
+			for id, taken := range map[string]bool{whole: true, "A" + whole[1:]: false} {
+				if err := take(id); (err == nil) != taken {
+					t.Errorf("%s, %s: %v, want taken %t", place, id, err, taken)
 				}
 			}
 		}

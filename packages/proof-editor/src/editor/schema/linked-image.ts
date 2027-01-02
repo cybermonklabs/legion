@@ -11,7 +11,7 @@ import {
 import type { MarkSchema, NodeSchema } from "@milkdown/kit/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { Processor } from "unified";
-import { dispatchHrefAttribute } from "../../dispatch-links";
+import { dispatchHref, dispatchHrefAttribute } from "../../dispatch-links";
 import { sanitizeLinkHref } from "./headless-schemas";
 
 type MdastNode = {
@@ -107,14 +107,9 @@ export function remarkLinkedImages(this: Processor) {
 // any page, so only a dispatch:// address makes an element such a one.
 function drawnAddress(element: Element): string | undefined {
   return (
-    dispatchAddress(element, "data-dispatch-picture") ??
-    dispatchAddress(element, "data-dispatch-doc-picture")
+    dispatchHref(element.getAttribute("data-dispatch-picture")) ??
+    dispatchHref(element.getAttribute("data-dispatch-doc-picture"))
   );
-}
-
-function dispatchAddress(element: Element, attribute: string): string | undefined {
-  const address = element.getAttribute(attribute);
-  return address?.startsWith("dispatch://") ? address : undefined;
 }
 
 // A copy out of Chromium holds, right after a picture that did not load, the browser's own drawing
@@ -181,7 +176,7 @@ function drawnAttributes(picture: Element): Attrs {
   return { src: drawnAddress(drawn), ...(title ? { title } : {}) };
 }
 
-function sameAddress(one: string, other: string): boolean {
+export function sameAddress(one: string, other: string): boolean {
   const resolved = (address: string) =>
     URL.canParse(address, window.location.href)
       ? new URL(address, window.location.href).href
@@ -192,10 +187,11 @@ function sameAddress(one: string, other: string): boolean {
 // Editor copies keep unresolved references; comment copies make their resolved paths absolute.
 function anchorLink(anchor: Element, nativePath: NativeLinkPath | undefined): string {
   const href = anchor.getAttribute("href") ?? "";
-  const reference = dispatchAddress(anchor, "data-dispatch-href");
-  const drawn = reference === undefined ? undefined : drawnAnchor(reference, null, nativePath);
-  return reference !== undefined && drawn !== undefined && sameAddress(drawn.href ?? "", href)
-    ? reference
+  const attribute = anchor.getAttribute("data-dispatch-href");
+  const written = dispatchHref(attribute) ?? attribute;
+  const drawn = drawnAnchor(written, null, nativePath);
+  return written !== null && drawn !== undefined && sameAddress(drawn.href ?? "", href)
+    ? written
     : href;
 }
 
@@ -214,7 +210,7 @@ function pictureLink(picture: Element, nativePath: NativeLinkPath | undefined): 
     : {};
 }
 
-export type NativeLinkPath = (reference: string) => string | undefined;
+export type NativeLinkPath = (address: string) => string | undefined;
 
 export function linkedImageAnchor(
   image: ProseMirrorNode,
@@ -231,11 +227,15 @@ function drawnAnchor(
 ): Readonly<Record<string, string | null>> | undefined {
   if (!link) return undefined;
   const href = sanitizeLinkHref(link);
-  const dispatch = dispatchHrefAttribute(link);
-  const reference = dispatch["data-dispatch-href"];
+  const reference = dispatchHref(link);
   if (href === "" && reference === undefined) return undefined;
-  const path = reference === undefined ? undefined : nativePath?.(reference);
-  return { href: path ?? href, title: linkTitle || null, ...dispatch };
+  const written = reference ?? link;
+  const path = nativePath?.(written);
+  return {
+    href: path ?? href,
+    title: linkTitle || null,
+    ...(path === undefined ? dispatchHrefAttribute(link) : { "data-dispatch-href": written }),
+  };
 }
 
 export function linkedImageNodeSpec(

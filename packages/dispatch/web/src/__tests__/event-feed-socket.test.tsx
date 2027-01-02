@@ -3,6 +3,7 @@ import {
   focusManager,
   QueryClient,
   QueryClientProvider,
+  type QueryKey,
   QueryObserver,
   useQuery,
 } from "@tanstack/react-query";
@@ -16,7 +17,10 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
+import { credentialPendingQuery } from "../api/credential-pending";
+import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
@@ -24,15 +28,20 @@ import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../a
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
+import { issueReferenceCountsQuery } from "../api/reference-reads";
 import type {
   AuthenticatedUser,
   DispatchEvent,
   LegionIssueResponse,
   LiveServerFrame,
 } from "../api/types";
-import { credentialPendingQuery } from "../features/credentials/pending";
 import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";
+import { referencesOfKindQuery, referencesQuery } from "../features/refs/reference-queries";
+import {
+  referencedByCountQuery,
+  referencedByPagesQuery,
+} from "../features/refs/referenced-by-pages";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
@@ -351,6 +360,153 @@ test.each(["1800000000000", "3", "0"])(
 );
 
 const advance = (ms: number) => tick(ms, 50);
+
+const checkInReads = [
+  issueCheckInQuery("CORE-1").queryKey,
+  threadRemindersQuery("CORE-1", "comment-1").queryKey,
+  checkInThreadsKey,
+];
+
+test("a reconnect with complete replay keeps the check-in and its Inbox rows in place", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  const client = newClient();
+  for (const key of checkInReads) client.setQueryData(key, "previously readable");
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+  try {
+    const { socket, sub } = openFeed("5", true);
+    act(() => socket.drop(1006));
+    const shown = checkInReads.map(() => "previously readable");
+    expect(checkInReads.map((key) => client.getQueryData(key))).toEqual(shown);
+
+    await waitFor(() => expect(sockets.sockets).toHaveLength(2));
+    const restarted = sockets.latest();
+    act(() => restarted.open());
+    expect(restarted.subscribed("events").resume).toEqual({ since: "5" });
+    receive(restarted, { type: "events_start", sub, since: "5", replay_complete: true });
+    expect(checkInReads.map((key) => client.getQueryData(key))).toEqual(shown);
+  } finally {
+    hook.unmount();
+    random.mockRestore();
+    realClock();
+  }
+});
+
+test.each(["access change", "incomplete restart", "access change during a restart"])(
+  "%s discards old Done, Steps and check-in answers before refreshing the cache",
+  async (boundary) => {
+    jest.useFakeTimers();
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    const keys = [doneIssuesKey("CORE"), ["issue", "CORE-1", "steps"], ...checkInReads];
+    const reads = keys.map((queryKey) => {
+      const old = Promise.withResolvers<string>();
+      const duringRestart = Promise.withResolvers<string>();
+      const fresh = Promise.withResolvers<string>();
+      let calls = 0;
+      queryClient.setQueryData(queryKey, "previously readable");
+      const observer = new QueryObserver(queryClient, {
+        queryKey,
+        queryFn: () => {
+          calls += 1;
+          if (calls === 1) return old.promise;
+          return boundary === "access change during a restart" && calls === 2
+            ? duringRestart.promise
+            : fresh.promise;
+        },
+      });
+      const stop = observer.subscribe(() => {});
+      const pending = observer.refetch();
+      return { queryKey, old, duringRestart, fresh, stop, pending, calls: () => calls };
+    });
+    const issue = ["issue", "CORE-1"];
+    queryClient.setQueryData(issue, "still readable");
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    try {
+      const { socket, sub } = openFeed("5", true);
+      expect(reads.map(({ calls }) => calls())).toEqual(keys.map(() => 1));
+      const current = boundary === "access change" ? socket : rotate();
+      if (boundary !== "access change") {
+        receive(current, { type: "events_start", sub, since: "6", replay_complete: false });
+        if (boundary === "access change during a restart") await advance(1);
+      }
+      if (boundary !== "incomplete restart") {
+        receive(
+          current,
+          eventFrame(sub, {
+            ...quietEvent(7),
+            payload: { change: "person_removed", project: "OTHER" },
+            project: "OTHER",
+            type: "project.access_changed",
+          } as DispatchEvent)
+        );
+      }
+      for (const { queryKey, old, duringRestart } of reads) {
+        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+        old.resolve("obsolete authorized response");
+        duringRestart.resolve("obsolete response from before the revoke frame");
+      }
+      await advance(MIN_REFETCH_INTERVAL_MS + 300);
+      for (const { queryKey, calls, fresh } of reads) {
+        expect(calls()).toBe(boundary === "access change during a restart" ? 3 : 2);
+        expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+        fresh.resolve("fresh restricted response");
+      }
+      await advance(1);
+      for (const { queryKey } of reads) {
+        expect(queryClient.getQueryData<string>(queryKey)).toBe("fresh restricted response");
+      }
+      expect(queryClient.getQueryData<string>(issue)).toBe("still readable");
+    } finally {
+      hook.unmount();
+      for (const { stop, old, duringRestart, fresh, pending } of reads) {
+        stop();
+        old.resolve("obsolete authorized response");
+        duringRestart.resolve("obsolete response from before the revoke frame");
+        fresh.resolve("fresh restricted response");
+        await pending;
+      }
+      realClock();
+    }
+  }
+);
+
+test.each(["an ended subscription", "a closed socket"])(
+  "%s clears access-sensitive answers before the replacement feed starts",
+  async (gap) => {
+    jest.useFakeTimers();
+    const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+    const key = doneIssuesKey("CORE");
+    const old = Promise.withResolvers<string>();
+    const replacement = Promise.withResolvers<string>();
+    const fetch = jest.fn().mockReturnValueOnce(old.promise).mockReturnValue(replacement.promise);
+    queryClient.setQueryData(key, "private work from the earlier grant");
+    const observer = new QueryObserver(queryClient, { queryKey: key, queryFn: fetch });
+    const stop = observer.subscribe(() => {});
+    const pending = observer.refetch();
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    try {
+      const { socket, sub } = openFeed("5", true);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      if (gap === "an ended subscription") {
+        receive(socket, { type: "ended", sub, reason: "behind" });
+      } else {
+        act(() => socket.drop(1006));
+      }
+      expect(queryClient.getQueryData(key), "cleared when the old feed ends").toBeUndefined();
+      old.resolve("late private work from the earlier grant");
+      await advance(10);
+      expect(queryClient.getQueryData(key), "the late old answer was discarded").toBeUndefined();
+    } finally {
+      hook.unmount();
+      stop();
+      old.resolve("late private work from the earlier grant");
+      replacement.resolve("authorized replacement");
+      await pending;
+      queryClient.clear();
+      realClock();
+    }
+  }
+);
 
 const PLANNING: LegionIssueResponse = planningBody;
 
@@ -1062,10 +1218,27 @@ test("a refresh owed to a list removed mid-load is not paid by its replacement, 
   }
 });
 
-test("a resume whose replay Dispatch says is complete refreshes nothing, and one that is not refreshes everything", async () => {
+test("a resume whose replay Dispatch says is complete refreshes nothing and keeps the lists of references, and one that is not refreshes everything and drops them", async () => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
   const wholeCache = countWholeCacheRefreshes(queryClient);
+  const listed = (read: string) => ({ edges: [], node: { id: "CORE-1", kind: "issue" }, read });
+  const read = jest.fn(async () => listed("again"));
+  const lists = [
+    referencedByPagesQuery("dispatch://CORE-1", "details").queryKey,
+    referencedByCountQuery("dispatch://CORE-1", "details").queryKey,
+    referencesQuery("dispatch://CORE-1/spec#b-1").queryKey,
+    referencesOfKindQuery("dispatch://CORE-1", "blocked_by").queryKey,
+    issueReferenceCountsQuery("CORE-9").queryKey,
+  ].map((queryKey: QueryKey) => {
+    queryClient.setQueryData(queryKey, listed("before"));
+    const stop = new QueryObserver(queryClient, { queryFn: read, queryKey }).subscribe(() => {});
+    return {
+      held: () => queryClient.getQueryData<ReturnType<typeof listed>>(queryKey)?.read,
+      stop,
+    };
+  });
+  const held = () => lists.map((list) => list.held());
   const hook = renderHook(() => useEventFeed({ wholeCacheRefreshMs: 100 }), {
     wrapper: wrapperFor(queryClient),
   });
@@ -1073,6 +1246,8 @@ test("a resume whose replay Dispatch says is complete refreshes nothing, and one
     const { socket, sub } = openFeed("4");
     receive(socket, eventFrame(sub, issueUpdated(5)));
     await advance(150);
+    const before = held();
+    read.mockClear();
 
     act(() => socket.restart());
     await waitFor(() => expect(sockets.latest()).not.toBe(socket));
@@ -1082,15 +1257,21 @@ test("a resume whose replay Dispatch says is complete refreshes nothing, and one
     receive(again, { type: "events_start", sub, since: "5", replay_complete: true });
     await advance(400);
     expect(wholeCache.count()).toBe(0);
+    expect(held()).toEqual(before);
+    expect(read).not.toHaveBeenCalled();
 
     act(() => again.restart());
     await waitFor(() => expect(sockets.latest()).not.toBe(again));
     const third = sockets.latest();
     act(() => third.open());
+    expect(held()).toEqual(before);
     receive(third, { type: "events_start", sub, since: "2", replay_complete: false });
+    expect(held()).toEqual(lists.map(() => undefined));
     await waitFor(() => expect(wholeCache.count()).toBe(1));
+    await waitFor(() => expect(held()).toEqual(lists.map(() => "again")));
   } finally {
     hook.unmount();
+    for (const { stop } of lists) stop();
     wholeCache.restore();
     realClock();
   }
