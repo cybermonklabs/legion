@@ -524,7 +524,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		identity = &made
 	}
 	_, runsAgent := launcher.(agentRunner)
-	signsIn := r.paneBroker != nil && r.dispatchURL != "" && spec.AgentProgram != "" && runsAgent
+	signsIn := backend != runtime.BackendCodex && r.paneBroker != nil && r.dispatchURL != "" && spec.AgentProgram != "" && runsAgent
 	var registrar string
 	if signsIn {
 		if registrar, err = r.paneRegistrar(ctx, spec.Claim); err != nil {
