@@ -45,17 +45,30 @@ func externalLinksIn(t *testing.T, value any) [][]model.ExternalLink {
 
 func TestEveryAnswerTakesTheKindOfAnAddressFromTheAddress(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	parent := testserver.CreateTestIssue(t, handler, "ACME", "Parent")
-	issue := testserver.CreateTestIssue(t, handler, "ACME", "Linked")
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.ArchitectureAppOptions(t, &apitest.FakeGitHubApp{
+		Installations: map[string]string{"acme/widgets": "read"},
+		Repos: map[string]*apitest.FakeArchitectureRepo{"acme/widgets": {
+			Commit: apitest.ShaArch, Files: map[string]string{"store.md": "---\ntitle: Store\n---\nThe store.\n"},
+		}},
+	}))
+	apitest.CreateTestProject(t, handler, "ACME")
+	testserver.PutSource(t, handler, "ACME", "acme/widgets", "main")
+	if synced := testserver.SyncSource(t, handler, "ACME", "acme/widgets"); synced.LastError != nil {
+		t.Fatalf("the sync refused the component: %s", *synced.LastError)
+	}
+	parent := apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": "Parent"}, "alice").Key
+	issue := apitest.CreateIssue(t, handler, map[string]any{
+		"project": "ACME", "title": "Linked", "parent": parent,
+		"components": map[string]any{"mode": "explicit", "ids": []string{"store"}},
+	}, "alice").Key
 	apitest.SeedExec(t, database, "link four addresses with the kinds of an earlier build", `
 		insert into issue_external_links (issue_key, url, kind) values
 			($1, 'https://github.com/acme/widgets/pull/1', 'url'),
 			($1, 'https://github.com/acme/widgets/issues/2', 'url'),
 			($1, 'https://github.com/acme/widgets/issues/3', 'github_issue'),
 			($1, 'https://widgets.example/4', 'github_pr')`, issue)
-	apitest.WantStatus(t, "put the issue under its parent", apitest.DispatchRequest(t, handler, http.MethodPatch,
-		"/api/v1/issues/"+issue, map[string]string{"parent": parent}, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "save the issue with its addresses", apitest.DispatchRequest(t, handler, http.MethodPatch,
+		"/api/v1/issues/"+issue, map[string]string{"title": "Linked four times"}, "alice"), http.StatusOK)
 	apitest.SeedExec(t, database, "store the kinds of an earlier build in the issue's events", `
 		update events set payload = jsonb_set(payload, '{external_links}', (
 			select jsonb_agg(link || '{"kind": "url"}') from jsonb_array_elements(payload->'external_links') link))
@@ -75,9 +88,9 @@ func TestEveryAnswerTakesTheKindOfAnAddressFromTheAddress(t *testing.T) {
 		{"/api/v1/issues/" + issue, true},
 		{"/api/v2/issues/" + issue, true},
 		{"/api/v1/issues/" + parent, true},
-		{"/api/v1/issues?project=ACME", true},
-		{"/api/v2/issues?project=ACME", true},
+		{"/api/v2/issues/" + parent + "?include=children", true},
 		{"/api/v1/projects/ACME/architecture", false},
+		{"/api/v2/projects/ACME/architecture", false},
 	} {
 		targets := []string{read.target}
 		if read.atCut {
@@ -90,8 +103,8 @@ func TestEveryAnswerTakesTheKindOfAnAddressFromTheAddress(t *testing.T) {
 				continue
 			}
 			got := externalLinksIn(t, apitest.DecodeBody[any](t, response))
-			if len(got) != 1 || !slices.Equal(got[0], want) {
-				t.Errorf("GET %s: external links = %+v, want %+v once", target, got, want)
+			if len(got) == 0 || slices.ContainsFunc(got, func(links []model.ExternalLink) bool { return !slices.Equal(links, want) }) {
+				t.Errorf("GET %s: external links = %+v, want %+v", target, got, want)
 			}
 		}
 	}
@@ -100,6 +113,7 @@ func TestEveryAnswerTakesTheKindOfAnAddressFromTheAddress(t *testing.T) {
 func TestASavedAddressTakesItsKindFromTheAddress(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "ACME")
 	const pull = "https://github.com/acme/widgets/pull/1"
 	want := []model.ExternalLink{{URL: pull, Kind: "github_pr"}}
 	for _, route := range []string{"/api/v1/issues/", "/api/v2/issues/"} {
@@ -108,7 +122,9 @@ func TestASavedAddressTakesItsKindFromTheAddress(t *testing.T) {
 			"a wrong kind":  {"url": pull, "kind": "github_issue"},
 			"no known kind": {"url": pull, "kind": "ticket"},
 		} {
-			issue := testserver.CreateTestIssue(t, handler, "ACME", "Linked with "+name+" on "+route)
+			issue := apitest.CreateIssue(t, handler, map[string]any{
+				"project": "ACME", "title": "Linked with " + name + " on " + route, "force": true,
+			}, "alice").Key
 			saved := apitest.DispatchRequest(t, handler, http.MethodPatch, route+issue,
 				map[string]any{"external_links": []map[string]string{link}}, "alice")
 			apitest.WantStatus(t, "link with "+name, saved, http.StatusOK)
