@@ -371,6 +371,12 @@ func runtimeLand(t *testing.T) {
 			runtimeLandOpenGatesOnly(t)
 		})
 	}
+	if runtimeSelect(t, "land", "stop") {
+		t.Run("stop", func(t *testing.T) {
+			t.Parallel()
+			runtimeLandStop(t)
+		})
+	}
 }
 
 func runtimeLandTestedHeads(t *testing.T) {

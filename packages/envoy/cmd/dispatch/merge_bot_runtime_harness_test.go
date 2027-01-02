@@ -156,6 +156,7 @@ type runtimeScenario struct {
 	Overflowed                []int
 	NoRecordRow               []int
 	CompletedReadAgo          time.Duration
+	BeforeAnswer              func(h *mergeBotRuntime, r *http.Request, body []byte, status int)
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
