@@ -750,7 +750,7 @@ func (b *PlanBackend) withholdUnlandedReasons(ctx context.Context, plan *goingpl
 	reasons, told := b.landedReasons(landings, plan.Number), false
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
-		if row.Reason != "" && row.Reason != goingRowRefusedWords && row.Reason != reasons[row.Number] {
+		if row.Reason != "" && row.Reason != goingRowRefusedWords && row.Reason != GoingWordsHidden && row.Reason != reasons[row.Number] {
 			row.Reason, told = goingRowRefusedWords, true
 		}
 	}
