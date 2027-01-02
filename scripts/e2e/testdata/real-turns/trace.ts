@@ -2,10 +2,11 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 
-const output = '/work/out/case';
+const output = process.env.REAL_TURN_TRACE_OUTPUT ?? '/work/out/case';
 const pin = 'd7d2e97f787bf3c8d3c3c126726a505ffcf18b11';
 const arm = `${output}/drop.json`;
-let dropped = false;
+let dropped: { key: string; session?: string; answered: boolean } | undefined;
+const sessionsByBinding = new Map<string, string>();
 let connection = 0;
 
 function record(kind: string, fields: object) {
@@ -33,15 +34,19 @@ function workerStream(upstream: URL) {
         left = lines.pop() ?? '';
         for (const line of lines) {
           const frame = object(line);
-          if (fromDaemon && frame.type === 'prompt' && frame.taskLaunch) {
+          if (fromDaemon && frame.type === 'prompt' && (frame.taskLaunch || frame.deliveryId === dropped?.key)) {
             const task = frame.taskLaunch;
             const target = !dropped && existsSync(arm) ? object(readFileSync(arm, 'utf8')) : {};
-            const drop = task.issue === target.issue && typeof frame.message === 'string' &&
-              frame.message.includes(target.marker ?? '\0') && typeof frame.deliveryId === 'string';
-            record('stream-prompt', { conn: id, drop, task, delivery: frame.deliveryId, text: frame.message });
+            const key = frame.deliveryId;
+            if (!dropped && task?.issue === target.issue && typeof frame.message === 'string' &&
+                frame.message.includes(target.marker ?? '\0') && typeof key === 'string') {
+              dropped = { key, session: sessionsByBinding.get(key), answered: false };
+            }
+            const drop = dropped !== undefined && !dropped.answered && key === dropped.key;
+            record('stream-prompt', { conn: id, drop, task, delivery: key, text: frame.message });
             if (drop) {
-              dropped = true;
               from.write(JSON.stringify({ type: 'response', id: frame.id, command: 'prompt', success: true }) + '\n');
+              record('relay-transport-ack', { conn: id, delivery: key, request: frame.id });
               continue;
             }
           }
@@ -103,6 +108,12 @@ function requests(door: string, upstream: URL) {
               session: sent.sessionId, carried: sent.carried, forget: sent.forget,
               authorization: sent.taskLaunch, delivery: got.deliveryId, task: got.task,
               wait: got.wait, ended: got.ended });
+            if (dropped && !dropped.answered && path === '/legion/v1/claims/task' && status === 200 &&
+                !sent.taskLaunch && sent.sessionId && sent.sessionId === (dropped.session ?? sessionsByBinding.get(dropped.key)) &&
+                got.deliveryId === dropped.key && typeof got.task === 'string' && got.task.length > 0) {
+              dropped.answered = true;
+              record('relay-plugin-recovered', { asked, session: sent.sessionId, claim: sent.claimToken, delivery: got.deliveryId });
+            }
           } else if (start) {
             record('dispatch-task-read', { asked, status, session: decodeURIComponent(path.split('/')[4]),
               issue: got.issue, key: got.task_key, attempt: got.attempt, launch: got.launch,
@@ -111,6 +122,9 @@ function requests(door: string, upstream: URL) {
             record('dispatch-binding', { asked, status, issue: binding[1], attempt: binding[2],
               launch: Number(binding[3]), session: sent.session, binding: sent.binding_id,
               text: got.task_text?.text, readAt: got.task_text?.read_at });
+            if (status !== undefined && status >= 200 && status < 300 && sent.session && sent.binding_id) {
+              sessionsByBinding.set(sent.binding_id, sent.session);
+            }
           } else if (subscribe) {
             record('envoy-registration', { asked, status, session: sent.session_id,
               hasDelivery: !!got.delivery });

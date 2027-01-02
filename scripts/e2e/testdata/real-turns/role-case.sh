@@ -164,14 +164,6 @@ prompts() {
   fi
 }
 
-prompts_ready() {
-  local role
-  for role in implementer reviewer merger; do
-    [[ -s $evidence/$role-prompts.json ]] || return 1
-  done
-  [[ $case_name == implementer-without-tester || -s $evidence/tester-prompts.json ]]
-}
-
 start_head=$(jq -er .head.sha "$evidence/pull-before.json")
 work_branch=$(jq -er .head.ref "$evidence/pull-before.json")
 deadline=$((SECONDS + wait_seconds))
@@ -193,9 +185,7 @@ while (( SECONDS < deadline )); do
   done
   if github "repos/acme/widgets/pulls/$pull" >"$evidence/loop-pull.json" &&
      head=$(jq -er .head.sha "$evidence/loop-pull.json") && [[ $head != "$start_head" ]] &&
-     [[ -s $evidence/$merge_role-history.json && -s $evidence/$decision_role-history.json &&
-        -s $evidence/$merge_role-prompts.json && -s $evidence/$decision_role-prompts.json ]] &&
-     prompts_ready &&
+     [[ -s $evidence/$merge_role-history.json && -s $evidence/$decision_role-history.json ]] &&
      dispatch_read "/api/v1/issues/$issue/results?check=role-base-merge&at=$head" >"$evidence/loop-results.json" &&
      jq -e --arg head "$head" 'any(.checks[]?.results[]?; .commit_sha == $head)' "$evidence/loop-results.json" >/dev/null; then
     break
@@ -204,7 +194,8 @@ while (( SECONDS < deadline )); do
 done
 
 git -C "$repo" fetch -q origin "refs/heads/$work_branch" refs/heads/main
-receipt snapshot
+receipt snapshot-inputs
 if [[ $control == harness-writer ]]; then
   receipt harness-control
 fi
+receipt judge

@@ -17,6 +17,7 @@ RUNNER = ROOT / 'scripts/e2e/staging-run.ts'
 ISSUE = re.compile(r'ACME-[1-9][0-9]*\Z')
 WAIT_MARK = 'silence-live/willow-deadline'
 BEGIN = 'A task of yours waits, and you have not started it.'
+FORMER_SILENCE_SECONDS = 30 * 60
 
 
 class Missing(Exception):
@@ -335,36 +336,58 @@ def legacy():
         keep(case.dir / 'cedar-before-recovery.json', case.get('conversation', 'cedar'))
         process_before = keep(case.dir / 'cedar-agents-before.json', case.get('agents'))
         boot = keep(case.dir / 'daemon-before-plugin.json', case.get('daemon'))
-        answer = until('Cedar plugin got a response to its own task request', 900, lambda: next((row for row in
-            wire('claim-http') if row['path'] == '/legion/v1/claims/task' and
-            row.get('session') == cedar['session'] and row.get('delivery') == prompt['delivery'] and
-            not row.get('authorization') and row['asked'] >= prompt['at']), None), failure=AssertionError)
-        keep(case.dir / 'cedar-plugin-reply.json', answer)
-        need(answer['status'] == 200 and answer['task'] == prompt['text'] and answer['claim'] == before['token'],
-             'the plugin did not get the exact stored delivery and text')
-        daemon_log = kubectl('logs', 'deployment/legion-daemon')
-        (case.dir / 'daemon-plugin-recovery.log').write_text(daemon_log)
-        decisions = [row for line in daemon_log.splitlines() if line.startswith('{')
-                     and (row := json.loads(line)).get('msg') == "api: answered a claim's ask for its task"
-                     and row.get('session') == cedar['session'] and row.get('delivery') == prompt['delivery']]
-        need(any(row.get('rule') == 'D3' for row in decisions), 'the daemon did not identify the answer as its stored task')
-        heard = case.tell('cedar-next', 'cedar')
-        need(any(row['at'] >= answer['asked'] and answer['task'].rstrip() in row['text'] for row in heard),
-             'the conversation did not take its next work from the plugin answer')
-        keep(case.dir / 'cedar-next-prompt.json', heard)
-        until('the next assignment was reported by Cedar', 600, lambda: case.reported('cedar-next'))
-        after = need(case.claim(cedar['session']), 'Cedar disappeared after its next assignment')
-        stable(before, after, 'plugin recovery')
-        process_after = keep(case.dir / 'cedar-agents-after.json', case.get('agents'))
-        def pids(rows):
-            return next((row['pids'] for row in rows if row['agent'] == 'cedar'), [])
-        need(pids(process_before) and pids(process_before) == pids(process_after), 'Cedar’s process restarted')
-        need(case.get('daemon')['start'] == boot['start'], 'plugin recovery used a different daemon process')
+        cutoff = epoch(before['lastTurnEnd']) + FORMER_SILENCE_SECONDS
+        keep(case.dir / 'former-silence-deadline.json', {
+            'lastTurnEnd': before['lastTurnEnd'], 'cutoff': cutoff, 'originalDelivery': prompt['delivery'],
+        })
+
         def sent_to_cedar():
-            return [row for row in wire('stream-prompt') if for_launch(row['task'], pending_attempt, pending_launch)]
-        need(len(sent_to_cedar()) == 1, 'the daemon sent Cedar another stream prompt for the dropped launch')
-        case.snapshot('plugin-recovery', 'cedar')
-        say('Cedar recovered the dropped assignment on its original session; Willow waits for its deadline')
+            return [row for row in wire('stream-prompt') if row.get('delivery') == prompt['delivery'] or
+                    (row.get('task') or {}).get('task') == pending_attempt['task_key']]
+
+        recovery_error = None
+        try:
+            answer = until('Cedar plugin got a response to its own task request', max(900, cutoff - time.time() + 90),
+                           lambda: next((row for row in wire('claim-http')
+                                         if row['path'] == '/legion/v1/claims/task' and
+                                         row.get('session') == cedar['session'] and
+                                         row.get('delivery') == prompt['delivery'] and
+                                         not row.get('authorization') and row['asked'] >= prompt['at']), None),
+                           failure=AssertionError)
+            keep(case.dir / 'cedar-plugin-reply.json', answer)
+            need(answer['status'] == 200 and answer['task'] == prompt['text'] and answer['claim'] == before['token'],
+                 'the plugin did not get the exact stored delivery and text')
+            need(any(row.get('delivery') == prompt['delivery'] and row.get('session') == cedar['session']
+                     for row in wire('relay-plugin-recovered')),
+                 'the relay did not observe recovery of its original dropped key')
+            daemon_log = kubectl('logs', 'deployment/legion-daemon')
+            (case.dir / 'daemon-plugin-recovery.log').write_text(daemon_log)
+            decisions = [row for line in daemon_log.splitlines() if line.startswith('{')
+                         and (row := json.loads(line)).get('msg') == "api: answered a claim's ask for its task"
+                         and row.get('session') == cedar['session'] and row.get('delivery') == prompt['delivery']]
+            need(any(row.get('rule') == 'D3' for row in decisions), 'the daemon did not identify the answer as its stored task')
+            heard = case.tell('cedar-next', 'cedar')
+            starts = [row for row in heard if row['at'] >= answer['asked'] and answer['task'].rstrip() in row['text']]
+            need(starts, 'the conversation did not take its next work from the plugin answer')
+            need(all(row['drop'] for row in sent_to_cedar() if row['at'] <= starts[0]['at']),
+                 'a stream send reached Cedar before its recovered work')
+            keep(case.dir / 'cedar-next-prompt.json', heard)
+            until('the next assignment was reported by Cedar', 600, lambda: case.reported('cedar-next'))
+            after = need(case.claim(cedar['session']), 'Cedar disappeared after its next assignment')
+            stable(before, after, 'plugin recovery')
+            process_after = keep(case.dir / 'cedar-agents-after.json', case.get('agents'))
+
+            def pids(rows):
+                return next((row['pids'] for row in rows if row['agent'] == 'cedar'), [])
+
+            need(pids(process_before) and pids(process_before) == pids(process_after), 'Cedar’s process restarted')
+            need(case.get('daemon')['start'] == boot['start'], 'plugin recovery used a different daemon process')
+            case.snapshot('plugin-recovery', 'cedar')
+            say('Cedar recovered the dropped assignment on its original session; Willow waits for its deadline')
+        except (AssertionError, Missing) as error:
+            recovery_error = error
+            keep(case.dir / 'cedar-recovery-error.json', {'error': str(error)})
+            say(f'Cedar recovery failed: {error}. Willow continues its two-hour wait')
 
         def near_deadline():
             now = time.time()
@@ -389,8 +412,16 @@ def legacy():
         need(next_willow['session'] == willow['session'], 'Willow did not keep its original session for the next assignment')
         keep(case.dir / 'willow-next-prompt.json', case.tell('willow-next', 'willow'))
         until('Willow reported its next assignment', 420, lambda: case.reported('willow-next'))
-        need(len(sent_to_cedar()) == 1, 'the daemon repeated Cedar’s dropped launch during the wait observation')
         case.snapshot('after-wait', 'willow')
+        sends = keep(case.dir / 'cedar-stream-attempts.json', sent_to_cedar())
+        need(time.time() > cutoff, 'the run ended before the former silence deadline')
+        need(all(row['delivery'] == prompt['delivery'] for row in sends),
+             'the daemon sent Cedar’s outstanding assignment under a new key')
+        need(all(row['at'] < cutoff for row in sends),
+             'the daemon sent Cedar’s assignment after the former silence deadline')
+        if recovery_error:
+            raise recovery_error
+        say('PASS same-process plugin recovery and two-hour declared wait')
     finally:
         case.capture()
 
@@ -556,7 +587,6 @@ def wake_delivery(case, task, attempt, launch):
 
 
 def converted_wake():
-    stage('project', 'roles', 'set', 'architect', 'planner', limit=650)
     keep(OUT / 'converted-roles.json', json.loads(stage('project', 'roles')))
     case = Case('converted-wake', block('native-first', 'cedar',
                 'Run `dispatch task start` again in a separate command before reporting. ' + NATIVE_REPORT) +
@@ -624,6 +654,8 @@ def main():
         converted_wake()
         return
     legacy()
+    if os.environ.get('CASE_OBSERVATION') == 'legacy-silence':
+        return
     stage('project', 'roles', 'set', 'architect', 'planner', limit=650)
     keep(OUT / 'converted-roles.json', json.loads(stage('project', 'roles')))
     for mode in ('refused', 'lost-ack', 'unread'):

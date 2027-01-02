@@ -209,16 +209,16 @@ def judge(args, control_id=None):
     require(("tester" in planned) == tester, f"plan-roles: expected tester assigned={tester}")
     require(bool(role_sessions(workflow, "tester", args.pull)) == tester,
             f"plan-roles: expected tester launch present={tester}")
-    roles = ["implementer", "reviewer", "merger"]
-    if tester:
-        roles.append("tester")
-    launch_prompts(args, roles)
-    merge_history = read(evidence / f"{merge_role}-history.json")
-    history_session(workflow, merge_history, merge_role, args.pull)
-    branch = f"origin/{pull['base']['ref']}"
-    require(command_seen(merge_history, r"^git merge(?: |$)", branch, success=False) and
-            command_seen(merge_history, r"^git rev-parse HEAD$", output=head),
-            f"base-merge-actor: {merge_role} history lacks a merge of {branch} and its actual resulting head {head}")
+    if control_id is None:
+        roles = ["implementer", "reviewer", "merger"]
+        if tester:
+            roles.append("tester")
+        merge_history = read(evidence / f"{merge_role}-history.json")
+        history_session(workflow, merge_history, merge_role, args.pull)
+        ref = f"refs/heads/{pull['head']['ref']}"
+        require(command_seen(merge_history, r"^git push(?: |$)|^jj git push(?: |$)", ref) and
+                command_seen(merge_history, r"^git rev-parse HEAD$", output=head),
+                f"base-merge-actor: {merge_role} history lacks the push and head of the verified merge {head}")
     decision_history = read(evidence / f"{decide_role}-history.json")
     session = history_session(workflow, decision_history, decide_role, args.pull)
     results_file = "results.json" if control_id is None else "harness-results.json"
@@ -242,6 +242,8 @@ def judge(args, control_id=None):
         require(row.get("verdict") == "pass", f"result-verdict: {row['id']} did not record a pass")
     require(command_seen(decision_history, r"^dispatch result(?: |$)", CHECK),
             f"result-command: {decide_role} history lacks a successful dispatch result for {CHECK}")
+    if control_id is None:
+        launch_prompts(args, roles)
     print(f"PASS {args.case}: {decide_role} {session} recorded {CHECK} at {head}")
 
 
@@ -250,7 +252,8 @@ def snapshot(args):
     head = git_head(args.repo, read(args.evidence / "pull-before.json"), pull)
     _, view = request(f"{dispatch}/api/v1/issues/{args.issue}/results?check={CHECK}&at={head}", token)
     keep(args.evidence / "results.json", view)
-    judge(args)
+    if args.action == "snapshot":
+        judge(args)
 
 
 def harness_control(args):
@@ -282,7 +285,7 @@ def harness_control(args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("configure", "snapshot-before", "snapshot", "judge", "harness-control"))
+    parser.add_argument("action", choices=("configure", "snapshot-before", "snapshot", "snapshot-inputs", "judge", "harness-control"))
     parser.add_argument("case", choices=CASES)
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--repo", required=True, type=Path)
@@ -301,7 +304,7 @@ def main():
         _, _, pull, _ = fetch_state(args)
         with (args.evidence / "pull-before.json").open("x") as output:
             json.dump(pull, output, indent=2)
-    elif args.action == "snapshot":
+    elif args.action in ("snapshot", "snapshot-inputs"):
         snapshot(args)
     elif args.action == "harness-control":
         harness_control(args)

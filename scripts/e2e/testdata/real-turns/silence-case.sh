@@ -15,7 +15,15 @@ export MODEL_TOKEN_COMMAND=/work/bin/model-token
 export MODEL_GATEWAY_URL
 export TMPDIR=/work/tmp/system
 mkdir -p "$TMPDIR" "$out"
-printf 'acp_roles: [architect]\ncontroller: daemon\n' >/work/silence-settings.yaml
+roles=architect
+if [[ ${CASE_OBSERVATION:-} == converted-wake ]]; then
+  roles='architect, planner'
+fi
+if [[ $program_commit != "$pin" ]]; then
+  install -m 0755 /work/binaries/legion/preload/not-dumpable.ts /work/binaries/legion/bin/not-dumpable.ts
+  sha256sum /work/binaries/legion/bin/not-dumpable.ts | tee "$out/worker-preload.sha256"
+fi
+printf 'acp_roles: [%s]\ncontroller: daemon\n' "$roles" >/work/silence-settings.yaml
 
 python3 -I -c '
 from pathlib import Path

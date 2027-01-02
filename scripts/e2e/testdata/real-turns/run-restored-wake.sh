@@ -22,7 +22,7 @@ sha256sum "$settings"/* | tee "$evidence/settings-sha256.txt"
 cp "$settings/SOURCE" "$evidence/settings-source.txt"
 
 fixture=$(dirname "$(realpath "$0")")
-overlay=${WAKE_OVERLAY:-$fixture/../wake-task-graph-overlay-v4.tar.gz}
+overlay=${WAKE_OVERLAY:-$fixture/../wake-task-graph-overlay-v5.tar.gz}
 runtime_patch=${WAKE_RUNTIME_PATCH:-$fixture/../localruntime-process-start.patch}
 tar -xzf "$overlay"
 git apply "$runtime_patch"
@@ -42,7 +42,15 @@ path.write_text(source[:start] + replacement + source[end:])
 PY
 /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
 (cd "$RT_SECOND_ROOT" && /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts)
-export LEGION_OMP_PATH=$LEGION_TEST_OMP
+legacy_omp=${WAKE_OLD_OMP_ARCHIVE:-$RT_INPUTS/omp-legacy.tar.gz}
+mkdir -p /work/tmp/wake-omp-legacy
+tar -xzf "$legacy_omp" -C /work/tmp/wake-omp-legacy --strip-components=1
+{
+  "$LEGION_TEST_OMP" --version
+  /work/tmp/wake-omp-legacy/bin/omp --version
+  sha256sum "$legacy_omp" "$fixture/select-omp.sh"
+} | tee "$evidence/omp-versions.txt"
+export LEGION_OMP_PATH=$fixture/select-omp.sh
 export LEGION_E2E_WAKE_SETTINGS_DIR=$settings
 export WAKE_PACING_PLUGIN_EVIDENCE_DIR=$evidence
 export LIVE_RIG_TEST_TIMEOUT=${LIVE_RIG_TEST_TIMEOUT:-50m}
