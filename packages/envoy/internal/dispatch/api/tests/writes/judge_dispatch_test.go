@@ -65,6 +65,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	origin := "http://" + dispatchServer.Listener.Addr().String()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register: apptest.RegisterModules, Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
+		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}},
 		BrokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker, Origins: []string{origin},

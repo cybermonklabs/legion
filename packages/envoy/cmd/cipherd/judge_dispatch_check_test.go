@@ -99,7 +99,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 	}
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer fixture-access-token" {
-			if r.URL.Path == "/api/v2/projects/EX/membership" {
+			if r.URL.Path == "/api/internal/projects/EX/membership" {
 				_, _ = w.Write([]byte(`{"visible":true}`))
 			} else {
 				w.WriteHeader(http.StatusUnauthorized)
