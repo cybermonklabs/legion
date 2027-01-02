@@ -199,6 +199,15 @@ func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send cond
 		ack, err = send(ctx, nil)
 		return ack, false, err
 	}
+	type afterTheAnswer struct{}
+	if ctx.Value(afterTheAnswer{}) == nil {
+		go func() {
+			ctx, end := context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), afterTheAnswer{}, true), 5*time.Second)
+			defer end()
+			_, _, _ = s.storeOnce(ctx, role, msgID, send)
+		}()
+		return bus.StoredAck{Sequence: 1}, false, nil
+	}
 	earlierSettled := false
 	for tries := 0; ; tries++ {
 		changed := s.waiting()
