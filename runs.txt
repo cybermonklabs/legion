@@ -1,10 +1,21 @@
-**Passed on the remote route.** This head holds each commit of the table. What ran again is what a later join or repair reaches.
+**Runs on the remote route.** This head, `HEAD64`, holds each commit of the table. After `a2f597940c2b` it has #23362's commit and the last places that the goal check, the review and the tester found. After `aaa17d015e0f`, `a2f597940c2b` has today's `main` and the repairs of F22 to F24.
 
 |Commit|What ran|Result|
 |---|---|---|
-|@HEAD@, this head|@GO@|@GOR@|
-|@HEAD@, this head|@TS@|@TSR@|
-|`db4a3ad3a8a9`, the last join|40 targets that the join reaches: the role prompts, `packages/pi-legion`, the checks' tests, the picture comparison `//packages/dispatch:e2e_visual`, the types of the web app, and the web tests of the components, a document, a project and the references|39 passed. `settle_stops_test` ran out of its time beside other tests and passed at the head above|
+|`HEAD64`|21 targets that the last places reach: the API document with both checks of it, `routes_test`, `conversations_test`, `workflow_test`, `asks_test` and `workflowstore_test` of the server, the contracts with the generated Go, the command, the types and two test targets of the web app, the browser tests of the Inbox's reading pane, and two targets of `packages/pi-legion` that #23362 changes|ROW64|
+|`a2f597940c2b`|15 targets that the repairs reach: the contracts with the generated Go, the API document with both checks of it, the causes of `rolesend`, the command, `bun_test_codex`, the types of each reader and `//:gazelle_test`|All passed|
+|`a2f597940c2b`|37 targets that ran out of time in the row of the 478 below, with at most nine others beside each|All passed|
+|`aaa17d015e0f`|The whole `ci` of the pull request|Passed|
+|`aaa17d015e0f`|29 targets that ran out of time in the row of the 478 below, with six others beside each|All passed|
+|`64bf3fb8661f`|19 targets: the command's main tests `//packages/envoy-client:bun_test` with five others of that package, the web tests of the Inbox, the conversation, the agent's page, the agents, the threads, the conversation tree and the references, and the types and lint of the web app|All passed|
+|`64bf3fb8661f`|12 targets that ran out of time in the two rows of `ded385a84147` below, with fewer others beside them|All passed|
+|`3ae886cfae61`|10 targets that read the API files: the live test of the API document, both checks of it, the contracts with the generated Go, and `//:gazelle_test`|All passed|
+|`2edb31d9457b`|25 targets of `packages/claude-envoy`, `pi-envoy`, `pi-legion`, the command and the web app, with their types|24 passed. One test of the Inbox expected the older word; it is in the first row|
+|`ded385a84147`|181 targets of the daemon: all parts of `daemon_test`, `record_test`, `answer_test` and `admit_test`|180 passed. `daemon_step_models_chain_test` ran out of its time|
+|`ded385a84147`|478 targets of the server: all parts of `dispatch_test` and of `outbox_test`, `model_test`, and the API tests of checks, documents, the graph, issues, `rest`, `routes`, `sight` and `writes`|401 passed. 77 failed: 76 ran out of time beside many others, and one found stale API files. None wanted another text. 40 of them passed since, in the rows of 29 and 12 above; the 37 others passed in the row of 37|
+|`ded385a84147`|79 targets: `claim_test`, `workflow_test` and `api_test` of the daemon, and the server's API tests of conversations, delivery, asks, access and the Inbox|76 passed. The three others found that the API files were older than the server's descriptions; they are in the row of `3ae886cfae61`|
+|`ded385a84147`|8 large targets of the plugins and the web app (`bun_test_stall`, `bun_test_alone`, `bun_test_writer_orders`, `bun_test_plugin`, `//plugins/pi-dispatch:bun_test`)|All passed|
+|`db4a3ad3a8a9`, the last join|40 targets that the join reaches: the role prompts, `packages/pi-legion`, the checks' tests, the picture comparison `//packages/dispatch:e2e_visual`, the types of the web app, and the web tests of the components, a document, a project and the references|39 passed. `settle_stops_test` ran out of its time beside other tests and passed at `ded385a84147`|
 |`cfa050636d4b`|The whole `ci` of the pull request, with the targets of `packages/pi-legion` that only `ci` runs, and `//packages/claude-envoy:bun_test_codex`, which was red at `f43f2ab57415`|Passed|
 |`cfa050636d4b`|20 targets that the last repairs and the last join reach: the web tests of the conversation, the live test of the API document, both checks of it, the delivery tests, two document targets with a short time limit, the contracts and `packages/pi-legion`|All passed|
 |`02bef17a83a1`|The picture comparison `//packages/dispatch:e2e_visual`, and browser shards 1076 and 1077|All passed|

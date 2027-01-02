@@ -26,7 +26,15 @@ A long key such as `WAREHOUSE-10498` in the Issues list, which this issue also a
 
 In the editor's Insert menu the block is now "Checklist", so `/check` finds it and `/task` does not.
 
-This is new to read since `f43f2ab57415`:
+This is new to read since `aaa17d015e0f`:
+
+- **The join with today's `main`** (#22770): one generated file had a conflict, and the generator made it again.
+- **#23362's commit:** `a781a1d9cc6f` is #23362's commit, unchanged. #22770 gave `refuseCICheckBlocks` a new argument, and the skill scenarios did not know it, so `ci` failed on `main`'s code.
+- **F22, causes that hold another program's words:** the page and the command leave "session" where it describes the next noun, as in "the session token".
+- **F23:** the test that looked for the word "session" in every recorded cause is gone, with its two Bazel entries.
+- **F24, the API descriptions:** the routes of an agent's conversation and of broadcasts, the Inbox state, an issue's timeline and list, a withdrawn result, an issue's constraints, a dismissed thread and an artifact's text say "agent" throughout. Codex's "takes no messages yet" does too.
+
+This was new to read at `aaa17d015e0f`, since `f43f2ab57415`:
 
 - **The join at `81aa4dd5281e`** (direct conversations became Comments, #11493; #21794 and #15419): `main`'s behaviour and form, with our words. Solved by hand: `dispatch/agents.md`, `dispatch/inbox-and-asks.md` and `legion/concepts.md` of the docs; `dispatch_ask.ts`, `dispatch_comment.ts` and `dispatch_read.ts` of `packages/contracts`; `dispatch-commands/conversation.ts` of the command; `message_delivery.go`, `conversation_nodes.go`, `move_post.go` and four files of `testdata/v1-member-bytes`; and in the web app `send-status.ts`, `use-session-switch.ts`, `CommentDeliveryList.tsx`, `ConversationTab.tsx`, `delivery.ts`, `ComposeDialog.tsx`, `page-words.ts`, `event-description.ts` and `DocumentList.tsx` with their tests. Nothing of the retired message path came back.
 - **Four later joins**, at `ed1e51c4ebf4`, `e79a98642b4a`, `6f460253a42b` and `0e4f9c2a9532`: solved by hand in two tests. `worker_wait_stop_test.go` is `main`'s with our sentence "Every issue that yours needed", and `dispatch-v2.test.ts` of `packages/pi-legion` is `main`'s.
@@ -96,5 +104,5 @@ Searches: `rg` over this repository for each old line of the list, and GitHub co
 
 **Rollout:** no order. The command prints its own words, whichever server answers. An older command against the new server prints the new messages of refusals. The broker reads the part `Statements` of a new spec when it judges a request for a secret, and the older name `Requirements` too. A broker older than this change reads only the Summary of a spec in the new outline, so it can refuse a secret that a statement allows until it is deployed.
 
-Checks: `dispatch results --issue INFRA-10508` at db4a3ad3a8a94e0f7b4b1a002c1e49705350cbee
+Checks: `dispatch results --issue INFRA-10508` at 131303d66a84596d2be0cb37e46430bc836d947e
 

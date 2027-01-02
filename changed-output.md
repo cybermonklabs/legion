@@ -146,3 +146,4 @@ These are the answers that the plugins for Claude Code, Codex and Oh My Pi give 
 | "The command was not run: this session could not start it within 60 seconds." | "The command was not run: the agent could not start it within 60 seconds." |
 | "This session cannot tell whether the command ran before, … Ask the session first, …" | "This agent cannot tell whether the command ran before, … Ask the agent first, …" |
 | what Oh My Pi asks an agent that stops: "waiting on a human" | "waiting on a person" |
+| what Claude Code reads of a message that came during its last request: "A person sent this session {n} messages through Dispatch" | "A person sent you {n} messages through Dispatch" |
