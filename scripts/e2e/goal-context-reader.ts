@@ -56,14 +56,15 @@ const state = await daemon.goalState({
 });
 const rootIssue = state.issues[root];
 const childIssue = state.issues[fixture.child];
-const outcomeRoute = `/api/v1/issues/${root}/artifacts/goal-check-md/text`;
-const specReviews = `/api/v1/artifacts/${fixture.spec}/reviews`;
+const outcomeRoute = `/api/v2/issues/${root}/artifacts?slug=goal-check-md&include=text`;
+const specReviews = `/api/v2/artifacts/${fixture.spec}/reviews?`;
 const versionRoute = (id: string, version: number) =>
-  `/api/v1/artifacts/${id}/versions/${version}?blocks=true`;
+  `/api/v2/artifacts/${id}?version=${version}&include=text,blocks`;
 const childPlanRoute = versionRoute(fixture.childPlan, 1);
 const specRoute = versionRoute(fixture.spec, fixture.approved);
-const doc = z.object({
-  number: z.number(),
+const doc = z.looseObject({
+  slug: z.string().min(1),
+  selected_version: z.looseObject({ number: z.number() }),
   markdown: z.string(),
   blocks: z.array(
     z.looseObject({
@@ -78,12 +79,13 @@ async function readVersion(id: string, version: number) {
   const answer = await board.readRoute(versionRoute(id, version));
   if (!("payload" in answer)) throw new Error(`setup: ${id} v${version} did not answer JSON`);
   const versioned = doc.parse(answer.payload);
-  assert.equal(versioned.number, version, `setup: Dispatch must serve ${id} v${version}`);
+  const served = versioned.selected_version.number;
+  assert.equal(served, version, `setup: Dispatch must serve ${id} v${version}`);
   return versioned;
 }
 
 async function readSlug(id: string): Promise<string> {
-  const answer = await board.readRoute(`/api/v1/artifacts/${id}`);
+  const answer = await board.readRoute(`/api/v2/artifacts/${id}`);
   if (!("payload" in answer)) throw new Error(`setup: ${id} did not answer a document`);
   return z.object({ slug: z.string().min(1) }).parse(answer.payload).slug;
 }
@@ -147,7 +149,7 @@ if (!defaultRoot) {
   assert.deepEqual(draftTasks, ["draft-eight"], "setup: plan v8 must have a distinct task");
 }
 console.log(
-  `ok inputs: ${root}, Dispatch spec latest v${latest.number}, daemon plan v${rootIssue.plan?.version}`
+  `ok inputs: ${root}, Dispatch spec latest v${fixture.latest}, daemon plan v${rootIssue.plan?.version}`
 );
 routes.length = 0;
 
@@ -158,19 +160,20 @@ if (control === "newest-spec" || control === "default-unlinks") {
     async readRoute(path) {
       const answer = await board.readRoute(path);
       if (!("payload" in answer)) return answer;
-      if (control === "newest-spec" && path === specReviews) {
-        const reviews = z.array(z.unknown()).parse(answer.payload);
+      if (control === "newest-spec" && path.startsWith(specReviews)) {
+        const page = z
+          .looseObject({ items: z.array(z.unknown()), total: z.number() })
+          .parse(answer.payload);
+        const approval = {
+          id: "control-review",
+          version: fixture.latest,
+          state: "approved",
+          kind: "person",
+          actor: { kind: "user", id: "control-reviewer" },
+        };
         return {
           status: answer.status,
-          payload: [
-            {
-              version: latest.number,
-              state: "approved",
-              kind: "person",
-              actor: { kind: "user", id: "control-reviewer" },
-            },
-            ...reviews,
-          ],
+          payload: { ...page, items: [approval, ...page.items], total: page.total + 1 },
         };
       }
       if (control === "default-unlinks" && path === childPlanRoute) {
@@ -250,11 +253,14 @@ function checkVersionedReads(label: string) {
   const expected = [specRoute, childPlanRoute];
   if (!defaultRoot) expected.push(versionRoute(fixture.rootPlan, 7));
   assert.deepEqual(
-    routes.filter((path) => path.includes("?blocks=true")).sort(),
+    routes.filter((path) => path.includes("include=text,blocks")).sort(),
     expected.sort(),
     `${label}: must read the approved spec and the selected plans as immutable versions`
   );
-  assert.ok(routes.includes(specReviews), `${label}: must read the actual spec approvals`);
+  assert.ok(
+    routes.some((path) => path.startsWith(specReviews)),
+    `${label}: must read the actual spec approvals`
+  );
   assert.ok(routes.includes(outcomeRoute), `${label}: must read the actual goal-check outcome`);
   console.log(`ok ${label}: Dispatch reads ${routes.join(", ")}`);
 }

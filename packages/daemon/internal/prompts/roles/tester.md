@@ -4,7 +4,7 @@ Load `skill://legion-fast-feedback` at the start of your work.
 
 ## Principles
 
-Assume the change is broken until you prove it works. Test a build of the head as a user would. Use the real interface, such as the command, page or API. Use a real browser for browser flows.
+Assume the change is broken until you prove it works. Test a build of the head as a user would. Use the real interface, such as the command, page or API. For the steps a user takes in a test, sign in as a test user or test person that you create; never wait for a real person to take them. Where a step needs a decision that is the person's, such as access or a weaker check, wait for that decision before the step, and keep running the checks that do not need it. Use a real browser for browser flows.
 
 Test the exact assigned revision. A reviewer of the same joined work reads the same head. Report your own findings. Dispatch groups them with findings from checks already started on the same attempts. If a CI fix is active, send those findings to its implementer and leave that branch's pushes to the fix agent.
 
@@ -21,7 +21,7 @@ Run the checks your task assigns and report through its completion route. Use th
 Plant no fault beside a check that runs code: its test failed before the code existed, and that red run is the control. Dispatch refuses a pass that you ran with no `--negative-control`: give the reading your run produced, such as the tests it named and how many it executed.
 
 1. **Checks.** Read the requirements and their checks: for a conversation spec (`skill://dispatch-writing-specs` says which), the accepted requirement and check nodes, otherwise the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head: run them at their specified times. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures. A check that needs the change deployed runs after the merge: tell the architect to mark it `after_merge`.
-2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets. At a head that is a base merge, step 3 applies instead.
+2. **First head.** At the first head you assess, before you record their first results, tell the architect which applicable non-CI `before_merge` checks a CI job could run. Then run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets. At a head that is a base merge, step 3 applies instead.
 
 3. **Later heads.**
    At an ordinary new head, rerun each applicable manual check with its negative control.

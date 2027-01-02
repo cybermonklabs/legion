@@ -3,13 +3,17 @@ package ohmypi
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 const longestTimeout = float64(time.Hour / time.Second)
+
+const longestTitle = 4000
 
 var (
 	waiting = []string{"eval", "task", "wait"}
@@ -42,4 +46,49 @@ func (o *OhMyPi) Call(update acpclient.Update) agentrun.ToolCall {
 		read.Deadline = time.Duration(seconds * float64(time.Second))
 	}
 	return read
+}
+
+// Unanswered reads them in the conversation, because Oh My Pi leaves each call without a result out of what it sends
+// again. A later message begins another turn.
+func (o *OhMyPi) Unanswered(id string) ([]journal.Call, error) {
+	var open []journal.Call
+	err := o.scan(id, []string{`"type":"toolCall"`, `"role":"toolResult"`, `"role":"user"`}, lookup, func(line row) bool {
+		switch {
+		case line.Message.Role == "user":
+			open = nil
+		case line.Message.Role == "toolResult":
+			open = slices.DeleteFunc(open, func(call journal.Call) bool { return call.ID == line.Message.Call })
+		case line.answers():
+			for _, part := range line.Message.Content {
+				if part.Type == "toolCall" {
+					open = append(open, journal.Call{ID: part.ID, Title: title(part.Tool, part.Input)})
+				}
+			}
+		}
+		return true
+	})
+	return open, err
+}
+
+// title is the one that Oh My Pi gives a call when it starts.
+func title(tool string, arguments json.RawMessage) string {
+	var input struct {
+		Command string `json:"command"`
+		Intent  string `json:"i"`
+		Path    string `json:"path"`
+	}
+	_ = json.Unmarshal(arguments, &input)
+	text := tool
+	switch {
+	case tool == "bash" && input.Command != "":
+		text = "$ " + input.Command
+	case input.Intent != "":
+		text = input.Intent
+	case input.Path != "":
+		text = tool + ": " + input.Path
+	}
+	if len(text) > longestTitle {
+		text = strings.ToValidUTF8(text[:longestTitle], "") + "…"
+	}
+	return text
 }
