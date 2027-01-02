@@ -44,3 +44,5 @@ The release pairs runner, [`packages/envoy/scripts/release-pairs-bundle.sh`](htt
 `DISPATCH_CANDIDATE_BUILD` and `DISPATCH_PREVIOUS_BUILD` then name the directories its `prepare` wrote, and the two-build test builds neither side from source.
 It starts each with none of the `DISPATCH_TEST_*` settings and no test hook, as production runs it.
 A case that sets one fails and names it, and the runner names that case for its manifest's `source-only` list.
+Each row of that manifest, `packages/envoy/scripts/release-pairs-bundle-cases.tsv`, names the directions its case tests, `forward`, `rollback` or both.
+A run of one direction starts only the cases of that direction, and it fails when it would start none or would not start a case that its caller expects.
