@@ -209,6 +209,7 @@ type callSpec struct {
 	replyLimit     int
 	onText         func(delta string) error
 	onPartial      func(call int, snapshot json.RawMessage) error
+	onToolInput    func(callID, name string, snapshot json.RawMessage) error
 	onStep         func(Step) error
 	onWait         func(until time.Time)
 	log            *slog.Logger
@@ -234,6 +235,8 @@ type caller struct {
 	replyLimit  int
 	onText      func(delta string) error
 	onPartial   func(call int, snapshot json.RawMessage) error
+	onToolInput func(callID, name string, snapshot json.RawMessage) error
+	drafts      map[string]*argumentDraft
 	onStep      func(Step) error
 	calls       []rawCall
 	cancel      context.CancelFunc
@@ -320,7 +323,7 @@ func newCaller(spec callSpec) (*caller, error) {
 		transport:  transport, model: model, messages: messages, history: len(history), clock: clk,
 		at:    at,
 		price: spec.model.Price, replyLimit: spec.replyLimit,
-		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
+		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep, onToolInput: spec.onToolInput,
 	}
 	if spec.onWait != nil {
 		transport.onWait = func(until time.Time) {
@@ -430,8 +433,13 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 			c.readRaw(part.RawValue)
 		case aisdk.StreamReasoningDelta:
 			c.reply(len(part.Text))
+		case aisdk.StreamToolInputStart:
+			c.startToolInput(part)
 		case aisdk.StreamToolInputDelta:
 			c.reply(len(part.Delta))
+			c.addToolInput(part.ID, part.Delta)
+		case aisdk.StreamToolCall:
+			c.endToolInput(part)
 		case aisdk.StreamTextDelta:
 			c.reply(len(part.Text))
 			if c.onText == nil || c.failure() != nil {

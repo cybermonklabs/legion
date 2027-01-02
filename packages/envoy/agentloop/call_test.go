@@ -168,6 +168,232 @@ func TestACallReturnsTheToolCallsUnrun(t *testing.T) {
 	}
 }
 
+// A Call hands OnToolInput each tool call's arguments while they stream: the provider's id for the
+// call, the tool's name, and the arguments so far as JSON. Each call of a recorded reply gets at
+// least two snapshots, in the order its calls stream, none repeating the one before, and its last
+// snapshot is, byte for byte, the arguments the Step holds. So it is for the input_json_delta
+// events of anthropic-messages and of azure-anthropic, which speaks the same stream, and for the
+// function_call_arguments.delta events of openai-responses. An OnToolInput that fails ends the
+// call with its error. Control: a caller that never calls OnToolInput hands over no snapshot.
+func TestCallOnToolInput(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		kind      Kind
+		recording string
+	}{
+		{AnthropicMessages, claudeToolCalls},
+		{AzureAnthropic, claudeToolCalls},
+		{OpenAIResponses, gptToolCall},
+	}
+	for _, c := range rows {
+		t.Run(string(c.kind), func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, reply{body: recording(t, c.recording)})
+			req := callRequest(t, s, c.kind)
+			var order []string
+			snapshots := map[string][]string{}
+			req.OnToolInput = func(callID, name string, snapshot json.RawMessage) error {
+				if !json.Valid(snapshot) {
+					t.Errorf("call %s's snapshot %s is not JSON", callID, snapshot)
+				}
+				if _, seen := snapshots[callID]; !seen {
+					order = append(order, callID)
+				}
+				snapshots[callID] = append(snapshots[callID], name+" "+string(snapshot))
+				return nil
+			}
+			result, err := Call(context.Background(), req)
+			if err != nil || result.Fault != "" {
+				t.Fatalf("Call answered %+v, %v; want a reply", result, err)
+			}
+			var calls []Block
+			var ids []string
+			for _, block := range result.Step.Blocks {
+				if block.Kind == ToolCallBlock {
+					calls = append(calls, block)
+					ids = append(ids, block.ToolCallID)
+				}
+			}
+			if len(calls) == 0 || !slices.Equal(order, ids) {
+				t.Fatalf("OnToolInput was given snapshots of the calls %q, want the reply's calls %q in order", order, ids)
+			}
+			for _, call := range calls {
+				got := snapshots[call.ToolCallID]
+				if len(got) < 2 {
+					t.Errorf("call %s got the snapshots %q, want at least two as its arguments grew", call.ToolCallID, got)
+					continue
+				}
+				for i, snapshot := range got {
+					if !strings.HasPrefix(snapshot, call.Name+" ") || i > 0 && snapshot == got[i-1] {
+						t.Errorf("call %s's snapshot %d is %s, want tool %s and arguments other than the snapshot before", call.ToolCallID, i+1, snapshot, call.Name)
+					}
+				}
+				if last, want := got[len(got)-1], call.Name+" "+string(call.Input); last != want {
+					t.Errorf("call %s's last snapshot is %s, want the tool and the Step's arguments %s", call.ToolCallID, last, want)
+				}
+			}
+		})
+	}
+	t.Run("error", func(t *testing.T) {
+		t.Parallel()
+		s := newStandIn(t, reply{body: recording(t, claudeToolCalls)})
+		req := callRequest(t, s, AnthropicMessages)
+		stopped := errors.New("the draft's reader went away")
+		req.OnToolInput = func(string, string, json.RawMessage) error { return stopped }
+		if _, err := Call(context.Background(), req); !errors.Is(err, stopped) {
+			t.Fatalf("Call returned %v, want OnToolInput's error", err)
+		}
+	})
+}
+
+// A call's last draft is, byte for byte, the arguments the Step holds: also for a call whose
+// arguments came whole in its start or with no start at all, for one whose streamed text differs
+// from them, and for each call whose provider id an earlier call has, whose arguments the Step
+// takes from the last such call. The streamed text of a repeated id is not drafted, since it
+// cannot be told apart from the earlier call's, and a call the provider ran gets no draft. Deep
+// arguments are drafted as they open. OnToolInput owns each draft it is given: changing one
+// changes neither the Step's arguments nor the drafts that follow. Controls: a caller that ends a
+// call's drafts with its last read of the streamed text, that drafts the text of a repeated id or
+// of a call the provider ran, or that hands OnToolInput bytes it keeps, fails a row.
+func TestToolInputDrafts(t *testing.T) {
+	t.Parallel()
+	type draft struct{ id, name, snapshot string }
+	read := aisdk.StreamToolInputStart{ID: "a", ToolName: "read"}
+	write := aisdk.StreamToolInputStart{ID: "a", ToolName: "write"}
+	readCall := func(input string) aisdk.StreamToolCall {
+		return aisdk.StreamToolCall{ToolCallID: "a", ToolName: "read", Input: json.RawMessage(input)}
+	}
+	writeCall := aisdk.StreamToolCall{ToolCallID: "a", ToolName: "write", Input: json.RawMessage(`{"path":"b.txt"}`)}
+	deep := strings.Repeat("[", 100)
+	nested := deep + "1" + strings.Repeat("]", 100)
+	rows := []struct {
+		name string
+		feed func(c *caller)
+		want []draft
+	}{
+		{"arguments that did not stream", func(c *caller) {
+			c.startToolInput(read)
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+			c.endToolInput(aisdk.StreamToolCall{ToolCallID: "b", ToolName: "bash", Input: json.RawMessage(`{"command":"ls"}`)})
+		}, []draft{{"a", "read", `{"path":"a.txt"}`}, {"b", "bash", `{"command":"ls"}`}}},
+		{"streamed text that differs from the Step's arguments", func(c *caller) {
+			c.startToolInput(read)
+			c.addToolInput("a", `{"path": `)
+			c.addToolInput("a", `"a.txt"}`)
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+		}, []draft{{"a", "read", `{}`}, {"a", "read", `{"path": "a.txt"}`}, {"a", "read", `{"path":"a.txt"}`}}},
+		{"a provider id repeated after its call", func(c *caller) {
+			c.startToolInput(read)
+			c.addToolInput("a", `{"path":"a.txt"}`)
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+			c.startToolInput(write)
+			c.addToolInput("a", `{"path":"c.txt"}`)
+			c.endToolInput(writeCall)
+		}, []draft{{"a", "read", `{"path":"a.txt"}`}, {"a", "write", `{"path":"b.txt"}`}}},
+		{"a provider id repeated while its call streams", func(c *caller) {
+			c.startToolInput(read)
+			c.startToolInput(write)
+			c.addToolInput("a", `{"path":"a.txt"}`)
+			c.addToolInput("a", `{"path":"b.txt"}`)
+			c.endToolInput(readCall(`{"path":"a.txt"}`))
+			c.endToolInput(writeCall)
+		}, []draft{{"a", "read", `{"path":"a.txt"}`}, {"a", "write", `{"path":"b.txt"}`}}},
+		{"a call the provider ran", func(c *caller) {
+			c.startToolInput(aisdk.StreamToolInputStart{ID: "s", ToolName: "web_search", ProviderExecuted: true})
+			c.addToolInput("s", `{"query":"x"}`)
+			c.endToolInput(aisdk.StreamToolCall{ToolCallID: "s", ToolName: "web_search", Input: json.RawMessage(`{"query":"x"}`), ProviderExecuted: true})
+		}, nil},
+		{"deeply nested arguments", func(c *caller) {
+			c.startToolInput(read)
+			c.addToolInput("a", deep)
+			c.addToolInput("a", strings.TrimPrefix(nested, deep))
+			c.endToolInput(readCall(nested))
+		}, []draft{{"a", "read", deep + strings.Repeat("]", 100)}, {"a", "read", nested}}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var got []draft
+			c := &caller{onToolInput: func(id, name string, snapshot json.RawMessage) error {
+				got = append(got, draft{id, name, string(snapshot)})
+				return nil
+			}}
+			row.feed(c)
+			if !slices.Equal(got, row.want) {
+				t.Errorf("OnToolInput was given %q, want %q", got, row.want)
+			}
+		})
+	}
+	t.Run("a draft changed by OnToolInput", func(t *testing.T) {
+		t.Parallel()
+		var got []string
+		c := &caller{onToolInput: func(_, _ string, snapshot json.RawMessage) error {
+			got = append(got, string(snapshot))
+			for i := range snapshot {
+				snapshot[i] = ' '
+			}
+			return nil
+		}}
+		call := readCall(`{"path":"a.txt"}`)
+		c.startToolInput(read)
+		c.addToolInput("a", `{"path":"a`)
+		c.addToolInput("a", `.txt"}`)
+		c.endToolInput(call)
+		if string(call.Input) != `{"path":"a.txt"}` {
+			t.Errorf("OnToolInput changed the Step's arguments to %q", call.Input)
+		}
+		if want := []string{`{"path":"a"}`, `{"path":"a.txt"}`}; !slices.Equal(got, want) {
+			t.Errorf("OnToolInput, which blanks each draft it is given, was given %q, want %q", got, want)
+		}
+	})
+}
+
+// A draft of arguments that are still streaming is their text cut back to its last whole value,
+// or to the string value it is in, and closed. So each draft is JSON and holds no number, literal,
+// key or escape the model has not finished writing, however the text is split into deltas, and
+// deep nesting costs one closer per level. Text that is not JSON gets no draft. Control: a scanner
+// that takes a number as whole before a delimiter ends it drafts {"x":1e+2 as {"x":1e+2}, the
+// start of a different number.
+func TestToolInputDraftsHoldOnlyWholeValues(t *testing.T) {
+	t.Parallel()
+	rows := []struct{ text, want string }{
+		{`  `, ``},
+		{`{`, `{}`},
+		{`{"path":"a.t`, `{"path":"a.t"}`},
+		{`{"x":1e+2`, `{}`},
+		{`{"x":1e+2,`, `{"x":1e+2}`},
+		{`{"x":1e+2}`, `{"x":1e+2}`},
+		{`{"a":1,"b`, `{"a":1}`},
+		{`{"a":1,"b":`, `{"a":1}`},
+		{`{"a":1,"b":[`, `{"a":1,"b":[]}`},
+		{`[1, 2 `, `[1, 2]`},
+		{`{"a":tru`, `{}`},
+		{`{"a":true}`, `{"a":true}`},
+		{`{"a":"x\`, `{"a":"x"}`},
+		{`{"a":"x\u00`, `{"a":"x"}`},
+		{`{"a":"x\n`, `{"a":"x\n"}`},
+		{`{"a":"x\"[`, `{"a":"x\"["}`},
+		{`{"k\":[[[`, `{}`},
+		{`{"a":{"b":[1,{"c":"d`, `{"a":{"b":[1,{"c":"d"}]}}`},
+		{`{"a":]`, ``},
+		{`{"a":1}}`, ``},
+		{`{"a":1,}`, ``},
+		{strings.Repeat(`[`, 5000), strings.Repeat(`[`, 5000) + strings.Repeat(`]`, 5000)},
+	}
+	for _, row := range rows {
+		whole, split := &argumentDraft{}, &argumentDraft{}
+		whole.write(row.text)
+		for i := range len(row.text) {
+			split.write(row.text[i : i+1])
+		}
+		for how, d := range map[string]*argumentDraft{"whole": whole, "byte by byte": split} {
+			if got := string(d.snapshot()); got != row.want {
+				t.Errorf("the draft of %.40q written %s is %.60q, want %.60q", row.text, how, got, row.want)
+			}
+		}
+	}
+}
+
 func TestChatCallKeepsNativeChunksByteForByte(t *testing.T) {
 	wire := chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "Visible ", "answer.")
 	s := newStandIn(t, wire)

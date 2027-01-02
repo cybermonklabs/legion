@@ -60,6 +60,7 @@ type session struct {
 	model        *modelRun
 	modelDone    chan modelResult
 	retried      core.CallModel
+	liveIDs      *liveCallIDs
 	stopping     bool
 	callID       string
 	fixedWarned  bool

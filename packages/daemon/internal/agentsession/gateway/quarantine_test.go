@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -207,8 +208,10 @@ func streamWithPendingPrompt(t *testing.T) (*rig, *layoutLog, *client, uuid.UUID
 
 // A gateway that meets an event layout it cannot read tells the streaming client where the
 // transcript stopped, refuses the waiting prompt with unsupported_event, and refuses the next
-// prompt before storing it. Control: a stream that only logs the failure leaves the prompt
-// waiting; a prompt that is stored first is kept although its client was refused.
+// prompt before storing it. The stopped stream takes no more live updates, so it holds none of
+// its connection's budget. Control: a stream that only logs the failure leaves the prompt
+// waiting; a prompt that is stored first is kept although its client was refused; a stopped
+// stream that still takes live updates holds their charge.
 func TestAnUnreadableEventStopsTheStreamAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	r, log, c, sid, p, input := streamWithPendingPrompt(t)
@@ -227,6 +230,15 @@ func TestAnUnreadableEventStopsTheStreamAndSaysWhy(t *testing.T) {
 	}
 	if n := r.inputs(sid, "after"); n != 0 {
 		t.Fatalf("a prompt refused for an unreadable stream was stored %d times", n)
+	}
+	s := streamOf(t, r.g, sid)
+	r.g.ToolInput(sid, 1, 1, "call-1", "bash", json.RawMessage(`{"command":"ls"}`))
+	r.g.Delta(sid, 1, 1, false, "more text")
+	s.mu.Lock()
+	queued := len(s.queued)
+	s.mu.Unlock()
+	if drafts, live := s.c.draftBytes.Load(), s.c.liveBytes.Load(); queued != 0 || drafts != 0 || live != 0 {
+		t.Errorf("the stopped stream queued %d updates and holds %d draft and %d live bytes of its connection, want none", queued, drafts, live)
 	}
 }
 

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/agentloop"
 
@@ -217,7 +219,7 @@ var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
 const maxWireCallID = 64
 
-func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Block {
+func sessionCallIDs(blocks []agentloop.Block, turn, step int64, drafted map[string]string, issued map[string]bool) []agentloop.Block {
 	first := 0
 	for first < len(blocks) && blocks[first].Kind != agentloop.ToolCallBlock && blocks[first].Kind != agentloop.ToolResultBlock {
 		first++
@@ -225,7 +227,6 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 	if first == len(blocks) {
 		return blocks
 	}
-	prefix := fmt.Sprintf("t%ds%d_", turn, step)
 	out := make([]agentloop.Block, first, len(blocks))
 	copy(out, blocks)
 	type namedID struct{ id, name string }
@@ -236,7 +237,13 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 	seen := map[callKey]bool{}
 	firstID := map[string]string{}
 	named := map[namedID]string{}
-	used := map[string]bool{}
+	used := maps.Clone(issued)
+	if used == nil {
+		used = map[string]bool{}
+	}
+	for _, id := range drafted {
+		used[id] = true
+	}
 	for _, b := range blocks[first:] {
 		switch b.Kind {
 		case agentloop.ToolResultBlock:
@@ -248,11 +255,11 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 				continue
 			}
 			seen[exact] = true
-			own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
-			id := prefix + own[:min(len(own), maxWireCallID-len(prefix))]
-			for n := 2; used[id]; n++ {
-				suffix := "_" + strconv.Itoa(n)
-				id = prefix + own[:min(len(own), maxWireCallID-len(prefix)-len(suffix))] + suffix
+			id, ok := drafted[b.ToolCallID]
+			if ok {
+				delete(drafted, b.ToolCallID)
+			} else {
+				id = nextSessionCallID(turn, step, b.ToolCallID, used)
 			}
 			used[id] = true
 			if firstID[key.id] == "" {
@@ -280,6 +287,50 @@ func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Bloc
 		}
 	}
 	return out
+}
+
+func nextSessionCallID(turn, step int64, own string, used map[string]bool) string {
+	prefix := fmt.Sprintf("t%ds%d_", turn, step)
+	own = callIDChars.ReplaceAllString(own, "_")
+	id := prefix + own[:min(len(own), maxWireCallID-len(prefix))]
+	for n := 2; used[id]; n++ {
+		suffix := "_" + strconv.Itoa(n)
+		id = prefix + own[:min(len(own), maxWireCallID-len(prefix)-len(suffix))] + suffix
+	}
+	return id
+}
+
+type liveCallIDs struct {
+	mu         sync.Mutex
+	turn, step int64
+	ids        map[string]string
+	names      map[string]string
+	issued     map[string]bool
+}
+
+func (l *liveCallIDs) id(own, name string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if id, ok := l.ids[own]; ok && l.names[own] == name {
+		return id
+	}
+	if l.ids == nil {
+		l.ids, l.names = map[string]string{}, map[string]string{}
+	}
+	if l.issued == nil {
+		l.issued = map[string]bool{}
+	}
+	id := nextSessionCallID(l.turn, l.step, own, l.issued)
+	l.ids[own], l.names[own], l.issued[id] = id, name, true
+	return id
+}
+
+func (l *liveCallIDs) take() (map[string]string, map[string]bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ids := l.ids
+	l.ids, l.names = nil, nil
+	return ids, maps.Clone(l.issued)
 }
 
 func corePlacement(p event.Placement) core.Placement {

@@ -25,6 +25,7 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -137,11 +138,13 @@ type Config struct {
 }
 
 // LiveSink takes what a gateway in this process streams to its clients beside the log: each
-// reply's text as it streams, the failure of an attempt the next model follows (so a client can
-// mark the text it already showed), each event the driver commits, and each wait a model call
-// makes on a provider's limit.
+// reply's text as it streams, each tool call's arguments as they stream (a snapshot of the whole
+// arguments so far, as JSON, under the call's session call id; never written to the log), the
+// failure of an attempt the next model follows (so a client can mark the text it already showed),
+// each event the driver commits, and each wait a model call makes on a provider's limit.
 type LiveSink interface {
 	Delta(session uuid.UUID, turn, step int, thought bool, text string)
+	ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage)
 	AttemptFailed(session uuid.UUID, turn, step int, reason string)
 	Committed(e event.Event)
 	Wait(session uuid.UUID, turn int, until time.Time, reason string)
@@ -179,10 +182,11 @@ func WithTools(extra ...tools.Tool) Option {
 
 type noLive struct{}
 
-func (noLive) Delta(uuid.UUID, int, int, bool, string)   {}
-func (noLive) AttemptFailed(uuid.UUID, int, int, string) {}
-func (noLive) Committed(event.Event)                     {}
-func (noLive) Wait(uuid.UUID, int, time.Time, string)    {}
+func (noLive) Delta(uuid.UUID, int, int, bool, string)                        {}
+func (noLive) ToolInput(uuid.UUID, int, int, string, string, json.RawMessage) {}
+func (noLive) AttemptFailed(uuid.UUID, int, int, string)                      {}
+func (noLive) Committed(event.Event)                                          {}
+func (noLive) Wait(uuid.UUID, int, time.Time, string)                         {}
 
 type noPublisher struct{}
 

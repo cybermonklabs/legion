@@ -44,7 +44,15 @@ type ToolChoice struct {
 }
 
 // CallRequest is one model call: what to call, what to send it, the tools it is offered and the
-// limits of the call.
+// limits of the call. OnText takes the reply's text as it streams. OnToolInput takes each tool
+// call's arguments as they stream: the provider's id for the call, the tool's name, and the
+// arguments so far as JSON, cut back to their last whole value or to the string value they are in,
+// and closed. Each snapshot is the whole of the arguments to that point, a call's snapshots come
+// in order and none repeats the one before, and a call's last snapshot is, byte for byte, the
+// arguments the Step holds for it. A call the provider ran gets none. The streamed text of a call
+// whose provider id an earlier call of the reply has is not drafted, but its last snapshot still
+// comes. OnToolInput owns each snapshot it is given. A snapshot is only a draft: the call the
+// model made is the one in the Step.
 type CallRequest struct {
 	Model        Model
 	System       string
@@ -61,6 +69,7 @@ type CallRequest struct {
 	StreamLimit  int64
 	ReplyLimit   int
 	OnText       func(delta string) error
+	OnToolInput  func(callID, name string, snapshot json.RawMessage) error
 	OnWait       func(until time.Time)
 	Log          *slog.Logger
 	Clock        Clock
@@ -96,8 +105,8 @@ func (r CallResult) AttemptUsage() Usage {
 // Call makes one model call and runs no tool: the model is offered Tools, and every tool call it
 // makes comes back in the Step unrun (doc.go, "One call"). Every outcome of the call is a
 // CallResult: the reply, or a Fault saying why the call ended short of one. The error is for a
-// request Call cannot make at all, for the caller's context ending, and for an OnText that
-// returned an error or panicked. On error, only AttemptUsage may be set.
+// request Call cannot make at all, for the caller's context ending, and for an OnText or
+// OnToolInput that returned an error or panicked. On error, only AttemptUsage may be set.
 func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err := req.validate(); err != nil {
 		return CallResult{}, err
@@ -121,7 +130,8 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		model: req.Model, system: req.System, history: req.History, input: req.Input,
 		noCache: req.NoCache, final: req.Final, outputTokens: req.OutputTokens, time: req.Time,
 		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
-		onText: req.OnText, onWait: req.OnWait, log: req.Log, clock: req.Clock, base: req.base, blocks: true,
+		onText: req.OnText, onToolInput: req.OnToolInput, onWait: req.OnWait, log: req.Log, clock: req.Clock,
+		base: req.base, blocks: true,
 		places: len(plan.systems) > 0,
 		prefix: prefix,
 	})

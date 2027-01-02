@@ -373,13 +373,15 @@ type request struct {
 	tools       []string
 	toolChanges []agentloop.ToolChange
 	msgs        []agentloop.Message
+	onToolInput func(callID, name string, snapshot json.RawMessage) error
 }
 
 func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
 	if req.OutputTokens <= 0 || req.Time <= 0 {
 		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
 	}
-	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges}
+	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges,
+		onToolInput: req.OnToolInput}
 	for _, t := range req.Tools {
 		r.tools = append(r.tools, t.Name)
 	}
@@ -471,12 +473,28 @@ func (r request) lastUser() string {
 }
 
 type liveRecord struct {
-	mu        sync.Mutex
-	failed    []string
-	committed []event.Event
+	mu         sync.Mutex
+	failed     []string
+	committed  []event.Event
+	toolInputs []liveToolInput
+}
+
+type liveToolInput struct {
+	session      uuid.UUID
+	turn, step   int
+	callID, name string
+	snapshot     string
+	replied      bool
 }
 
 func (l *liveRecord) Delta(uuid.UUID, int, int, bool, string) {}
+
+func (l *liveRecord) ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	replied := slices.ContainsFunc(l.committed, func(e event.Event) bool { return e.Session == session && e.Kind == event.KindModelReply })
+	l.toolInputs = append(l.toolInputs, liveToolInput{session, turn, step, callID, name, string(snapshot), replied})
+}
 
 func (l *liveRecord) AttemptFailed(_ uuid.UUID, turn, step int, reason string) {
 	l.mu.Lock()

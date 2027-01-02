@@ -42,6 +42,7 @@ go_test(
         "notices_test.go",
         "quarantine_test.go",
         "rig_test.go",
+        "stream_test.go",
     ],
     data = glob(["testdata/**"]),
     deadline = 60,  # keep

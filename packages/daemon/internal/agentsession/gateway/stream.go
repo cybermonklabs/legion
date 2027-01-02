@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -34,9 +35,23 @@ type live struct {
 	text       string
 	failed     bool
 	waitUntil  *time.Time
+	call       *liveCall
 	more       []string
 	moreBytes  int
 	charge     int64
+}
+
+type liveCall struct {
+	id, name string
+	rawInput json.RawMessage
+}
+
+func (l *live) size() int {
+	n := len(l.text) + l.moreBytes
+	if l.call != nil {
+		n += len(l.call.id) + len(l.call.name) + len(l.call.rawInput)
+	}
+	return n
 }
 
 type stream struct {
@@ -55,6 +70,10 @@ type stream struct {
 	queued       []live
 	livePackets  int
 	liveBytes    int
+	drafts       int
+	draftBytes   int
+	draftCharge  int64
+	announced    map[string]step
 	liveCharge   int64
 	liveBoundary bool
 	next         int64
@@ -63,6 +82,7 @@ type stream struct {
 	streamed     map[step]bool
 	dropped      map[step]bool
 	ended        bool
+	endedTurn    int
 }
 
 type step struct{ turn, step int }
@@ -79,6 +99,7 @@ func newStream(c *conn, sid uuid.UUID, next int64) *stream {
 		waiters:      map[int64][]*waiter{},
 		streamed:     map[step]bool{},
 		dropped:      map[step]bool{},
+		announced:    map[string]step{},
 	}
 	s.kickNow()
 	s.kickState()
@@ -103,6 +124,10 @@ func (s *stream) kickState() {
 }
 
 func (s *stream) offerLive(l live) {
+	if l.call != nil {
+		s.offerToolInput(l)
+		return
+	}
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
@@ -146,8 +171,49 @@ func (s *stream) offerLive(l live) {
 	}
 }
 
+func (s *stream) offerToolInput(l live) {
+	size := l.size()
+	l.charge = int64(size) + 128
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended || l.turn <= s.endedTurn {
+		return
+	}
+	n := len(s.queued)
+	if !s.liveBoundary && n != 0 && s.queued[n-1].sameCall(l) {
+		last := &s.queued[n-1]
+		grown := l.charge - last.charge
+		if s.draftBytes-last.size()+size > liveBufferBytes || grown > 0 && !s.c.reserveDraft(grown) {
+			return
+		}
+		if grown < 0 {
+			s.c.releaseDraft(-grown)
+		}
+		s.draftCharge += grown
+		s.draftBytes += size - last.size()
+		*last = l
+		return
+	}
+	if s.draftBytes+size > liveBufferBytes || s.drafts == liveBuffer || !s.c.reserveDraft(l.charge) {
+		return
+	}
+	s.draftCharge += l.charge
+	s.queued = append(s.queued, l)
+	s.drafts++
+	s.draftBytes += size
+	s.liveBoundary = false
+	select {
+	case s.lived <- struct{}{}:
+	default:
+	}
+}
+
+func (l *live) sameCall(next live) bool {
+	return l.call != nil && next.call != nil && l.call.id == next.call.id && l.turn == next.turn && l.step == next.step
+}
+
 func (l *live) canExtend(next live) bool {
-	return !l.failed && !next.failed && l.waitUntil == nil && next.waitUntil == nil &&
+	return !l.failed && !next.failed && l.waitUntil == nil && next.waitUntil == nil && l.call == nil && next.call == nil &&
 		l.turn == next.turn && l.step == next.step && l.thought == next.thought &&
 		len(l.more)+1 < liveBatchPieces && len(l.text)+l.moreBytes+len(next.text) <= liveBatchBytes
 }
@@ -283,6 +349,7 @@ func (s *stream) drainForPump(ctx context.Context) bool {
 	if err := s.drain(ctx, s.unreadableAt); err != nil && ctx.Err() == nil {
 		if errors.Is(err, event.ErrUnsupportedLayout) {
 			s.failure = actorRefusal(s.sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
+			s.stop()
 			s.notify(ctx, acp.UpdateAgentMessageText("\n[Transcript stopped: "+err.Error()+"]\n"), updateMeta{})
 			close(s.failed)
 			return false
@@ -298,12 +365,20 @@ func (s *stream) drainForPump(ctx context.Context) bool {
 	return !ended
 }
 
-func (s *stream) retire() {
+func (s *stream) stop() {
 	s.mu.Lock()
+	s.ended = true
 	s.queued, s.held = nil, nil
 	s.c.releaseLive(s.liveCharge)
+	s.c.releaseDraft(s.draftCharge)
 	s.livePackets, s.liveBytes, s.liveCharge = 0, 0, 0
+	s.drafts, s.draftBytes, s.draftCharge = 0, 0, 0
+	clear(s.announced)
 	s.mu.Unlock()
+}
+
+func (s *stream) retire() {
+	s.stop()
 	s.detach(true)
 }
 
@@ -388,13 +463,21 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	switch {
 	case l.failed:
 		delete(s.streamed, key)
-	case l.waitUntil == nil:
+	case l.waitUntil == nil && l.call == nil:
 		s.streamed[key] = true
+	}
+	announce, show := false, true
+	if l.call != nil {
+		_, known := s.announced[l.call.id]
+		announce = !known
+		show = l.turn > s.endedTurn && (known || len(s.announced) < liveBuffer)
 	}
 	meta := updateMeta{delta: &legionacp.Delta{After: s.next - 1, Turn: l.turn, Step: l.step, Failed: l.failed, WaitUntil: l.waitUntil}}
 	s.mu.Unlock()
 	update := acp.UpdateAgentMessageText(l.text)
 	switch {
+	case l.call != nil:
+		update = draftUpdate(l.call, announce)
 	case l.failed:
 		update = acp.UpdateAgentMessageText(attemptFailedText(l.text))
 	case l.waitUntil != nil:
@@ -402,12 +485,22 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	case l.thought:
 		update = acp.UpdateAgentThoughtText(l.text)
 	}
-	s.notify(ctx, update, meta)
+	sent := show && s.notify(ctx, update, meta)
 	s.mu.Lock()
-	s.livePackets--
-	s.liveBytes -= len(l.text)
-	s.liveCharge -= l.charge
-	s.c.releaseLive(l.charge)
+	if l.call != nil {
+		if announce && sent {
+			s.announced[l.call.id] = key
+		}
+		s.drafts--
+		s.draftBytes -= l.size()
+		s.draftCharge -= l.charge
+		s.c.releaseDraft(l.charge)
+	} else {
+		s.livePackets--
+		s.liveBytes -= l.size()
+		s.liveCharge -= l.charge
+		s.c.releaseLive(l.charge)
+	}
 	s.mu.Unlock()
 }
 
@@ -452,6 +545,9 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 			if u, ok := historyFailureUpdate(reply); ok {
 				s.notify(ctx, u, meta)
 			}
+			if reply.Fault == nil {
+				s.endDrafts(ctx, ev.Seq, reply.Items, func(at step) bool { return at == key })
+			}
 		}
 	case event.KindCheckpoint:
 		type recovery struct {
@@ -474,6 +570,15 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 		return
 	default:
 		if u, ok := callUpdate(ev); ok {
+			if call := u.ToolCall; call != nil {
+				s.mu.Lock()
+				_, drafted := s.announced[string(call.ToolCallId)]
+				delete(s.announced, string(call.ToolCallId))
+				s.mu.Unlock()
+				if drafted {
+					u = committedUpdate(call)
+				}
+			}
 			s.notify(ctx, u, updateMeta{seq: ev.Seq})
 		}
 	}
@@ -483,6 +588,10 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 }
 
 func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
+	s.mu.Lock()
+	s.endedTurn = max(s.endedTurn, end.Turn)
+	s.mu.Unlock()
+	s.endDrafts(ctx, seq-1, nil, func(at step) bool { return at.turn <= end.Turn })
 	if s.c.optedIn() {
 		if err := s.c.client().NotifyExtension(ctx, legionacp.MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
 			s.c.g.opts.Logger.Warn("gateway: notify a turn's end", "session", s.sid, "error", err)
@@ -511,6 +620,36 @@ func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
 	}
 }
 
+func (s *stream) endDrafts(ctx context.Context, after int64, reply []event.Item, ends func(step) bool) {
+	planned := map[string]bool{}
+	answers := map[string]event.Parts{}
+	for _, item := range reply {
+		switch item.Type {
+		case event.ItemFunctionCall:
+			planned[item.CallID] = true
+		case event.ItemFunctionCallOutput:
+			answers[item.CallID] = item.Output
+		}
+	}
+	type draft struct {
+		id string
+		at step
+	}
+	var ended []draft
+	s.mu.Lock()
+	for id, at := range s.announced {
+		if _, answered := answers[id]; ends(at) && (answered || !planned[id]) {
+			ended = append(ended, draft{id, at})
+			delete(s.announced, id)
+		}
+	}
+	s.mu.Unlock()
+	slices.SortFunc(ended, func(a, b draft) int { return strings.Compare(a.id, b.id) })
+	for _, d := range ended {
+		s.notify(ctx, endedDraft(d.id, answers[d.id]), updateMeta{delta: &legionacp.Delta{After: after, Turn: d.at.turn, Step: d.at.step}})
+	}
+}
+
 func (s *stream) endSession(seq int64) {
 	s.mu.Lock()
 	var done []*waiter
@@ -526,10 +665,12 @@ func (s *stream) endSession(seq int64) {
 	}
 }
 
-func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta updateMeta) {
-	if err := s.c.sendUpdate(ctx, s.sid, update, meta); err != nil && ctx.Err() == nil {
+func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta updateMeta) bool {
+	err := s.c.sendUpdate(ctx, s.sid, update, meta)
+	if err != nil && ctx.Err() == nil {
 		s.c.g.opts.Logger.Warn("gateway: send a session update", "session", s.sid, "error", err)
 	}
+	return err == nil
 }
 
 type turnEnd struct {
