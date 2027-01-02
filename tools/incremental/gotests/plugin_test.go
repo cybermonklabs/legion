@@ -278,15 +278,20 @@ func TestParent(t *testing.T) {}
 	h := newHost(t, files)
 	h.env = append(h.env, "LEAVES=TestChild")
 	h.expect("nothing was there", "program m", "m TestChild", "m TestParent")
+	if strings.Contains(h.said, "only while its program is the same file") {
+		t.Error("nobody knows what the process ran")
+	}
+	h.expect("no edit")
 	if !strings.Contains(h.said, "1 of 1 not started, because the program leaves them out") {
 		t.Error("nobody says that the program left a test out")
 	}
-	h.expect("no edit")
 	h.env = append(h.env, "LEAVES=TestNobody")
 	h.expect("a list without the test", "failed m TestChild", "m TestParent")
 	h.env = append(h.env, "LEAVES=TestChild|TestParent")
 	h.expect("a list with both", "m TestChild", "m TestParent")
 	h.expect("no edit, once more")
+	h.write("m_test.go", files["m_test.go"]+"\nfunc TestAnother(t *testing.T) { t.Log(1) }\n")
+	h.expect("another test, which changes the program", "program m", "m TestAnother")
 	h.write("m_test.go", strings.Replace(files["m_test.go"], `"^("`, `"^(TestX|"`, 1))
 	h.expect("an edit of TestMain", "program m", "m TestChild", "m TestParent")
 	h.write("m_test.go", strings.Replace(files["m_test.go"], "	flag.Parse()\n", "	flag.Parse()\n	os.Exit(0)\n", 1))

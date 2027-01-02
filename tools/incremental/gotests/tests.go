@@ -242,9 +242,13 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	}
 	ended := cmd.Run()
 	outcomes, through := read(&out, &shown, func() {})
-	skipped, left := 0, 0
+	skipped := 0
+	var started []string
 	var bad []string
 	for _, test := range w.tests {
+		if outcomes[test].started {
+			started = append(started, test)
+		}
 		switch outcomes[test].word {
 		case "pass":
 		case "skip":
@@ -252,7 +256,6 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 		case "":
 			// A TestMain can set -test.skip, such as for tests that only another test starts, each in a process of its own. go test leaves them out too.
 			if through {
-				left++
 				continue
 			}
 			bad = append(bad, test+": it did not start")
@@ -270,19 +273,20 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	if skipped > 0 {
 		words = append(words, fmt.Sprintf("%d of %d skipped", skipped, len(w.tests)))
 	}
-	if left > 0 {
+	if left := len(w.tests) - len(started); left > 0 {
 		words = append(words, fmt.Sprintf("%d of %d not started, because the program leaves them out", left, len(w.tests)))
 	}
 	if len(words) > 0 {
 		r.Outputs = map[string]output{"word": {"text": strings.Join(words, ", ")}}
 	}
-	return p.record(ctx, b, w, r, said, temp, before)
+	return p.record(ctx, b, w, started, r, said, temp, before)
 }
 
 // record says what a process used that ended well, which it left in the directory said. What it ran is in its keys. Where nobody can say all
-// that it used, as where it started another program, it rests on the built program as a whole, as each result of go test does. before is what
+// that it used, as where it started another program, it rests on the built program as a whole, as each result of go test does. started are the
+// tests that the program did not leave out: why it did so is in its TestMain and in what that reads, which count for each process. before is what
 // makers had made when it began.
-func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, said, temp string, before look) error {
+func (p *plugin) record(ctx context.Context, b *binary, w work, started []string, r *ran, said, temp string, before look) error {
 	name := w.of.Name
 	r.Asked = []any{fact{own(kindLimits, ""), p.limits()}}
 	if w.kind == aGroup {
@@ -317,7 +321,7 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, said, te
 		return nil
 	}
 	says := "the program " + b.content
-	record, err := p.whatRan(b, w, said)
+	record, err := p.whatRan(b, started, said)
 	if err == nil && places.itself {
 		err = errors.New("it read its own program")
 	}
@@ -364,7 +368,7 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, said, te
 }
 
 // whatRan is the record of a process, or says why there is none that holds all that it used.
-func (p *plugin) whatRan(b *binary, w work, dir string) (*groups.Record, error) {
+func (p *plugin) whatRan(b *binary, tests []string, dir string) (*groups.Record, error) {
 	said, err := b.tables.Read(dir)
 	if err != nil {
 		return nil, err
@@ -378,7 +382,7 @@ func (p *plugin) whatRan(b *binary, w work, dir string) (*groups.Record, error) 
 		}
 	}
 	// It refuses a record that lacks one of the tests, or holds what the analysis does not know, and each one where the analysis gave up.
-	return b.code.Record(w.tests, said)
+	return b.code.Record(tests, said)
 }
 
 // saysOf is a digest of all that a process ran, with what it is made of, and of what it was told.
