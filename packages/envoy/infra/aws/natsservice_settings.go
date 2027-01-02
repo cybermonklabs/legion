@@ -28,6 +28,11 @@ func checkNatsImage(input, image string) error {
 	return nil
 }
 
+// DefaultNatsImage is the server of a hub whose natsImage is unset.
+const DefaultNatsImage = "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+
+func (args *NatsServiceArgs) natsImage() string { return cmp.Or(args.NatsImage, DefaultNatsImage) }
+
 const defaultClusterFileStoreGb = 9
 
 const validatedClusterName = "envoy-nats"
@@ -82,7 +87,7 @@ func natsTaskMemoryMiB(memory string) (int, error) {
 
 func (args *NatsServiceArgs) validateMemberInputs(launch rendering.Launch) error {
 	for _, image := range []struct{ input, value string }{
-		{"natsImage", args.NatsImage}, {"tailscaleImage", args.TailscaleImage},
+		{"natsImage", args.natsImage()}, {"tailscaleImage", args.TailscaleImage},
 	} {
 		if err := checkNatsImage(image.input, image.value); err != nil {
 			return err

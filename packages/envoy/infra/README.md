@@ -73,6 +73,7 @@ When the same update creates the secrets, pass each `SecretVersion` resource's `
 Give the listener the explicit `aws` and `command` providers.
 Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs.
 Pass `internalUrls` as `natsUrls`.
+Leave the hub's `natsImage` unset to run the server that a release names; an upgrade that moves it restarts the servers one at a time.
 The hub defaults to three servers. Set `natsReplicas: 3` on the listener for a new cluster so its notification stream and copied buckets keep three copies.
 The listener defaults to one copy for existing standalone deployments. Its connection addresses can include aliases and failover addresses, so they do not determine the copy count.
 Pin the listener image by digest.
@@ -85,6 +86,7 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+List in `topology.addLanes` the lanes that the job adds to `ENVOY_NOTIFICATIONS`, but only once the hub's [login level](docs/nats-hub.md#the-login-level) denies them to every login but their writers.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
 On a new hub the listener makes the log after this job, and fan-out makes no reader itself.

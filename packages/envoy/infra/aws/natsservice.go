@@ -27,7 +27,7 @@ type NatsServiceArgs struct {
 	ServerArgs    []string           `pulumi:"serverArgs,optional"`
 	ConfigPath    *string            `pulumi:"configPath,optional"`
 
-	NatsImage              string             `pulumi:"natsImage"`
+	NatsImage              string             `pulumi:"natsImage,optional"`
 	TailscaleImage         string             `pulumi:"tailscaleImage"`
 	TailnetHostname        string             `pulumi:"tailnetHostname"`
 	TailnetTags            []string           `pulumi:"tailnetTags"`
@@ -81,7 +81,7 @@ type NatsServiceArgs struct {
 }
 
 func (a *NatsServiceArgs) Annotate(an infer.Annotator) {
-	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token.")
+	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token, and noAuthUser is refused beside callout.")
 }
 
 type NatsService struct {
@@ -380,6 +380,9 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	launch, err := rendering.NatsLaunch(authorization, args.ConfigHeader, args.ServerArgs, configPath)
 	if err != nil {
 		return rendering.Launch{}, err
+	}
+	if a := args.Authorization; a != nil && a.Callout != nil && a.NoAuthUser != "" {
+		return rendering.Launch{}, core.InputErrorf("authorization.noAuthUser", "authorization.noAuthUser %q beside authorization.callout lets in a client that presents no credential, and the auth service never sees it: remove noAuthUser, and give each client that uses it a credential", a.NoAuthUser)
 	}
 	if len(args.SubnetIds) == 0 && (args.VpcId != nil || args.SecurityGroupId != nil) {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: each file system needs a mount target where the task runs")

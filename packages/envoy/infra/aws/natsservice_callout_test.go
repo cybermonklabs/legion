@@ -111,6 +111,24 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	})
 }
 
+func TestAHubWithACalloutRefusesAClientWithoutACredential(t *testing.T) {
+	args := privateNatsService()
+	args.Authorization.PrivateProjects = false
+	args.Authorization.Users = append(args.Authorization.Users, exampleAuthorization().Users[2])
+	require.NoError(t, args.Validate())
+	args.Authorization.NoAuthUser = "example-fallback"
+	requireInputError(t, args.Validate(), "authorization.noAuthUser")
+	args.Authorization.Callout = nil
+	require.NoError(t, args.Validate(), "a hub that admits no client through the auth service")
+}
+
+func TestAHubWithoutAnImageRunsTheDefaultOne(t *testing.T) {
+	args := exampleArgs()
+	require.Equal(t, args.NatsImage, natsContainer(t, args)["image"])
+	args.NatsImage = ""
+	require.Equal(t, envoyaws.DefaultNatsImage, natsContainer(t, args)["image"])
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNatsServiceRendersTheCallout(t *testing.T) {
 	args := privateNatsService()

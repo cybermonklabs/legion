@@ -128,7 +128,7 @@ func (d natsMemberDeployment) deployMembers(ctx *pulumi.Context, s natsSettings,
 				return "", err
 			}
 			return rendering.NatsContainerDefinitions(rendering.NatsContainers{
-				NatsImage: args.NatsImage, Launch: launch,
+				NatsImage: args.natsImage(), Launch: launch,
 				TailscaleImage: args.TailscaleImage, TailnetHostname: args.TailnetHostname + member.suffix,
 				TailnetTags: args.TailnetTags, TailnetEphemeral: args.TailnetEphemeral, TailnetSecretArn: v[1].(string),
 				LogGroup: v[0].(string), Region: v[2].(string), EcsExec: args.EcsExec,
