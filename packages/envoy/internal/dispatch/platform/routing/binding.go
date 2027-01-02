@@ -2,7 +2,6 @@ package routing
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -525,15 +524,13 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
 }
 
-// answerTypesAt are the types of the JSON that op states for status: O's own first where status is that of
-// op's success, and O's own alone where op states none.
 func (op Operation[I, O]) answerTypesAt(status int) ([]reflect.Type, error) {
 	own, err := answerType(reflect.TypeFor[O]())
 	if err != nil {
 		return nil, err
 	}
 	var types []reflect.Type
-	if status == cmp.Or(op.Huma.DefaultStatus, http.StatusOK) {
+	if status == op.successStatus() {
 		types = append(types, own)
 	}
 	for _, also := range op.Answers.Also {
@@ -568,8 +565,8 @@ type Answer[O any] struct {
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
 // content type; a Body that is an any into the first of the forms that op states for the status that has
-// every member of the answer, and where none has, Call alone reads the first form; a stream into its
-// frames, each ending at a blank line. An answer 204 or 304 has no body, and the output's stays empty.
+// every member of the answer; a stream into its frames, each ending at a blank line. An answer 204 or 304
+// has no body, and the output's stays empty.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	return op.decode(status, header, body, true)
 }
@@ -592,38 +589,23 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		field.SetString(header.Get("Content-Type"))
 	}
 	bodyField := value.FieldByName("Body")
-	decodeInto := func(into any, strict bool) error {
-		stated := body
-		if op.Huma.Method != http.MethodGet {
-			stated, answer.WriteRecipients = splitRecipients(body)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(stated))
-		if strict {
-			decoder.DisallowUnknownFields()
-		}
-		if err := decoder.Decode(into); err != nil {
+	stated, recipients := body, []byte(nil)
+	if op.Huma.Method != http.MethodGet {
+		stated, recipients = splitRecipients(body)
+	}
+	decodeInto := func(into any) error {
+		answer.WriteRecipients = recipients
+		if err := decodeJSON(stated, into, strict); err != nil {
 			return fmt.Errorf("%s %s: decode its %d answer into %T: %w", op.Huma.Method, op.Huma.Path, status, into, err)
 		}
 		return nil
-	}
-	decodeFirst := func(types []reflect.Type, strict bool) (reflect.Value, error) {
-		var refusals []error
-		for _, typ := range types {
-			decoded := reflect.New(typ)
-			err := decodeInto(decoded.Interface(), strict)
-			if err == nil {
-				return decoded.Elem(), nil
-			}
-			refusals = append(refusals, err)
-		}
-		return reflect.Value{}, errors.Join(refusals...)
 	}
 	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
 	case both && media != EventStreamType:
-		if err := decodeInto(either.json(), strict); err != nil {
+		if err := decodeInto(either.json()); err != nil {
 			return answer, err
 		}
 	case bodyField.Kind() == reflect.Func:
@@ -639,21 +621,59 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 			bodyField.Set(reflect.ValueOf(body))
 			break
 		}
-		decoded, err := decodeFirst(types, true)
-		if err != nil && !strict {
-			decoded, err = decodeFirst(types[:1], false)
-		}
-		if err != nil {
+		decoded := reflect.New(formOf(types, stated))
+		if err := decodeInto(decoded.Interface()); err != nil {
 			return answer, err
 		}
-		bodyField.Set(decoded)
+		bodyField.Set(decoded.Elem())
 	default:
-		if err := decodeInto(bodyField.Addr().Interface(), strict); err != nil {
+		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
 			return answer, err
 		}
 	}
 	answer.Output = output
 	return answer, nil
+}
+
+func decodeJSON(body []byte, into any, strict bool) error {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if strict {
+		decoder.DisallowUnknownFields()
+	}
+	return decoder.Decode(into)
+}
+
+// formOf is the one of types that an answer is read as: the first that has the whole answer, else the one that
+// has the most of its members. An answer that is no object, and that no type has whole, is read as the first.
+func formOf(types []reflect.Type, answer []byte) reflect.Type {
+	if len(types) == 1 {
+		return types[0]
+	}
+	has := func(typ reflect.Type, answer []byte) bool {
+		return decodeJSON(answer, reflect.New(typ).Interface(), true) == nil
+	}
+	for _, typ := range types {
+		if has(typ, answer) {
+			return typ
+		}
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(answer, &members) != nil {
+		return types[0]
+	}
+	form, most := types[0], 0
+	for _, typ := range types {
+		known := 0
+		for name := range members {
+			if member, err := json.Marshal(map[string]any{name: nil}); err == nil && has(typ, member) {
+				known++
+			}
+		}
+		if known > most {
+			form, most = typ, known
+		}
+	}
+	return form
 }
 
 func splitRecipients(body []byte) (stated, recipients []byte) {

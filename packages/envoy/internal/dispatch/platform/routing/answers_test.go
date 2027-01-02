@@ -94,14 +94,18 @@ func TestAnAnswerDecodesIntoTheFormThatItsStatusStates(t *testing.T) {
 		format string
 		status int
 		body   any
+		own    string
 		others string
 	}{
-		{"created", http.StatusCreated, versionJSON{Number: 3, Text: "v3 & text"}, `{"outcome":"passed"}`},
-		{"compared", http.StatusOK, comparisonJSON{Outcome: "passed"}, `{"number":3,"text":"v3 & text"}`},
+		{"created", http.StatusCreated, versionJSON{Number: 3, Text: "v3 & text"}, `{"number":3,"text":"v3 & text"}`, `{"outcome":"passed"}`},
+		{"compared", http.StatusOK, comparisonJSON{Outcome: "passed"}, `{"outcome":"passed"}`, `{"number":3,"text":"v3 & text"}`},
 	} {
 		answer, err := op.Call(t.Context(), server.Client(), server.URL, versionInput{Number: "3", Format: test.format})
 		if err != nil || answer.Status != test.status || answer.Output.Body != test.body {
 			t.Errorf("the %s answer is %+v, %v, want %d with %+v", test.format, answer, err, test.status, test.body)
+		}
+		if own, err := op.Decode(test.status, http.Header{"Content-Type": {"application/json"}}, []byte(test.own)); err != nil || own.Output.Body != test.body {
+			t.Errorf("the strict decode of the answer %d %s gave %+v, %v, want %+v", test.status, test.own, own.Output, err, test.body)
 		}
 		if _, err := op.Decode(test.status, http.Header{"Content-Type": {"application/json"}}, []byte(test.others)); err == nil {
 			t.Errorf("the strict decode took %s as the answer %d, which states another form", test.others, test.status)
@@ -144,16 +148,31 @@ func TestTwoFormsAtOneStatus(t *testing.T) {
 		}
 	}
 
-	const unstated = `{"number":3,"added":1}`
-	if _, err := stated.Decode(http.StatusOK, header, []byte(unstated)); err == nil {
-		t.Errorf("the strict decode took %s, which neither form at 200 states", unstated)
-	}
-	answer, err := stated.decode(http.StatusOK, header, []byte(unstated), false)
-	if err != nil || answer.Output.Body != (versionJSON{Number: 3}) {
-		t.Errorf("a shipped client's read of %s gave %+v, %v, want the operation's own form", unstated, answer.Output, err)
+	for _, test := range []struct {
+		unstated string
+		want     any
+	}{
+		{`{"number":3,"added":1}`, versionJSON{Number: 3}},
+		{`{"outcome":"passed","added":1}`, comparisonJSON{Outcome: "passed"}},
+		{`{"added":1}`, versionJSON{}},
+	} {
+		if _, err := stated.Decode(http.StatusOK, header, []byte(test.unstated)); err == nil {
+			t.Errorf("the strict decode took %s, which neither form at 200 states", test.unstated)
+		}
+		answer, err := stated.decode(http.StatusOK, header, []byte(test.unstated), false)
+		if err != nil || answer.Output.Body != test.want {
+			t.Errorf("a shipped client's read of %s gave %+v, %v, want %+v", test.unstated, answer.Output, err, test.want)
+		}
 	}
 	if answer, err := stated.decode(http.StatusOK, header, []byte(`{"number":"bad"}`), false); err == nil {
 		t.Errorf("a shipped client's read of a number that is a text gave %+v, want the error of the operation's own form", answer.Output)
+	}
+
+	bare := stated
+	bare.Answers.Also = []StatusBody{{Status: http.StatusAccepted}}
+	answer, err := bare.Decode(http.StatusAccepted, header, []byte(`{"number":3}`))
+	if err != nil || answer.Output.Body != (versionJSON{Number: 3}) {
+		t.Errorf("an answer at a status that states no body gave %+v, %v, want the operation's own form", answer.Output, err)
 	}
 }
 
