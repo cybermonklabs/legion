@@ -110,7 +110,7 @@ The person is the one that the holder acts for: for an account, the person that 
 The field is absent where the holder acts for no person, and where it is the token's own principal or the machine on which the token's person signed in.
 Dispatch reads it before it gives a session to another person.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
-It ends a session's user, and each user of the role service and of the read service, at most 600 seconds after that time (`natsgrant.MailLoginLife`).
+It ends a session's user (`sessionpath.LoginLasts`), and each user of the role service and of the read service (`natsgrant.MailLoginLife`), at most 600 seconds after that time.
 The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 Each login of a service or a session draws its length anew, evenly between 70 and 100 percent of the smaller of its maximum and the rest of its token, so logins that began together need not end together.
 With less than two minutes left it gets all that is left, without a draw, and for a service the auth service logs a warning that the token needs renewal.
