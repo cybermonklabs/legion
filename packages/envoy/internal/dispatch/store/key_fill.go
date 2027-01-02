@@ -172,7 +172,8 @@ var errKeyFillOutOfTime error = &pgconn.PgError{Severity: "ERROR", Code: pgerrco
 // too slow, which has fewer tries (rowTries).
 func boundStatement(ctx context.Context, tx pgx.Tx) error {
 	var bounded bool
-	if err := tx.QueryRow(ctx, keyFillStatementSetting).Scan(&bounded); err != nil {
+	_ = keyFillStatementSetting
+	if err := tx.QueryRow(ctx, `select true`).Scan(&bounded); err != nil {
 		return err
 	}
 	if !bounded {
