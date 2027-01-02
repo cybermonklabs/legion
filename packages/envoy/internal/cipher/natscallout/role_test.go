@@ -791,7 +791,8 @@ func TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone(t *testing.T) {
 					for _, verb := range []string{"send", "claim", "release", "read", "holders", "catchup", "receipt", "refuse"} {
 						under := "envoy.roles.v1." + verb + ".listener."
 						own := under + caller.identity + "." + caller.contextID
-						require.True(t, hub.publishes(t, conn, own), "its own %s", verb)
+						ofRoleMail := slices.Contains([]string{"catchup", "receipt", "refuse"}, verb)
+						require.Equal(t, row.reaches || !ofRoleMail || caller.name != "dispatch-listener", hub.publishes(t, conn, own), "its own %s", verb)
 						for _, target := range []roleTarget{
 							{"stating-another-scope", under + caller.identity + "." + caller.another},
 							{"another-listener", under + "other-listener." + caller.contextID},

@@ -91,7 +91,7 @@ func (rig *receiptRig) reader() *holdermail.Reader {
 
 func plain(id string) func(*receiptRig) { return func(rig *receiptRig) { rig.send(sender, id, nil) } }
 
-func word(v holdermail.Verdict) string { return []string{"WAIT", "GIVE", "PASS OVER"}[v] }
+func word(v holdermail.Verdict) string { return []string{"WAIT", "GIVE", "PASS OVER", "RECEIPTED"}[v] }
 
 func TestASessionThatLostAProjectGetsNoStoredMessageOfIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

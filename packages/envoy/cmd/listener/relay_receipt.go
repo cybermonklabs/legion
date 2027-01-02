@@ -123,6 +123,17 @@ func (m *sessionRelays) receiptResult(sessionID string, record *relayRecord, ide
 	return counted, answer, answer == bus.RelayReplyNak && (disowned || m.handOverLeft() <= 0)
 }
 
+func (m *sessionRelays) receiptTaken(sessionID, streamID string, sequence uint64) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	key := relayIdentityKey{streamID: streamID, seq: sequence}
+	for record := range m.expiryRecordsLocked(sessionID, streamID) {
+		if identity := record.messageLocked(key); identity != nil && identity.role == relayRoleOwed {
+			m.receiptResultLocked(record, identity, nil, roleReceiptStored)
+		}
+	}
+}
+
 func (m *sessionRelays) nakForReceipt(frame *relayFrame, answer string) (comesAgain time.Time) {
 	if answer != bus.RelayReplyNak {
 		return time.Time{}

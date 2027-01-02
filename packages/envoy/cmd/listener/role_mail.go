@@ -277,6 +277,9 @@ func (m *holderMail) stop() {
 
 func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, copied roleCopy, reserve func() bool) roleFrameResult {
 	verdict := m.cfg.roleMail.judge(ctx, sessionID, copied, msg.StreamSeq)
+	if verdict == holdermail.Receipted {
+		m.receiptTaken(sessionID, streamID, msg.StreamSeq)
+	}
 	if verdict == holdermail.Give || reserve != nil && !reserve() {
 		return roleFrameResult{}
 	}
