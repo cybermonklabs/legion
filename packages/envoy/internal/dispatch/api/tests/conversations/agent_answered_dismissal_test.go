@@ -452,12 +452,12 @@ func TestTwoDismissalsAtOnceCountOnce(t *testing.T) {
 	}
 }
 
-// TestTheListOfMarksAsksOnceForEachAgent: the list of marks asks once whether its reader may read the answers of the agent that
-// the conversations are with, and once of each other agent that answered in them.
+// TestTheListOfMarksAsksOnceForEachAgent: the list of marks asks one question of all the agents that the conversations are with,
+// and judges each other agent that answered in them by itself, once.
 func TestTheListOfMarksAsksOnceForEachAgent(t *testing.T) {
 	t.Parallel()
 	d := newAnsweredDismissals(t)
-	const dismissed, agents = 3, 2
+	const dismissed, others = 3, 1
 	for range dismissed {
 		root := d.ask(t, apitest.SightOutsider, "Is it out?")
 		d.dismiss(t, d.outsider, "v2", root, d.answer(t, root, dismissalAgent))
@@ -465,7 +465,7 @@ func TestTheListOfMarksAsksOnceForEachAgent(t *testing.T) {
 	}
 	reader := access.VisibilityArgument(model.Viewer{Person: apitest.SightOutsider, Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}})
 	plans := explaintest.ExplainEach(t, t.Context(), d.Rig.Database.Pool, []explaintest.Statement{
-		{SQL: inbox.SeenMessageMarksQueryForTest, Args: []any{apitest.SightOutsider, nil, reader}},
+		{SQL: inbox.SeenMessageMarksQueryForTest, Args: []any{apitest.SightOutsider, 50, 0, reader}},
 	}, "force_custom_plan")
 	nodes, asked := explaintest.Nodes(t, plans[0]), 0.0
 	for _, node := range nodes {
@@ -473,7 +473,7 @@ func TestTheListOfMarksAsksOnceForEachAgent(t *testing.T) {
 			asked += node.Loops
 		}
 	}
-	if listed := nodes[0].Rows; asked != agents || listed != dismissed {
-		t.Errorf("the list of marks holds %v conversations in which %d agents answered and asks who may read an answer of them %v times, want %d and once for each agent", listed, agents, asked, dismissed)
+	if listed := nodes[0].Rows; asked != others || listed != dismissed {
+		t.Errorf("the list of marks holds %v conversations in which %d other agent answered and judges such agents by themselves %v times, want %d and once for each", listed, others, asked, dismissed)
 	}
 }
