@@ -39,9 +39,7 @@ export async function logHead(): Promise<number> {
 
 export async function listed(key: string): Promise<Json | undefined> {
   const query = `project=${options.project}&key=${key}`;
-  const [issue] = listOf(
-    await must("GET", `/api/v2/issues?${query}`, { cookie: sessions.alice })
-  );
+  const [issue] = listOf(await must("GET", `/api/v2/issues?${query}`, { cookie: sessions.alice }));
   return issue;
 }
 
