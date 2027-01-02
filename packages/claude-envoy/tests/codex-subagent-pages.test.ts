@@ -749,6 +749,63 @@ describe("what a Codex subagent's page draws from its rollout", () => {
     expect(failedCall(await childPage(reordered))).toBe(true)
   })
 
+  test("a subagent's command that runs on in the background reads its recorded end on the subagent's page, incomplete once the Codex process that ran it is gone, and running while it runs", async () => {
+    const child = lines(`${NESTED}/${CHILD}.jsonl`)
+    const finished = child.findLastIndex((line) => line.includes('"task_complete"'))
+    const since = Date.parse("2026-12-29T19:57:55.400Z")
+    const ended = since + 4_990
+    const running =
+      "Chunk ID: dcd743\nWall time: 0.3017 seconds\nProcess running with session ID 67591\nOriginal token count: 0\nOutput:\n"
+    let ordinal = 2_000
+    const line = (at: number, type: string, payload: object): string =>
+      JSON.stringify({ ordinal: ordinal++, payload, timestamp: new Date(at).toISOString(), type })
+    const started = (callId: string, at: number): string[] => [
+      line(at, "response_item", {
+        arguments: JSON.stringify({ cmd: "sleep 60" }),
+        call_id: callId,
+        name: "exec_command",
+        type: "function_call",
+      }),
+      line(at + 1, "response_item", {
+        call_id: callId,
+        output: running,
+        type: "function_call_output",
+      }),
+    ]
+    const commands = ["ended_in_child", "gone_with_codex", "runs_in_child"]
+    const page = await childPage(
+      child.toSpliced(
+        finished,
+        0,
+        ...started("ended_in_child", since),
+        ...started("gone_with_codex", since + 10),
+        line(ended + 1, "event_msg", {
+          completed_at_ms: ended,
+          item: {
+            command: ["/bin/bash", "-lc", "sleep 60"],
+            exit_code: 0,
+            id: "ended_in_child",
+            status: "completed",
+            type: "CommandExecution",
+          },
+          started_at_ms: since,
+          type: "item_completed",
+        }),
+        ...started("runs_in_child", NOW + 1_000),
+      ),
+    )
+    const states = page.flatMap((frame) => {
+      if (frame.kind !== "tool-result" || !commands.includes(frame.result.toolCallId)) return []
+      const { endedAt, status, toolCallId } = frame.result
+      return [status === "completed" ? [toolCallId, status, endedAt] : [toolCallId, status]]
+    })
+    expect(states).toEqual([
+      ["ended_in_child", "completed", ended],
+      ["gone_with_codex", "incomplete"],
+      ["runs_in_child", "in_progress"],
+    ])
+  })
+
   test("a subagent's page describes its calls from its own rollout, with the start time that its live frame lacks", async () => {
     const child = lines(`${NESTED}/${CHILD}.jsonl`)
     const page = await childPage(child)

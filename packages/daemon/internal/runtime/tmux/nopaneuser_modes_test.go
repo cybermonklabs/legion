@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -28,6 +29,15 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 	controller.Role = claim.RoleController
 	launchClaude := func(_ *testing.T, stateDir string) error {
 		_, _, err := NewClaudeLauncher(testClaude).Launch(claudeSpec, Host{StateDir: stateDir, Legion: "/opt/legion/legion", Modes: modes}, "/state/secrets/c-system-prompt.md")
+		return err
+	}
+	ompSpec := testSpec()
+	ompSpec.Backend, ompSpec.AgentProgram = runtime.BackendOmp, shimwire.AgentProgramOhMyPi
+	orderOhMyPi := func(_ *testing.T, stateDir string) error {
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			return err
+		}
+		_, err := ompLauncher{invocation: "/opt/omp/bin/omp", file: "/opt/omp/bin/omp"}.agentRun(ompSpec, Host{StateDir: stateDir, Modes: modes}, paneRun{promptFile: filepath.Join(stateDir, "role.md")})
 		return err
 	}
 	workIn := func(spec runtime.SpawnSpec) func(*testing.T, string) error {
@@ -102,6 +112,13 @@ func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T
 			name:     "claude/<claim>",
 			dir:      func(stateDir string) string { return ClaudeConfigDir(stateDir, claudeSpec.Claim) },
 			make:     launchClaude,
+			standing: 0o755,
+		},
+		{name: "agents", dir: agentStateRoot, make: orderOhMyPi, standing: 0o755},
+		{
+			name:     "agents/<claim>",
+			dir:      func(stateDir string) string { return filepath.Join(agentStateRoot(stateDir), string(ompSpec.Claim)) },
+			make:     orderOhMyPi,
 			standing: 0o755,
 		},
 		{
