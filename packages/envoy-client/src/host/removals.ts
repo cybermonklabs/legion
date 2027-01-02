@@ -38,6 +38,7 @@ import type { TopicChange } from "./records-native";
 import {
   type AskedAt,
   asksAlone,
+  asksNow,
   type FollowLine,
   followChange,
   followsAfter,
@@ -679,10 +680,6 @@ export function createFollowWriter(
   const undated = new Map<string, number>();
   const withClaims = ({ list, known }: AskedList): LedgerState =>
     unfollows.slice(known).reduce<LedgerState>(followsAfter, list);
-  const lastAsksFor = (topics: readonly string[]): AskedAt => {
-    const asks = new Map(topics.map((topic) => [topic, lastAskAt(topic)]));
-    return (topic) => asks.get(topic);
-  };
   const saveLines = (lines: readonly FollowLine[]): Promise<unknown> =>
     records.append(
       lines.map(({ change, askedAt = records.now() }) =>
@@ -718,7 +715,7 @@ export function createFollowWriter(
     save(list) {
       const own = { list, known: unfollows.length };
       const at = records.now();
-      const askOf = lastAsksFor([...list.topics, ...(list.asked ?? [])]);
+      const askOf = asksNow([...list.topics, ...(list.asked ?? [])], lastAskAt);
       const leftAt = leaves();
       asked = own;
       return records.inOrder(async () => {
@@ -787,7 +784,7 @@ export function createFollowWriter(
     followAlways(topics, named) {
       const saved = rememberedTopics(topics);
       const names = named.map(normalizeSubscriptionTopic).filter((topic) => saved.includes(topic));
-      const askedAt = lastAsksFor([...saved, ...names]);
+      const askedAt = asksNow([...saved, ...names], lastAskAt);
       return records.inOrder(async () => {
         if (saved.length > 0) await append(saved, names, askedAt);
         return saved;

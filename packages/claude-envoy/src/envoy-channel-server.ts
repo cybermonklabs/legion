@@ -3933,7 +3933,6 @@ function installRelay(
   const saveRepeatedFollows = (asked: readonly string[], askedAt: number): void => {
     const { native, recorded, relay } = vars
     if (native === undefined || relay !== undefined || recorded === undefined) return
-    if (asked.length === 0) return
     void saveRepeatedAsk(recorded, asked, askedAt).catch((error: unknown) =>
       sessionStderr(`envoy-channel: a repeated follow was not saved - ${messageFor(error)}\n`),
     )

@@ -82,7 +82,7 @@ import {
 } from "./records-native";
 import { type Removals, removalRequest } from "./removals";
 import { inConversation, refusedFor, savedCardOf } from "./saved-card";
-import { savedFollows } from "./saved-follows";
+import { asksNow, savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
@@ -2310,8 +2310,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     await Promise.allSettled(writes);
   };
   const ownAsks = (names: readonly string[], topics = names): OwnAsks => {
-    const asks = new Map(topics.map((topic) => [topic, setup.removals?.lastAskAt(topic)]));
-    return { names, askedAt: (topic) => asks.get(topic) };
+    return { names, askedAt: asksNow(topics, (topic) => setup.removals?.lastAskAt(topic)) };
   };
   const change: OpenSessionMail["change"] = (wanted, handOn, when) => {
     const asks = ownAsks(

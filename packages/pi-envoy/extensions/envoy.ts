@@ -6390,6 +6390,13 @@ function installDelivery(
       )
     );
   };
+  const saveAskedAgain = (asked: readonly string[], askedAt: number): void => {
+    const native = vars.relay === undefined ? nativeOf(vars) : undefined;
+    if (native === undefined) return;
+    void saveRepeatedAsk(native.records, asked, askedAt).catch((error: unknown) =>
+      logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) })
+    );
+  };
 
   const failedFrames = new Map<string, HandledIdentity>();
   const relayOpen = (owner: SubagentMailOwner): boolean =>
@@ -7157,6 +7164,7 @@ function installDelivery(
     saveFollows,
     saveRelayFollows,
     saveRepeatedFollows,
+    saveAskedAgain,
     handOnNative,
     nativeRemovals,
     stopsUntoldIn,
@@ -13371,6 +13379,7 @@ function installEnvoyToolExecute(
     ledgerFollowedChanged,
     saveFollows,
     saveRepeatedFollows,
+    saveAskedAgain,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
     roleTopicFollows,
@@ -13492,19 +13501,9 @@ function installEnvoyToolExecute(
               }
             }
             const { relay } = vars;
-            const native = relay === undefined ? nativeOf(vars) : undefined;
-            const askedAgain = followed.askedAmong(
-              named.filter((topic) => !waiting.isOvertaken(topic))
-            );
-            if (native !== undefined && askedAgain.length > 0) {
-              void saveRepeatedAsk(native.records, askedAgain, askedAt).catch((error: unknown) =>
-                logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) })
-              );
-            }
-            const isNewlyAsked = followed.ask(
-              named.filter((topic) => !waiting.isOvertaken(topic)),
-              waiting.turn
-            );
+            const stillNamed = named.filter((topic) => !waiting.isOvertaken(topic));
+            saveAskedAgain(followed.askedAmong(stillNamed), askedAt);
+            const isNewlyAsked = followed.ask(stillNamed, waiting.turn);
             const isChanged = pending.subjects.size > 0 || pending.claimed.size > 0;
             if (isChanged) pendingFollows.add(pending);
             const notes = [

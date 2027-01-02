@@ -340,6 +340,11 @@ export function followChange(
 
 export type AskedAt = (topic: string) => number | undefined;
 
+export function asksNow(topics: readonly string[], lastAskAt: AskedAt): AskedAt {
+  const asks = new Map(topics.map((topic) => [topic, lastAskAt(topic)]));
+  return (topic) => asks.get(topic);
+}
+
 export interface FollowLine {
   readonly change: FollowPayload;
   readonly askedAt?: number | undefined;
@@ -421,8 +426,7 @@ export async function saveRepeatedAsk(
 ): Promise<void> {
   await Promise.all(
     names.map(async (name) => {
-      const change = { operation: "change", added: { asked: [name] }, removed: {} } as const;
-      const line = hostRecord(binding, "follow-change", change, askedAt);
+      const line = hostRecord(binding, "follow-change", addedLine({ asked: [name] }), askedAt);
       const saved = await records.appendIf(binding, [line], (view) => {
         const { asked, lastAskAt, leftSinceAsked } = savedFollows(view);
         const isStillAsked = asked.includes(name) && !leftSinceAsked.has(name);
