@@ -302,8 +302,8 @@ func (p *Pacer) turn(timer uint64) {
 		p.capacity.hold = nil
 		p.noteCapacityEvent(capacityEnded)
 		ended = true
-		p.limiter.resume(now)
 		if head != nil {
+			p.limiter.resume(now)
 			p.limiter.Reserve(now)
 		}
 	}
