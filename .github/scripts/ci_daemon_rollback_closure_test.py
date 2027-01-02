@@ -586,7 +586,8 @@ class ReplayClosureTest(unittest.TestCase):
             "a literal with escapes": "packages/contracts/escaped.json",
             "a Join over lines with a comment": "packages/envoy/text/testdata/cases.json",
             "a literal in a package the replay runs no test of": "packages/contracts/seed.sql",
-            "a .gitattributes above a named file": "packages/contracts/.gitattributes",
+            # Tester19718's R5-L1 of round 5: a directory above a named file, and above no pattern's directory.
+            "a .gitattributes above a named file": "packages/contracts/notes/.gitattributes",
             # Reviewer19718's R3-L3 of round 3 and R4-L2 of round 4: a pattern of filepath.Glob names the paths
             # it matches, element by element as Glob matches them, also where its directory is above the
             # package's; and a literal path names itself, also where it holds a pattern character.
