@@ -625,3 +625,7 @@ def test_the_looks_of_a_folder_are_those_of_the_files_at_their_names(tmp_path: p
         assert looks(name, "one.txt") == bytes(40) + before, name
     (tmp_path / "one.txt").chmod(0o600)
     assert looks("one.txt") == look("one.txt") != before
+    tmp_path.chmod(0o300)  # nobody may list it, and who knows a name finds the file
+    assert looks("one.txt") == look("one.txt")
+    tmp_path.chmod(0o700)
+    assert incremental_python.looks_of(str(tmp_path / "gone"), "one.txt") == bytes(40)

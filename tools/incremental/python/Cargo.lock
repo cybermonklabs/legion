@@ -89,6 +89,7 @@ name = "incremental-python"
 version = "0.2.3"
 dependencies = [
  "incremental-engine",
+ "libc",
  "pyo3",
  "pythonize",
  "serde",

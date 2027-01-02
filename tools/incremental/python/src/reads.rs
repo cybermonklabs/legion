@@ -13,11 +13,13 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, OsStr, c_char, c_int, c_ulong};
+use std::ffi::{CStr, CString, c_char, c_int, c_ulong};
+use std::fs;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -33,8 +35,6 @@ unsafe extern "C" {
     fn PyThreadState_Next(one: *mut ffi::PyThreadState) -> *mut ffi::PyThreadState;
     fn PyThreadState_GetFrame(one: *mut ffi::PyThreadState) -> *mut ffi::PyObject;
     fn PyThread_get_thread_ident() -> c_ulong;
-    fn getcwd(into: *mut c_char, size: usize) -> *mut c_char;
-    fn geteuid() -> u32;
 }
 
 /// How a file looked: its inode, size, both times and its device, in the order of `_stage._stamp`.
@@ -197,38 +197,63 @@ impl Table {
     }
 }
 
-/// How the regular file looks that is at this path itself. None where it cannot be read, as then an open fails.
-fn plain_look(path: &Path) -> Option<Look> {
-    let at = std::fs::symlink_metadata(path)
-        .ok()
-        .filter(|at| at.is_file())?;
-    // SAFETY: it takes nothing and cannot fail.
-    let right = if at.uid() == unsafe { geteuid() } {
-        0o400
-    } else {
-        0o004
+/// How the regular file looks that is at this name itself, from `folder` on. None where it cannot be read, as then an open
+/// fails.
+fn plain_look(folder: c_int, name: &CStr) -> Option<Look> {
+    let mut at = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: it reads a text with a zero at its end, and fills `at` where its answer is 0. `geteuid` cannot fail.
+    let (at, own) = unsafe {
+        let no_link = libc::AT_SYMLINK_NOFOLLOW;
+        if libc::fstatat(folder, name.as_ptr(), at.as_mut_ptr(), no_link) != 0 {
+            return None;
+        }
+        let at = at.assume_init();
+        let is_for_all = at.st_mode & 0o404 == 0o404;
+        (at, is_for_all || at.st_uid == libc::geteuid())
     };
-    if at.mode() & right == 0 {
+    let right = if own { 0o400 } else { 0o004 };
+    if at.st_mode & libc::S_IFMT != libc::S_IFREG || at.st_mode & right == 0 {
         return None;
     }
     let of = |seconds: i64, rest: i64| (seconds * 1_000_000_000 + rest) as u64;
     Some([
-        at.ino(),
-        at.size(),
-        of(at.mtime(), at.mtime_nsec()),
-        of(at.ctime(), at.ctime_nsec()),
-        at.dev(),
+        at.st_ino as u64,
+        at.st_size as u64,
+        of(at.st_mtime, at.st_mtime_nsec),
+        of(at.st_ctime, at.st_ctime_nsec),
+        at.st_dev as u64,
     ])
 }
+
+/// To open a directory only to find what is in it, for which nobody has to have the right to read it.
+#[cfg(target_os = "linux")]
+const OF_A_DIRECTORY: c_int = libc::O_PATH | libc::O_DIRECTORY;
+#[cfg(not(target_os = "linux"))]
+const OF_A_DIRECTORY: c_int = libc::O_DIRECTORY;
 
 /// How the files `names` of `folder`, with a slash between two, look now, in the form of [`Reads::finish`]. Zeros for one that
 /// is no regular file itself or that this process may not read.
 #[pyfunction]
 pub fn looks_of<'py>(py: Python<'py>, folder: PathBuf, names: &str) -> Bound<'py, PyBytes> {
+    let look_in = |folder: &fs::File, name: &str| {
+        let name = CString::new(name).ok()?;
+        plain_look(folder.as_raw_fd(), &name)
+    };
     let looks: Vec<u8> = py.detach(|| {
+        // By way of the open directory, so that the kernel goes the way to it once and not for each file.
+        let folder = fs::File::options()
+            .read(true)
+            .custom_flags(OF_A_DIRECTORY)
+            .open(folder);
         names
             .split('/')
-            .flat_map(|name| plain_look(&folder.join(name)).unwrap_or_default())
+            .flat_map(|name| {
+                folder
+                    .as_ref()
+                    .ok()
+                    .and_then(|at| look_in(at, name))
+                    .unwrap_or_default()
+            })
             .flat_map(u64::to_le_bytes)
             .collect()
     });
@@ -264,7 +289,7 @@ fn whole(name: &str, path: &mut String) -> Option<()> {
     if !name.starts_with('/') {
         let mut room = [0u8; 4096];
         // SAFETY: it writes no more than it is told that there is room for, with a zero at the end.
-        let at = unsafe { getcwd(room.as_mut_ptr().cast(), room.len()) };
+        let at = unsafe { libc::getcwd(room.as_mut_ptr().cast(), room.len()) };
         if at.is_null() || room[0] != b'/' {
             return None;
         }
@@ -425,8 +450,7 @@ impl Reads {
                 .then(|| found.map(|one| one as u64));
         }
         // SAFETY: the name is Python's own text, with a zero at its end.
-        let name = OsStr::from_bytes(unsafe { CStr::from_ptr(name) }.to_bytes());
-        plain_look(Path::new(name))
+        plain_look(libc::AT_FDCWD, unsafe { CStr::from_ptr(name) })
     }
 
     unsafe fn puts_down(
