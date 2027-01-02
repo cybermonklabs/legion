@@ -30,10 +30,10 @@ const (
 	RunSlots = 4
 
 	claimPause  = time.Second
-	endTime     = 10 * time.Second
+	endTime     = stuckGrace - time.Second
 	retryPause  = 500 * time.Millisecond
 	tries       = 3
-	stuckGrace  = endTime + time.Second
+	stuckGrace  = 10 * time.Second
 	stuckLimit  = 3
 	claimMemory = 70
 
