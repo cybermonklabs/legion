@@ -506,6 +506,7 @@ func TestTheActorsBlockReadsTheWorkloadsCluster(t *testing.T) {
 		{"no role", "      role: submit\n", "", "runtime.actors.workloads.role is required"},
 		{"no identity pool", "      identity_pool: projects/805240912354/locations/global/workloadIdentityPools/ate-actors\n", "", "runtime.actors.workloads.identity_pool is required"},
 		{"an api endpoint a token route names", "gke-0123456789abcdef.us-central1.gke.goog", "model-token.internal", "runtime.actors.workloads.api_endpoint names model-token.internal, which runtime.actors.token_routes.model_gateway names too"},
+		{"an api endpoint an inspected endpoint names", "gke-0123456789abcdef.us-central1.gke.goog", "build.cluster.internal", "runtime.actors.egress names build.cluster.internal:443, which runtime.actors.workloads.api_endpoint names too"},
 		{"a pool named by project ID", "projects/805240912354/", "projects/theorem-agent-infra/", "which is not projects/<project number>/locations/global/workloadIdentityPools/<pool>"},
 		{"no identity provider", "      identity_provider: oidc\n", "", "runtime.actors.workloads.identity_provider is required"},
 		{"no ca file", "      ca_file: /etc/legion/egress-ca.pem\n", "", "runtime.actors.workloads.ca_file is required"},

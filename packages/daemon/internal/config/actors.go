@@ -597,6 +597,7 @@ func (a *Actors) checkHosts() error {
 			return fmt.Errorf("%s.api_endpoint names %s, which %s names too: an actor reaches the cluster's control plane with a token of its own", actorsWorkloadsKey, host, route)
 		}
 		inspect(host, actorsWorkloadsKey+".api_endpoint")
+		routes[net.JoinHostPort(host, strconv.Itoa(a.Workloads.APIEndpoint.Port))] = actorsWorkloadsKey + ".api_endpoint"
 	}
 	for _, endpoint := range a.Egress.Inspected() {
 		inspect(endpoint.Host, actorsEgressKey)
