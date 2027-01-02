@@ -151,6 +151,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
 	opts.RoundPodEnds = p.launchRounds.ends
+	opts.RoundPodLastWord = p.launchRounds.lastWord
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused

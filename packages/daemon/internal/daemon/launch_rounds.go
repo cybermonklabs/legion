@@ -10,12 +10,13 @@ import (
 
 type launchRounds struct {
 	read   runtime.RoundPodEnds
+	last   runtime.RoundPodLastWord
 	record runtime.LaunchTakes
 	finish runtime.LaunchTook
 }
 
-func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTakes, finish runtime.LaunchTook) {
-	l.read, l.record, l.finish = read, record, finish
+func (l *launchRounds) bind(read runtime.RoundPodEnds, last runtime.RoundPodLastWord, record runtime.LaunchTakes, finish runtime.LaunchTook) {
+	l.read, l.last, l.record, l.finish = read, last, record, finish
 }
 
 func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error) {
@@ -23,6 +24,13 @@ func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID strin
 		return false, nil
 	}
 	return l.read(ctx, token, podUID, repo)
+}
+
+func (l *launchRounds) lastWord(ctx context.Context, token claim.Token, podUID string) error {
+	if l.last == nil {
+		return nil
+	}
+	return l.last(ctx, token, podUID)
 }
 
 func (l *launchRounds) takes(ctx context.Context, taken runtime.TakenPod) error {

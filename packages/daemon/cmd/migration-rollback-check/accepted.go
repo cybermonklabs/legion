@@ -50,6 +50,28 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270102022006,
+	path:       daemon + "/internal/store/migrations/20270102022006_pod_update_room.up.sql",
+	fileSHA256: "11062588ef68cb4e0da3aecb79e4298891892b8fab923f0d41dc333490b4f920",
+	previous: []string{
+		"3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
+		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238",
+		"ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d",
+		"ec8be675345123d635aa355dff5c707293223d75", "eeefd052746c32c9687397d1ceb36dc48f53b2e0",
+		"8cb167e785c52954d9a8638c13e8686293668d9c", "c6949d6b015932c3c6a7d9e18ba8b613a96d874f", "a8446718f29aca8c88675b47cda82103f4bad78b",
+		"92a549c0021ce526f36df2d8d13949eaa24618f4", "3dcf7b911259ab95b87217c097ade9f32ad3ad36",
+	},
+	findings: []string{
+		"CREATE TRIGGER pod_update_room_tree_fence ON public.pod_update_room",
+		"CREATE TRIGGER pod_update_room_truncate_fence ON public.pod_update_room",
+	},
+	reason: "both triggers run the existing legion_tree_fence on the newly created pod_update_room table only. " +
+		"The row trigger reads the issue tree and existing transaction fence. The truncate trigger rejects a truncate under that fence. " +
+		"The function writes no rows, sets no configuration, and changes no catalog objects. " +
+		"The table has no foreign keys or inheritance. Legion 61.0.0, 61.0.1, 61.1.0, 61.2.0, 61.2.1, 61.2.2, 61.3.0, 61.3.1, 61.3.2, 61.4.0, 61.4.1, 61.5.0, 61.5.1, 61.6.0, and 61.6.1 " +
+		"do not reference the new table or either new claim column. Their claim inserts name the columns they write, so the new columns take their defaults of zero and NULL. " +
+		"These releases compare the stored update round to pod:<uid> when reading the existing pod. The daemon still stores that value for every opening of that pod's round.",
 }}
 
 type recordMatch struct {

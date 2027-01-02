@@ -539,6 +539,11 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "pod_update_room",
+      "sha256": "2420d30e34ebb36306fde82b223e4103a2f0576fe108bb64a48f63f59e0ea92e",
+      "effect": "adds"
     }
   ],
   "maps": {

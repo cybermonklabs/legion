@@ -303,7 +303,7 @@ func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, other
 					r.stopHeld(ctx, m, token, run.heldRefused)
 				}
 			}
-			if round := m.View().UpdateRound; round != "" {
+			if round := m.View().UpdateWireRound(); round != "" {
 				if err := m.Handle(ctx, supervise.PodUpdateEnded{Claim: token, Round: round}); err != nil {
 					r.log.Warn("project release: take a claim of a Sandbox it leaves out of its update round",
 						"release", run.id, "claim", token, "round", round, "error", err)
@@ -344,7 +344,7 @@ func (r *projectReleaser) storedRound(ctx context.Context, token claim.Token, re
 	if !ok {
 		why = "the store holds it " + claimStanding(stored)
 	}
-	return unendedRound(token, stored.UpdateRound, why)
+	return unendedRound(token, stored.UpdateWireRound(), why)
 }
 
 func unendedRound(token claim.Token, round, why string) string {

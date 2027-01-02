@@ -484,7 +484,7 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			}
 			s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
 
-			holds := s.readRoundHolds(group, podUpdateRound, clock)
+			holds := s.readRoundHolds(t.Context(), group, podUpdateRound, clock)
 			if !slices.Equal(holds.tasks, tc.holds.tasks) || !slices.Equal(holds.deciding, tc.holds.deciding) ||
 				!slices.Equal(holds.working, tc.holds.working) || !slices.Equal(holds.unread, tc.holds.unread) ||
 				!slices.Equal(holds.reports, tc.holds.reports) {
@@ -496,7 +496,7 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 				t.Errorf("the round's holds name background %v, want %v", got, tc.named)
 			}
 
-			reading := s.readReplacement(group, podUpdateRound, clock)
+			reading := s.readReplacement(t.Context(), group, podUpdateRound, clock)
 			if reading.wait != tc.wait {
 				t.Fatalf("the walk reads wait %d, want %d", reading.wait, tc.wait)
 			}
@@ -532,7 +532,7 @@ func TestPodUpdateHoldNamesEveryClaimOfTheSameRole(t *testing.T) {
 				return maps.EqualFunc(hold.running, wantRunning, slices.Equal[[]string])
 			}
 			s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
-			holds := s.readRoundHolds([]supervise.Claim{first, second}, podUpdateRound, roundClock{now: podUpdateStart})
+			holds := s.readRoundHolds(t.Context(), []supervise.Claim{first, second}, podUpdateRound, roundClock{now: podUpdateStart})
 			if !matches(holds.background) {
 				t.Errorf("hold = %+v, want running %v", holds.background, wantRunning)
 			}
@@ -547,7 +547,7 @@ func TestPodUpdateHoldNamesEveryClaimOfTheSameRole(t *testing.T) {
 			if got := holds.refusal(); got != wantRefusal {
 				t.Errorf("hold refusal = %q, want %q", got, wantRefusal)
 			}
-			if matches(s.readRoundHolds([]supervise.Claim{second}, podUpdateRound, roundClock{now: podUpdateStart}).background) {
+			if matches(s.readRoundHolds(t.Context(), []supervise.Claim{second}, podUpdateRound, roundClock{now: podUpdateStart}).background) {
 				t.Error("the second-only hold matched both claims")
 			}
 		})

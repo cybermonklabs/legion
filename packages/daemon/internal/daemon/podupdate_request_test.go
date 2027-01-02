@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -121,6 +122,47 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundOverEachReadyRole(t *testing.
 	lines := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateLogLine+`"`)
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["opened"] != true {
 		t.Fatalf("lines %q = %v, want one naming %s and round %s opened", podUpdateLogLine, lines, podUpdateIssue, podUpdateRound)
+	}
+}
+
+func TestReplacePodAndStateNameTheSameReopenedRound(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role))
+	clusterRoomFor(rig, new(atomic.Int64))
+	route := newPodUpdateRoute(t, rig.s, rig.sup, rig.log)
+	operator := api.NewServer("127.0.0.1", 0, api.Options{
+		Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", OperatorToken: testOperatorToken, Log: rig.log,
+	}).Handler
+	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0); err != nil {
+		t.Fatal(err)
+	}
+	want := podUpdateRound + "/2"
+	for _, opened := range []bool{true, false} {
+		status, body := route.ask(podUpdateIssue)
+		var answer api.PodUpdateResponse
+		if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK {
+			t.Fatalf("replace_pod = HTTP %d, %s: %v", status, body, err)
+		}
+		c := rig.awaitRound(role, podUpdateRound)
+		state := api.ClaimViewOf(c)
+		if answer.Round != want || state.UpdateRound != want || answer.Opened != opened {
+			t.Errorf("replace_pod answered round %q opened=%t, read_state names %q; want %q opened=%t", answer.Round, answer.Opened, state.UpdateRound, want, opened)
+		}
+		res := httptest.NewRecorder()
+		operator.ServeHTTP(res, operatorStateRequest("/legion/v1/operator/claims?issue="+podUpdateIssue))
+		var claims api.OperatorClaims
+		if err := json.Unmarshal(res.Body.Bytes(), &claims); err != nil || res.Code != http.StatusOK || len(claims.Claims) != 1 {
+			t.Fatalf("claims = HTTP %d, %s: %v", res.Code, res.Body, err)
+		}
+		if claims.Claims[0].UpdateRound != want {
+			t.Errorf("claims names round %q, want %q", claims.Claims[0].UpdateRound, want)
+		}
+	}
+	for round, want := range map[string]bool{podUpdateRound: false, want: true} {
+		if got, err := rig.s.podRoundRecorded(rig.ctx, podUpdateIssue, round); err != nil || got != want {
+			t.Errorf("round %s recorded = %t, %v; want %t", round, got, err, want)
+		}
 	}
 }
 
@@ -460,11 +502,8 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	if round := rig.storedRound(claim.RoleImplementer); round != podUpdateRound {
 		t.Fatalf("the implementer's claim records round %q, want %s: its machine is relaunching and has not taken the end", round, podUpdateRound)
 	}
-	rig.s.podUpdateEndedMu.Lock()
-	ended := rig.s.podUpdateEnded[podUpdateIssue]
-	rig.s.podUpdateEndedMu.Unlock()
-	if ended != podUpdateRound {
-		t.Fatalf("this daemon keeps %q as the ended round of %s, want %s", ended, podUpdateIssue, podUpdateRound)
+	if !rig.s.sweepEnded(podUpdateIssue, podUpdateRound) {
+		t.Fatalf("this daemon did not keep ended round %q for %s", podUpdateRound, podUpdateIssue)
 	}
 	openedBefore, _ := charged(rig.s)
 

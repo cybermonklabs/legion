@@ -2538,8 +2538,15 @@ func (m *Machine) forgetUnproductiveExits() {
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	open := ev.(PodUpdateOpen)
+	if withdrawn, err := m.podUpdateWithdrawn(ctx, open.Round); withdrawn || err != nil {
+		return err
+	}
+	round, withdrawals := storedUpdateRound(open.Round)
+	if round == "" || round == m.claim.UpdateRound && withdrawals < m.claim.UpdateRoundWithdrawals {
+		return nil
+	}
 	if open.Restate {
-		if m.claim.UpdateRound != open.Round || m.claim.UpdateReasons == open.Reasons {
+		if m.claim.UpdateWireRound() != open.Round || m.claim.UpdateReasons == open.Reasons {
 			return nil
 		}
 		m.log.Info("supervise: this claim's open update round goes on at the daemon's boot over drift that breaks its pod; its reasons are written again",
@@ -2547,7 +2554,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		m.claim.UpdateReasons = open.Reasons
 		return m.persist(ctx)
 	}
-	if m.claim.UpdateRound == open.Round {
+	if m.claim.UpdateWireRound() == open.Round {
 		return nil
 	}
 	m.log.Info("supervise: an update round is open on this claim; a task its agent has not begun waits for the new pod",
@@ -2557,7 +2564,8 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	}
 	opened := m.deps.Clock.Now()
 	m.clearUpdate()
-	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
+	m.claim.UpdateRound, m.claim.UpdateRoundWithdrawals = round, withdrawals
+	m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Reasons, &opened
 	m.claim.UpdateRepository = open.Repository
 	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
 	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
@@ -2609,12 +2617,14 @@ func (m *Machine) dropUpdateTask(ctx context.Context) error {
 
 func (m *Machine) dropsUpdateTask() bool {
 	p := m.claim.Pending
-	return updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero()
+	return updatesRound(p, m.claim.UpdateWireRound()) && p.ConfirmedAt.IsZero()
 }
 
 func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(PodUpdateEnded)
-	if ended.Round != m.claim.UpdateRound && m.waitsOnRoundPod(ended.Round) {
+	wire := m.claim.UpdateWireRound()
+	stored, _ := storedUpdateRound(ended.Round)
+	if stored != m.claim.UpdateRound && m.waitsOnRoundPod(ended.Round) {
 		m.log.Info(roundEndUnjoinedStartLine, "ended", ended.Round, "round", m.claim.UpdateRound)
 		return m.startAfterPodRound(ctx)
 	}
@@ -2622,7 +2632,7 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: this claim is in no update round; the end posted for it decides nothing")
 		return nil
 	}
-	if ended.Round != m.claim.UpdateRound {
+	if ended.Round != wire {
 		m.log.Info("supervise: the end posted for this claim names a round it is not in; it decides nothing",
 			"ended", ended.Round, "round", m.claim.UpdateRound)
 		return nil
@@ -2642,7 +2652,7 @@ func (m *Machine) waitsOnRoundPod(round string) bool {
 		return false
 	}
 	pod := locatorPod(&m.awaitsPod.pod)
-	return pod != "" && PodRound(pod) == round
+	return pod != "" && PodOfRound(round) == pod
 }
 
 // startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather
@@ -2702,6 +2712,7 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 
 func (m *Machine) clearUpdate() {
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
+	m.claim.UpdateRoundWithdrawals = 0
 	m.claim.UpdateRepository = ghrepo.Repository{}
 	m.claim.UpdateOpenedAt, m.claim.UpdateTaskedAt = nil, nil
 	m.claim.UpdateSignalledAt, m.claim.UpdateToldAt = nil, nil
@@ -2710,21 +2721,26 @@ func (m *Machine) clearUpdate() {
 
 func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	signal := ev.(PodUpdateSignalled)
-	if signal.Round != m.claim.UpdateRound {
+	if signal.Round != m.claim.UpdateWireRound() {
 		m.log.Warn("supervise: the worker answered an update round this claim is not in; the answer is refused",
-			"answered", signal.Round, "round", m.claim.UpdateRound, "head", signal.Head)
+			"answered", signal.Round, "round", m.claim.UpdateWireRound(), "head", signal.Head)
 		return foreignRoundRefusal(m.claim, signal.Round)
+	}
+	if withdrawn, err := m.podUpdateWithdrawn(ctx, signal.Round); err != nil {
+		return err
+	} else if withdrawn {
+		return &RefusedError{State: m.claim.State, Request: "ready_for_update", Err: fmt.Errorf("%w: update round %q was withdrawn for cluster room", ErrForeignUpdateRound, signal.Round)}
 	}
 	if m.claim.LeftPodRound(m.claim.UpdateRound) {
 		m.log.Warn("supervise: this claim left its update round when the daemon started it again in another pod; the answer is refused",
-			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
-		return leftPodRoundRefusal(m.claim)
+			"round", signal.Round, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
+		return leftPodRoundRefusal(m.claim, signal.Round)
 	}
 	at := m.deps.Clock.Now()
 	m.claim.UpdateSignalledAt = &at
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
-		"round", m.claim.UpdateRound, "head", signal.Head)
+		"round", signal.Round, "head", signal.Head)
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}
@@ -2732,13 +2748,21 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	return m.persist(ctx)
 }
 
+func (m *Machine) podUpdateWithdrawn(ctx context.Context, round string) (bool, error) {
+	if withdrawn := m.deps.PodUpdateWithdrawn; withdrawn != nil && IsPodRound(round) {
+		return withdrawn(ctx, m.claim.Project, m.claim.Issue, round)
+	}
+	return false, nil
+}
+
 func foreignRoundRefusal(c Claim, answered string) error {
-	in, next := fmt.Sprintf("%q", c.UpdateRound), fmt.Sprintf(
+	wire := c.UpdateWireRound()
+	in, next := fmt.Sprintf("%q", wire), fmt.Sprintf(
 		"The daemon asks each role one time in each update round. "+
 			"The daemon sends that ask as a message on the role's own topic. "+
 			"Answer with the round that the newest such message names. "+
 			"If no such message names round %q, the daemon has nothing to ask you now. End your turn",
-		c.UpdateRound)
+		wire)
 	if c.UpdateRound == "" {
 		in, next = "no update round", "The daemon asks this claim for no answer now"
 	}
@@ -2746,10 +2770,10 @@ func foreignRoundRefusal(c Claim, answered string) error {
 		"%w. It answers %q, and this claim is in %s. %s", ErrForeignUpdateRound, answered, in, next)}
 }
 
-func leftPodRoundRefusal(c Claim) error {
+func leftPodRoundRefusal(c Claim, answered string) error {
 	return &RefusedError{State: c.State, Request: "ready_for_update", Err: fmt.Errorf(
 		"%w. It answers %q. The daemon started this claim in another pod than that round's own. Do not answer %q again. The daemon asks this claim for no answer now",
-		ErrLeftPodRound, c.UpdateLeftRound, c.UpdateLeftRound)}
+		ErrLeftPodRound, answered, answered)}
 }
 
 func nothingToDo(*Machine, context.Context, Event) error { return nil }

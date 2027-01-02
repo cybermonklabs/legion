@@ -930,6 +930,40 @@ func TestAPodRoundEndsAnOutsideTaskScopeAgainstTheRecordedPodBeforeItReplacesThe
 	}
 }
 
+func TestAPodRoundReplacesItsPodAfterAnOutsideTaskLaunchIsSealedWithoutStarting(t *testing.T) {
+	t.Parallel()
+	worker := claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(worker))
+	ctx := rig.ctx
+	if _, err := rig.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now()) on conflict do nothing`, podUpdateIssue); err != nil {
+		t.Fatal(err)
+	}
+	team, err := rig.st.ReserveTaskTake(ctx, podUpdateIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch, err := rig.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: "LEGION-210", Task: "build", Attempt: custodyTestAttempt, Launch: 1},
+		team.TeamRun, rig.tokens[worker])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.EndUnstartedTaskLaunch(ctx, launch); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := rig.st.ReadTaskLaunch(ctx, launch.TaskLaunch, team.TeamRun)
+	if err != nil || sealed.ScopeEnd == nil || sealed.ScopeEnd.Kind != report.TaskScopeNotStarted {
+		t.Fatalf("launch %+v, error %v: want a durable no-start scope end", sealed, err)
+	}
+	rig.s.runtime = &outsideScopeFixture{Runtime: rig.s.runtime, prove: func(context.Context, runtime.Locator, uint64) error {
+		return errors.New("the round tried to stop an execution that never started")
+	}}
+	rig.openRoundAnsweredBy(worker)
+	rig.sweepSettled()
+	if calls := rig.replacements(); len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
+		t.Fatalf("the round replaced %+v after launch %d was sealed without a start, want one replacement of %s", calls, launch.Launch, podUpdatePod)
+	}
+}
+
 func TestAnOutsideTaskScopeTheRoundEndsDisplacesItsHeldWorkerAndChargesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))

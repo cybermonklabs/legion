@@ -175,7 +175,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Compacting:         c.Compacting,
 		ProcessGone:        c.ProcessGone,
 		PluginContract:     c.PluginContract,
-		UpdateRound:        c.UpdateRound,
+		UpdateRound:        c.UpdateWireRound(),
 		UpdateHead:         c.UpdateHead,
 		LastTurnStart:      instant(c.LastTurnStart),
 		LastTurnEnd:        instant(c.LastTurnEnd),
