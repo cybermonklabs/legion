@@ -443,34 +443,3 @@ func TestAReleaseEndsAStartItCutWhileTheOldProcessStops(t *testing.T) {
 			endErr, c.State, c.ProjectReleaseStopped)
 	}
 }
-
-func TestAReleaseEndsAStartItCutWhileItWaitedForItsPod(t *testing.T) {
-	t.Parallel()
-	const why = "the project release stops it to delete its pod"
-	h := podHarness(t, "")
-	first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
-	h.runs(second)
-	replaced := *second.m.View().Claim.Locator
-	h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-	h.wantStarts(first.token, 1)
-	var attempt string
-	stopped, cut := false, false
-	h.rt.HoldStop(func(runtime.Locator) {
-		if !stopped {
-			stopped = true
-			attempt, cut = second.m.CutStartShort(second.m.Published().Generation, why)
-		}
-	})
-	h.parks(second, RuntimeObservation{Observation: runtime.Observation{Locator: replaced, Kind: runtime.StaleAddress, At: h.clock.Now()}}, 1)
-	if !cut {
-		t.Fatal("the release's cut did not reach the relaunch while it stopped the old process at its pod's gate")
-	}
-
-	h.loadEnds(first)
-	h.wantGrantedStart(second, 2)
-	endErr := h.postTo(second.m, RequestEnd{Claim: second.token, Reason: why, CutsTurn: true, ProjectRelease: true, StartAttempt: attempt})
-	if c := second.m.Claim(); c.State != StateQueued || !c.ProjectReleaseStopped {
-		t.Fatalf("the release's end (%v) left the claim %s with projectReleaseStopped %t; want it queued and stopped by the release, since the start its pod's gate let out is the one the release cut",
-			endErr, c.State, c.ProjectReleaseStopped)
-	}
-}

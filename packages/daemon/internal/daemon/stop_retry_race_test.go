@@ -155,7 +155,7 @@ func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 		{name: "the outbox's suspend row", row: testerSuspendRow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newPodStopRig(t, podIssueRecord(), true)
+			r := newPodStopRig(t, pauseIssueRecord(), true)
 			held := holdingLaunch(t, r.sup, mustClaimToken(t, pauseIssue, claim.RoleTester))
 			pair := loadingPair(t, r.sup, supervise.StateFailed)
 

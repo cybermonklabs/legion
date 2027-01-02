@@ -43,7 +43,7 @@ func newPauseRig(t *testing.T, roles ...claim.Role) *pauseRig {
 	pool := isolatedOutboxPool(t)
 	st := outboxTreeStore(t, pool)
 	records := record.NewStore()
-	putOutboxIssue(t, pool, records, podIssueRecord())
+	putOutboxIssue(t, pool, records, pauseIssueRecord())
 	r := &pauseRig{t: t, ctx: ctx, pool: pool, st: st, logs: &testlog.Buffer{}}
 	for _, role := range roles {
 		if _, err := st.PutClaim(ctx, r.claim(role, supervise.StateIdle)); err != nil {
@@ -66,7 +66,7 @@ func (r *pauseRig) claim(role claim.Role, state supervise.ClaimState) supervise.
 
 func (r *pauseRig) standAt(at phase.Phase) {
 	r.t.Helper()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.Phase = at
 	putOutboxIssue(r.t, r.pool, record.NewStore(), issue)
 }

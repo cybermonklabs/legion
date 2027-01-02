@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,19 +22,9 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/roundtrip"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
-
-func rigSandboxOptions(cfg config.Config, k config.Kubernetes, project string, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
-	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}, lookup, log)
-	if err == nil && (k.AgentSecrets == nil || k.AgentSecrets.ExchangeAudience == "") {
-		opts.DispatchURL, opts.Dispatch = "", sandbox.DispatchCredential{}
-	}
-	return opts, err
-}
 
 const (
 	scratchBrokerAccount  = "scratch-broker-account"
@@ -339,7 +328,7 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("null"))
 		return true
-	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/internal/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
+	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
 		var binding legion.ProjectControllerRecord
 		if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
 			http.Error(w, "the controller publication is no JSON body", http.StatusBadRequest)

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The source issue is podIssueRecord's, and attestTeam is the outside task team that can hold one
+// The source issue is pauseIssueRecord's, and attestTeam is the outside task team that can hold one
 // of its tasks.
 const (
 	attestTeam      = "LEGION-209"
@@ -38,7 +38,7 @@ type attestRig struct {
 func newAttestRig(t *testing.T) *attestRig {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	issue := podIssueRecord()
+	issue := pauseIssueRecord()
 	issue.HandedOver = true
 	issue.LastDispatchSeq = 20
 	putOutboxIssue(t, pool, records, issue)

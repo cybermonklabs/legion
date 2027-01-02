@@ -13,7 +13,7 @@ import (
 
 func TestASecondIssueCloseOfAnEndedClaimChangesNothingAnyoneSees(t *testing.T) {
 	t.Parallel()
-	r := newPodStopRig(t, podIssueRecord(), true)
+	r := newPodStopRig(t, pauseIssueRecord(), true)
 	ctx := context.Background()
 	token := mustClaimToken(t, pauseIssue, claim.RoleTester)
 	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,

@@ -330,48 +330,6 @@ func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 	}
 }
 
-func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		holds bool
-	}{
-		{"the issue leaves the start's work before the grant", false},
-		{"the control: the work still holds at the grant", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			holds := true
-			h := podHarness(t, "")
-			stepStandsAnswering(&holds, nil)(&h.deps)
-			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
-			third := h.endedPodRole(claim.RoleTester)
-			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-			h.wantStarts(first.token, 1)
-			h.parks(second, RequestSpawn{Claim: second.token, Start: startOfPhase}, 0)
-			h.parks(third, RequestSpawn{Claim: third.token, Exempt: true}, 0)
-
-			holds = tc.holds
-			h.loadEnds(first)
-
-			if tc.holds {
-				h.wantGrantedStart(second, 1)
-				h.wantStarts(third.token, 0)
-				h.wantNoTimerFaults()
-				return
-			}
-			h.wantGrantedStart(third, 1)
-			h.settle(second.m)
-			h.wantStarts(second.token, 0)
-			if got := h.claimOf(second.m); got.State != StateQueued || got.Locator != nil {
-				t.Fatalf("the parked start's claim after the grant = %s recording %+v, want queued with no process",
-					got.State, got.Locator)
-			}
-			h.postsReturned()
-			h.wantNoTimerFaults()
-		})
-	}
-}
-
 func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

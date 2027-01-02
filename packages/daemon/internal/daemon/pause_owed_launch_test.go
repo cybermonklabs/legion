@@ -186,7 +186,7 @@ func TestTheResumeLaunchesAWorkerItsPauseOwesWhoseIssueHadNoRecordInTheResumesTr
 	const issue = "LEGION-301"
 	r := newPauseRig(t)
 	records := record.NewStore()
-	later := podIssueRecord()
+	later := pauseIssueRecord()
 	later.Key, later.Tree = issue, issue
 	effects := recordAfterTheResume{projectPause: r.pauses, appear: func() { putOutboxIssue(t, r.pool, records, later) }}
 	var err error

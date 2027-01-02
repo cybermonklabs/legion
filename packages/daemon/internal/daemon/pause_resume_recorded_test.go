@@ -25,7 +25,7 @@ func TestALatePauseStopQueuesOnlyItsOwnRecordedStart(t *testing.T) {
 	r := newPauseRig(t, claim.RoleTester)
 	claimA := r.claim(claim.RoleTester, supervise.StateIdle)
 	records := record.NewStore()
-	laterIssue := podIssueRecord()
+	laterIssue := pauseIssueRecord()
 	const laterIssueKey = "LEGION-301"
 	laterIssue.Key, laterIssue.Tree, laterIssue.Generation = laterIssueKey, laterIssueKey, 2
 	putOutboxIssue(t, r.pool, records, laterIssue)

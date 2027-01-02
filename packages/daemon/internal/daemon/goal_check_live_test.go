@@ -4302,7 +4302,7 @@ func TestGoalLiveSelectsPlanAfterGenerationCarry(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	st := openTestStore(t, config.Config{PostgresDSN: pool.Config().ConnString()})
 	records := record.NewStore()
-	root := podIssueRecord()
+	root := pauseIssueRecord()
 	child := root
 	child.Key, child.Title, child.Parent = "LEGION-942", "Checksum", &root.Key
 	putOutboxIssue(t, pool, records, root)
