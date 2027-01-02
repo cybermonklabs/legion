@@ -29,6 +29,13 @@ type authorityCase struct {
 	want               GitHubAuthorityEvent
 }
 
+func installationAccount(body map[string]any) string {
+	installation, _ := body["installation"].(map[string]any)
+	account, _ := installation["account"].(map[string]any)
+	login, _ := account["login"].(string)
+	return login
+}
+
 func TestGitHubAuthorityEventNormalizerPublishesEachAuthorityAction(t *testing.T) {
 	t.Parallel()
 	renamed := readGitHubEvent(t, "repository.renamed.provider-example.json")
@@ -78,7 +85,7 @@ func TestGitHubAuthorityEventNormalizerPublishesEachAuthorityAction(t *testing.T
 		{event: "installation", action: "unsuspend", body: readGitHubEvent(t, "installation.unsuspend.provider-example.json"),
 			want: GitHubAuthorityEvent{Kind: "installation", InstallationID: 16598467}},
 		{event: "installation_repositories", action: "added", body: readGitHubEvent(t, "installation_repositories.added.provider-example.json"),
-			want: GitHubAuthorityEvent{Kind: "installation_repositories", InstallationID: 957387, RepositoryIDs: []int64{186853007}}},
+			want: GitHubAuthorityEvent{Kind: "installation_repositories", InstallationID: 957387, RepositoryIDs: []int64{186853007}, AddedRepositories: []string{"Codertocat/Space"}}},
 	}
 	for _, action := range []string{"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"} {
 		cases = append(cases, authorityCase{event: "repository", action: action, body: authorityAction(t, "repository.privatized.provider-example.json", action),
@@ -118,6 +125,9 @@ func TestGitHubAuthorityEventNormalizerPublishesEachAuthorityAction(t *testing.T
 			want := tc.want
 			want.Repository, want.PreviousRepository = tc.repository, tc.previousRepository
 			want.Action, want.Delivery = tc.action, envelopes[0].SourceEventID
+			if strings.HasPrefix(tc.event, "installation") {
+				want.Account = installationAccount(tc.body)
+			}
 			if err != nil || !ok || !reflect.DeepEqual(got, want) {
 				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 			}
@@ -158,6 +168,53 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	}
 }
 
+// TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing: an installation's creation,
+// unsuspension and acceptance of new permissions, and added repositories, are published on their
+// kind's subject with the installation's account, added repositories also with their names, and
+// decode to a grant, on which a reader ends nothing.
+func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, event string
+		body        map[string]any
+		added       []string
+	}{
+		{name: "installation created", event: "installation", body: readGitHubEvent(t, "installation.created.provider-example.json")},
+		{name: "installation unsuspend", event: "installation", body: readGitHubEvent(t, "installation.unsuspend.provider-example.json")},
+		{name: "installation new_permissions_accepted", event: "installation", body: readGitHubEvent(t, "installation.new_permissions_accepted.provider-example.json")},
+		{name: "installation_repositories added", event: "installation_repositories", body: readGitHubEvent(t, "installation_repositories.added.provider-example.json"),
+			added: []string{"Codertocat/Space"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			envelopes := authorityEnvelopes(t, tc.event, tc.body)
+			if len(envelopes) != 1 {
+				t.Fatalf("published %d envelopes, want one", len(envelopes))
+			}
+			if want := GithubSubject("unknown", "unknown", tc.event); envelopes[0].Topic != want {
+				t.Errorf("topic %q, want %q", envelopes[0].Topic, want)
+			}
+			flat := map[string]string{}
+			if err := json.Unmarshal([]byte(envelopes[0].Payload), &flat); err != nil {
+				t.Fatalf("the payload %s is no flat object of strings: %v", envelopes[0].Payload, err)
+			}
+			installation := tc.body["installation"].(map[string]any)
+			wantInstallation := strconv.FormatInt(int64(installation["id"].(float64)), 10)
+			wantAccount := installation["account"].(map[string]any)["login"].(string)
+			if flat["kind"] != tc.event || flat["action"] != tc.body["action"] || flat["installation_id"] != wantInstallation || flat["account"] != wantAccount {
+				t.Errorf("payload %v, want kind %s, action %s, installation_id %s and account %s", flat, tc.event, tc.body["action"], wantInstallation, wantAccount)
+			}
+			if names, listed := flat["added_repositories"]; listed != (tc.added != nil) || names != strings.Join(tc.added, ",") {
+				t.Errorf("payload %v, want added_repositories %q", flat, strings.Join(tc.added, ","))
+			}
+			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
+			if err != nil || !ok || !got.Grants() || got.GitHubUserID != 0 || got.Account != wantAccount || !reflect.DeepEqual(got.AddedRepositories, tc.added) {
+				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want a grant of account %s naming the added repositories %v", got, ok, err, wantAccount, tc.added)
+			}
+		})
+	}
+}
+
 func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryRepository(t *testing.T) {
 	t.Parallel()
 	body := readGitHubEvent(t, "installation.deleted.provider-example.json")
@@ -178,7 +235,7 @@ func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryReposito
 		t.Fatalf("payload %v, want repositories_truncated and no repository_ids", flat)
 	}
 	got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
-	want := GitHubAuthorityEvent{Kind: "installation", Action: "deleted", Delivery: envelopes[0].SourceEventID, InstallationID: 2, EveryRepository: true}
+	want := GitHubAuthorityEvent{Kind: "installation", Action: "deleted", Delivery: envelopes[0].SourceEventID, InstallationID: 2, Account: installationAccount(body), EveryRepository: true}
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 	}
@@ -212,8 +269,10 @@ func TestGitHubAuthorityEventAddedListPastTheFieldBoundNamesEveryRepository(t *t
 	t.Parallel()
 	body := readGitHubEvent(t, "installation_repositories.added.provider-example.json")
 	var repositories []any
+	var names []string
 	for index := range 400 {
 		repositories = append(repositories, map[string]any{"id": float64(1_000_000_000 + index), "full_name": "octocat/r" + strconv.Itoa(index)})
+		names = append(names, "octocat/r"+strconv.Itoa(index))
 	}
 	body["repositories_added"] = repositories
 	item := publishedAuthorityEnvelope(t, "installation_repositories", body)
@@ -225,7 +284,8 @@ func TestGitHubAuthorityEventAddedListPastTheFieldBoundNamesEveryRepository(t *t
 		t.Fatalf("payload %v, want repositories_truncated and no repository_ids", flat)
 	}
 	got, ok, err := DecodeGitHubAuthorityEvent(item)
-	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "added", Delivery: item.SourceEventID, InstallationID: 957387, EveryRepository: true}
+	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "added", Delivery: item.SourceEventID,
+		InstallationID: 957387, Account: installationAccount(body), EveryRepository: true, AddedRepositories: names}
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 	}
@@ -328,7 +388,7 @@ func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPay
 		"kind": "installation_repositories", "action": "removed", "installation_id": "2", "repository_ids": "1296269,7",
 		"account": "octocat", "zz_optional_field": "a field a newer listener adds",
 	}))
-	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "removed", Delivery: "delivery", InstallationID: 2, RepositoryIDs: []int64{1296269, 7}}
+	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "removed", Delivery: "delivery", InstallationID: 2, Account: "octocat", RepositoryIDs: []int64{1296269, 7}}
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 	}

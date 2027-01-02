@@ -16,6 +16,9 @@ import (
 
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -33,6 +36,7 @@ type KeyedRoute struct {
 	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
+	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
 	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
@@ -377,16 +381,19 @@ func (s *Server) storePointOutside(ctx context.Context) error {
 	if !keyed || claim.Generation == "" {
 		return nil
 	}
-	tx, err := s.Begin(withKeyRecord(ctx))
+	tx, err := s.Begin(store.WithSystemWork(withKeyRecord(ctx)))
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `
-		update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
-	if err != nil {
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, `
+			update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		return err
+	}); err != nil {
 		return fmt.Errorf("store the recovery point of a write outside the database: %w", err)
 	}
 	if tag.RowsAffected() == 0 {

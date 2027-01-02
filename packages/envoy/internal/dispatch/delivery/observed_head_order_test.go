@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -75,6 +76,48 @@ func TestAnObservedHeadAndADefaultBranchCorrectionKeepTheirLockOrder(t *testing.
 	}
 	if current := readHead(t, m.ctx, m.pool, repo, number); current.CheckedAt == nil {
 		t.Error("the observed head was not stored")
+	}
+}
+
+// A plan that leaves a pull request out holds the lock on GitHub's ids of it while it judges the stored head, and a row that
+// was stored without them names none.
+func TestAnObservedHeadWaitsForTheLockOnTheIDsThatGitHubAnswers(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2398
+	serveObservedMerge(t, m, number)
+	storeOpenHead(t, m, number)
+	plan, err := m.pool.Begin(m.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(m.ctx, plan)
+	ids := advisorystore.LockPullRequestHeadIdentities([]int64{testRepositoryID(gadgetsRepo)}, []int64{testPullRequestID(gadgetsRepo, number)})
+	if _, err := ids.Exec(m.ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	writer, pid := crossingPool(t, m.pool, nil, leavesTheCycle)
+	observed := make(chan error, 1)
+	go func() {
+		r := NewReconcile(writer, m.fake.newTestClient(), m.broker, NewAttributor())
+		r.readsEveryWord = true
+		observed <- r.readObservedItemClaims(m.ctx, PullRequestKey{Repo: gadgetsRepo, Number: number}, time.Now(), newCallBudget(attributionBackfillCalls))
+	}()
+	answer, ended := storetest.WaitForQueuedBehind(t, plan, pid, observed)
+	if ended {
+		t.Fatalf("the observed read ended beside the lock on its pull request's ids: %v", answer)
+	}
+	if state := readHead(t, m.ctx, m.pool, gadgetsRepo, number).State; state != "open" {
+		t.Errorf("the head is %s while the plan judges it, want open", state)
+	}
+	if err := plan.Commit(m.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the observed read", observed); err != nil {
+		t.Fatal(err)
+	}
+	if state := readHead(t, m.ctx, m.pool, gadgetsRepo, number).State; state != "merged" {
+		t.Errorf("the head is %s after the observed read, want merged", state)
 	}
 }
 

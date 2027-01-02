@@ -46,14 +46,14 @@ export const DONE_CELLS: Parameters<typeof useIssueTableColumns>[4]["cells"] = {
   author: ({ row }) => <TwoLineAuthor issue={row.original.issue} />,
   labels: ({ row }) => (
     <LabelsGroup
-      className="flex min-w-0 items-center gap-1 data-layout-open:flex-wrap [&>span]:shrink"
+      className="grid grid-flow-col items-center justify-start gap-1 max-sm:min-h-11 max-xl:any-pointer-coarse:min-h-11 data-layout-open:flex data-layout-open:flex-wrap"
       issue={row.original.issue}
-      max={1}
+      max={2}
     />
   ),
   priority: ({ row }) => (
     <PriorityControl
-      disabled={row.original.issue.status === "done"}
+      disabled
       issueKey={row.original.issue.key}
       priority={issuePriority(row.original.issue)}
       source="hover"

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,16 +11,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/githubauthorityevents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
+
+var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reaches were not marked")
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
-func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope) error {
-	event, ok, err := contracts.DecodeGitHubAuthorityEvent(*envelope)
+func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwire.Envelope) error {
+	event, ok, err := githubauthorityevents.Decode(*envelope)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
@@ -30,14 +34,20 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
 	}
 	if event.Grants() {
-		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants authority; it ends none",
+		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
+		if in.pushes == nil || event.Kind == githubauthorityevents.KindInstallationRepositories && len(event.AddedRepositories) == 0 {
+			return nil
+		}
+		if err := in.markGrant(ctx, event); err != nil {
+			return fmt.Errorf("%w: delivery %s (%s %s): %w", errGrantNotMarked, event.Delivery, event.Kind, event.Action, err)
+		}
 		return nil
 	}
 	change := github.AuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
 	var observation *github.RepositoryObservation
 	switch event.Kind {
-	case contracts.GitHubAuthorityKindRepository:
+	case githubauthorityevents.KindRepository:
 		if event.Repository != "" {
 			change.Repositories = append(change.Repositories, strings.ToLower(event.Repository))
 		}
@@ -53,7 +63,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 				ObservedAt: time.UnixMilli(envelope.IssuedAt),
 			}
 		}
-	case contracts.GitHubAuthorityKindAuthorization:
+	case githubauthorityevents.KindAuthorization:
 		if event.Action == "revoked" {
 			change.GitHubUserID = event.GitHubUserID
 		}
@@ -72,6 +82,26 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		"every_repository", event.EveryRepository, "installation_id", event.InstallationID, "github_user_id", event.GitHubUserID,
 		"generations_moved", ended.Repositories, "connections_ended", ended.Connections)
 	return nil
+}
+
+// markGrant marks, in one transaction with the claim of the grant's delivery, each architecture
+// source the grant reaches. A delivery the intake receives again claims nothing and marks nothing.
+// The transaction is fenced by the intake's hold, as endGitHubAuthority's is: a process whose hold
+// another process has since taken claims and marks nothing (duty.ErrFenced).
+func (in *Intake) markGrant(ctx context.Context, event githubauthorityevents.Event) error {
+	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+	if err != nil || !claimed {
+		return err
+	}
+	if err := in.pushes.MarkGranted(ctx, tx, event.InstallationID, event.Account, event.AddedRepositories); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (in *Intake) endGitHubAuthority(ctx context.Context, change github.AuthorityChange, observation *github.RepositoryObservation) (bool, github.AuthorityEnded, error) {

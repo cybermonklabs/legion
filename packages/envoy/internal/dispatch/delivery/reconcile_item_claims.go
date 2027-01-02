@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -334,10 +335,10 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 		if err := tx.QueryRow(ctx, storedSpelling, pull.Repo, pull.Number).Scan(&spelling); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the spelling %s#%d is stored under: %w", pull.Repo, pull.Number, err)
 		}
-		if err := LockRepositoryHeadWrites(ctx, tx, []string{pull.Repo, spelling}); err != nil {
-			return fmt.Errorf("serialize finalization of %s#%d: %w", pull.Repo, pull.Number, err)
-		}
-		if err := lockStoredPullRequestHeads(ctx, tx, []string{pull.Repo, spelling}, []int{pull.Number, pull.Number}); err != nil {
+		if err := lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{
+			{Repository: pull.Repo, Number: pull.Number, RepositoryID: payload.Base.Repo.ID, PullID: payload.ID},
+			{Repository: spelling, Number: pull.Number},
+		}); err != nil {
 			return fmt.Errorf("lock the head of %s#%d: %w", pull.Repo, pull.Number, err)
 		}
 		facts.row.Repo = spelling

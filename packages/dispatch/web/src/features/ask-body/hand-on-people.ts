@@ -1,4 +1,4 @@
-import type { Ask } from "../../api/types";
+import type { Ask } from "@legion/contracts";
 import { peopleWith } from "../../components/PeoplePicker";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";

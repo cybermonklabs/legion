@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An issue page address that names a comment or a question with `?comment=` or `?ask=` on a tab
+  now opens what the item's own address opens: its row in the conversation tree, its thread, or
+  the document that shows it. Before, the page showed the tab and ignored the item, so a link to
+  an approval request under Decisions did not open the spec. When the issue has no item with that
+  id, the tab's content is replaced by "Comment not found" or "Ask not found", under the issue's
+  header. This line does not move the focus.
+time: 2027-01-02T00:11:42Z
+custom:
+  Issue: INFRA-1253

@@ -59,6 +59,10 @@ var triggerWholeReads = []triggerWholeRead{
 		reason: "a project's new default repository marks the deliveries of the old and the new one that have no head row",
 		bound:  "read once when a person changes that setting of a project; in a pod 50,000 deliveries took 0.3 s",
 	},
+	{
+		table: "workflow_task_slots", function: "owe_workflow_task_readiness",
+		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request", bound: "one row per task of an issue's plan",
+	},
 	{table: "merge_bot_groups", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + groupsStored},
 	{table: "merge_bot_groups", function: "merge_bot_repair_first_readiness", reason: displacedGroup, bound: displacedOnly + groupsStored},
 	{table: "merge_bot_stagings", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + stagingsStored},
