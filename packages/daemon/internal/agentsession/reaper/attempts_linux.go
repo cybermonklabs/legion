@@ -56,6 +56,12 @@ func attemptsPath(socket string) string { return filepath.Join(filepath.Dir(sock
 // nothing more is kept, or acted on, by this process.
 var ErrJournalBroken = errors.New("reaper: the attempts journal could not be repaired after a failed append")
 
+// ErrJournalLost is a claim or a tombstone refused by a restarted reaper whose generation record
+// says the generation forked and whose attempts journal is gone. What that journal held is
+// unknown, not empty: a right it held may have been claimed and cloned, so no right is granted
+// again and no abort is made into a proof that nothing was cloned.
+var ErrJournalLost = errors.New("reaper: this generation forked and its attempts journal is gone")
+
 // keepAttempt appends one transition durably. The caller holds s.mu. The first append also syncs
 // the directory, so the journal's name survives a crash as well as its lines.
 //

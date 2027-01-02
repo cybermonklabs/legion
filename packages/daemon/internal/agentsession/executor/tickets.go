@@ -27,6 +27,13 @@ import (
 // caller's context, so it needs a bound of its own.
 const closeTimeout = 10 * time.Second
 
+// closeRetryBudget bounds all the kept closes a stop tries again before it reads the stop,
+// together. The driver gives EndProcesses DefaultExecutorCallTimeout (10 s) in all, and the
+// drain after the closes needs the rest of it: closes tried one after another on closeTimeout
+// each could spend the whole request before the stop was read. A close not taken within the
+// budget is kept for the next try.
+const closeRetryBudget = 4 * time.Second
+
 // ticketClose is one launch right this executor took and has still to close.
 type ticketClose struct {
 	session  uuid.UUID
@@ -161,7 +168,17 @@ func (e *Executor) closeFailed(c ticketClose, err error) {
 // that answered its generation's drain challenge, or a fence of this incarnation, discharges it
 // in the transaction that writes that evidence. Its close is dropped without asking the reaper,
 // whose generation may be retired by then. When the log cannot be read, every close is tried.
+//
+// The tries run under the caller's context, not detached from it, and share one budget: at most
+// closeRetryBudget, and at most half of what the caller's deadline leaves. A close not taken in
+// that time, and every close after it, is kept for the next try.
 func (e *Executor) retryCloses(ctx context.Context, session uuid.UUID) {
+	budget := closeRetryBudget
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	e.settleCloses(ctx, session, true)
 }
 
@@ -183,8 +200,11 @@ func (e *Executor) settleCloses(ctx context.Context, session uuid.UUID, try bool
 			e.cfg.Logf("executor: the log no longer holds the right of %s (attempt %s) open, so its close is dropped", c.what, c.attempt)
 		case !try:
 			e.closes.keep(c)
+		case ctx.Err() != nil:
+			// The budget is spent, or the caller gave up: the close is kept, not waited on.
+			e.closes.keep(c)
 		default:
-			if err := e.tryClose(ctx, c); err != nil {
+			if err := e.closeWithin(ctx, c); err != nil {
 				e.closeFailed(c, err)
 			}
 		}
@@ -338,15 +358,22 @@ func noForkProof(launcher *reaper.Client, attempt uuid.UUID, why string) (string
 // ends as not_started on that proof. A reaper that cannot prove it leaves the right consumed:
 // the close is kept to try again before this executor reports on a stop, and the call is not
 // said to be not started.
+//
+// The right was consumed, and the not_started write closes only a right never consumed, so the
+// reaper's proof closes it here as an abort, as it does for any launch the reaper refused before
+// a clone. A close the log cannot take yet is kept for the stop path.
 func (e *Executor) refuseUnkept(ctx context.Context, r command.Run, output string, gen *generation, attempt, launcher uuid.UUID, keepErr error) error {
 	why := "the executor could not keep its attempt, so it did not ask the reaper to fork: " + keepErr.Error()
+	launch := ticketClose{session: r.Session, gen: gen, attempt: attempt, launcher: launcher, what: "call " + r.Call, refused: keepErr}
 	proof, err := noForkProof(gen.launcher, attempt, why)
 	if err != nil {
-		e.closeFailed(ticketClose{session: r.Session, gen: gen, attempt: attempt, launcher: launcher,
-			what: "call " + r.Call, refused: keepErr}, err)
+		e.closeFailed(launch, err)
 		e.removeCall(r.Session, r.Call, output)
 		return fmt.Errorf("executor: %s could not keep its attempt %s, and its reaper did not prove that nothing was cloned: %w",
 			r.Call, attempt, errors.Join(keepErr, err))
+	}
+	if err := e.tryClose(ctx, launch); err != nil {
+		e.closeFailed(launch, err)
 	}
 	return e.refuseStart(ctx, r, output, &sessionlog.NotStartedAttempt{AttemptID: attempt, LauncherID: launcher, Proof: proof},
 		fmt.Errorf("%w: %w", ErrNoFork, keepErr))

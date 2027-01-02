@@ -451,8 +451,14 @@ func TestSettleRightReadsAFencesDischarge(t *testing.T) {
 // executor's incarnation with it under the executor's own role, as the log allows after a reboot.
 func fenceByNewBoot(t *testing.T, r *rig) {
 	t.Helper()
+	fenceIncarnationByNewBoot(t, r, uuid.MustParse(r.e.incarnationID()))
+}
+
+// fenceIncarnationByNewBoot is fenceByNewBoot for the executor's incarnation old, which may be
+// one the rig has since replaced.
+func fenceIncarnationByNewBoot(t *testing.T, r *rig, old uuid.UUID) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	old := uuid.MustParse(r.e.incarnationID())
 	host := cmp.Or(r.hostRef, rigHost)
 	fencer := sessionlog.OpenLoginForTest(t, ctx, r.log.PG, r.log.dsn, "agentsession_executor")
 	if _, err := r.log.RegisterExecutor(ctx, sessionlog.Registration{
