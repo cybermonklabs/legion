@@ -51,11 +51,14 @@ exports_files(
 go_srcs(
     name = "go_sources",
     testonly = True,
+    visibility = ["//packages/envoy/cmd/architecture-check:__pkg__"],
     deps = [
         ":fanout",
         "//packages/envoy/internal/fanout/copywrite",
         "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/fanouttest/cmd/driver",
         "//packages/envoy/internal/fanout/fanouttest/cmd/pace",
+        "//packages/envoy/internal/fanout/fanouttest/driver",
         "//packages/envoy/internal/fanout/fanouttest/pace",
         "//packages/envoy/internal/fanout/followers",
         "//packages/envoy/internal/fanout/logread",
@@ -73,20 +76,6 @@ go_srcs(
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/fanout/unanswered",
     ],
-)
-
-# keep
-go_test(
-    name = "architecture_note_test",
-    size = "small",
-    timeout = "short",
-    srcs = ["architecture_note_test.go"],
-    data = [
-        ":go_sources",
-        "//:dispatch_architecture",
-    ],
-    deadline = 60,
-    deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
 )
 
 # keep

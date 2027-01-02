@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel b/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel
-index c8bdc84a28cc5badfad011139593dac1c3abd04d..43c324cd074b4f51ae1c19d410cb36ccee137b78 100644
+index bd0c2abc2fc9f012155b262fc002164a33863535..16b6d96c6834b7fc5558e902b56cc7b7153c2080 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel
 +++ b/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel
-@@ -29,6 +29,7 @@ go_library(
+@@ -30,6 +30,7 @@ go_library(
          "task_approval.go",
          "task_check_rerun.go",
          "task_checks.go",
@@ -10,7 +10,7 @@ index c8bdc84a28cc5badfad011139593dac1c3abd04d..43c324cd074b4f51ae1c19d410cb36cc
          "task_custody.go",
          "task_deliveries.go",
          "task_dependency_graph.go",
-@@ -50,6 +51,7 @@ go_library(
+@@ -51,6 +52,7 @@ go_library(
          "task_pull_readiness.go",
          "task_pulls.go",
          "task_release.go",

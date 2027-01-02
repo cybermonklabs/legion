@@ -68,7 +68,15 @@ export interface WriteKind<D, K = D> {
 
 export type AnyKind = WriteKind<unknown, unknown>;
 
-export const kinds = new Map<string, AnyKind>();
+const kinds = new Map<string, AnyKind>();
+
+export function kindNamed(name: string): AnyKind | undefined {
+  return kinds.get(name);
+}
+
+export function everyKind(): Iterable<AnyKind> {
+  return kinds.values();
+}
 
 export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
   kinds.set(kind.name, kind as AnyKind);

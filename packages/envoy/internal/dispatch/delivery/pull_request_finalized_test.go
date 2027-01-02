@@ -3,13 +3,17 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const finalizedMerge = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
@@ -46,6 +50,78 @@ func seedDefaultBranch(t *testing.T, ctx context.Context, pool *store.Pool) {
 		values ('acme/widgets', 'main', 'base', '{}', now()) on conflict (repo) do nothing
 	`); err != nil {
 		t.Fatalf("seed the default branch of acme/widgets: %v", err)
+	}
+}
+
+func blockEachMergedIssue(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	waiting := seedHeadIssue(t, ctx, pool, 94)
+	if _, err := pool.Exec(ctx, `insert into issue_links (issue_key, kind, target_key)
+		select $1, 'blocked_by', key from issues where project_key = $2`, waiting, storetest.MergeSourcesProject); err != nil {
+		t.Fatalf("make %s wait for each merged issue: %v", waiting, err)
+	}
+}
+
+func finalizedEventsOfStoredPulls(t *testing.T, ctx context.Context, tx pgx.Tx) map[int]model.Event {
+	t.Helper()
+	var repos []string
+	var numbers []int
+	if err := tx.QueryRow(ctx, `select array_agg(repo order by number), array_agg(number order by number) from pull_request_heads`).Scan(&repos, &numbers); err != nil {
+		t.Fatalf("read the stored pull requests: %v", err)
+	}
+	finalized, err := finalizedEvents(ctx, tx, repos, numbers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[int]model.Event{}
+	for _, event := range finalized {
+		pull, err := model.PullRequestFinalized.Payload(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found[pull.Number] = event
+	}
+	return found
+}
+
+func TestAMergeDeliversTheBlockersWhosePullRequestsMergedThroughIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	sources := storetest.SeedMergeSources(t, pool)
+	blockEachMergedIssue(t, ctx, pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	finalized := finalizedEventsOfStoredPulls(t, ctx, tx)
+	check := func(reader string) {
+		t.Helper()
+		delivered := map[int][]string{}
+		for number, event := range finalized {
+			blockers, err := joinedFinalizationBlockers(ctx, tx, []model.Event{event})
+			if err != nil {
+				t.Fatalf("%s for #%d: %v", reader, number, err)
+			}
+			if len(blockers) > 0 {
+				delivered[number] = blockers
+			}
+		}
+		sources.Require(t, reader, delivered)
+	}
+	check("the blocker read")
+	if _, err := tx.Exec(ctx, `drop index if exists pull_request_heads_merged_repository_merge_commit`); err != nil {
+		t.Fatal(err)
+	}
+	check("the blocker read while its index is owed")
+
+	if _, err := tx.Exec(ctx, `delete from issue_links where target_key = 'MERGE-303'`); err != nil {
+		t.Fatal(err)
+	}
+	together := []model.Event{finalized[storetest.MergeSourcesChain], finalized[201]}
+	blockers, err := joinedFinalizationBlockers(ctx, tx, together)
+	if want := []string{"MERGE-202", "MERGE-302", "MERGE-304"}; err != nil || !slices.Equal(blockers, want) {
+		t.Errorf("two merges recorded together, with no issue waiting for MERGE-303, deliver the blockers %v, want %v: %v", blockers, want, err)
 	}
 }
 
