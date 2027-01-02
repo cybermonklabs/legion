@@ -519,8 +519,8 @@ A campaign's `-prewarm-at`, and `--prewarm-at` of `shape`, count from the start 
 `loadgen run` first makes its lists from the copy, 20 to 40 minutes at ten times: `cluster.sh` waits up to 3,600 s for them, then stops the run and fails the step with no load sent.
 Both are refused unless they are more than the warm-up and less than the warm-up and `-prewarm-duration` together: 35m fits a warm-up of 30m and a window of 30m, 20m does not.
 The run waits for the step's window and restarts as far into it as the value is past the warm-up, 5 minutes for 35m, however long the load's set-up before the warm-up took.
-Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
-The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
+No campaign runs a recall check.
+The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the code that is kept for one: the prepared build, session bounds and retained private evidence.
 Before each shared run, and again as of its replay's start, a campaign checks with `loadgen neighbour-hours` that the calibrated hour still stands for the other databases' load; `-neighbour-releases` names the releases that changed that load, and a shared run whose second reading is missing or does not hold is void.
 Before each copy, move and run on a dump, a campaign checks with `-public-projects` that every project of the copy is still public in production.
 Where the hour no longer stands, the shared run stays queued and the other runs go on; where the public projects' reading ends before a Job's planned last check, that Job is not made and the campaign exits 5 for `-resume -public-projects FILE`.
