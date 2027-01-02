@@ -53,6 +53,16 @@ func (d *listenerDeps) registrationEnded(entry session.SessionEntry) bool {
 	return d.clk().Now().Sub(time.UnixMilli(entry.UpdatedAt)) >= d.sessions.TTL()
 }
 
+func (d *listenerDeps) copiedEntryRefuses(r *http.Request, sessionID string, private bool) bool {
+	entry, err := d.sessions.Get(sessionID)
+	if err != nil {
+		return false
+	}
+	rule := d.registrationRule(r, session.Admission{})
+	rule.recorded = true
+	return rule.check(entry) != nil || private && !rule.bound && entry.BrokerToken
+}
+
 func (rule *entryRule) check(entry session.SessionEntry) error {
 	if rule == nil || rule.ended != nil && rule.ended(entry) {
 		return nil

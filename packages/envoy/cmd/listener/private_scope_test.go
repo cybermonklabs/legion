@@ -1122,7 +1122,7 @@ func TestARecordIsJudgedByTheListOfPrivateProjectsAtEachLook(t *testing.T) {
 	record := session.KnownSession{SessionID: "ses_judged_at_each_look", Principal: principal, PrincipalRecorded: true,
 		Scope: session.NewKnownScope(principal, session.TokenProjects{Named: []string{"INFRA"}}).WithCredential(true)}
 	private := listedCopy()
-	restored := (&listenerDeps{privateProjects: private}).restoredTopics(record.SessionID, []string{infra, priv}, session.KnownSession{}, nil, nil)
+	restored := (&listenerDeps{privateProjects: private}).restoredTopics([]string{infra, priv}, session.KnownSession{})
 	for _, look := range []struct {
 		private, want []string
 	}{
