@@ -57,7 +57,7 @@ export function ResizeHandle({
       aria-valuemin={min}
       aria-valuenow={value}
       aria-valuetext={valueText}
-      className={`touch-pan-y cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing} ${className}`}
+      className={`touch-none cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing} ${className}`}
       data-testid={testId}
       onDoubleClick={onReset}
       onKeyDown={(event) => {
@@ -65,11 +65,8 @@ export function ResizeHandle({
         event.preventDefault();
         onResize(widthAfterArrow(event.key, { reversed, value }));
       }}
-      onLostPointerCapture={(event) => {
-        if (drag.current?.pointer === event.pointerId) drag.current = null;
-      }}
-      onPointerCancel={(event) => {
-        if (drag.current?.pointer === event.pointerId) onResize(drag.current.value);
+      onLostPointerCapture={() => {
+        drag.current = null;
       }}
       onPointerDown={(event) => {
         if (event.button !== 0 || drag.current !== null) return;
