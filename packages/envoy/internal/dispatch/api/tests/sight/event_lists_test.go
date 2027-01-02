@@ -545,6 +545,12 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 		}}, hidden, append(kept, "An answer", post), instead}
 	}
 	question := plantDocumentQuestion(t, f, f.Hidden.Document)
+	failedPost, retriedPost := plantDirectComment(t, f, "person:alice", seen), plantDirectComment(t, f, "person:alice", seen)
+	plantEvents(t, f, []plantedEvent{
+		{name: "the record of the question", document: f.Hidden.Document, kind: "ask.opened", payload: map[string]any{"id": question, "question": "Which one?"}},
+		{name: "the record of one direct post", kind: "comment.created", payload: map[string]any{"id": failedPost, "direct_session_id": seen, "body": "A note"}},
+		{name: "the record of the other direct post", kind: "comment.created", payload: map[string]any{"id": retriedPost, "direct_session_id": seen, "body": "A note"}},
+	})
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
 	rows := []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
@@ -589,11 +595,11 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 			payload: map[string]any{"message_id": plantMessage(t, f, "person:alice", "session:"+seen), "target": "session:" + seen, "session_id": seen, "state": "failed", "error": core.PossiblySentReplacedText}},
 			nil, []string{seen, core.PossiblySentReplacedText}, ""},
 		{plantedEvent{name: "a direct post that a hidden agent failed in a visible one's place", kind: "comment.delivery", direct: true, actor: agent,
-			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+			payload: map[string]any{"comment_id": failedPost, "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
 				"state": "failed", "error": "the hidden agent's reason"}},
 			[]string{"the hidden agent's reason"}, []string{seen}, failed},
 		{plantedEvent{name: "a direct post that a hidden agent tried again", kind: "comment.delivery", direct: true, actor: agent,
-			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+			payload: map[string]any{"comment_id": retriedPost, "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
 				"state": "failed", "error": core.SupersededText("post", false)}},
 			nil, []string{seen, core.SupersededText("post", false)}, ""},
 		{plantedEvent{name: "a mention that a hidden agent refused", kind: "comment.delivery", payload: delivery("session:"+f.HiddenSession, f.HiddenSession, refused)},
@@ -693,9 +699,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
 	cut := apitest.DatabaseCut(t, f.Rig.Database)
 	for _, path := range slices.Collect(maps.Keys(lists)) {
-		if strings.HasPrefix(path, "/api/v2/") {
-			lists[testserver.WithAsOf(t, path, cut)] = lists[path]
-		}
+		lists[testserver.WithAsOf(t, path, cut)] = lists[path]
 	}
 	public := false
 	require := func(reader eventReader, sees bool) {

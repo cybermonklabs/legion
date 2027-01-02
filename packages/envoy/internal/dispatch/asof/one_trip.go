@@ -33,6 +33,9 @@ func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *p
 		}
 		return d.inner.SendTxBatchInOneTrip(ctx, tx, batch)
 	}
+	if t.readsThePresent(ctx) {
+		return d.inner.SendTxBatchInOneTrip(ctx, t.Tx, batch)
+	}
 	bound, err := bindOneTrip(batch, t.cut)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
@@ -51,6 +54,9 @@ func (d decorator) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Du
 			return nil, &RefusedAtCutError{Method: "PlanTxStatement on a transaction opened with no cut", Cut: cut}
 		}
 		return d.inner.PlanTxStatement(ctx, tx, bound, sql, args, open...)
+	}
+	if t.readsThePresent(ctx) {
+		return d.inner.PlanTxStatement(ctx, t.Tx, bound, sql, args, open...)
 	}
 	text, err := Bind(sql, t.cut)
 	if err != nil {
