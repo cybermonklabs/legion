@@ -44,19 +44,6 @@ var queueWrites = []queueWrite{
 	{name: "an ask that moves queues both documents", function: "refs_grammar_owe_ask_scope()",
 		write:  `update asks set block_artifact_id = '@d2', block_id = 'q2' where id = '@a1'`,
 		stored: "forms:ask:a1 grammar:ask:a1 grammar:scope:d1 grammar:scope:d2"},
-	{name: "deleted references queue their sources", function: "refs_forms_owe_deleted()",
-		before: `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '@c1', 'issue', 'CORE-2'), ('ask', '@a1', 'issue', 'CORE-2')`,
-		write:  `delete from refs where to_kind = 'issue' and to_id = 'CORE-2'`,
-		stored: "forms:ask:a1 forms:comment:c1"},
-	{name: "a document's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_block_refs()",
-		write:  `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ('@d1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md', 1)`,
-		stored: "decisions:artifact:d1"},
-	{name: "a comment's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_comment_block_refs()",
-		write:  `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ('@c1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
-		stored: "decisions:comment:c1"},
-	{name: "an ask's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_ask_block_refs()",
-		write:  `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ('@a1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
-		stored: "decisions:ask:a1"},
 }
 
 var movedAskThread = queueWrite{

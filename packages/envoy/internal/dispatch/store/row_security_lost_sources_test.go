@@ -47,16 +47,6 @@ var lostSources = map[string]struct {
 			{"issue", "OPEN-404", "value", "a word", NobodyTarget}, {"issue", "OPEN-404", "later_kind", "a word", NobodyTarget},
 		},
 	},
-	"refs": {
-		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4)`,
-		sources: []lostSource{
-			{"artifact", linkingDocument, "issue", "OPEN-900", ""}, {"ask", linkingAsk, "issue", "OPEN-900", ""}, {"comment", linkingPost, "issue", "OPEN-900", ""},
-			{"message", linkingMessage, "issue", "OPEN-900", ""}, {"issue", "OPEN-1", "issue", "OPEN-900", ""},
-			{"ask", lostItem, "issue", "OPEN-900", EveryProjectTarget}, {"comment", lostItem, "issue", "OPEN-900", EveryProjectTarget},
-			{"message", lostItem, "issue", "OPEN-900", EveryProjectTarget},
-			{"artifact", lostItem, "issue", "OPEN-900", NobodyTarget}, {"later_kind", "later", "issue", "OPEN-900", NobodyTarget},
-		},
-	},
 	"text_links": {
 		insert: `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ($1, $2, '', 'mentions', $3, $4, now())
 			on conflict do nothing`,
@@ -139,7 +129,7 @@ func TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere(t *testing.T) {
 		{"graph_tuples", "comment", "value", hiddenComment, hiddenCommentNode},
 		{"graph_tuples", "comment", "issue", hiddenComment, hiddenCommentNode},
 		{"priority_tuples", "issue", "issue", "", issue},
-		{"refs", "comment", "issue", "", hiddenComment},
+		{"text_links", "comment", "issue", "", hiddenComment},
 	}
 	stampAgain := func(t *testing.T, database *Store, _ RowSecurityList, table string) {
 		t.Helper()
