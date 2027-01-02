@@ -78,7 +78,9 @@ func CheckTopics(topics []string) error {
 
 func (l *topicList) names(subject string) bool {
 	return slices.ContainsFunc(l.wants, func(topic string) bool {
-		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return contracts.FilterCovers(form, subject) })
+		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+			return strings.Count(form, ".") <= strings.Count(subject, ".") && contracts.FilterCovers(form, subject)
+		})
 	})
 }
 
