@@ -25,6 +25,11 @@ var programs embed.FS
 
 const programsEnv = "SPLITTEST_PROGRAMS"
 
+const (
+	Guide         = "# The guide.\nRead each entry.\n\n# Alpha's reason.\nentry alpha\n  value 1\n\nentry beta\n  value 2\n"
+	GuideSkeleton = "# The guide.\nRead each entry.\n\n@entry docs/guide/entry-alpha\n@entry docs/guide/entry-beta\n"
+)
+
 var declared = sync.OnceValue(func() map[string]string {
 	srcdir, runfiles := os.Getenv("TEST_SRCDIR"), os.Getenv(programsEnv)
 	if srcdir == "" || runfiles == "" {

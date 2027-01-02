@@ -61,7 +61,7 @@ func (r *Repo) EmptyTree(ctx context.Context) (string, error) {
 	return r.Line(ctx, "mktree")
 }
 
-var gitmodules = regexp.MustCompile(`(?i)(?:^|[/\\])(?:\.gitmodules|gitmod~[1-4])[ .]*(?::[^/]*)?$`)
+var gitmodules = regexp.MustCompile(`(?is)(?:^|/)\.gitmodules/|(?:^|[/\\])(?:\.gitmodules|gitmod~[1-4])[ .]*(?::.*)?$`)
 
 func indexHolds(e Edit) bool {
 	if e.Mode == "120000" && gitmodules.MatchString(e.Path) {

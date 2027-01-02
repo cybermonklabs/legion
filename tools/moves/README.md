@@ -256,7 +256,9 @@ Use `--no-commit` to leave a clean merge for you to commit: staged under git, or
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
 `legion-carry: left out, since your branch changed no file that they write ...: <ids>` names file splits that the carry did not apply: the merge takes the target's files there.
-A split that shares a path with a map the carry applies is applied too.
+A split that sets `settle`, `bazel_format` or `biome_format` is always applied.
+A split that shares a path with a map the carry applies is applied too, with one exception: a split stays out where the only such map is an earlier one that the carry applies just because a later map needs it.
+The merge takes the target's files for that split too, and its result is right.
 
 A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
 Resolve that file whole, and under git `git add` it.
@@ -275,8 +277,8 @@ Run the split command, finish the standard buildozer, native Gazelle and buildif
 Repeat the printed steps in map order, and push nothing until every map is in its moved layout and those checks pass.
 
 `legion-carry: NOT MERGED WHOLE: map <id>: <reason>` names why the carry kept the merge part by part.
-Where the target's own parts join and the merged parts do not, the carry refuses (`parts-apart`) and writes nothing.
-For any other reason the carry may not have checked the merged parts: compare the `//go:build` line of each part with the one of the shared file before you push.
+The carry can find that reason before it looks at the merged parts: compare the `//go:build` line of each part with the one of the shared file before you push.
+Where the carry finds that the merged parts do not join, it first tries to merge the whole file, and it refuses (`parts-apart`) and writes nothing only if that fails too.
 `legion-carry: PARTS APART: map <id>: <reason>` says why the merged parts did not join where the carry then merged the file whole, and asks nothing of you.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.

@@ -395,13 +395,17 @@ func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[st
 	return r.SelectPaths(ctx, Pathspecs(patterns), mayMatch(patterns, paths))
 }
 
+func literalStart(pattern string) (start string, whole bool) {
+	if !IsGlob(pattern) {
+		return pattern, true
+	}
+	return pattern[:strings.IndexAny(pattern, `*?[\`)], false
+}
+
 func mayMatch(patterns, paths []string) []string {
 	prefixes := make([]string, len(patterns))
 	for i, p := range patterns {
-		if IsGlob(p) {
-			p = p[:strings.IndexAny(p, `*?[\`)]
-		}
-		prefixes[i] = p
+		prefixes[i], _ = literalStart(p)
 	}
 	var kept []string
 	for _, p := range paths {
@@ -415,10 +419,11 @@ func mayMatch(patterns, paths []string) []string {
 // MaySharePath answers false only where no path matches a pattern of each list.
 func MaySharePath(a, b []string) bool {
 	start := func(p string) string {
-		if IsGlob(p) {
-			return p[:strings.IndexAny(p, `*?[\`)]
+		literal, whole := literalStart(p)
+		if whole {
+			return literal + "/"
 		}
-		return p + "/"
+		return literal
 	}
 	return slices.ContainsFunc(a, func(p string) bool {
 		return slices.ContainsFunc(b, func(q string) bool {

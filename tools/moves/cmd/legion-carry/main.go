@@ -69,10 +69,11 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "legion-carry [<target>]",
 		Short: "Merge the target into the checked-out branch, carrying the branch across the target's structural moves",
 		Long: `Merge the target (by default, origin's main branch) into the branch
-checked out in this checkout. Every move map the target added since the branch's merge base is
-applied to the merge base and to the branch head, and the target is merged with the transformed
-head over the transformed base in one merge. A clean merge is committed with the branch head as
-its first parent; a conflict is left for you, staged under git and as a jj conflict under jj.
+checked out in this checkout. The move maps the target added since the branch's merge base are
+applied to the merge base and to the branch head, except the file splits that the branch's changes
+do not need, which the output names. The target is merged with the transformed head over the
+transformed base in one merge. A clean merge is committed with the branch head as its first
+parent; a conflict is left for you, staged under git and as a jj conflict under jj.
 
 Exit codes: 0 clean, 1 refused or failed before anything was written, 2 conflicts left for you,
 3 failed after writing began (the Next line says how to undo it).`,

@@ -2,6 +2,7 @@ package carry
 
 import (
 	"context"
+	"slices"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
@@ -13,23 +14,27 @@ func neededMoves(ctx context.Context, r *gitx.Repo, base, head string, moves []m
 		return nil, nil, err
 	}
 	apply := make([]bool, len(moves))
-	sharesPath := func(m manifest.Loaded, from, to int) bool {
-		for i := from; i < to; i++ {
-			if apply[i] && manifest.MaySharePath(m.Writes, moves[i].Writes) {
+	sharesPath := func(m manifest.Loaded) bool {
+		for i, other := range moves {
+			if apply[i] && manifest.MaySharePath(pathsOf(m), pathsOf(other)) {
 				return true
 			}
 		}
 		return false
 	}
 	for i, m := range moves {
-		written, err := manifest.Select(ctx, r, m.Writes, edited)
+		if !dependsOnItsPathsAlone(m) || sharesPath(m) {
+			apply[i] = true
+			continue
+		}
+		touched, err := manifest.Select(ctx, r, pathsOf(m), edited)
 		if err != nil {
 			return nil, nil, err
 		}
-		apply[i] = m.Kind != manifest.FileSplit || len(written) > 0 || sharesPath(m, 0, i)
+		apply[i] = len(touched) > 0
 	}
-	for i := len(moves) - 1; i >= 0; i-- {
-		apply[i] = apply[i] || sharesPath(moves[i], i+1, len(moves))
+	for i, m := range slices.Backward(moves) {
+		apply[i] = apply[i] || sharesPath(m)
 	}
 	for i, m := range moves {
 		if apply[i] {
@@ -39,4 +44,12 @@ func neededMoves(ctx context.Context, r *gitx.Repo, base, head string, moves []m
 		}
 	}
 	return needed, leftOut, nil
+}
+
+func dependsOnItsPathsAlone(m manifest.Loaded) bool {
+	return m.Kind == manifest.FileSplit && !m.BazelFormat && !m.BiomeFormat && len(m.Settle) == 0
+}
+
+func pathsOf(m manifest.Loaded) []string {
+	return slices.Concat(m.Sources, m.Destinations, m.Writes)
 }

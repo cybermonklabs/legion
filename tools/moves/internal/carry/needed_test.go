@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
@@ -72,103 +73,175 @@ func TestCarryLeavesOutTheSplitsThatTheBranchDoesNotNeed(t *testing.T) {
 	}
 }
 
-func TestCarryAcrossASplitThatTheMergeBaseCannotTake(t *testing.T) {
+func TestCarryAppliesASplitThatReadsMoreThanItsWrites(t *testing.T) {
 	t.Parallel()
-	const index, old = "docs/index.md", "old/guide.md"
-	indexBase := "# Index\n\nThe guide is one file.\n"
-	indexMain := edited(t, indexBase, "one file", "one file on main")
-	toDocs := manifest.Manifest{
-		ID: "20261201140000-old", Kind: manifest.FileRename,
-		Sources: []string{old}, Destinations: []string{splitShared}, Writes: []string{old, splitShared},
-	}
-	patchedSplit := func(t *testing.T, dir, parent string) string {
-		t.Helper()
-		ctx := testrepo.Context(t.Context())
-		r := openRepo(t, dir)
-		m := joinedGuideMap()
-		m.Writes = append(m.Writes, index)
-		moved := splittest.MoveTree(t, r, parent+"^{tree}", m)
-		patched := plant(t, r, moved, map[string]string{index: edited(t, indexMain, "one file on main", "one file for each entry")})
-		diff, err := r.Run(ctx, nil, "diff", "--full-index", "--no-ext-diff", moved, patched)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m.Patches, m.PatchesBase = []string{"change.diff"}, parent
-		data, err := json.Marshal(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		registry := manifest.RegistryDir + "/" + m.ID + "/"
-		tree := plant(t, r, patched, map[string]string{registry + "manifest.json": string(data), registry + "change.diff": string(diff)})
-		commit, err := r.CommitTree(ctx, nil, tree, []string{parent}, "move "+m.ID+"\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return commit
-	}
-	const twice = splitGuide + "\nentry alpha\n  again\n"
-	_, guideByBranch := splitBranchWork()
+	for name, set := range map[string]func(m *manifest.Manifest){
+		"settle":       func(m *manifest.Manifest) { m.Settle = []string{"removed"} },
+		"bazel_format": func(m *manifest.Manifest) { m.BazelFormat = true },
+		"biome_format": func(m *manifest.Manifest) { m.BiomeFormat = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := joinedGuideMap()
+			set(&m)
+			s := newSplit(t, m, nil, nil, map[string]string{"README.md": "the branch's readme\n"})
+			want := filesUnder(t, s.repo, "main", "")
+			want["README.md"] = "the branch's readme\n"
 
-	for _, tc := range []struct {
-		name               string
-		guide, guideAtBase string
-		indexAtBase        string
-		branch             map[string]string
-		refusal            string
-		carried            func(files map[string]string)
-	}{
-		{name: "the splitter refuses the file, which the branch did not change",
-			guide: splitShared, guideAtBase: twice, indexAtBase: indexMain, branch: map[string]string{"README.md": "the branch's readme\n"}},
-		{name: "the map's patch conflicts in a file that the branch did not change",
-			guide: splitShared, guideAtBase: splitGuide, indexAtBase: indexBase, branch: map[string]string{"README.md": "the branch's readme\n"}},
-		{name: "the splitter refuses the file, which the branch changed",
-			guide: splitShared, guideAtBase: twice, indexAtBase: indexMain, branch: map[string]string{splitShared: twice + "\nThe branch's last line.\n"}, refusal: "splitter-failed"},
-		{name: "the branch changed a file that the map's patch writes",
-			guide: splitShared, guideAtBase: twice, indexAtBase: indexMain, branch: map[string]string{index: "The branch's first line.\n\n" + indexMain}, refusal: "splitter-failed"},
-		{name: "the branch holds a file where an entry goes",
-			guide: splitShared, guideAtBase: splitGuide, indexAtBase: indexMain, branch: map[string]string{entryPath("alpha"): "the branch's own notes\n"}, refusal: "occupied-destination"},
-		{name: "an earlier map moved the file, which the branch changed",
-			guide: old, guideAtBase: splitGuide, indexAtBase: indexMain, branch: map[string]string{old: guideByBranch[splitShared]},
-			carried: func(files map[string]string) {
-				files[splitShared] = edited(t, files[splitShared], "Read each entry.", "Read each entry twice.", "@entry "+entryPath("gamma"), "@entry "+entryPath("delta")+"\n@entry "+entryPath("gamma"))
-				files[entryPath("beta")] = "entry beta\n  value 2 by the branch\n\n"
-				files[entryPath("delta")] = "entry delta\n  value 4\n\n"
-			}},
+			o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
+			if got := carriedFiles(t, s.repo, o); !maps.Equal(got, want) {
+				t.Fatalf("the carried tree is\n%q\nwant main's with the branch's work\n%q", got, want)
+			}
+			if strings.Contains(o.stdout, "left out") {
+				t.Fatalf("the carry left out a split that sets %s:\n%s", name, o)
+			}
+		})
+	}
+}
+
+func TestCarryRefusesABranchFileInTheFolderOfASplitThatWritesNamedFiles(t *testing.T) {
+	t.Parallel()
+	const draft, inGuide, archived = "drafts/x.md", splitDir + "/x.md", "archive/x.md"
+	renames := []manifest.Manifest{
+		{
+			ID: "20261201130000-drafts", Kind: manifest.FileRename,
+			Sources: []string{"drafts"}, Destinations: []string{splitDir}, Writes: []string{draft, inGuide},
+		},
+		{
+			ID: "20261201140000-archive", Kind: manifest.FileRename,
+			Sources: []string{inGuide}, Destinations: []string{archived}, Writes: []string{inGuide, archived},
+		},
+	}
+	m := splitGuideMap()
+	m.Writes = []string{splitShared, entryPath("alpha"), entryPath("beta"), entryPath("gamma")}
+	for _, tc := range []struct{ name, path string }{
+		{"the branch adds the file there", splitDir + "/notes.md"},
+		{"an earlier map moves the branch's file there", "drafts/notes.md"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := testrepo.Init(t, map[string]string{tc.guide: tc.guideAtBase, index: tc.indexAtBase, "README.md": "readme\n"})
+			dir := testrepo.Init(t, map[string]string{splitShared: splitGuide, draft: "a draft\n"})
 			r := openRepo(t, dir)
 			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-			parent := testrepo.Commit(t, dir, map[string]string{tc.guide: splitGuide, index: indexMain, "CHANGES": "main moves on\n"}, nil, "main moves on")
-			if tc.guide == old {
-				parent = testrepo.MoveCommit(t, r, parent, toDocs)
+			moved := base
+			for _, rename := range renames {
+				moved = testrepo.MoveCommit(t, r, moved, rename)
 			}
-			testrepo.Git(t, dir, "checkout", "-q", "-B", "main", patchedSplit(t, dir, parent))
-			testrepo.Commit(t, dir, map[string]string{entryPath("alpha"): edited(t, alphaEntry, "value 1", "value 1 on main")}, nil, "main edits an entry")
+			testrepo.Git(t, dir, "update-ref", "refs/heads/main", splittest.MoveCommit(t, r, moved, m))
 			testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-			head := testrepo.Commit(t, dir, tc.branch, nil, "branch work")
+			head := testrepo.Commit(t, dir, map[string]string{tc.path: "the branch's notes\n"}, nil, "branch work")
+
+			o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+			refused(t, o, "occupied-destination", dir, head, "")
+			testrepo.Contains(t, "the refusal", o.printed, splitDir+"/notes.md: ")
+		})
+	}
+}
+
+const (
+	splitIndex     = "docs/index.md"
+	splitIndexText = "# Index\n\nThe guide is one file.\n"
+)
+
+func patchedSplitHistory(t *testing.T, dir, base, parent string, branch map[string]string) (head string) {
+	t.Helper()
+	ctx := testrepo.Context(t.Context())
+	r := openRepo(t, dir)
+	m := joinedGuideMap()
+	m.Writes = append(m.Writes, splitIndex)
+	moved := splittest.MoveTree(t, r, parent+"^{tree}", m)
+	patched := plant(t, r, moved, map[string]string{splitIndex: edited(t, splitIndexText, "one file", "one file for each entry")})
+	diff, err := r.Run(ctx, nil, "diff", "--full-index", "--no-ext-diff", moved, patched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Patches, m.PatchesBase = []string{"change.diff"}, parent
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := manifest.RegistryDir + "/" + m.ID + "/"
+	tree := plant(t, r, patched, map[string]string{registry + "manifest.json": string(data), registry + "change.diff": string(diff)})
+	commit, err := r.CommitTree(ctx, nil, tree, []string{parent}, "move "+m.ID+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", commit)
+	testrepo.Commit(t, dir, map[string]string{entryPath("alpha"): edited(t, alphaEntry, "value 1", "value 1 on main")}, nil, "main edits an entry")
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	return testrepo.Commit(t, dir, branch, nil, "branch work")
+}
+
+func carriedFiles(t *testing.T, r *gitx.Repo, o outcome) map[string]string {
+	t.Helper()
+	if o.err != nil || o.code != 0 {
+		t.Fatalf("the carry did not carry clean:\n%s", o)
+	}
+	if strings.Contains(o.stdout, "WHOLE") {
+		t.Fatalf("the carry says how it merged a file that needed no whole merge:\n%s", o)
+	}
+	return filesUnder(t, r, "HEAD", "")
+}
+
+func TestCarryAcrossASplitThatTheMergeBaseCannotTake(t *testing.T) {
+	t.Parallel()
+	const twice = splitGuide + "\nentry alpha\n  again\n"
+	for _, tc := range []struct {
+		name        string
+		guideAtBase string
+		branch      map[string]string
+		refusal     string
+	}{
+		{name: "the splitter refuses the file, which the branch did not change",
+			guideAtBase: twice, branch: map[string]string{"README.md": "the branch's readme\n"}},
+		{name: "the splitter refuses the file, which the branch changed",
+			guideAtBase: twice, branch: map[string]string{splitShared: twice + "\nThe branch's last line.\n"}, refusal: "splitter-failed"},
+		{name: "the branch changed a file that the map's patch writes",
+			guideAtBase: twice, branch: map[string]string{splitIndex: "The branch's first line.\n\n" + splitIndexText}, refusal: "splitter-failed"},
+		{name: "the branch holds a file where an entry goes",
+			guideAtBase: splitGuide, branch: map[string]string{entryPath("alpha"): "the branch's own notes\n"}, refusal: "occupied-destination"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := testrepo.Init(t, map[string]string{splitShared: tc.guideAtBase, splitIndex: splitIndexText, "README.md": "readme\n"})
+			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+			parent := testrepo.Commit(t, dir, map[string]string{splitShared: splitGuide, "CHANGES": "main moves on\n"}, nil, "main moves on")
+			head := patchedSplitHistory(t, dir, base, parent, tc.branch)
 
 			o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
 			if tc.refusal != "" {
 				refused(t, o, tc.refusal, dir, head, "")
 				return
 			}
-			if o.err != nil || o.code != 0 {
-				t.Fatalf("the carry did not carry clean:\n%s", o)
-			}
-			if strings.Contains(o.stdout, "WHOLE") {
-				t.Fatalf("the carry says how it merged a file that needed no whole merge:\n%s", o)
-			}
+			r := openRepo(t, dir)
 			want := filesUnder(t, r, "main", "")
-			if tc.carried != nil {
-				tc.carried(want)
-			} else {
-				maps.Copy(want, tc.branch)
-			}
-			if got := filesUnder(t, r, "HEAD", ""); !maps.Equal(got, want) {
+			maps.Copy(want, tc.branch)
+			if got := carriedFiles(t, r, o); !maps.Equal(got, want) {
 				t.Fatalf("the carried tree is\n%q\nwant main's with the branch's work\n%q", got, want)
 			}
 		})
+	}
+}
+
+func TestCarryAcrossASplitOfAFileThatAnEarlierMapMoved(t *testing.T) {
+	t.Parallel()
+	const old = "old/guide.md"
+	_, guideByBranch := splitBranchWork()
+	dir := testrepo.Init(t, map[string]string{old: splitGuide, splitIndex: splitIndexText, "README.md": "readme\n"})
+	r := openRepo(t, dir)
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	parent := testrepo.MoveCommit(t, r, base, manifest.Manifest{
+		ID: "20261201140000-old", Kind: manifest.FileRename,
+		Sources: []string{old}, Destinations: []string{splitShared}, Writes: []string{old, splitShared},
+	})
+	patchedSplitHistory(t, dir, base, parent, map[string]string{old: guideByBranch[splitShared]})
+
+	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	want := filesUnder(t, r, "main", "")
+	want[splitShared] = edited(t, want[splitShared], "Read each entry.", "Read each entry twice.", "@entry "+entryPath("gamma"), "@entry "+entryPath("delta")+"\n@entry "+entryPath("gamma"))
+	want[entryPath("beta")] = "entry beta\n  value 2 by the branch\n\n"
+	want[entryPath("delta")] = "entry delta\n  value 4\n\n"
+	if got := carriedFiles(t, r, o); !maps.Equal(got, want) {
+		t.Fatalf("the carried tree is\n%q\nwant main's with the branch's work\n%q", got, want)
 	}
 }

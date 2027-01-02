@@ -37,10 +37,6 @@ func withGoPrograms(t *testing.T, ctx context.Context) context.Context {
 }
 
 func TestASplitterIsBuiltOnceForItsSource(t *testing.T) {
-	const (
-		guide    = "# The guide.\nRead each entry.\n\n# Alpha's reason.\nentry alpha\n  value 1\n\nentry beta\n  value 2\n"
-		skeleton = "# The guide.\nRead each entry.\n\n@entry docs/guide/entry-alpha\n@entry docs/guide/entry-beta\n"
-	)
 	fixtureGo(t, "")
 	ctx := testrepo.Context(t.Context())
 	goCommand, err := exec.LookPath("go")
@@ -62,21 +58,21 @@ func TestASplitterIsBuiltOnceForItsSource(t *testing.T) {
 		ctx                                     context.Context
 		calls                                   []string
 	}{
-		{"each map runs go without the programs", "docs/guide.md", splittest.Splitter, skeleton, "", ctx, []string{"run"}},
-		{"the first map builds the program", "docs/guide.md", splittest.Splitter, skeleton, "", programs, []string{"run", "build"}},
-		{"a second map takes it", "docs/other.md", splittest.Splitter, skeleton, "", programs, []string{"run", "build"}},
-		{"another source is another program", "docs/guide.md", otherLine, strings.ReplaceAll(skeleton, "@entry ", "@part "), "", programs,
+		{"each map runs go without the programs", "docs/guide.md", splittest.Splitter, splittest.GuideSkeleton, "", ctx, []string{"run"}},
+		{"the first map builds the program", "docs/guide.md", splittest.Splitter, splittest.GuideSkeleton, "", programs, []string{"run", "build"}},
+		{"a second map takes it", "docs/other.md", splittest.Splitter, splittest.GuideSkeleton, "", programs, []string{"run", "build"}},
+		{"another source is another program", "docs/guide.md", otherLine, strings.ReplaceAll(splittest.GuideSkeleton, "@entry ", "@part "), "", programs,
 			[]string{"run", "build", "build"}},
-		{"a program that embeds a file stays with go run", "docs/guide.md", embeds, skeleton, "", programs,
+		{"a program that embeds a file stays with go run", "docs/guide.md", embeds, splittest.GuideSkeleton, "", programs,
 			[]string{"run", "build", "build", "run"}},
-		{"a program that names the directive in a string is built", "docs/guide.md", names, skeleton, "", programs,
+		{"a program that names the directive in a string is built", "docs/guide.md", names, splittest.GuideSkeleton, "", programs,
 			[]string{"run", "build", "build", "run", "build"}},
 		{"go run says why a program does not build", "docs/guide.md", "package main\n\nfunc main() { split }\n", "", "undefined: split", programs,
 			[]string{"run", "build", "build", "run", "build", "build", "run"}},
 		{"go run says that a test file is no program", "docs/guide.md", splittest.Splitter, "", "cannot run *_test.go files", programs,
 			[]string{"run", "build", "build", "run", "build", "build", "run", "run"}},
 	} {
-		dir := testrepo.Init(t, map[string]string{step.shared: guide})
+		dir := testrepo.Init(t, map[string]string{step.shared: splittest.Guide})
 		r, err := gitx.Open(ctx, dir)
 		if err != nil {
 			t.Fatal(err)
