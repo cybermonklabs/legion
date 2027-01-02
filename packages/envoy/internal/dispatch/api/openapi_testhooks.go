@@ -18,6 +18,8 @@ func openAPIHookRoutes() []core.ApiRoute {
 	hooked := &server{Server: &core.Server{Deps: EveryRouteDeps()}}
 	return slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
 }
+// OpenAPITestHooksDocumentPath is the ignored aggregate output for the test hooks, which this build alone renders.
+const OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 
 func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(), openAPIHooksInfo(), apicode.HookCodes())
@@ -32,7 +34,10 @@ func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("write the test hooks' document: %w", err)
 	}
-	return append(files, OpenAPIFile{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}), nil
+	return append(files, OpenAPIFile{
+		Path: OpenAPITestHooksDocumentPath, Bytes: rendered,
+		WrittenBy: "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy",
+	}), nil
 }
 
 func openAPIHooksInfo() openapi31.Info {

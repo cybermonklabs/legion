@@ -268,7 +268,7 @@ func (d *Dispatch) AddProject(t TB, project, owner string) {
 func (d *Dispatch) AddPerson(t TB, project, person string) {
 	t.Helper()
 	d.write(t, "add "+person+" to "+project, func(ctx context.Context, tx pgx.Tx, by model.Actor) error {
-		_, _, err := access.AddPrincipal(ctx, tx, d.events, project, access.PrincipalPerson, person, by)
+		_, _, err := access.AddPerson(ctx, tx, d.events, project, person, by)
 		return err
 	})
 }
@@ -278,7 +278,7 @@ func (d *Dispatch) AddPerson(t TB, project, person string) {
 func (d *Dispatch) RemovePerson(t TB, project, person string) time.Time {
 	t.Helper()
 	return d.write(t, "take "+person+" off "+project, func(ctx context.Context, tx pgx.Tx, by model.Actor) error {
-		_, _, err := access.RemovePrincipal(ctx, tx, d.events, project, access.PrincipalPerson, person, by)
+		_, _, err := access.RemovePerson(ctx, tx, d.events, project, person, by)
 		return err
 	})
 }

@@ -3,25 +3,20 @@
 // limit and a window: delivery's commit-pulls reads of one GitHub App installation are the share
 // commit-pulls:<installation>, with 2,000 in 63 minutes (delivery.CommitPullShare).
 //
-// A use is one request of one share. Take adds a use of each share of a set, or of none: where a
-// share has no room for its use, Take answers that share and adds nothing to any share of the set.
-// A refusal is an answer, not an SQL error, so the caller's transaction stays usable. Count adds a
-// use of each share without a limit, and GiveBack takes a use of each share back.
+// A use is one request of one share. Take adds a use where the share has room for it, Count adds one
+// without a limit, and GiveBack takes one back. A refusal is an answer, not an SQL error, so the
+// caller's transaction stays usable.
 //
-// Each write runs in the caller's own transaction and first takes the advisory lock of each of its
-// shares, held to the end of that transaction, so the writes of one share are ordered across
-// processes. Lock takes the locks of a set in one order in every process, so two transactions that
-// each take all their locks in one call do not wait on each other in a cycle. A caller that writes
-// more than once in a transaction, or reads the database's minute (Minute), first passes Lock every
-// share it will write, in one call: a take that waited then charges the minute it was granted in, and
-// a later write asks no lock the transaction does not hold.
+// Each write runs in the caller's own transaction and first takes the advisory lock of its share,
+// held to the end of that transaction, so the writes of one share are ordered across processes. A
+// caller that reads the database's minute (Minute) first passes the share to Lock: a take that
+// waited then charges the minute it was granted in.
 package githubsend
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,42 +45,15 @@ func (s Share) since(minute time.Time) time.Time {
 	return minute.Add(-(s.Window - time.Minute))
 }
 
-var errSharedTwice = errors.New("a set names each share once")
-
-// check refuses a set whose shares are not whole, or that names a share twice, before the set
-// reaches the database.
-func check(shares []Share) error {
-	keys := make(map[string]bool, len(shares))
-	for _, share := range shares {
-		if err := share.check(); err != nil {
-			return err
-		}
-		if keys[share.Key] {
-			return fmt.Errorf("%w: %s", errSharedTwice, share.Key)
-		}
-		keys[share.Key] = true
+// Lock takes the lock of share in tx, held until tx ends. It refuses a share that is not whole.
+func Lock(ctx context.Context, tx pgx.Tx, share Share) error {
+	if err := share.check(); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('github_send_allowances'), hashtext($1))`, share.Key); err != nil {
+		return fmt.Errorf("lock the GitHub send share %s: %w", share.Key, err)
 	}
 	return nil
-}
-
-// Lock takes the locks of keys in tx, held until tx ends, in the order of their hashes, the same in
-// every process. A transaction that writes more than once passes every key it will write in one call.
-func Lock(ctx context.Context, tx pgx.Tx, keys ...string) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
-		from (select distinct hashtext(k) as h from unnest($1::text[]) as k order by h) as locks
-	`, keys); err != nil {
-		return fmt.Errorf("lock the GitHub send shares %s: %w", strings.Join(keys, ", "), err)
-	}
-	return nil
-}
-
-func lock(ctx context.Context, tx pgx.Tx, shares []Share) error {
-	keys := make([]string, len(shares))
-	for i, share := range shares {
-		keys[i] = share.Key
-	}
-	return Lock(ctx, tx, keys...)
 }
 
 // Minute answers the minute of the database's clock.
@@ -97,89 +65,72 @@ func Minute(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	return minute, nil
 }
 
-// Take adds a use of each share in minute where every share has room for it: where the share's minutes
-// from the first minute of its window that ends in minute on, a later minute too (as after a backward
-// step of the database's clock), hold fewer uses than its Limit. Where a share has no room, Take
-// answers the shares that have none, in the order of shares, and adds nothing to any share of the set;
-// it reads and does not write, so tx stays usable. Each use it adds also deletes its share's minutes
-// before that window. After an error, the caller rolls tx back.
-func Take(ctx context.Context, tx pgx.Tx, minute time.Time, shares ...Share) ([]Share, error) {
-	if err := check(shares); err != nil {
-		return nil, err
+// Take adds a use of share in minute where the share has room for it: where its minutes from the first
+// minute of its window that ends in minute on, a later minute too (as after a backward step of the
+// database's clock), hold fewer uses than its Limit. It reports whether it added the use. Where the
+// share has no room, it reads and does not write, so tx stays usable. A use it adds also deletes the
+// share's minutes before that window. After an error, the caller rolls tx back.
+func Take(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) (bool, error) {
+	if err := Lock(ctx, tx, share); err != nil {
+		return false, err
 	}
-	if err := lock(ctx, tx, shares); err != nil {
-		return nil, err
+	// The database compares the sum, so a window that Count has filled past any int64 still answers
+	// a refusal.
+	var full bool
+	if err := tx.QueryRow(ctx, `
+		select coalesce(sum(used), 0) >= $3::bigint from github_send_allowances where share = $1 and minute >= $2
+	`, share.Key, share.since(minute), share.Limit).Scan(&full); err != nil {
+		return false, fmt.Errorf("read the GitHub send share %s: %w", share.Key, err)
 	}
-	var refused []Share
-	for _, share := range shares {
-		// The database compares the sum, so a window that Count has filled past any int64 still
-		// answers a refusal.
-		var full bool
-		if err := tx.QueryRow(ctx, `
-			select coalesce(sum(used), 0) >= $3::bigint from github_send_allowances where share = $1 and minute >= $2
-		`, share.Key, share.since(minute), share.Limit).Scan(&full); err != nil {
-			return nil, fmt.Errorf("read the GitHub send share %s: %w", share.Key, err)
-		}
-		if full {
-			refused = append(refused, share)
-		}
+	if full {
+		return false, nil
 	}
-	if len(refused) > 0 {
-		return refused, nil
+	if err := add(ctx, tx, minute, share); err != nil {
+		return false, err
 	}
-	return nil, add(ctx, tx, minute, shares)
+	return true, nil
 }
 
-// Count adds a use of each share in minute, however many uses the share's window holds. It also
-// deletes each share's minutes before that window.
-func Count(ctx context.Context, tx pgx.Tx, minute time.Time, shares ...Share) error {
-	if err := check(shares); err != nil {
+// Count adds a use of share in minute, however many uses the share's window holds. It also deletes
+// the share's minutes before that window.
+func Count(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) error {
+	if err := Lock(ctx, tx, share); err != nil {
 		return err
 	}
-	if err := lock(ctx, tx, shares); err != nil {
-		return err
-	}
-	return add(ctx, tx, minute, shares)
+	return add(ctx, tx, minute, share)
 }
 
-func add(ctx context.Context, tx pgx.Tx, minute time.Time, shares []Share) error {
-	for _, share := range shares {
-		if _, err := tx.Exec(ctx, `
-			insert into github_send_allowances (share, minute, used) values ($1, $2, 1)
-			on conflict (share, minute) do update set used = github_send_allowances.used + excluded.used
-		`, share.Key, minute); err != nil {
-			return fmt.Errorf("add a use of the GitHub send share %s: %w", share.Key, err)
-		}
-		if _, err := tx.Exec(ctx, `
-			delete from github_send_allowances where share = $1 and minute < $2
-		`, share.Key, share.since(minute)); err != nil {
-			return fmt.Errorf("delete the minutes before the window of the GitHub send share %s: %w", share.Key, err)
-		}
+func add(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) error {
+	if _, err := tx.Exec(ctx, `
+		insert into github_send_allowances (share, minute, used) values ($1, $2, 1)
+		on conflict (share, minute) do update set used = github_send_allowances.used + excluded.used
+	`, share.Key, minute); err != nil {
+		return fmt.Errorf("add a use of the GitHub send share %s: %w", share.Key, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		delete from github_send_allowances where share = $1 and minute < $2
+	`, share.Key, share.since(minute)); err != nil {
+		return fmt.Errorf("delete the minutes before the window of the GitHub send share %s: %w", share.Key, err)
 	}
 	return nil
 }
 
-// GiveBack takes back a use of each share, added in minute. Where that minute of a share holds no use,
-// as once it has left the share's window, it takes back nothing.
-func GiveBack(ctx context.Context, tx pgx.Tx, minute time.Time, shares ...Share) error {
-	if err := check(shares); err != nil {
+// GiveBack takes back a use of share, added in minute. Where that minute of the share holds no use, as
+// once it has left the share's window, it takes back nothing.
+func GiveBack(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) error {
+	if err := Lock(ctx, tx, share); err != nil {
 		return err
 	}
-	if err := lock(ctx, tx, shares); err != nil {
-		return err
-	}
-	for _, share := range shares {
-		kept, err := tx.Exec(ctx, `
-			update github_send_allowances set used = used - 1 where share = $1 and minute = $2 and used > 1
+	kept, err := tx.Exec(ctx, `
+		update github_send_allowances set used = used - 1 where share = $1 and minute = $2 and used > 1
+	`, share.Key, minute)
+	if err == nil && kept.RowsAffected() == 0 {
+		_, err = tx.Exec(ctx, `
+			delete from github_send_allowances where share = $1 and minute = $2 and used <= 1
 		`, share.Key, minute)
-		if err == nil && kept.RowsAffected() == 0 {
-			_, err = tx.Exec(ctx, `
-				delete from github_send_allowances where share = $1 and minute = $2 and used <= 1
-			`, share.Key, minute)
-		}
-		if err != nil {
-			return fmt.Errorf("give back a use of the GitHub send share %s: %w", share.Key, err)
-		}
+	}
+	if err != nil {
+		return fmt.Errorf("give back a use of the GitHub send share %s: %w", share.Key, err)
 	}
 	return nil
 }

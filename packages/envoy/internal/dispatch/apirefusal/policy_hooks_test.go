@@ -18,23 +18,20 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 	handlerCodes := apicode.NewSet(apicode.AcceptFailed, apicode.ParentCycle, apicode.InternalError)
 	layerCodes := apicode.NewSet(apicode.OriginRefused, apicode.InternalError)
 	for _, row := range []struct {
-		kind       string
-		inHandler  bool
-		checkLayer bool
-		code       apicode.Code
-		violation  bool
+		kind      string
+		inHandler bool
+		code      apicode.Code
+		violation bool
 	}{
-		{"a handler write of a declared code", true, true, apicode.AcceptFailed, false},
-		{"a handler write of a code only the layers declare", true, true, apicode.OriginRefused, true},
-		{"a handler write of an undeclared code", true, true, apicode.IssueNotFound, true},
-		{"a handler write of a code that shares the name of a declared one", true, true, apicode.DependencyCycle, true},
-		{"a handler write of the other code of that name", true, true, apicode.ParentCycle, false},
-		{"a handler write of a server code", true, true, apicode.SigninFailed, true},
-		{"a layer write of a declared code", false, true, apicode.OriginRefused, false},
-		{"a layer write of a code only the handler declares", false, true, apicode.AcceptFailed, true},
-		{"a layer write of an undeclared code", false, true, apicode.IssueNotFound, true},
-		{"a layer write on a route whose layers are not checked", false, false, apicode.IssueNotFound, false},
-		{"a handler write on a route whose layers are not checked", true, false, apicode.IssueNotFound, true},
+		{"a handler write of a declared code", true, apicode.AcceptFailed, false},
+		{"a handler write of a code only the layers declare", true, apicode.OriginRefused, true},
+		{"a handler write of an undeclared code", true, apicode.IssueNotFound, true},
+		{"a handler write of a code that shares the name of a declared one", true, apicode.DependencyCycle, true},
+		{"a handler write of the other code of that name", true, apicode.ParentCycle, false},
+		{"a handler write of a server code", true, apicode.SigninFailed, true},
+		{"a layer write of a declared code", false, apicode.OriginRefused, false},
+		{"a layer write of a code only the handler declares", false, apicode.AcceptFailed, true},
+		{"a layer write of an undeclared code", false, apicode.IssueNotFound, true},
 	} {
 		t.Run(row.kind, func(t *testing.T) {
 			records := recordLogs(t)
@@ -43,7 +40,6 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 				Route:        "GET /api/v2/scratch",
 				HandlerCodes: handlerCodes,
 				LayerCodes:   layerCodes,
-				CheckLayer:   row.checkLayer,
 				Hooks:        apirefusal.PolicyHooks{Report: func(v apirefusal.Violation) { violations = append(violations, v) }},
 			}
 			request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)

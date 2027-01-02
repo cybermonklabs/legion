@@ -100,7 +100,7 @@ const (
 func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation int64, at time.Time) (taken bool, err error) {
 	share := CommitPullShare(installation)
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+		if err := githubsend.Lock(ctx, tx, share); err != nil {
 			return err
 		}
 		taken, err = chargeCommitPull(ctx, tx, share, at.Truncate(time.Minute), false, time.Time{})
@@ -198,10 +198,11 @@ func TestConcurrentReadersShareTheCommitPullReadBudget(t *testing.T) {
 }
 
 // A share of github_send_allowances counts only its own key, in its own window: a share of 4 uses in
-// 65 minutes, as INFRA-7179's shares of the CI repair are, refuses a fifth use in the minute after
-// the first four and 64 minutes after them, and takes one 65 minutes after them; Count adds uses
-// past its limit, and GiveBack takes them back, also where the minute holds none. The commit-pulls
-// share of the same installation keeps its own uses throughout.
+// 65 minutes refuses a fifth use in the minute after the first four and 64 minutes after them, and
+// takes one 65 minutes after them; Count adds uses past its limit, and GiveBack takes them back, also
+// where the minute holds none. A refusal leaves its transaction usable, and the writes of a
+// transaction that took the share's lock ask no other one. The commit-pulls share of the same
+// installation keeps its own uses throughout.
 func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -226,8 +227,8 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 		t.Helper()
 		var taken bool
 		write("take a use of the share", func(tx pgx.Tx) error {
-			refused, err := githubsend.Take(ctx, tx, at, share)
-			taken = len(refused) == 0
+			var err error
+			taken, err = githubsend.Take(ctx, tx, at, share)
 			return err
 		})
 		return taken
@@ -279,203 +280,72 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 	if take(later) {
 		t.Fatal("a use was taken while the share's window holds 5 of its 4, want refused")
 	}
-	giveBack := func() {
-		t.Helper()
-		write("give back a use of the share", func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, later, share) })
-	}
-	giveBack()
+	write("give back a use after a refusal, under one lock", func(tx pgx.Tx) error {
+		locks := func() (held int, err error) {
+			err = tx.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`).Scan(&held)
+			return held, err
+		}
+		if err := githubsend.Lock(ctx, tx, share); err != nil {
+			return err
+		}
+		locked, err := locks()
+		if err != nil {
+			return err
+		}
+		if taken, err := githubsend.Take(ctx, tx, later, share); err != nil {
+			return err
+		} else if taken {
+			return errors.New("a use of a full share was taken, want refused")
+		}
+		if err := githubsend.GiveBack(ctx, tx, later, share); err != nil {
+			return err
+		}
+		after, err := locks()
+		if err != nil {
+			return err
+		}
+		if locked == 0 || after != locked {
+			return fmt.Errorf("the transaction holds %d advisory locks after Lock and %d after its writes, want the same number, above 0", locked, after)
+		}
+		return nil
+	})
 	if minutes := held(); len(minutes) != 1 || minutes[later.Unix()] != 4 {
 		t.Fatalf("the share holds %v uses by Unix minute after one use given back, want 4 at %d: a give-back takes back one use", minutes, later.Unix())
 	}
 	for range 5 {
-		giveBack()
+		write("give back a use of the share", func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, later, share) })
 	}
 	if minutes := held(); len(minutes) != 0 {
 		t.Fatalf("the share holds %v uses by Unix minute after six uses given back, want none", minutes)
 	}
+	next, last := later.Add(time.Minute), later.Add(2*time.Minute)
+	for _, minute := range []time.Time{later, later, next, next, last} {
+		write("count a use of the share", func(tx pgx.Tx) error { return githubsend.Count(ctx, tx, minute, share) })
+	}
+	if minutes := held(); len(minutes) != 3 || minutes[later.Unix()] != 2 || minutes[next.Unix()] != 2 || minutes[last.Unix()] != 1 {
+		t.Fatalf("the share holds %v uses by Unix minute after five counted in three minutes, want two at %d, two at %d and one at %d: a counted use keeps the earlier minutes of the window", minutes, later.Unix(), next.Unix(), last.Unix())
+	}
+	for _, left := range []int{1, 0, 0} {
+		write("give back a use of the middle minute", func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, next, share) })
+		if minutes := held(); minutes[later.Unix()] != 2 || minutes[next.Unix()] != left || minutes[last.Unix()] != 1 {
+			t.Fatalf("the share holds %v uses by Unix minute after one given back in the middle minute, want two at %d, %d at %d and one at %d: a give-back touches no other minute", minutes, later.Unix(), left, next.Unix(), last.Unix())
+		}
+	}
 	if taken := commitPullPermitsByInstallation(t, ctx, pool)[7]; taken != CommitPullReadsPerHour {
 		t.Fatalf("installation 7's commit-pulls share holds %d permits, want its %d: another share's uses are its own", taken, CommitPullReadsPerHour)
 	}
+	write("refuse a use of a share with a limit of 0", func(tx pgx.Tx) error {
+		taken, err := githubsend.Take(ctx, tx, later, githubsend.Share{Key: "ci-repair:8", Window: time.Minute})
+		if taken {
+			return errors.New("a use of a share with a limit of 0 was taken, want refused")
+		}
+		return err
+	})
 	write("refuse a share whose window is not whole minutes", func(tx pgx.Tx) error {
 		if _, err := githubsend.Take(ctx, tx, later, githubsend.Share{Key: "ci-repair:7", Limit: 4, Window: 90 * time.Second}); err == nil {
 			return errors.New("a share of 90 seconds was taken from, want an error")
 		}
 		return nil
-	})
-}
-
-// A set of github_send_allowances shares takes a use of each share, or of none. A set with room in
-// each share takes its uses. A set where one share is full answers that share, takes nothing from any
-// share of the set, and leaves the transaction usable: a take after it in the same transaction
-// commits. Each share keeps its own window in a set. A give-back takes back a use of each share of
-// the set, and the row of a share's last use goes; where the minute holds none, it takes back nothing.
-// A counted use has no limit. A transaction that writes more than once locks its shares first, in one
-// Lock, and its writes then ask no lock that it does not hold.
-func TestASetOfGitHubSendSharesTakesAUseOfEachShareOrOfNone(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	repairs := githubsend.Share{Key: "ci-repairs", Limit: 3, Window: 65 * time.Minute}
-	loops := githubsend.Share{Key: "ci-loops", Limit: 2, Window: 65 * time.Minute}
-	loopBursts := githubsend.Share{Key: "ci-loops-5m", Limit: 2, Window: 5 * time.Minute}
-	passes := githubsend.Share{Key: "ci-status-passes:7", Limit: 1, Window: 65 * time.Minute}
-	start := time.Date(2026, 12, 26, 6, 59, 0, 0, time.UTC)
-	at := func(after time.Duration) int64 { return start.Add(after).Unix() }
-	write := func(what string, do func(pgx.Tx) error) {
-		t.Helper()
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if err := do(tx); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("%s: commit: %v", what, err)
-		}
-	}
-	locks := func(tx pgx.Tx) int {
-		t.Helper()
-		var held int
-		if err := tx.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`).Scan(&held); err != nil {
-			t.Fatalf("read the transaction's advisory locks: %v", err)
-		}
-		return held
-	}
-	take := func(tx pgx.Tx, after time.Duration, shares ...githubsend.Share) []string {
-		t.Helper()
-		refused, err := githubsend.Take(ctx, tx, start.Add(after), shares...)
-		if err != nil {
-			t.Fatalf("take a use of each of %v: %v", shares, err)
-		}
-		keys := []string{}
-		for _, share := range refused {
-			keys = append(keys, share.Key)
-		}
-		return keys
-	}
-	held := func() map[string]map[int64]int64 {
-		t.Helper()
-		rows, err := pool.Query(ctx, `select share, minute, used from github_send_allowances where share like 'ci-%'`)
-		if err != nil {
-			t.Fatalf("read the shares: %v", err)
-		}
-		defer rows.Close()
-		shares := map[string]map[int64]int64{}
-		for rows.Next() {
-			var key string
-			var minute time.Time
-			var used int64
-			if err := rows.Scan(&key, &minute, &used); err != nil {
-				t.Fatalf("read the shares: %v", err)
-			}
-			if shares[key] == nil {
-				shares[key] = map[int64]int64{}
-			}
-			shares[key][minute.Unix()] = used
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the shares: %v", err)
-		}
-		return shares
-	}
-	want := func(when string, expected map[string]map[int64]int64) {
-		t.Helper()
-		if got := held(); !maps.EqualFunc(got, expected, func(a, b map[int64]int64) bool { return maps.Equal(a, b) }) {
-			t.Fatalf("%s: the shares hold %v uses by Unix minute, want %v", when, got, expected)
-		}
-	}
-
-	write("take a set that fits", func(tx pgx.Tx) error {
-		if refused := take(tx, 0, repairs, loops, loopBursts); len(refused) != 0 {
-			return fmt.Errorf("a set of three empty shares refused %v, want taken", refused)
-		}
-		return nil
-	})
-	want("after a set that fits", map[string]map[int64]int64{
-		repairs.Key: {at(0): 1}, loops.Key: {at(0): 1}, loopBursts.Key: {at(0): 1},
-	})
-
-	write("take a set that does not fit, then go on in the same transaction", func(tx pgx.Tx) error {
-		if err := githubsend.Lock(ctx, tx, repairs.Key, loops.Key, loopBursts.Key, passes.Key); err != nil {
-			return err
-		}
-		locked := locks(tx)
-		if refused := take(tx, time.Minute, loopBursts); len(refused) != 0 {
-			return fmt.Errorf("the last of 2 loops in 5 minutes refused %v, want taken", refused)
-		}
-		if refused := take(tx, time.Minute, repairs, loops, loopBursts); !slices.Equal(refused, []string{loopBursts.Key}) {
-			return fmt.Errorf("a set whose 5-minute share of 2 holds 2 refused %v, want %s alone", refused, loopBursts.Key)
-		}
-		if refused := take(tx, time.Minute, passes); len(refused) != 0 {
-			return fmt.Errorf("the one use of a pass share refused %v after the refused set in the transaction, want taken", refused)
-		}
-		if refused := take(tx, time.Minute, passes); !slices.Equal(refused, []string{passes.Key}) {
-			return fmt.Errorf("a second use of a pass share of 1 refused %v, want %s", refused, passes.Key)
-		}
-		if after := locks(tx); locked == 0 || after != locked {
-			return fmt.Errorf("the transaction holds %d advisory locks after its one Lock and %d after its takes, want the same number, above 0", locked, after)
-		}
-		return nil
-	})
-	want("after a refused set and a take in its transaction", map[string]map[int64]int64{
-		repairs.Key: {at(0): 1}, loops.Key: {at(0): 1}, loopBursts.Key: {at(0): 1, at(time.Minute): 1}, passes.Key: {at(time.Minute): 1},
-	})
-
-	write("take a set as its shares' windows move", func(tx pgx.Tx) error {
-		if err := githubsend.Lock(ctx, tx, loops.Key, loopBursts.Key); err != nil {
-			return err
-		}
-		if refused := take(tx, 4*time.Minute, loops, loopBursts); !slices.Equal(refused, []string{loopBursts.Key}) {
-			return fmt.Errorf("a loop 4 minutes later, in a 5-minute window that holds 2 of 2, refused %v, want %s alone", refused, loopBursts.Key)
-		}
-		if refused := take(tx, 6*time.Minute, loops, loopBursts); len(refused) != 0 {
-			return fmt.Errorf("a loop 6 minutes later refused %v, want taken: the 5-minute window has emptied, the 65-minute one holds 1 of 2", refused)
-		}
-		if refused := take(tx, 6*time.Minute, loops, loopBursts); !slices.Equal(refused, []string{loops.Key}) {
-			return fmt.Errorf("a second loop 6 minutes later, where the 65-minute window holds 2 of 2 and the 5-minute one 1 of 2, refused %v, want %s alone: each share reads its own window", refused, loops.Key)
-		}
-		return nil
-	})
-	want("after each share's own window", map[string]map[int64]int64{
-		repairs.Key: {at(0): 1}, loops.Key: {at(0): 1, at(6 * time.Minute): 1}, loopBursts.Key: {at(6 * time.Minute): 1}, passes.Key: {at(time.Minute): 1},
-	})
-
-	write("take a second repair in the first minute", func(tx pgx.Tx) error {
-		if refused := take(tx, 0, repairs); len(refused) != 0 {
-			return fmt.Errorf("the second of 3 repairs refused %v, want taken", refused)
-		}
-		return nil
-	})
-	giveBack := func(tx pgx.Tx) error { return githubsend.GiveBack(ctx, tx, start, repairs, loops) }
-	write("give back a use of two shares", giveBack)
-	want("after one of 2 repairs and the minute's one loop given back", map[string]map[int64]int64{
-		repairs.Key: {at(0): 1}, loops.Key: {at(6 * time.Minute): 1}, loopBursts.Key: {at(6 * time.Minute): 1}, passes.Key: {at(time.Minute): 1},
-	})
-	write("give back a use of two shares, where the minute holds one of them", giveBack)
-	want("after the minute's last repair given back, and no loop", map[string]map[int64]int64{
-		loops.Key: {at(6 * time.Minute): 1}, loopBursts.Key: {at(6 * time.Minute): 1}, passes.Key: {at(time.Minute): 1},
-	})
-
-	write("take the whole repair share, and count loops past their limit", func(tx pgx.Tx) error {
-		if err := githubsend.Lock(ctx, tx, repairs.Key, loopBursts.Key); err != nil {
-			return err
-		}
-		for use := range 3 {
-			if refused := take(tx, 7*time.Minute, repairs); len(refused) != 0 {
-				return fmt.Errorf("repair %d of 3 after the give-backs refused %v, want taken", use+1, refused)
-			}
-		}
-		for range 2 {
-			if err := githubsend.Count(ctx, tx, start.Add(7*time.Minute), loopBursts); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	want("after the whole repair share and 2 counted loops", map[string]map[int64]int64{
-		repairs.Key: {at(7 * time.Minute): 3}, loops.Key: {at(6 * time.Minute): 1},
-		loopBursts.Key: {at(6 * time.Minute): 1, at(7 * time.Minute): 2}, passes.Key: {at(time.Minute): 1},
 	})
 }
 
@@ -1428,7 +1298,7 @@ func TestASlowPermitLeavesTheSendItsWholeCallBound(t *testing.T) {
 			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		err = githubsend.Lock(ctx, tx, CommitPullShare(1).Key)
+		err = githubsend.Lock(ctx, tx, CommitPullShare(1))
 		close(locked)
 		if err != nil {
 			return err
@@ -1913,7 +1783,7 @@ func TestALaterSendWhoseCountCannotBeWrittenIsSentUncounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if err := githubsend.Lock(ctx, holder, CommitPullShare(7).Key); err != nil {
+	if err := githubsend.Lock(ctx, holder, CommitPullShare(7)); err != nil {
 		t.Fatalf("hold installation 7's budget lock: %v", err)
 	}
 	asking, asked := context.WithTimeout(ctx, 500*time.Millisecond)

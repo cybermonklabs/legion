@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
@@ -15,6 +16,7 @@ type TestHooks struct{}
 
 // On reports whether the server serves its test hooks, which no server of the production build does.
 func (TestHooks) On() bool { return false }
+func (TestHooks) BeforeSearchForAPI(context.Context, *store.Store) error { return nil }
 
 type serverTestHooks struct{}
 
