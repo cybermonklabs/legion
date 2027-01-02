@@ -19,6 +19,7 @@ import {
   type ReplacedSession,
   replacedChain,
 } from "./records-native";
+import { openSavedCards, type SavedCards } from "./saved-cards";
 import type {
   Ended,
   OpenSessionMail,
@@ -98,10 +99,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly view: () => Promise<RecordView>;
   readonly save: (payload: NativeSessionPayload) => Promise<void>;
   readonly mail: () => Promise<
-    Pick<
-      SessionMailHostSetup,
-      "binding" | "records" | "hold" | "startsFirst" | "record" | "recordOf"
-    >
+    Pick<SessionMailHostSetup, "binding" | "records" | "hold" | "startsFirst" | "recordOf">
   >;
   readonly removals: NativeRemovalHost;
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
@@ -220,6 +218,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     | undefined;
   let ending: Promise<Ended | undefined> | undefined;
   let unfinished: Unfinished | undefined;
+  let savedCards: SavedCards | undefined;
   let handledBefore: Promise<HandledBefore> | undefined;
   let hasOpened = false;
   let hasLeft = false;
@@ -462,7 +461,30 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
           refuseAfterLeaving();
           markOpen();
           answered.resolve();
-          return setup.startRelay({ ...given, connection: reportOf("relay", given) });
+          const cards = openSavedCards({
+            mail: setup.mail,
+            harness,
+            clock,
+            view: setup.view,
+            isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
+            log: (line) => log("warn", line),
+          });
+          savedCards = cards;
+          const connection = reportOf("relay", given);
+          const relay = await setup
+            .startRelay({ ...given, connection })
+            .catch(async (error: unknown) => {
+              await cards.close();
+              throw error;
+            });
+          cards.show();
+          return {
+            ...relay,
+            async close() {
+              await cards.close();
+              await relay.close();
+            },
+          };
         },
         startNative,
         tell: outage.tellPath,
@@ -473,7 +495,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
-    untilEnded: (identity) => unfinished?.untilEnded(identity),
+    untilEnded: (identity) => unfinished?.untilEnded(identity) ?? savedCards?.untilEnded(identity),
     stopUnfinished: () => unfinished?.stop(),
     async setDeliveryModes(modes) {
       deliveryModes = modes;

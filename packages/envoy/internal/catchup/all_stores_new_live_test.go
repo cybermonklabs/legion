@@ -14,8 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -138,6 +140,33 @@ func TestEachSessionGoesOnWhereAllThreeStoresAreNew(t *testing.T) {
 			require.Empty(t, told[session].untold, session)
 		}
 	})
+}
+
+// TestASessionThatHadNoEntryGetsTheMailOfTheOneThatItReplaced runs the service beside fan-out's own loop. The names of
+// the reading session were closed for a handover that never came, and it has no entry while the lists are compared.
+func TestASessionThatHadNoEntryGetsTheMailOfTheOneThatItReplaced(t *testing.T) {
+	const replaced, reader = "ses_old", "ses_new"
+	h := startFullHub(t, replaced, reader)
+	h.follows(replaced)
+	h.passesAll()
+	require.NoError(t, h.service.stop(t))
+	handed := h.lastEntry(replaced).List
+	handed.ListID, handed.Handover = newRequestID(), &listentry.HandoverTo{To: reader, Since: 1, OfWrite: newRequestID()}
+	h.plants(replaced, handed)
+	closed, err := stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{}, ClosedAt: new(uint64(1))})
+	require.NoError(t, err)
+	h.put(t, recordsKey+"replaced."+reader, closed)
+	require.NoError(t, kvpublish.Remove(testnats.Context(t), h.admin, recordsKey+"duty.lists"))
+	h.passesAll()
+
+	h.service = h.run(runsAs{duties: true, ahead: 2 * time.Minute})
+	h.comparesTheLists(h.service)
+	h.comes("the comparison to leave no session open", h.service, func() bool { return len(h.openLists()) == 0 })
+	h.follows(reader)
+	h.passesAll()
+	sent := h.logs(directTo(replaced))
+	h.passesAll()
+	require.Equal(t, []uint64{sent}, logNumbers(h.hears(reader).copies[reader]))
 }
 
 type fullHub struct {
