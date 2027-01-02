@@ -1633,7 +1633,12 @@ test("Show more pressed without a connection hands the focus on once the last pa
     await pressWithoutConnection(userEvent.setup(), more, "Show more");
     await waitFor(() => expect(more).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(screen.getByRole("separator", { name: "Resize the list" })).toHaveFocus();
+    const list = screen.getByTestId("inbox-list");
+    act(() => {
+      list.scrollTop = 50 * DISMISSED_STRIDE_PX;
+      list.dispatchEvent(new Event("scroll"));
+    });
+    await waitFor(() => expect(shortRow("ask-last")).toHaveFocus());
   } finally {
     unmount();
     widthWas();

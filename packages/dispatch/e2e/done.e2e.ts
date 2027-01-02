@@ -1,7 +1,9 @@
 /** @stack real Done lists answered asks and dismissed threads, with filters, answer
  *  changes, agreement marks and pagination read against a real server. */
+import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import type { Frame } from "@playwright/test";
 
+import { setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
 import { coveredPresses } from "./design-audits";
 import {
@@ -35,9 +37,12 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
+import { seedBulkReplyThreads, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
+import { sql } from "./psql";
 import { hasItemStrip, hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
+import { sqlLiteral } from "./seed";
 import { setExpanded, settledState, settledValue } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -983,3 +988,42 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
     await context.close();
   }
 });
+
+for (const size of [WIDE, PHONE]) {
+  test(`at ${size.width} px Done's Show more gives the focus to the first new row when its last page comes`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+    await seedBulkReplyThreads({
+      count: INBOX_DISMISSED_PAGE + 1,
+      issueKey: issue.key,
+      prefix: "Mirror",
+    });
+    await sql(
+      `UPDATE user_threads SET dismissed_at = now() WHERE issue_key = ${sqlLiteral(issue.key)}`
+    );
+    const { context, page } = await aliceAt(browser, size);
+    try {
+      await page.goto("/?show=done");
+      const more = page.locator('[data-inbox-show-more="done"]');
+      await expect(more).toHaveText("Show more");
+      await expect(inboxList(page).locator("[data-inbox-row]").first()).toHaveAttribute(
+        "aria-setsize",
+        String(INBOX_DISMISSED_PAGE)
+      );
+      await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      await expect(more, "the last page takes Show more away").toHaveCount(0);
+      const focused = page.locator(":focus");
+      await expect(focused, "the focus is on the first new row").toHaveAttribute(
+        "aria-posinset",
+        String(INBOX_DISMISSED_PAGE + 1)
+      );
+      await expect(focused).toHaveAttribute("data-inbox-row", /.+/u);
+    } finally {
+      await context.close();
+    }
+  });
+}

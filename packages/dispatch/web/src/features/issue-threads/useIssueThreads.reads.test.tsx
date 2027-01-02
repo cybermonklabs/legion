@@ -3276,6 +3276,46 @@ for (const press of [
   });
 }
 
+test("Show more gives the focus to the first of the rows its last page brings, not to the list's last row", async () => {
+  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [commentThread("c-3", 3), commentThread("c-2", 2)],
+  });
+  const client = seededClient({
+    comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+    more: true,
+  });
+  try {
+    render(
+      <main>
+        <MemoryRouter initialEntries={["/issues/CORE-1/threads?threads=1"]}>
+          <QueryClientProvider client={client}>
+            <ThreadsTab
+              priorities={ISSUE}
+              issueKey={ISSUE.key}
+              record={undefined}
+              title={ISSUE.title}
+            />
+          </QueryClientProvider>
+        </MemoryRouter>
+      </main>
+    );
+    const more = await screen.findByRole("button", { name: "Show more" });
+    act(() => more.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(more).not.toBeInTheDocument());
+    await rowDrawn("reply:c-2");
+    await afterFrameAndTasks();
+    expect(
+      document.activeElement?.closest("[data-inbox-row]")?.getAttribute("data-inbox-row")
+    ).toBe("reply:c-3");
+    expect(document.activeElement).toBe(await rowDrawn("reply:c-3"));
+  } finally {
+    next.mockRestore();
+  }
+});
+
 function KeyedThreads({
   editLabels,
   setPriority,

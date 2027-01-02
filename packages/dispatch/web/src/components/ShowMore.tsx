@@ -11,6 +11,7 @@ interface MoreWords {
 
 export interface ListMoreValue {
   readonly held: boolean;
+  readonly heldWords?: string;
   readonly left: number | undefined;
   readonly onMore: () => void;
   readonly words: MoreWords & Partial<Pick<PageWords, "authorText" | "pageChrome">>;
@@ -43,11 +44,15 @@ export function ListMoreControl({
         type="button"
         variant="inline"
       >
-        <ShowMoreLabel words={more.words}>
-          {more.left === undefined ? undefined : (
-            <span {...more.words.authorText}>{more.left}</span>
-          )}
-        </ShowMoreLabel>
+        {more.held && more.heldWords !== undefined ? (
+          more.heldWords
+        ) : (
+          <ShowMoreLabel words={more.words}>
+            {more.left === undefined ? undefined : (
+              <span {...more.words.authorText}>{more.left}</span>
+            )}
+          </ShowMoreLabel>
+        )}
       </Button>
     </div>
   );

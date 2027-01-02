@@ -36,7 +36,6 @@ import {
 import type { ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
 import { QueryError } from "../../components/QueryError";
-import { ListMoreControl } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { isEditableTarget, type KeyBinding } from "../../hooks/keymap";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
@@ -67,7 +66,7 @@ import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { conversationItemId, stateForIssue } from "../issue/pins";
-import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
+import { ISSUE_PAGE_PLACE } from "../issue-page/first-new-row";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import type { DwellRef } from "../shell/useDwell";
 import { useIssueReadMark } from "../threads/use-issue-read-mark";
@@ -748,34 +747,19 @@ function ThreadsOfIssue({
     listScroller.current = element;
     setScroller(element);
   }, []);
-  const firstNew = useFirstNewRow<HTMLUListElement>({
-    busy: list.loadingMore,
-    onShow: () => void list.more?.(),
+  const more = {
+    held: list.loadingMore,
+    left: list.left,
+    marks: SHOW_MORE_MARK,
+    onMore: list.more === undefined ? undefined : () => void list.more?.(),
+    place: ISSUE_PAGE_PLACE,
     rows: shown.map(threadsRowId),
-    stays: lastRowOf,
-    stopOf: (row) => row,
-  });
-  const firstNewList = firstNew.list;
-  const listRef = useCallback(
-    (element: HTMLUListElement | null) => {
-      setListElement(element);
-      firstNewList.current = element;
-    },
-    [firstNewList]
-  );
-  const showMore =
-    list.more === undefined && !list.loadingMore ? null : (
+    words: SHOW_MORE_WORDS,
+  };
+  const showMoreOf = (control: ReactNode) =>
+    control === null ? null : (
       <div className="flex flex-col gap-2">
-        <ListMoreControl
-          marks={SHOW_MORE_MARK}
-          more={{
-            held: firstNew.control.busy,
-            left: list.left,
-            onMore: firstNew.control.onShow,
-            words: SHOW_MORE_WORDS,
-          }}
-          ref={firstNew.control.ref}
-        />
+        {control}
         {list.moreFailed ? (
           <span className={`text-sm ${dangerText}`} role="alert">
             Could not load more threads.
@@ -783,8 +767,8 @@ function ThreadsOfIssue({
         ) : null}
       </div>
     );
-  const rowsOf = (drawnRows: readonly ThreadsRow[]) => (
-    <ul aria-label="Threads" className="flex flex-col gap-3" ref={listRef} tabIndex={-1}>
+  const rowsOf = (drawnRows: readonly ThreadsRow[], showMore: ReactNode) => (
+    <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
       <HeldHeightOf value={heightOf}>
         {drawnRows.map((row, index) => {
           const id = threadsRowId(row);
@@ -816,7 +800,7 @@ function ThreadsOfIssue({
     </ul>
   );
   const loadingLine = <LoadingLine className="text-sm">Loading threads…</LoadingLine>;
-  const listRowsOf = (drawnRows: readonly ThreadsRow[]) => (
+  const listRowsOf = (drawnRows: readonly ThreadsRow[], showMore: ReactNode) => (
     <div data-issue-threads-list="" tabIndex={-1}>
       {drawnRows.length === 0 && list.handoffsWaiting ? (
         loadingLine
@@ -832,11 +816,11 @@ function ThreadsOfIssue({
           {showMore}
         </div>
       ) : (
-        rowsOf(drawnRows)
+        rowsOf(drawnRows, showMore)
       )}
     </div>
   );
-  const listBodyOf = (drawnRows: readonly ThreadsRow[]) =>
+  const listBodyOf = (drawnRows: readonly ThreadsRow[], showMore: ReactNode) =>
     list.pending ? (
       loadingLine
     ) : list.error ? (
@@ -864,7 +848,7 @@ function ThreadsOfIssue({
             />
           </div>
         ) : null}
-        {listRowsOf(drawnRows)}
+        {listRowsOf(drawnRows, showMore)}
         {jumpShown || (jumpFits && !phone) ? (
           <div
             className={
@@ -1031,9 +1015,15 @@ function ThreadsOfIssue({
               data-issue-threads-scroller=""
               ref={holdScroller}
             >
-              {listPane.viewportAnchor(listBodyOf(placed.drawn.map(({ row }) => row)))}
+              {listPane.viewportAnchor(
+                listBodyOf(
+                  placed.drawn.map(({ row }) => row),
+                  showMoreOf(listPane.showMore)
+                )
+              )}
             </div>
           )}
+          more={more}
           openItemClosed={openAskClosed}
           opensUnlisted
           pane={() => pane}
