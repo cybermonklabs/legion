@@ -208,7 +208,7 @@ func (s *Service) readBlockPlaces(ctx context.Context, artifactID string, edits 
 			return read, &ErrInvalidOp{Field: "edits", Reason: fmt.Sprintf("block %q is named twice: give each block one edit", edit.Block)}
 		}
 		named[edit.Block] = true
-		read.edits = append(read.edits, placedEdit{at: at, block: edit.Block, written: strings.TrimSpace(pmdoc.LineFeeds(edit.After))})
+		read.edits = append(read.edits, placedEdit{at: at, block: edit.Block, written: BlockEditText(edit.After)})
 	}
 	slices.SortFunc(read.edits, func(a, b placedEdit) int { return cmp.Compare(a.at, b.at) })
 	last := -1
@@ -222,6 +222,12 @@ func (s *Service) readBlockPlaces(ctx context.Context, artifactID string, edits 
 		last = edit.at
 	}
 	return read, nil
+}
+
+// BlockEditText is the Markdown that RewriteBlocks writes for the After of an edit: its line
+// feeds made one kind and the space around it taken off.
+func BlockEditText(after string) string {
+	return strings.TrimSpace(pmdoc.LineFeeds(after))
 }
 
 func blockNotTopLevel(tree *pmdoc.Node, block string) error {

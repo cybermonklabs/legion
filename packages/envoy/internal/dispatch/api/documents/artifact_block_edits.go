@@ -79,7 +79,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, edit := range input.Edits {
-		if itemblocks.CheckDecisionBlocks("edits", edit.Markdown) != nil {
+		if itemblocks.CheckDecisionBlocks("edits", docs.BlockEditText(edit.Markdown)) != nil {
 			core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf(
 				"the edit of block %q holds an ask block: a block edit writes no ask block into a document, because an ask block there opens an ask to people; ask with POST /api/v2/issues/{key}/asks instead", edit.Block))
 			return
