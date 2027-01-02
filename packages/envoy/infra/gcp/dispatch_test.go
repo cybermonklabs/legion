@@ -878,6 +878,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:" + lower + "=other"}
 		}},
 		{"a seed inside the project owner fallback", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = lower + "@example.com" }},
+		{"a seed inside the repository settings", "repositorySettings", func(a *gcp.DispatchArgs) {
+			a.RepositorySettings = strings.Replace(dispatchRepositorySettings, "example-org", lower, 1)
+		}},
 		{"a seed as the app client ID", "appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = seed }},
 		{"a seed as the app ID", "appId", func(a *gcp.DispatchArgs) { a.AppId = seed }},
 		{"a seed as the app private key secret name", "appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = lower }},
@@ -2814,6 +2817,17 @@ func TestDispatchRefusesAnAccessValueDispatchWouldRefuseAtBoot(t *testing.T) {
 	}{
 		{"an owner fallback that is no email", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "owner" }},
 		{"an owner fallback that is not lowercase", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "Owner@example.com" }},
+		{"blank repository settings", "repositorySettings", func(a *gcp.DispatchArgs) { a.RepositorySettings = " " }},
+		{"repository settings that are not JSON", "repositorySettings", func(a *gcp.DispatchArgs) { a.RepositorySettings = "example-org/example-repo" }},
+		{"repository settings with a member Dispatch does not know", "repositorySettings", func(a *gcp.DispatchArgs) {
+			a.RepositorySettings = strings.Replace(dispatchRepositorySettings, `"id"`, `"repository_id"`, 1)
+		}},
+		{"repository settings with no producer", "repositorySettings", func(a *gcp.DispatchArgs) {
+			a.RepositorySettings = `{"example-org/example-repo": {"id": 4242, "default_branch": "main", "publisher": ".github/workflows/test-report.yaml"}}`
+		}},
+		{"repository settings whose default branch Git refuses", "repositorySettings", func(a *gcp.DispatchArgs) {
+			a.RepositorySettings = strings.Replace(dispatchRepositorySettings, `"main"`, `"bad..branch"`, 1)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
@@ -2838,6 +2852,26 @@ func TestDispatchRendersTheProjectOwnerFallbackOnlyWhenSet(t *testing.T) {
 			require.NoError(t, err)
 			env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
 			requireOptionalEnv(t, env, "DISPATCH_PROJECT_OWNER_FALLBACK", owner)
+		})
+	}
+}
+
+// dispatchRepositorySettings are the settings of one repository in the form Dispatch reads from
+// DISPATCH_REPOSITORY_SETTINGS.
+const dispatchRepositorySettings = `{"example-org/example-repo": {"id": 4242, "default_branch": "main",
+	"publisher": ".github/workflows/test-report.yaml",
+	"producers": [{"workflow": ".github/workflows/ci.yaml", "timeout": "3h"}]}}`
+
+func TestDispatchRendersTheRepositorySettingsOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	for _, settings := range []string{"", dispatchRepositorySettings} {
+		t.Run(fmt.Sprintf("set=%t", settings != ""), func(t *testing.T) {
+			args := dispatchArgs()
+			args.RepositorySettings = settings
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
+			requireOptionalEnv(t, env, "DISPATCH_REPOSITORY_SETTINGS", settings)
 		})
 	}
 }

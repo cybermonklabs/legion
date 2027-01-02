@@ -180,6 +180,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:agent-session-watch=other"}
 		}},
 		{"projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "owner@example.com" }},
+		{"repositorySettings", func(a *gcp.DispatchArgs) { a.RepositorySettings = dispatchRepositorySettings }},
 		{"appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = "example-app-client-id" }},
 		{"appId", func(a *gcp.DispatchArgs) { a.AppId = "123456" }},
 		{"appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = "example-app-key" }},
