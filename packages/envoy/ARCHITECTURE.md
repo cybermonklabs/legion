@@ -3502,37 +3502,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Whether a list, a send or a role check shows a session goes by the rights in that session's last list entry, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
   A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
 
-- A listener that is neither an edge nor a host's (`ENVOY_LISTENER_ROLE=host`) writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
-  The sweep then copies to the role's kept lane what the former holder had not read, as it does after a claim that takes a role from another session.
-  Without the record such a message is lost when the former holder stops cleanly, since no relay of that session then reads it.
-  Where the record does not store, the role stays with its holder, unless its name is too long for any record (`bus.ErrTooLarge`).
-  A registration and a release then answer `503` with `Retry-After: 1`, and the reaper counts the claim as skipped and comes back to it at its next pass.
-  That error gives its cause in words alone, except for a full stream, so that no route takes a refused write of the record for the store's own answer to the release (`releaseUnrecordedError`).
-  A release writes one record for all its conditional deletes, since each of them frees the same grant of the same holder.
-  A release that has no claim of the session to delete writes none.
-  A record whose release then fails stays, and copies nothing while the former holder holds the role, and neither does the record of a holder that claims the role again.
-
-- Before it frees a role, the role claim reaper looks whether the holder left a message of the role unread, since each record costs the sweep passes until the record ends, and a holder that read everything needs none.
-  It lists the mail of all sessions once in a pass that frees a role, and reads the former holder's own subjects from that holder's read floor on.
-  Where nothing says how far the holder had read, each message of the role on those subjects that is still inside its keep time counts as unread.
-  A look that fails, or that does not end within 30 seconds, counts as an unread message too.
-  The look reads the holder's consumer, so the pass first asks whether the listener's grant allows that (`holdsConsumerGrant`).
-  Where it does not, as at the listener beside Dispatch, or where no answer says so, the pass looks at nothing and writes a record for each role that it frees.
-  Else the server and the listener would each log an error for each role where the grant refuses the read, and the pass would wait for an answer at each role where none comes.
-  After a list that failed, or a look that ran out of time, the pass looks no more and writes a record for each later role, so a bus that does not answer cannot hold the pass for 30 seconds at each role.
-
-- A session that moved to the native path can still hold a role that a listener serves.
-  No listener knows what that path brings the session, so each message of the role after the last place of the session's old consumer counts as unread.
-  The next holder can then get a message that the session has read, as it also can after a claim that takes the role from that session.
-
-- Four kinds of message of a role that a listener frees get no copy.
-  The first is one of a role that an edge listener or a host's listener frees, since neither writes a takeover record: the grant of a host's listener is the one that the sessions of its host share, and it refuses the record.
-  The second is one whose keep time is over.
-  The third is one of a claim that the reaper cannot read and deletes, since such a claim names no holder.
-  The fourth is one of a role whose name is so long, about 3,900 bytes, that the subject of its record passes the bound of the bus (`bus.ErrTooLarge`), since a record that can never store would keep the role for good.
-  A role message that is stored after the reaper's look and before its delete of the claim gets no record from that pass either.
-  That concerns only a claim that a live session handed back, since a message to the role of a holder that went silent is kept and not forwarded.
-
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A project topic or role allows its project; a direct agent destination allows the projects whose mail the target may receive then; public and team topics and public roles allow none.
   Each later delivery carries the stored stamp without a new decision at each reader.

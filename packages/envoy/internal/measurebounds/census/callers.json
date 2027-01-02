@@ -1,6 +1,6 @@
 [
   {
-    "Package": "cmd/listener",
+    "Package": "internal/listener/callers",
     "Function": "proofSpend.release",
     "Helper": "BoundedOn",
     "Calls": 1,
@@ -8,11 +8,11 @@
     "Kind": "write-twice-safe",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "cmd/listener.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
+    "Test": "internal/listener/callers.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
     "Source": "main"
   },
   {
-    "Package": "cmd/listener",
+    "Package": "internal/listener/callers",
     "Function": "proofSpend.release",
     "Helper": "KeyValue.DeleteWithin",
     "Calls": 1,
@@ -20,11 +20,11 @@
     "Kind": "write-twice-safe",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "cmd/listener.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
+    "Test": "internal/listener/callers.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
     "Source": "INFRA-8447"
   },
   {
-    "Package": "cmd/listener",
+    "Package": "internal/listener/health",
     "Function": "readBuckets",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -32,11 +32,11 @@
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "cmd/listener.TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick",
+    "Test": "internal/listener/health.TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick",
     "Source": "main"
   },
   {
-    "Package": "cmd/listener",
+    "Package": "internal/listener/callers",
     "Function": "spentProofs.CheckAndSetDPoPProofUsed",
     "Helper": "BoundedOn",
     "Calls": 1,
@@ -44,11 +44,11 @@
     "Kind": "write",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "cmd/listener.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
+    "Test": "internal/listener/callers.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
     "Source": "main"
   },
   {
-    "Package": "cmd/listener",
+    "Package": "internal/listener/callers",
     "Function": "spentProofs.CheckAndSetDPoPProofUsed",
     "Helper": "KeyValue.CreateWithin",
     "Calls": 1,
@@ -56,7 +56,7 @@
     "Kind": "write",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "cmd/listener.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
+    "Test": "internal/listener/callers.TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss",
     "Source": "INFRA-8447"
   },
   {
@@ -525,18 +525,6 @@
     "OnLoss": "reads-back",
     "Holds": "none",
     "Test": "internal/bus.TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus/kvrecords",
-    "Function": "request",
-    "Helper": "RequestConfirmedOnConn",
-    "Calls": 1,
-    "RecoversIn": "kvrecords.Write; ends the copy walk and writes nothing",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus/kvrecords.TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop",
     "Source": "INFRA-8447"
   },
   {

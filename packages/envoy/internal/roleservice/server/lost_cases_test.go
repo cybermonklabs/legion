@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const (

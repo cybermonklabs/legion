@@ -57,8 +57,8 @@ The side that defines a shape holds its source; the other side is generated from
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
-- The listener's `sourceSessionNamesPublisher` in `cmd/listener/source_rule.go` and TypeScript's `PUBLISHER_NAME` in `envoy-client/src/delivery.ts` read `fixtures/envoy-native/source-session.json`.
-  They trim and fold a sender's session name the same way before deciding whether it names a publisher.
+- The listener's `namesPublisher` in `internal/programcalls/send.go` and TypeScript's `PUBLISHER_NAME` in `envoy-client/src/delivery.ts` trim and fold a sender's session name the same way before deciding whether it names a publisher.
+  The cases are in `fixtures/envoy-native/source-session.json`, which the TypeScript test reads.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and into `schemas/dispatch-openapi-internal/`, the calls that only Dispatch's own programs make, and `go run -tags testhooks ./cmd/dispatch openapi` into those three and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
