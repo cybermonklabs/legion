@@ -120,7 +120,7 @@ func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes node
 		load := registry[kind].load
 		if load == nil {
 			// A kind this build cannot address is a node a newer build added, read while both
-			// builds serve one graph_edges: its edges are omitted, as an edge whose other end no
+			// builds serve one graph_ties: its edges are omitted, as an edge whose other end no
 			// longer exists is. A kind the registry resolves no nodes of is omitted the same way.
 			continue
 		}

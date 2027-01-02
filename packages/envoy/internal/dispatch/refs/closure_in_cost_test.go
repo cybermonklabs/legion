@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -78,7 +79,7 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
 			select b.ask_id, b.block_id, b.node_id, 'issue', 'JOIN-3', 'mentions' from ask_blocks b`})
 	seedInOneTransaction(t, ctx, database.Pool, "links into an issue of many documents and items", steps)
-	copyTextLinks(t, ctx, database.Pool)
+	refstest.CopyTextLinks(t, ctx, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}

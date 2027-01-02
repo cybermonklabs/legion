@@ -6,11 +6,12 @@ import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-d
 
 import { api } from "../api/client";
 import type { Comment, IssueDetails } from "../api/types";
-import { AuthGate, DASHBOARD_ROUTES } from "../app";
+import { AuthGate } from "../app";
 import { readComment } from "../features/issue-page/outline-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { ROUTES } from "../route-data";
 import { preloadableLazy, ROUTE_LOADERS } from "../route-loaders";
+import { DASHBOARD_ROUTES } from "../route-table";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";

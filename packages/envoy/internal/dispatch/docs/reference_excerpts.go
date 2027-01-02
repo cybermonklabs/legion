@@ -9,19 +9,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const deferBlockIndexBlocks = 2000
@@ -38,7 +33,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	}
 	rendered := ledger.writtenRendering(artifactID)
 	if rendered.tree != nil && rendered.markdown != markdown {
-		s.log().Warn("dispatch: a document version left its reference excerpts and blocks to the reconciliation: the tree its transaction wrote does not render as the version's markdown",
+		s.log().Warn("dispatch: a document version left its blocks to the reconciliation: the tree its transaction wrote does not render as the version's markdown",
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
@@ -81,11 +76,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, versionAt, reader.Mentions(markdown), decisions.Moved(), false)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	return changes, decisions.Stated(), endWholeVersionIndex(ctx, tx, end, clearOwed)
+	return changes, decisions.Stated(), end()
 }
 
 // indexPart says how much of the block index a write makes itself. The rest it leaves to the pass, which
@@ -331,12 +326,11 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, version r
 	}); err != nil {
 		return renderedIndex{}, err
 	}
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, version.artifactID, version.number, version.at, planned.Located, moved,
-		refs.MentionExcerpts(version.markdown, version.blocks, planned.Located, s.origins), indexing.Won())
+	changes, err := replaceVersionRefs(ctx, tx, version.artifactID, version.at, planned.Located, moved, indexing.Won())
 	if err != nil {
 		return renderedIndex{}, err
 	}
-	return renderedIndex{changes: changes, stated: indexing.Stated(), writes: indexing.Writes()}, endWholeVersionIndex(ctx, tx, end, clearOwed)
+	return renderedIndex{changes: changes, stated: indexing.Stated(), writes: indexing.Writes()}, end()
 }
 
 func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) *pmdoc.Node {
@@ -375,73 +369,29 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 	}
 	left.countAtCommit(ctx, writer)
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, versionAt, reader.Mentions(markdown), nil, false)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return changes, endWholeVersionIndex(ctx, tx, end, clearOwed)
+	return changes, end()
 }
 
-func endWholeVersionIndex(ctx context.Context, tx pgx.Tx, end func() error, clearOwed writequeue.Step) error {
-	if err := end(); err != nil {
-		return err
-	}
-	if clearOwed == nil {
-		return nil
-	}
-	return write(ctx, tx, clearOwed)
-}
-
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (changes model.ReferenceChanges, clearOwed writequeue.Step, err error) {
-	_, queued := queueFor(ctx, tx).queuedReferences(refs.Target{Kind: "artifact", ID: artifactID})
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versionAt time.Time, located []text.Located, moved []refs.Target, blocksIndexed bool) (model.ReferenceChanges, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+		return model.ReferenceChanges{}, err
 	}
 	if blocksIndexed {
 		replacement = replacement.SettlingForms()
 	}
-	counted := slices.Concat(replacement.Changed(), moved)
-	var record refs.ExcerptRecord
-	if excerpts != nil {
-		var recorded []refs.Target
-		recorded, record, err = refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
-		if err != nil {
-			return model.ReferenceChanges{}, nil, err
-		}
-		if queued {
-			record = record.Whole()
-		}
-		counted = append(counted, recorded...)
-	} else {
-		byRow, err := fleetOwesExcerptsByRow(ctx, tx)
-		if err != nil {
-			return model.ReferenceChanges{}, nil, err
-		}
-		if byRow {
-			clearOwed = func(b *store.WriteBatch) error {
-				refs.ClearExcerpts(b, artifactID)
-				return nil
-			}
-		}
-	}
-	changes, err = refs.CountedChanges(ctx, tx, counted)
+	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
-		return model.ReferenceChanges{}, nil, err
+		return model.ReferenceChanges{}, err
 	}
-	return changes, clearOwed, write(ctx, tx, func(b *store.WriteBatch) error {
+	return changes, write(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		if excerpts != nil {
-			record.Queue(b)
-		} else {
-			refs.OweExcerpts(b, artifactID, version)
-		}
 		return nil
 	})
-}
-
-func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error) {
-	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
 // planBlockIndex answers the indexing with the targets whose panels it changes.
@@ -549,289 +499,4 @@ func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, fo
 		ledger.keepReferences(source, replacement.Held())
 	}
 	return replacement, nil
-}
-
-const ExcerptsOwedChannel = "dispatch_excerpts_owed"
-
-const (
-	referenceExcerptBatch        = 20
-	referenceExcerptRetryCeiling = 6 * time.Hour
-)
-
-type excerptSchedule struct {
-	minGap    time.Duration
-	retryBase time.Duration
-}
-
-var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBase: time.Minute}
-
-const ReferenceExcerptLease = "reference-excerpts"
-
-func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
-	schedule := referenceExcerptSchedule
-	if interval != 0 {
-		schedule.minGap = interval
-		schedule.retryBase = interval
-	}
-	s.runReferenceExcerptReconciliation(ctx, leases, wake, schedule)
-}
-
-func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {
-	ctx = poolguard.WithTransactionTracking(ctx)
-	marked := false
-	duty.RunWokenFenced(ctx, duty.WokenLoop{
-		Lease:  ReferenceExcerptLease,
-		Leases: leases,
-		Logger: s.logger,
-		Wake:   wake,
-		MinGap: schedule.minGap,
-		Retry:  schedule.minGap,
-		Clock:  s.clock,
-		Hooks:  s.serviceSeams.excerptHooks(),
-		Pass: func(ctx context.Context) time.Time {
-			if !marked {
-				marked = s.markStaleExcerpts(ctx)
-			}
-			next := s.reconcileExcerptPass(ctx, schedule)
-			if retry := s.clock.Now().Add(schedule.retryBase); !marked && (next.IsZero() || retry.Before(next)) {
-				return retry
-			}
-			return next
-		},
-	})
-}
-
-func (s *Service) markStaleExcerpts(ctx context.Context) bool {
-	var report refs.StaleExcerptsReport
-	marked, err := refs.MarkStaleExcerpts(refs.WithStaleExcerptsReport(ctx, &report), s.store.Pool)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: mark stale reference excerpts", "error", err)
-		}
-		return false
-	}
-	switch {
-	case marked > 0:
-		s.log().Info("dispatch: marked stale reference excerpts owed",
-			"mentions", marked, "batches", report.Batches, "longest_batch", report.LongestBatch)
-	case report.Batches > 0:
-		s.log().Info("dispatch: checked stale reference excerpts",
-			"batches", report.Batches, "longest_batch", report.LongestBatch)
-	}
-	return true
-}
-
-func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
-	documents, full, undeferred, overtaken, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
-	if documents > 0 {
-		s.log().Info("dispatch: reconciled reference excerpts", "documents", documents)
-	}
-	switch {
-	case ctx.Err() != nil:
-		return time.Time{}
-	case err != nil:
-		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
-		return s.clock.Now().Add(schedule.retryBase)
-	case full || overtaken:
-		return s.clock.Now()
-	}
-	next, err := s.nextExcerptRetry(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return time.Time{}
-		}
-		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
-		return s.clock.Now().Add(schedule.retryBase)
-	}
-	if retry := s.clock.Now().Add(schedule.retryBase); undeferred && (next.IsZero() || retry.Before(next)) {
-		return retry
-	}
-	return next
-}
-
-func (s *Service) nextExcerptRetry(ctx context.Context) (time.Time, error) {
-	tx, err := duty.BeginFenced(ctx, s.store.Pool, pgx.TxOptions{})
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var next time.Time
-	if judged := s.excerptMoment(); judged == nil {
-		next, err = refs.NextExcerptRetry(ctx, tx)
-	} else {
-		var wait time.Duration
-		var owed bool
-		if wait, owed, err = refs.NextExcerptRetryAt(ctx, tx, judged); err == nil && owed {
-			next = s.clock.Now().Add(wait)
-		}
-	}
-	if err != nil {
-		return time.Time{}, err
-	}
-	return next, tx.Commit(ctx)
-}
-
-type fencedExecer struct{ db duty.Writer }
-
-func (f fencedExecer) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return duty.ExecFenced(ctx, f.db, sql, args...)
-}
-
-func (s *Service) excerptMoment() *time.Time {
-	return store.MomentOn(s.excerptClock)
-}
-
-func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time.Duration) (documents int, full, undeferred, overtaken bool, err error) {
-	drifted, err := refs.DriftedExcerptsAt(ctx, s.store.Pool, referenceExcerptBatch, s.excerptMoment())
-	if err != nil {
-		return 0, false, false, false, err
-	}
-	writes := fencedExecer{s.store.Pool}
-	moved := 0
-	deferDocument := func(document refs.ExcerptDrift) {
-		if err := refs.DeferExcerptsAt(ctx, writes, document.FromID, document.Version, retryBase, referenceExcerptRetryCeiling, s.excerptMoment()); err != nil {
-			undeferred = true
-			if ctx.Err() == nil {
-				s.log().Error("dispatch: reference excerpt reconciliation could not defer a document; the next batch reads it again",
-					"artifact", document.FromID, "error", err)
-			}
-			return
-		}
-		moved++
-	}
-	for _, document := range drifted {
-		var excerpts map[refs.Target]model.GraphExcerpt
-		var cut *string
-		schema := pmdoc.ServedSchema()
-		markdown, blocks, hasState, err := s.indexedRead(ctx, document.FromID)
-		switch {
-		case ctx.Err() != nil:
-			return documents, false, undeferred, overtaken, ctx.Err()
-		case err != nil && pmdoc.ServedSchema() != schema:
-			overtaken = true
-			continue
-		case errors.Is(err, ErrDocNewerContent):
-			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document holding an element this build cannot read; its mentions stay owed for a build that reads it",
-				"artifact", document.FromID, "version", document.Version, "error", LoggedError(err))
-			deferDocument(document)
-			continue
-		case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-			s.log().Warn("dispatch: reference excerpt reconciliation cannot read the document; its mentions keep the document's name",
-				"artifact", document.FromID, "error", LoggedError(err))
-		case err != nil:
-			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not read",
-				"artifact", document.FromID, "error", LoggedError(err))
-			deferDocument(document)
-			continue
-		default:
-			record, err := refs.ReadIndexedVersion(ctx, s.store.Pool, document.FromID, document.Version)
-			if err != nil {
-				if ctx.Err() != nil {
-					return documents, false, undeferred, overtaken, ctx.Err()
-				}
-				if pmdoc.ServedSchema() != schema {
-					overtaken = true
-					continue
-				}
-				s.log().Error("dispatch: reference excerpt reconciliation deferred a document whose version's writer it could not read",
-					"artifact", document.FromID, "version", document.Version, "error", err)
-				deferDocument(document)
-				continue
-			}
-			reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins)
-			excerpts = refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins)
-			if hasState {
-				cut = &markdown
-			}
-		}
-		s.serviceSeams.runAfterExcerptRead(document.FromID)
-		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, schema)
-		if err != nil && ctx.Err() != nil {
-			return documents, false, undeferred, overtaken, ctx.Err()
-		}
-		if (err != nil || outcome == excerptReadMismatch) && pmdoc.ServedSchema() != schema {
-			overtaken = true
-			continue
-		}
-		if err != nil {
-			s.log().Error("dispatch: reference excerpt reconciliation deferred a document it could not record",
-				"artifact", document.FromID, "error", err)
-			deferDocument(document)
-			continue
-		}
-		switch outcome {
-		case excerptSkipped:
-			moved++
-			continue
-		case excerptOvertaken:
-			overtaken = true
-			continue
-		case excerptReadMismatch:
-			s.log().Warn("dispatch: reference excerpt reconciliation deferred a document whose read was not the text of the version it listed; its mentions stay as they were",
-				"artifact", document.FromID, "version", document.Version)
-			deferDocument(document)
-			continue
-		}
-		documents++
-		moved++
-		if document.BackedOff {
-			if err := refs.ClearExcerptBackoff(ctx, writes, document.FromID); err != nil && ctx.Err() == nil {
-				s.log().Error("dispatch: reference excerpt reconciliation could not clear a document's backoff",
-					"artifact", document.FromID, "error", err)
-			}
-		}
-	}
-	return documents, len(drifted) == referenceExcerptBatch && moved > 0, undeferred, overtaken, nil
-}
-
-type excerptRecordOutcome int
-
-const (
-	excerptRecorded excerptRecordOutcome = iota
-	excerptSkipped
-	excerptReadMismatch
-	excerptOvertaken
-)
-
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, schema pmdoc.Schema) (excerptRecordOutcome, error) {
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	owner, _, err := lockArtifactOwner(ctx, tx, document.FromID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return excerptSkipped, nil
-		}
-		return excerptRecorded, err
-	}
-	s.serviceSeams.runAfterExcerptLock(document.FromID)
-	if owner.Retired {
-		return excerptSkipped, nil
-	}
-	latest, err := versions.NewestNumber(ctx, tx, document.FromID)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	if latest > document.Version {
-		return excerptSkipped, nil
-	}
-	stored, stamp, declared, digest, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
-	if err != nil {
-		return excerptRecorded, err
-	}
-	if stored == nil || cut != nil && !holdsRenderingUnder(schema, *stored, stamp, declared, digest, *cut) {
-		return excerptReadMismatch, nil
-	}
-	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
-		return excerptRecorded, err
-	}
-	if s.overtaken(document.FromID, schema) {
-		return excerptOvertaken, nil
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return excerptRecorded, err
-	}
-	return excerptRecorded, nil
 }

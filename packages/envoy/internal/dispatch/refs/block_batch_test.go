@@ -480,3 +480,7 @@ func TestALinkToATargetThatRefsDoesNotHoldWaits(t *testing.T) {
 		t.Fatalf("the batch writes the blocks %v and the links %v, want the block with its link to CORE-2", choice.rows, choice.pairs)
 	}
 }
+
+func issueTarget(key string) Target {
+	return Target{Kind: "issue", ID: key}
+}

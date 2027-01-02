@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -82,7 +83,7 @@ func TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView(t *testing.T) {
 			switch {
 			case err != nil && (strings.Contains(err.Error(), hiddenValue) || strings.Contains(err.Error(), "'"+view.hiddenRule+"'")):
 				found = append(found, fmt.Sprintf("%s: the error prints the hidden row's value: %v", probe.what, err))
-			case telemetry.IsCode(err, throwIfNonZero):
+			case eventstoreaccess.IsCode(err, throwIfNonZero):
 				found = append(found, fmt.Sprintf("%s: the throwIf ran on the hidden row: %v", probe.what, err))
 			case strings.Contains(rows, view.hidden):
 				found = append(found, fmt.Sprintf("%s: it returns the hidden row: %q", probe.what, rows))

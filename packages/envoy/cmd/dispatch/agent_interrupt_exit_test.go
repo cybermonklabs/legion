@@ -41,7 +41,7 @@ type heldInterruptStream struct {
 	entered, release, returned chan struct{}
 }
 
-func (s heldInterruptStream) Interrupt(context.Context, context.Context, string, string) (agentstream.Frame, error) {
+func (s heldInterruptStream) Interrupt(context.Context, context.Context, string, string, string) (agentstream.Frame, error) {
 	close(s.entered)
 	defer close(s.returned)
 	<-s.release

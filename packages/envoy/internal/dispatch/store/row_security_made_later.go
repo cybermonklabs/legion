@@ -26,8 +26,8 @@ func contentBeforeMadeLater() RowSecurityList {
 }
 
 // RowSecurityMadeLaterSQL gives the new table name its keys, their stamp and its policies, and has its
-// parents pass their keys on to it. It writes no row of key_fills: the fill takes the table as a step of
-// its own behind those of its parents, since a row that is copied before them has no keys to take.
+// parents pass their keys on to it. The key fill takes the table as a step of its own behind those of its
+// parents, since a row that is copied before them has no keys to take.
 func RowSecurityMadeLaterSQL(name, head string) (string, error) {
 	index := slices.Index(contentMadeLater, name)
 	if index < 0 {
@@ -53,7 +53,8 @@ func RowSecurityMadeLaterSQL(name, head string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return head + keys.Columns[name] + keys.Grants + passes + stamp + policies, nil
+	return head + "insert into public.key_fills (table_name) values (" + QuoteLiteral(name) + ") on conflict (table_name) do nothing;\n" +
+		keys.Columns[name] + keys.Grants + passes + stamp + policies, nil
 }
 
 // RowSecurityMadeLaterDownSQL takes the keys of the table name, their stamp and its policies away, and
@@ -105,6 +106,10 @@ const textEditionsKeysHead = `-- 20270101220101_text_editions_keys.up.sql: a row
 -- comment of a conversation with an agent has no project, and its owner and its parties say who may read its old words.
 -- Each of the two has one function that passes its keys on, and this replaces both by ones that also pass them to
 -- text_editions. It locks no table that stood before.
+--
+-- The key fill gives the rows their keys that are copied before their comment or their question has any. That is a step of
+-- its own, and its row in key_fills is unfinished, so that no build takes the key fill for done before the step has run.
+set local lock_timeout = '500ms';
 `
 
 const textEditionsKeysDownHead = `-- Puts back the functions that pass the keys of comments and asks on, as they stood before, and drops the keys of
@@ -112,7 +117,7 @@ const textEditionsKeysDownHead = `-- Puts back the functions that pass the keys 
 -- release asks for it.
 `
 
-const textEditionsKeysDownTail = "delete from public.schema_migrations where version = 20270101220101;\n"
+const textEditionsKeysDownTail = "delete from public.key_fills where table_name = 'text_editions';\ndelete from public.schema_migrations where version = 20270101220101;\n"
 
 // RowSecurityTextEditionsSQL gives text_editions its stamp, and has comments and asks pass their keys on to it.
 func RowSecurityTextEditionsSQL() (string, error) {

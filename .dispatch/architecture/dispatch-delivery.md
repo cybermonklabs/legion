@@ -27,6 +27,7 @@ depends_on:
   envoy-listener: build
 paths:
   - packages/envoy/cmd/merge-window
+  - packages/envoy/cmd/merge-window-replay
   - packages/envoy/cmd/merge-groups
   - packages/envoy/internal/dispatch/cievents
   - packages/envoy/internal/dispatch/lanerepair

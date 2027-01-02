@@ -158,20 +158,6 @@ func (r *workerAloneRig) checkSettlement() {
 		and exists (select from artifact_versions where artifact_id = $1 and markdown like '%Owed settlement.%')`, r.settlement)
 }
 
-func (r *workerAloneRig) seedExcerpt() {
-	const text = "# Worker excerpt\n\nSee dispatch://ACME-2 here.\n"
-	r.excerpt = r.seedDocument("excerpt", text)
-	r.seedUpdates(r.excerpt, text)
-	r.exec(`delete from doc_settlements_pending where artifact_id = $1`, r.excerpt)
-	r.exec(`insert into refs (from_kind, from_id, to_kind, to_id)
-		values ('artifact', $1, 'issue', 'ACME-2')`, r.excerpt)
-}
-
-func (r *workerAloneRig) checkExcerpt() {
-	r.waitSQL(`select exists (select from refs where from_kind = 'artifact' and from_id = $1
-		and to_kind = 'issue' and to_id = 'ACME-2' and excerpt_version is not null)`, r.excerpt)
-}
-
 func (r *workerAloneRig) seedCompaction() {
 	r.compaction = r.seedDocument("compact", "Before compaction.")
 	r.compactionHead = r.seedUpdates(r.compaction, "Fold one.", "Fold two.", "Fold three.")
@@ -186,6 +172,21 @@ func (r *workerAloneRig) checkCompaction() {
 func (r *workerAloneRig) seedVersionPass() {
 	id := r.seedDocument("version-pass", "The older version.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
+}
+
+func (r *workerAloneRig) seedGraphCopy() {
+	r.t.Helper()
+	if err := pgx.BeginFunc(r.ctx, r.db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.ctx, `
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), `+workerAloneActor+`, 0)`)
+		return err
+	}); err != nil {
+		r.t.Fatalf("seed a priority from before the copy: %v", err)
+	}
 }
 
 func (r *workerAloneRig) seedVersionWords() {

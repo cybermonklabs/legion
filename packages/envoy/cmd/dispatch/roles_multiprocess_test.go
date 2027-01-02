@@ -76,7 +76,6 @@ const (
 	takeoverCompactionDoc = `(select id from artifacts where issue_key = 'TAKE-1' and is_primary)`
 	takeoverSettlementDoc = `(select id from artifacts where issue_key = 'TAKE-2' and is_primary)`
 	takeoverNoticeDoc     = `(select id from artifacts where issue_key = 'TAKE-4' and is_primary)`
-	takeoverExcerptDoc    = `(select id from artifacts where issue_key = 'TAKE-5' and is_primary)`
 	takeoverBlockDoc      = `(select id from artifacts where issue_key = 'TAKE-6' and is_primary)`
 	takeoverFormsDoc      = `(select id from artifacts where issue_key = 'TAKE-7' and is_primary)`
 	takeoverNodelessDoc   = `'TAKE-1/nodeless'`
@@ -114,8 +113,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "anchor-artifact-spelling-fill", fill: "anchor_artifact_spelling_fill", doneSQL: `select done from anchor_artifact_spelling_fill`},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
-	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
-		doneSQL: `select exists (select from refs where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1' and excerpt_version is not null)`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
@@ -134,7 +131,6 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
-	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-pull-replay", otherTest: pullTakeoverTest},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
@@ -552,7 +548,6 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSearchItemLengths, check: workerAloneSQL(`select exists (select from search_item_lengths where kind = 'comment' and items > 0 and words > 0)`)},
 	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
-	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
@@ -562,6 +557,9 @@ var workerAloneWork = []workerAloneRow{
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
 		where a.slug = 'version-pass' and v.number = 1 and v.markdown is null and f.text_form = 2
 			and artifact_version_text(v.artifact_id, v.number) = 'The older version.')`)},
+	{job: jobGraphCopy, seed: (*workerAloneRig).seedGraphCopy, check: workerAloneSQL(`select exists (
+		select from table_copies where copy = 'graph_stores' and proved_at is not null)
+		and exists (select from graph_nodes where kind = 'priority' and id = 'of-before-the-copy')`)},
 	{job: jobVersionWords, wait: time.Second, seed: (*workerAloneRig).seedVersionWords, check: workerAloneSQL(`select
 		not exists (select from artifact_versions where search is null and mime is null)
 		and exists (select from document_search d join artifacts a on a.id = d.artifact_id
@@ -710,6 +708,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
+		"DISPATCH_TEST_TABLE_COPY_INTERVAL",
 	} {
 		env[name] = "2s"
 	}
@@ -717,7 +716,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
-	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
+	for _, name := range []string{"DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}
 	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env, SettleDelay: resumingSettleDelay})
@@ -801,16 +800,16 @@ type workerAloneRig struct {
 	pushDevice webpushtest.Subscription
 	told       *atomic.Pointer[cipherwire.AccessLosses]
 
-	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
-	compactionHead                                                     int64
-	lowTx                                                              pgx.Tx
-	low, high                                                          int64
-	outboxIDs                                                          []int64
-	subs                                                               []*natsgo.Subscription
-	redelivery                                                         int64
-	owed                                                               deliveryUnderTest
-	unsendable                                                         string
-	keptAsk                                                            string
+	settlement, compaction, editNotice, blockIndex, refsForms string
+	compactionHead                                            int64
+	lowTx                                                     pgx.Tx
+	low, high                                                 int64
+	outboxIDs                                                 []int64
+	subs                                                      []*natsgo.Subscription
+	redelivery                                                int64
+	owed                                                      deliveryUnderTest
+	unsendable                                                string
+	keptAsk                                                   string
 }
 
 //carry:part worker_alone_rig_multiprocess_test.go

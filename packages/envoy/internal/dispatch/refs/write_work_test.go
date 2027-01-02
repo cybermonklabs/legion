@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -247,22 +246,11 @@ func (w listedWrite) references(t *testing.T, ctx context.Context) []explaintest
 	t.Helper()
 	half := w.links / 2
 	held := make([]Target, 0, w.links)
-	excerpts := make(map[Target]model.GraphExcerpt, w.links)
-	record := ExcerptRecord{fromID: w.document, version: 3, excerpts: excerpts}
 	for _, pair := range listedPairs(1, w.links) {
 		held = append(held, pair.target)
 	}
-	for _, pair := range listedPairs(half+1, half+w.links) {
-		excerpts[pair.target] = model.GraphExcerpt{BlockID: pair.blockID, Text: "An excerpt."}
-		record.differing = append(record.differing, pair.target)
-	}
 	body := listedBody("See it", half+1, half+w.links)
-	replacement := PlanReplaceFrom(held, "artifact", w.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil)
-	return sentBy(t, ctx, func(b *store.WriteBatch) {
-		replacement.QueueWithExcerpts(b, 2, excerpts)
-		QueueRecordExcerpts(b, w.document, 2, excerpts)
-		record.Queue(b)
-	})
+	return sentBy(t, ctx, PlanReplaceFrom(held, "artifact", w.document, text.Refs(text.ExtractAt(body, text.Origins{})), nil).Queue)
 }
 
 func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {

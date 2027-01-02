@@ -98,31 +98,6 @@ func TestTheNextPassRecordsAVersionAnInstallRespells(t *testing.T) {
 				return blockIndexAt(t, service.store, id)
 			},
 		},
-		{
-			name: "the excerpts",
-			owe: []string{
-				`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`,
-				`delete from reference_excerpt_freshness where artifact_id = $1::uuid`,
-				`delete from reference_excerpt_backoff where artifact_id = $1::uuid`,
-			},
-			run: func(t *testing.T, service *Service) int {
-				documents, _, err := service.ReconcileReferenceExcerpts(t.Context())
-				if err != nil {
-					t.Fatalf("the excerpt pass: %v", err)
-				}
-				return documents
-			},
-			onRead: func(_ *testing.T, service *Service, id string, hook func()) {
-				service.afterExcerptRead = func(owner string) {
-					if owner == id {
-						hook()
-					}
-				}
-			},
-			recordedAt: func(t *testing.T, service *Service, id string) *int {
-				return excerptFreshnessOf(t, service.store, id)
-			},
-		},
 	}
 	for _, pass := range passes {
 		for _, row := range []struct {
@@ -547,69 +522,6 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				t.Errorf("the %s ran %d checks of its steps, want a step checked once and once more after the install at its first check", kind.name, watch.checked)
 			}
 		})
-	}
-}
-
-//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
-func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSucceeds(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, "Read dispatch://DOC-1 here.\n")
-	newRoomPeer(t, service, id, 1, reuseAlice, nil)
-	settleCurrentGeneration(t, service, id)
-	version, _ := newestVersion(t, service, id)
-	for _, statement := range []string{
-		`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`,
-		`delete from reference_excerpt_freshness where artifact_id = $1::uuid`,
-		`delete from reference_excerpt_backoff where artifact_id = $1::uuid`,
-	} {
-		if _, err := service.store.Pool.Exec(t.Context(), statement, id); err != nil {
-			t.Fatalf("leave the document's excerpts owed: %v", err)
-		}
-	}
-	if !isOwed(t, service.store, id) {
-		t.Fatal("the document holds no owed mention before the pass")
-	}
-	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
-		t.Fatalf("invalidate the resident entry before the excerpt read: %v", err)
-	}
-	builds := 0
-	service.OnResidentBuildForTest(func(room string) {
-		if room != id {
-			return
-		}
-		builds++
-		switch builds {
-		case 1:
-			installEarlierSchemaAgain(t)
-		case 2:
-			installRespellingSchema(t)
-		}
-	})
-	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
-	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 0 || full {
-		t.Fatalf("the excerpt pass two installs overtook = %d documents, full %t (%v), want no record and no failure", documents, full, err)
-	}
-	if builds != 3 {
-		t.Fatalf("the excerpt read built %d times, want the read and one more after each of two installs", builds)
-	}
-	if !isOwed(t, service.store, id) || excerptFreshnessOf(t, service.store, id) != nil {
-		t.Error("the excerpt pass two installs overtook cleared its owed mention or recorded freshness")
-	}
-	if version, attempts := backoffAttempts(t, service.store, id); version != 0 || attempts != 0 {
-		t.Errorf("the excerpt pass two installs overtook left backoff version %d, attempts %d, want no backoff", version, attempts)
-	}
-	service.OnResidentBuildForTest(nil)
-	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 1 || full {
-		t.Fatalf("the next unchanged excerpt pass = %d documents, full %t (%v), want one record with no failure", documents, full, err)
-	}
-	if isOwed(t, service.store, id) {
-		t.Error("the next unchanged excerpt pass left the document owed")
-	}
-	if freshness := excerptFreshnessOf(t, service.store, id); freshness == nil || *freshness != version {
-		t.Errorf("the next unchanged excerpt pass recorded freshness %v, want version %d", freshness, version)
-	}
-	if version, attempts := backoffAttempts(t, service.store, id); version != 0 || attempts != 0 {
-		t.Errorf("the next unchanged excerpt pass left backoff version %d, attempts %d, want no backoff", version, attempts)
 	}
 }
 

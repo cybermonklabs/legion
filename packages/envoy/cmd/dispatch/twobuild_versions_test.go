@@ -242,11 +242,6 @@ const owedWork = `
 	       (select count(*) from comment_block_state where owed_at is not null)
 	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
-	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
-	       (select count(*) from refs r
-	         where r.from_kind = 'artifact'
-	           and r.excerpt_version < (select coalesce(max(v.number), 0) from artifact_versions v
-	                                     where v.artifact_id = r.from_id::uuid)),
 	       (select count(*) from search_items_queue),
 	       (select count(*) from refs_forms_owed),
 	       (select count(*) from document_edit_notices where due_at is not null)`
@@ -255,12 +250,12 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	wakeTwoBuildBlockIndexUntil(t, database, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
-		var counts [9]int
+		var counts [7]int
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
-			&counts[5], &counts[6], &counts[7], &counts[8]); err != nil {
+			&counts[5], &counts[6]); err != nil {
 			t.Fatalf("count the owed work: %v", err)
 		}
-		if counts[8] != 0 {
+		if counts[6] != 0 {
 			if _, err := database.Pool.Exec(ctx, `
 				update document_edit_notices set due_at = now() where due_at > now()
 			`); err != nil {
@@ -280,10 +275,10 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			windows += len(items)
 		}
 		reading := fmt.Sprintf("%d settlements, %d documents' block indexes, %d bodies' grammar passes, %d items' block indexes, "+
-			"%d mentions' excerpts, %d stale excerpts, %d search table rows, %d documents' reference forms, "+
+			"%d search table rows, %d documents' reference forms, "+
 			"%d edit notices due, and windows of at least %d owners", counts[0], counts[1], counts[2], counts[3], counts[4],
-			counts[5], counts[6], counts[7], counts[8], windows)
-		return reading, counts == [9]int{} && windows == 0
+			counts[5], counts[6], windows)
+		return reading, counts == [7]int{} && windows == 0
 	})
 }
 
@@ -1015,9 +1010,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			}
 			formerFiles++
 			from := strconv.Itoa(number)
-			for _, target := range []string{
-				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode(),
-				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(),
+			for target, code := range map[string]string{
+				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode():                 "NOT_DOCUMENT",
+				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(): "INVALID_INPUT",
 			} {
 				answer := current.send(t, http.MethodGet, target, "", asUser(dispatchTestLogin))
 				var refusal struct {
@@ -1025,9 +1020,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 					Error string `json:"error"`
 				}
 				if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
-					refusal.Code != "NOT_DOCUMENT" || !strings.Contains(refusal.Error, "version "+from) {
-					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 NOT_DOCUMENT naming version %s",
-						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), from)
+					refusal.Code != code || !strings.Contains(refusal.Error, "version "+from) {
+					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 %s naming version %s",
+						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), code, from)
 				}
 			}
 		}

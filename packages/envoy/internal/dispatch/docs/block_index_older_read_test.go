@@ -178,8 +178,7 @@ func blockTextsOf(t *testing.T, database *store.Store, document string) []string
 func shownMentions(rows map[refs.Target]storedRefRow) map[refs.Target]string {
 	shown := make(map[refs.Target]string, len(rows))
 	for target, row := range rows {
-		shown[target] = fmt.Sprintf("block %v text %v version %v source_seq %v",
-			derefOrNil(row.ExcerptBlockID), derefOrNil(row.ExcerptText), derefOrNil(row.ExcerptVersion), derefOrNil(row.SourceSeq))
+		shown[target] = fmt.Sprintf("source_seq %v", derefOrNil(row.SourceSeq))
 	}
 	return shown
 }
@@ -232,7 +231,6 @@ func (c olderRead) assertStillOwed(t *testing.T, pass string) {
 
 func (c olderRead) assertIndexesVersion2(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
 	if at := blockIndexAt(t, c.database, c.document); at == nil || *at != 2 {
 		t.Fatalf("the block index stands at %v, want 2", derefOrNil(at))
 	}
@@ -256,24 +254,8 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 		t.Errorf("the block index holds block references %v, want version 2's %v", pairs, want)
 	}
 
-	record, err := refs.ReadIndexedVersion(ctx, c.database.Pool, c.document, 2)
-	if err != nil {
-		t.Fatalf("read version 2's writer: %v", err)
-	}
-	mentions := refs.NewReader(ctx, c.database.Pool, record.Writer, "artifact", c.document, c.writer.origins)
-	cut := refs.MentionExcerpts(c.markdown, blockOffsetsOf(c.blocks), mentions.Mentions(c.markdown), c.writer.origins)[olderReadCORE2]
-	if cut.Text == "" || !strings.Contains(cut.Text, newerReadWords) {
-		t.Fatalf("version 2 cuts %+v for the mention of CORE-2, want its paragraph", cut)
-	}
-	row, ok := readStoredRefs(t, c.database, c.document)[olderReadCORE2]
-	switch {
-	case !ok:
+	if _, held := readStoredRefs(t, c.database, c.document)[olderReadCORE2]; !held {
 		t.Errorf("the block index left no mention row of CORE-2")
-	case row.ExcerptVersion == nil || *row.ExcerptVersion != 2:
-		t.Errorf("the mention of CORE-2 stands at version %v, want 2", derefOrNil(row.ExcerptVersion))
-	case row.ExcerptText == nil || *row.ExcerptText != cut.Text || row.ExcerptBlockID == nil || *row.ExcerptBlockID != cut.BlockID:
-		t.Errorf("the mention of CORE-2, stamped 2, holds block %v text %q, want version 2's cut: block %s text %q",
-			derefOrNil(row.ExcerptBlockID), derefOrNil(row.ExcerptText), cut.BlockID, cut.Text)
 	}
 }
 
@@ -476,7 +458,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 			t.Fatalf("%s's block index stands at %v, want version 1", document.name, derefOrNil(at))
 		}
 		document.held = indexHeldOf(t, database, document.id)
-		if row := document.held.mentions[olderReadCORE2]; len(document.held.pairs) == 0 || row.ExcerptText == nil {
+		if _, held := document.held.mentions[olderReadCORE2]; len(document.held.pairs) == 0 || !held {
 			t.Fatalf("%s holds block references %+v and the mention %v of CORE-2, want version 1's citation of it recorded: this test proves nothing of them",
 				document.name, document.held.pairs, shownMentions(document.held.mentions))
 		}
@@ -1132,9 +1114,6 @@ func rowsHolding(t *testing.T, database *store.Store, document, text string) []s
 		union all
 		select 'block row ' || block_id from document_blocks
 		where artifact_id = $1::uuid and strpos(excerpt, $2) > 0
-		union all
-		select 'mention of ' || to_kind || ' ' || to_id from refs
-		where from_kind = 'artifact' and from_id = $1::text and strpos(excerpt_text, $2) > 0
 		union all
 		select 'window ' || id from embeddings
 		where kind = $3 and split_part(id, '#', 1) = $1::text and strpos(text_snapshot, $2) > 0

@@ -188,10 +188,10 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
 		t.Fatalf("index the blocks of version %d of %s: %v", number, document, err)
 	}
-	replaceDocumentVersion(t, tx, document, number, versionAt, located, MentionExcerpts(markdown, blocks, located, testOrigins), true)
+	replaceDocumentVersion(t, tx, document, number, versionAt, located, true)
 }
 
-func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, versionAt time.Time, located []text.Located, excerpts map[Target]model.GraphExcerpt, blocksIndexed bool) {
+func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, versionAt time.Time, located []text.Located, blocksIndexed bool) {
 	t.Helper()
 	ctx := context.Background()
 	replacement, err := PlanReplace(ctx, tx, "artifact", document, text.Refs(located), &versionAt)
@@ -203,11 +203,6 @@ func replaceDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		if excerpts == nil {
-			ClearExcerpts(b, document)
-		} else {
-			QueueRecordExcerpts(b, document, number, excerpts)
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("index version %d of %s: %v", number, document, err)
@@ -339,7 +334,7 @@ func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
 	}
 	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
 
-	replaceDocumentVersion(t, tx, document, 1, versionAt, located, nil, false)
+	replaceDocumentVersion(t, tx, document, 1, versionAt, located, false)
 
 	if edges := edgesFrom(t, tx, "artifact", document); !slices.Equal(edges, []string{"issue CORE-1"}) {
 		t.Fatalf("the document's edges are %v, want the tab address's issue", edges)

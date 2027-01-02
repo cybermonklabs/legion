@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -161,12 +162,43 @@ func TestTextLinksFollow(t *testing.T) {
 		}
 	})
 
+	t.Run("a follow that waits too long refuses the save", func(t *testing.T) {
+		holds, waits := w.begin(t), w.begin(t)
+		w.exec(t, holds, `select from text_links where from_kind = 'comment' and from_id = $1 for update`, comment.ID)
+		w.exec(t, waits, `set local lock_timeout = '50ms'`)
+		w.exec(t, waits, `update comment_block_refs set created_at = '2026-11-01Z' where comment_id = $1`, comment.ID)
+		if err := waits.Commit(t.Context()); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Errorf("the save ended with %v, want %s", err, pgerrcode.LockNotAvailable)
+		}
+		if err := holds.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if open := w.open(t); len(open) > 0 {
+			t.Errorf("after the refused save table_copy_open holds %q", open)
+		}
+		w.requireEqual(t, "after a save that was refused")
+	})
+
 	t.Run("a session that replays a dump", func(t *testing.T) {
-		tx := w.begin(t)
-		w.exec(t, tx, `set local session_replication_role = replica`)
-		w.exec(t, tx, `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'issue', 'LNK-1')`, w.texts[2].ID)
-		w.commit(t, tx)
-		w.requireEqual(t, "after a write with session_replication_role = replica")
+		for _, row := range []struct{ table, item, id, insert string }{
+			{"refs", "from_id", w.texts[1].ID, `insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'page', 'replayed')`},
+			{"block_refs", "artifact_id", w.texts[1].ID, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ($1, 'b7', '', 'page', 'replayed', 1)`},
+			{"ask_block_refs", "ask_id", w.texts[2].ID, `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'page', 'replayed')`},
+			{"comment_block_refs", "comment_id", w.texts[4].ID, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'page', 'replayed')`},
+			{"message_block_refs", "message_id", w.texts[7].ID, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'page', 'replayed')`},
+		} {
+			for _, write := range []string{
+				row.insert,
+				`update ` + row.table + ` set created_at = '2026-10-02Z' where ` + row.item + ` = $1 and to_id = 'replayed'`,
+				`delete from ` + row.table + ` where ` + row.item + ` = $1 and to_id = 'replayed'`,
+			} {
+				tx := w.begin(t)
+				w.exec(t, tx, `set local session_replication_role = replica`)
+				w.exec(t, tx, write, row.id)
+				w.commit(t, tx)
+				w.requireEqual(t, "with session_replication_role = replica, after "+write)
+			}
+		}
 	})
 }
 

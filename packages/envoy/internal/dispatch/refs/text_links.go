@@ -15,16 +15,23 @@ func LinkedTo(alias, toKind, toID string) string {
 	return alias + `.to_kind = ` + toKind + ` and ` + alias + `.to_id collate "C" = ` + toID
 }
 
-const (
-	linkEdgeColumns = `from_kind, from_id, kind, to_kind, to_id, created_at, source_seq`
+// DecidesNow is the condition that the block at address is a decision of its document now. A question's
+// row outlives the turn of its block into a decision, whose links are then the decision's.
+func DecidesNow(address string) string {
+	return `exists (select 1 from graph_nodes decision where decision.kind = '` + BlockNodeKind + `' and decision.id = ` + address + `
+		and decision.supertag = '` + DecisionSupertag + `' and decision.state <> '` + graphstore.StateGone + `')`
+}
 
-	// block_id_key serves asks_block_id_unique, the one index of a document's questions by block.
-	linkSources = `left join artifacts doc on l.from_kind = 'artifact' and doc.id = l.from_id
+var linkSources = `left join artifacts doc on l.from_kind = 'artifact' and doc.id = l.from_id
 			cross join lateral (select
 				case when l.block_id <> '' then case l.from_kind when 'artifact' then doc.ref_key else l.from_kind || '/' || l.from_id end || '#' || l.block_id end,
 				case when l.from_kind = 'artifact' and l.kind = '` + graphstore.TupleShaped + `' then (
-					select asked.id::text from asks asked where asked.block_artifact_id = l.from_id and block_id_key(asked.block_id) = block_id_key(l.block_id)) end
+					select asked.id::text from asks asked where asked.block_artifact_id = l.from_id and block_id_key(asked.block_id) = block_id_key(l.block_id)
+						and not ` + DecidesNow(`doc.ref_key || '#' || l.block_id`) + `) end
 			) block (address, ask)`
+
+const (
+	linkEdgeColumns = `from_kind, from_id, kind, to_kind, to_id, created_at, source_seq`
 
 	linkSourceKind = `case when l.block_id = '' then l.from_kind when block.ask is not null then '` + graphstore.KindAsk + `'
 				when l.from_kind = 'artifact' then '` + BlockNodeKind + `' else l.from_kind || '_block' end`
@@ -62,7 +69,7 @@ func textsOf(query Query, id string, bind func(any) string) []textEnd {
 		texts := []textEnd{{where: `l.from_kind = '` + query.Kind + `' and l.from_id = ` + id + `::uuid`, at: `block.address`}}
 		if item == ItemAsk {
 			texts = append(texts, textEnd{at: `null::text`, where: `l.from_kind = 'artifact' and l.kind = '` + graphstore.TupleShaped + `'
-				and (l.from_id, l.block_id) in (select k.block_artifact_id, k.block_id from asks k where k.id = ` + id + `::uuid)`})
+				and (l.from_id, l.block_id) in (select k.block_artifact_id, k.block_id from asks k where k.id = ` + id + `::uuid) and block.ask is not null`})
 		}
 		return texts
 	case query.Kind == BlockNodeKind:

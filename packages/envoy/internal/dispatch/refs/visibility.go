@@ -97,7 +97,7 @@ func declareNodeKind(kind string, entry nodeKind) bool {
 var nodeRegistry map[string]nodeKind
 
 // nodeKinds is every node kind nodeRegistry resolves, sorted, as the reads that filter
-// graph_edges in SQL bind it. QueueBacklinkCounts binds it on its mention arm alone, the one arm
+// graph_ties in SQL bind it. QueueBacklinkCounts binds it on the arm of the links alone, the one
 // whose from_kind is a column; every other arm it reads fixes from_kind as a literal, or a list
 // of literals, this list holds, so the filter would drop nothing there. A kind the registry
 // carries no loader for is the address of no node a read of the graph answers, so it is none of
@@ -234,7 +234,7 @@ func (c comparison) authorIs(alias, param string) string {
 // who may see its nodes.
 type nodeVisibility struct {
 	// storedKind is the kind `graph_nodes` keys the kind's nodes by, and is empty for every kind
-	// the store keys under its own name. Only a finding of a lens differs: graph_edges and every
+	// the store keys under its own name. Only a finding of a lens differs: graph_ties and every
 	// reference name it lens_block, at its own id `lens/<uuid>#<block id>`, and the store holds
 	// it as a node of kind block at that same id (graphstore.KindLensBlock), so a predicate keyed
 	// on lens_block would find no row and answer the finding to everyone (storedAsBlock).

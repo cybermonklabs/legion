@@ -956,7 +956,7 @@ var edgesFixtureTables = []copyTable{
 	{name: "issue_components", columns: []string{"issue_key", "mode", "created_at", "updated_at"}},
 	{name: "issue_component_members", columns: []string{"issue_key", "project_key", "component_id"}},
 	{name: "artifacts", columns: []string{"id", "issue_key", "project_key", "slug", "name", "kind", "ref_key", "created_by", "created_at"}},
-	{name: "asks", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "question", "created_at"}},
+	{name: "asks", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "question", "created_at", "block_artifact_id", "block_id"}},
 	{name: "ask_followers", columns: []string{"ask_id", "session_id", "since"}},
 	{name: "comments", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "body", "reply_to", "answers", "ask_id", "replies_to_block", "created_at"}},
 	{name: "messages", columns: []string{"id", "issue_key", "author", "body", "in_reply_to", "replies_to_block", "created_at"}},
@@ -1083,7 +1083,7 @@ func (w *edgesFixtureWriter) item(kind ItemKind, item edgesItem) (string, time.T
 	id, at := w.uuid(), w.at()
 	switch kind {
 	case ItemAsk:
-		w.add("asks", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "Which?", at)
+		w.add("asks", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "Which?", at, nil, nil)
 	case ItemComment:
 		w.add("comments", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "A comment.", item.replyTo, item.answers, item.ask, item.repliesToBlock, at)
 	case ItemMessage:
@@ -1111,7 +1111,10 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 
 // ref writes a mention in the text of the item fromKind fromID, and answers its time.
 func (w *edgesFixtureWriter) ref(fromKind, fromID string, to Target) time.Time {
-	at := w.at()
+	return w.refAt(fromKind, fromID, to, w.at())
+}
+
+func (w *edgesFixtureWriter) refAt(fromKind, fromID string, to Target, at time.Time) time.Time {
 	w.add("refs", fromKind, fromID, to.Kind, to.ID, "mentions", at)
 	return at
 }
@@ -1150,10 +1153,11 @@ func (w *edgesFixtureWriter) tupleLink(document edgesDocument, blockID string, t
 	node := document.refKey + "#" + blockID
 	w.storeNode(BlockNodeKind, node, BlockSupertag, state)
 	at := w.at()
-	w.add("block_refs", document.id, blockID, node, to.Kind, to.ID, "mentions", nil, 1, at, BlockNodeKind, node)
 	w.storeTuple(BlockNodeKind, node, "mentions", to, at, true)
 	if retracted {
 		w.storeTuple(BlockNodeKind, node, "mentions", to, w.at(), false)
+	} else {
+		w.add("block_refs", document.id, blockID, node, to.Kind, to.ID, "mentions", nil, 1, at, BlockNodeKind, node)
 	}
 	return node, at
 }
@@ -1165,6 +1169,7 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 	ask := w.uuid()
 	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
 	at := w.at()
+	w.add("asks", ask, nil, document.id, nil, edgesFixtureActor, "Which?", at, document.id, blockID)
 	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, graphstore.TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
 	w.storeTuple(graphstore.KindAsk, ask, graphstore.TupleShaped, to, at, true)
 	return ask, at
@@ -1344,7 +1349,7 @@ func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Targ
 // its text and from its block b2, which no read lists. The second
 // citer mentions the node in its text and from its block b1, so its own mention is hidden behind
 // the block's. A whole-document read lists each citer by its own mentions, held or not, and an
-// ask by the mentions of its current parts (asksCitingTheDocument), and no block.
+// ask by the mentions of its current parts, and no block.
 func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 	gone := Target{Kind: subject.blockKind, ID: subject.gone}
 	for _, kind := range []string{"artifact", "comment", "message", "ask"} {
@@ -1353,10 +1358,10 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		subject.listed = append(subject.listed, alone)
 		whole.listed = append(whole.listed, alone)
 
-		held := edgeAt("mentions", citer.kind, citer.id, subject.blocks[0], w.ref(citer.kind, citer.id, subject.block(0)))
+		node, at := w.blockLink(citer, "b1", subject.block(0))
+		held := edgeAt("mentions", citer.kind, citer.id, subject.blocks[0], w.refAt(citer.kind, citer.id, subject.block(0), at))
 		subject.hidden = append(subject.hidden, held)
 		whole.listed = append(whole.listed, held)
-		node, at := w.blockLink(citer, "b1", subject.block(0))
 		subject.listed = append(subject.listed, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
 		whole.hidden = append(whole.hidden, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
 		if kind == "ask" {
@@ -1367,10 +1372,10 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		subject.listed = append(subject.listed, second)
 		whole.listed = append(whole.listed, second)
 
-		goneAlone := edgeAt("mentions", citer.kind, citer.id, subject.gone, w.ref(citer.kind, citer.id, gone))
+		node, at = w.blockLink(citer, "b2", gone)
+		goneAlone := edgeAt("mentions", citer.kind, citer.id, subject.gone, w.refAt(citer.kind, citer.id, gone, at))
 		subject.hidden = append(subject.hidden, goneAlone)
 		whole.hidden = append(whole.hidden, goneAlone)
-		node, at = w.blockLink(citer, "b2", gone)
 		subject.hidden = append(subject.hidden, edgeAt("mentions", citer.blockKind, node, subject.gone, at))
 		whole.hidden = append(whole.hidden, edgeAt("mentions", citer.blockKind, node, subject.gone, at))
 		if kind == "ask" {
@@ -1378,10 +1383,10 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		}
 
 		other := w.citer(kind)
-		ownHeld := edgeAt("mentions", other.kind, other.id, "", w.ref(other.kind, other.id, subject.node))
+		node, at = w.blockLink(other, "b1", subject.node)
+		ownHeld := edgeAt("mentions", other.kind, other.id, "", w.refAt(other.kind, other.id, subject.node, at))
 		subject.hidden = append(subject.hidden, ownHeld)
 		whole.listed = append(whole.listed, ownHeld)
-		node, at = w.blockLink(other, "b1", subject.node)
 		subject.listed = append(subject.listed, edgeAt("mentions", other.blockKind, node, "", at))
 		whole.hidden = append(whole.hidden, edgeAt("mentions", other.blockKind, node, "", at))
 		if kind == "ask" {
@@ -1458,10 +1463,10 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 
 	pointer := w.document(new("CORE-2"), "CORE", w.slug("pointer"))
 	w.documentBlock(pointer, "b1", "check")
-	mention := edgeAt("mentions", "artifact", pointer.id, subject.blocks[0], w.ref("artifact", pointer.id, subject.block(0)))
+	node, at := w.blockRef(pointer, "b1", "serves", subject.block(0), new("{requirement}"))
+	mention := edgeAt("mentions", "artifact", pointer.id, subject.blocks[0], w.refAt("artifact", pointer.id, subject.block(0), at))
 	subject.hidden = append(subject.hidden, mention)
 	whole.listed = append(whole.listed, mention)
-	node, at := w.blockRef(pointer, "b1", "serves", subject.block(0), new("{requirement}"))
 	subject.hidden = append(subject.hidden, edgeAt("serves", "block", node, subject.blocks[0], at))
 	whole.hidden = append(whole.hidden, edgeAt("serves", "block", node, subject.blocks[0], at))
 
@@ -1543,8 +1548,8 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 
 	pointer := w.document(new("CORE-2"), "CORE", w.slug("pointer"))
 	w.documentBlock(pointer, "b1", "check")
-	subject.hidden = append(subject.hidden, edgeAt("mentions", "artifact", pointer.id, subject.blocks[1], w.ref("artifact", pointer.id, subject.block(1))))
 	node, at := w.blockRef(pointer, "b1", "serves", subject.block(1), new("{requirement}"))
+	subject.hidden = append(subject.hidden, edgeAt("mentions", "artifact", pointer.id, subject.blocks[1], w.refAt("artifact", pointer.id, subject.block(1), at)))
 	subject.listed = append(subject.listed, edgeAt("serves", "block", node, subject.blocks[1], at))
 	return subject
 }
@@ -1559,10 +1564,12 @@ func (w *edgesFixtureWriter) citedIssue() edgesRead {
 	}
 	for range edgesCitingDocuments {
 		document := w.document(nil, "CORE", w.slug("probe"))
-		read.hidden = append(read.hidden, edgeAt("mentions", "artifact", document.id, "", w.ref("artifact", document.id, issue)))
-		for _, blockID := range []string{"b1", "b2"} {
+		for index, blockID := range []string{"b1", "b2"} {
 			w.documentBlock(document, blockID, "paragraph")
 			node, at := w.blockRef(document, blockID, "mentions", issue, nil)
+			if index == 0 {
+				read.hidden = append(read.hidden, edgeAt("mentions", "artifact", document.id, "", w.refAt("artifact", document.id, issue, at)))
+			}
 			read.listed = append(read.listed, edgeAt("mentions", "block", node, "", at))
 		}
 	}
@@ -1653,8 +1660,8 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 			if target != node {
 				atBlock = target.ID
 			}
-			own := edgeAt("mentions", "artifact", d.id, atBlock, w.ref("artifact", d.id, target))
 			source, at := w.blockRef(d, "b1", "mentions", target, nil)
+			own := edgeAt("mentions", "artifact", d.id, atBlock, w.refAt("artifact", d.id, target, at))
 			byBlock := edgeAt("mentions", "block", source, atBlock, at)
 			alone := edgeAt("mentions", "artifact", e.id, atBlock, w.ref("artifact", e.id, target))
 			if member.query.WholeDocuments {
