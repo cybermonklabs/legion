@@ -1590,11 +1590,12 @@ func (c *stepClaimant) registerSession(bootToken, session string, deferQueued bo
 		BootToken: bootToken, SessionID: session, OmpSessionFile: sessionFile(session),
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
-	if deferQueued && status == http.StatusConflict {
+	if deferQueued && (status == http.StatusConflict || status == http.StatusForbidden) {
 		var refusal struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal(body, &refusal) == nil && refusal.Error == "register refused: the claim is queued (no launch has minted a boot token)" {
+		if json.Unmarshal(body, &refusal) == nil && (refusal.Error == "register refused: the claim is queued (no launch has minted a boot token)" ||
+			refusal.Error == "Invalid boot token") {
 			return "", false
 		}
 	}
