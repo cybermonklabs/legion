@@ -80,6 +80,9 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
+	"GET /api/v2/issues/{key}": {
+		{Name: "a close_verification without the close", Change: refusalQuery("close_verification", "all"), Code: apicode.InvalidInput},
+	},
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},
 		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},

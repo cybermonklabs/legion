@@ -86,12 +86,18 @@
         }
       ]
     },
+    "close": {
+      "$ref": "#/components/schemas/IssueCloseState"
+    },
     "closed_at": {
       "format": "date-time",
       "type": [
         "null",
         "string"
       ]
+    },
+    "collaborators": {
+      "$ref": "#/components/schemas/IssueCollaboratorsPart"
     },
     "comment_count": {
       "type": "integer"
@@ -114,6 +120,9 @@
     },
     "conversation_nodes": {
       "type": "boolean"
+    },
+    "coverage": {
+      "$ref": "#/components/schemas/IssueCoverage"
     },
     "created_at": {
       "format": "date-time",
@@ -243,6 +252,12 @@
     "pull_request": {
       "$ref": "#/components/schemas/IssuePullRequest"
     },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePullRequestV2"
+      },
+      "type": "array"
+    },
     "rank": {
       "type": "string"
     },
@@ -323,6 +338,12 @@
     "updated_at": {
       "format": "date-time",
       "type": "string"
+    },
+    "verification": {
+      "items": {
+        "$ref": "#/components/schemas/IssueVerificationV2"
+      },
+      "type": "array"
     },
     "verification_artifact_id": {
       "type": "string"

@@ -2851,7 +2851,7 @@ func boolOrder(a, b bool) int {
 	return -1
 }
 
-// ErrRecordOverflowed is what a settler's Reader answers, inside an *OverflowError, for a head one
+// ErrRecordOverflowed is what a Reader answers, a settler's inside an *OverflowError, for a head one
 // of whose records overflowed (State.Overflowed): the listener settles that record never again and
 // no read mends it, so a reader tells it apart from a read that failed, which a later read may
 // mend, with errors.Is.

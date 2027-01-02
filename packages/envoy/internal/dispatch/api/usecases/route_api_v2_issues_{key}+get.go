@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
@@ -18,8 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:      routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns},
-		Read:       core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
+		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns, store.OwnerJudgesChecks},
+		Read:       core.AnswersAtACut(core.ReadNoHistoryNoted(issueReadWriteNote), apiissues.IssueReadAtACutText),
 		Judge:      &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
@@ -110,6 +111,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(an issue that the caller can see holds it), capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
 			"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold and the caller can see the issue that the reason rests on." +
 			apiissues.IssueTimelineText +
+			apiissues.IssueSnapshotPartsText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
@@ -120,9 +122,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&Server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
-		Query:        apiissues.IssueReadV2Query{},
-		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		Query: apiissues.IssueReadV2Query{},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: apiissues.IssueReadV2{},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: documents.OutsideSchemaText{}}},
+		},
 		AbsentFields: apiissues.IssueReadAbsentFields(),
-		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
+		Refusals: core.FinalDocumentRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal,
+			core.ValueInvalidRefusal, documentkit.VersionMissingRefusal,
+			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged}),
 	}
 })
+
+const issueReadWriteNote = "With include=close the GitHub client may record rate limits. Where include=coverage reads the live spec, or " +
+	"include=close the live Verification document: " + core.DocsCompactionNote

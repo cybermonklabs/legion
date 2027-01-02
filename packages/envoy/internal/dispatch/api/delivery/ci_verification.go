@@ -1,11 +1,8 @@
 package delivery
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -65,15 +62,7 @@ func (s *Server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the repository of a CI verification issue: %w", err))
 		return
 	}
-	if repository == nil || !strings.EqualFold(*repository, owner+"/"+repo) {
-		notFound()
-		return
-	}
-	if s.Deps.CIStamps == nil {
-		s.WriteHandlerError(w, r, errors.New("the CI record reader is unavailable"))
-		return
-	}
-	stamp, found, err := s.Deps.CIStamps.Stamp(r.Context(), owner, repo, strconv.FormatInt(query.Number, 10), query.SHA)
+	verification, found, err := core.ReadCIVerification(r.Context(), s.Deps.CIStamps, repository, owner+"/"+repo, query.Number, query.SHA)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read CI verification: %w", err))
 		return
@@ -82,8 +71,5 @@ func (s *Server) getCIVerification(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, ciVerificationResponse{
-		VerifiedRev:    strconv.FormatUint(stamp.VerifiedRev, 10),
-		VerifiedStream: strconv.FormatInt(stamp.VerifiedStream, 10),
-	})
+	core.WriteJSON(w, http.StatusOK, ciVerificationResponse(verification))
 }

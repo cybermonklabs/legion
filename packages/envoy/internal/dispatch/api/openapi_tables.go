@@ -120,9 +120,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
 	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
-	reflect.TypeOf(nodes.CollaboratorPerson{}): "IssueCollaboratorPerson",
-	reflect.TypeOf(nodes.CollaboratorAgent{}):  "IssueCollaboratorAgent",
-	reflect.TypeOf(nodes.CollaboratorLegion{}): "IssueCollaboratorLegion",
+	reflect.TypeOf(issuekit.CollaboratorPerson{}): "IssueCollaboratorPerson",
+	reflect.TypeOf(issuekit.CollaboratorAgent{}):  "IssueCollaboratorAgent",
+	reflect.TypeOf(issuekit.CollaboratorLegion{}): "IssueCollaboratorLegion",
 
 	reflect.TypeOf(model.Mention{}):        "CommentMention",
 	reflect.TypeOf(model.NodeParent{}):     "GraphNodeParent",

@@ -438,17 +438,37 @@ func TestTheV2ReadsThatCompareAnIssuesChecksEndAtTheirOwnBound(t *testing.T) {
 	for _, row := range []struct{ path, statement string }{
 		{"/api/v2/issues/" + issue + "/checks", ", issue_repo.own, issue_repo.resolved"},
 		{"/api/v2/issues/" + issue + "/close", checkkit.VerificationDocumentQuery},
+		{"/api/v2/issues/" + issue + "?include=close", checkkit.VerificationDocumentQuery},
 	} {
-		read := func(takes time.Duration) *httptest.ResponseRecorder {
-			request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
-			return statements.Read(t, handler, request, map[string]time.Duration{row.statement: takes})
-		}
-		if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK || !strings.Contains(whole.Body.String(), issue) {
-			t.Errorf("GET %s, one statement of which ends right before the %s bound, answered %d %s, want 200 with the issue", row.path, bound, whole.Code, whole.Body.String())
-		}
-		if cut := read(bound); cut.Code != http.StatusServiceUnavailable || !strings.Contains(cut.Body.String(), bound.String()) {
-			t.Errorf("GET %s, one statement of which takes the whole %s bound, answered %d %s, want 503 and the bound's name", row.path, bound, cut.Code, cut.Body.String())
-		}
+		requireReadBound(t, handler, statements, issue, row.path, row.statement, bound)
+	}
+}
+
+func TestAnIssueReadThatComparesNoCheckKeepsItsOwnBound(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	issue := testserver.FileIssue(t, handler)
+	for _, row := range []struct{ query, statement string }{
+		{"?include=collaborators", "select assignee from issues where key = $1"},
+		{"?include=coverage", "select coalesce((select a.id::text from artifacts a where a.issue_key = $1 and a.is_primary), '')"},
+		{"?include=verification,pull_requests", "select h.repo, h.number, h.state, h.head_sha"},
+	} {
+		requireReadBound(t, handler, statements, issue, "/api/v2/issues/"+issue+row.query, row.statement, 90*time.Second)
+	}
+}
+
+func requireReadBound(t *testing.T, handler http.Handler, statements *apitest.SlowStatements, issue, path, statement string, bound time.Duration) {
+	t.Helper()
+	read := func(takes time.Duration) *httptest.ResponseRecorder {
+		request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice")
+		return statements.Read(t, handler, request, map[string]time.Duration{statement: takes})
+	}
+	if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK || !strings.Contains(whole.Body.String(), issue) {
+		t.Errorf("GET %s, one statement of which ends right before the %s bound, answered %d %s, want 200 with the issue", path, bound, whole.Code, whole.Body.String())
+	}
+	if cut := read(bound); cut.Code != http.StatusServiceUnavailable || !strings.Contains(cut.Body.String(), bound.String()) {
+		t.Errorf("GET %s, one statement of which takes the whole %s bound, answered %d %s, want 503 and the bound's name", path, bound, cut.Code, cut.Body.String())
 	}
 }
 

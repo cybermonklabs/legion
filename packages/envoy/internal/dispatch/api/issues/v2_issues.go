@@ -149,9 +149,10 @@ var (
 )
 
 type IssueReadV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones"`
-	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery    `dispatch:"private"`
+	Include           []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones,verification,coverage,collaborators,pull_requests,close"`
+	Exclude           []string `query:"exclude,comma" enum:"artifacts"`
+	CloseVerification string   `query:"close_verification" description:"With include=close, list the outstanding checks for all deliveries (all) or for the deliveries tested by the named recorded result (its result ID)."`
 }
 
 type IssueReadV2 struct {
@@ -174,6 +175,11 @@ type IssueReadV2 struct {
 	PullRequest          *IssuePullRequest                `json:"pull_request,omitempty"`
 	ApprovalGate         *[]displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	ConversationNodes    *bool                            `json:"conversation_nodes,omitempty"`
+	Verification         *[]issueVerificationV2           `json:"verification,omitempty"`
+	Coverage             *displaymodel.IssueCoverage      `json:"coverage,omitempty"`
+	Collaborators        *issuekit.IssueCollaboratorsPart `json:"collaborators,omitempty"`
+	PullRequests         *[]issuePullRequestV2            `json:"pull_requests,omitempty"`
+	Close                *issueCloseState                 `json:"close,omitempty"`
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 	CheckIn              json.RawMessage                  `json:"check_in,omitempty"`
 	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
