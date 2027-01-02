@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -106,63 +107,75 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, at rewriteAddre
 	if !ok {
 		return
 	}
-	id := r.PathValue("id")
-	if _, err := uuid.Parse(id); err != nil {
-		h.Kit.Refuse(w, r, at.malformedID(id))
+	asked := askedRewrite{at: at, method: r.Method, id: r.PathValue("id"), trees: texttrees.Wanted(r), person: person}
+	asked.model = func() (reviewer.Model, bool, error) { return h.Kit.RewriteModel(r) }
+	if _, err := uuid.Parse(asked.id); err != nil {
+		h.Kit.Refuse(w, r, at.malformedID(asked.id))
 		return
 	}
-	run := asking.NewRun{AskID: id}
 	var err error
-	if run.Instructions, err = instructions(); err != nil {
+	if asked.instructions, err = instructions(); err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	caller, ok := h.caller(w, r)
-	if !ok {
+	if asked.caller, ok = h.caller(w, r); !ok {
 		return
 	}
-	if run.Viewer, ok = h.projectReader(w, r, caller, id, at.missing); !ok {
-		return
-	}
-	with, hasModel, err := h.Kit.RewriteModel(r)
+	answer, err := h.startRewrite(r.Context(), asked)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	run.HasModel = hasModel
-	worker, err := h.Kit.ReserveRewrite()
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	defer worker.Release()
-	requested, err := h.Asks.StartRun(r.Context(), run, person)
-	if requested.Found {
-		h.Kit.RunRewrite(r.Context(), worker, person, r.Method, at.route, requested, with, err)
-	}
-	if errors.Is(err, asks.ErrNone) {
-		err = at.missing(id)
-	}
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	answer := AskRewriteAnswer{AskID: id, Started: requested.Run != nil, Rewrite: texttrees.AskRewriteOf(requested.Rewrite)}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
-		reader.RewriteOriginal(&answer.Rewrite, requested.Rewrite.Original)
-	})
 	h.Kit.Answer(w, http.StatusAccepted, answer)
 }
 
-func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Caller, id string, missing func(id string) *apicode.Refused) (model.Viewer, bool) {
-	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
-	if err == nil {
-		err = h.requireProjectOf(r.Context(), viewer, id, missing)
+type askedRewrite struct {
+	at                       rewriteAddress
+	method, id, instructions string
+	model                    func() (reviewer.Model, bool, error)
+	trees                    bool
+	person                   model.Actor
+	caller                   Caller
+}
+
+func (h *Routes) startRewrite(ctx context.Context, asked askedRewrite) (AskRewriteAnswer, error) {
+	viewer, err := h.projectReader(ctx, asked.caller, asked.id, asked.at.missing)
+	if err != nil {
+		return AskRewriteAnswer{}, err
+	}
+	with, hasModel, err := asked.model()
+	if err != nil {
+		return AskRewriteAnswer{}, err
+	}
+	worker, err := h.Kit.ReserveRewrite()
+	if err != nil {
+		return AskRewriteAnswer{}, err
+	}
+	defer worker.Release()
+	run := asking.NewRun{AskID: asked.id, Instructions: asked.instructions, Viewer: viewer, HasModel: hasModel}
+	requested, err := h.Asks.StartRun(ctx, run, asked.person)
+	if requested.Found {
+		h.Kit.RunRewrite(ctx, worker, asked.person, asked.method, asked.at.route, requested, with, err)
+	}
+	if errors.Is(err, asks.ErrNone) {
+		err = asked.at.missing(asked.id)
 	}
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
+		return AskRewriteAnswer{}, err
 	}
-	return viewer, err == nil
+	answer := AskRewriteAnswer{AskID: asked.id, Started: requested.Run != nil, Rewrite: texttrees.AskRewriteOf(requested.Rewrite)}
+	texttrees.ShapeBuilt(asked.trees, func(reader *texttrees.Reader) {
+		reader.RewriteOriginal(&answer.Rewrite, requested.Rewrite.Original)
+	})
+	return answer, nil
+}
+
+func (h *Routes) projectReader(ctx context.Context, caller Caller, id string, missing func(id string) *apicode.Refused) (model.Viewer, error) {
+	viewer, err := h.Kit.Viewer(ctx, caller.Actor)
+	if err == nil {
+		err = h.requireProjectOf(ctx, viewer, id, missing)
+	}
+	return viewer, err
 }
 
 func (h *Routes) requireProjectOf(ctx context.Context, viewer model.Viewer, id string, missing func(id string) *apicode.Refused) error {
@@ -261,25 +274,34 @@ func (h *Routes) ReadRewrite(w http.ResponseWriter, r *http.Request, selector *s
 	if !ok {
 		return
 	}
-	if selector != nil && !streams {
-		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidInput,
-			"at selects the run whose draft is streamed, and is read only with Accept: %s", draftstream.MediaType))
-		return
-	}
-	found, err := h.one(r.Context(), asks.Reader{Who: caller.Actor}, r.PathValue("id"), asking.Showing{})
-	if err != nil {
+	rewrite, stream, err := h.readRewrite(r.Context(), caller, r.PathValue("id"), selector, streams, texttrees.Wanted(r))
+	switch {
+	case err != nil:
 		h.Kit.Refuse(w, r, err)
-		return
+	case streams:
+		stream(w, r)
+	default:
+		h.Kit.Answer(w, http.StatusOK, rewrite)
+	}
+}
+
+func (h *Routes) readRewrite(ctx context.Context, caller Caller, id string, selector *string, streams, trees bool) (*displaymodel.AskRewriteRead, http.HandlerFunc, error) {
+	if selector != nil && !streams {
+		return nil, nil, apicode.Refuse(apicode.InvalidInput,
+			"at selects the run whose draft is streamed, and is read only with Accept: %s", draftstream.MediaType)
+	}
+	found, err := h.one(ctx, asks.Reader{Who: caller.Actor}, id, asking.Showing{})
+	if err != nil {
+		return nil, nil, err
 	}
 	ask := found.Asks[0].Wire()
 	if streams {
-		h.streamDraft(w, r, caller, ask.ID, selector)
-		return
+		return nil, h.draftOf(caller, ask.ID, selector), nil
 	}
-	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
+	reader := h.Kit.Trees(ctx, trees)
 	rewrite := texttrees.AskRewrite(ask.Rewrite, reader)
 	reader.Resolve()
-	h.Kit.Answer(w, http.StatusOK, rewrite)
+	return rewrite, nil, nil
 }
 
 // StreamRewrite streams what a model wrote so far of the words of an ask.
@@ -292,13 +314,14 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector 
 	if !ok {
 		return
 	}
-	if _, ok := h.projectReader(w, r, caller, id, noAskAtReplaced); !ok {
+	if _, err := h.projectReader(r.Context(), caller, id, noAskAtReplaced); err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.streamDraft(w, r, caller, id, selector)
+	h.draftOf(caller, id, selector)(w, r)
 }
 
-func (h *Routes) streamDraft(w http.ResponseWriter, r *http.Request, caller Caller, id string, selector *string) {
+func (h *Routes) draftOf(caller Caller, id string, selector *string) http.HandlerFunc {
 	person, _ := apiform.PersonLogin(caller.Actor)
 	var started *time.Time
 	var invalid bool
@@ -308,7 +331,7 @@ func (h *Routes) streamDraft(w http.ResponseWriter, r *http.Request, caller Call
 		invalid = err != nil
 	}
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: h.Asks.Reads.RewriteBound, Clock: h.Clock}
-	r, source := h.Kit.Stream(r, func(ctx context.Context) (json.RawMessage, bool, error) {
+	read := func(ctx context.Context) (json.RawMessage, bool, error) {
 		if invalid {
 			return nil, true, nil
 		}
@@ -326,6 +349,9 @@ func (h *Routes) streamDraft(w http.ResponseWriter, r *http.Request, caller Call
 			Body string `json:"body"`
 		}{*draft})
 		return encoded, false, err
-	})
-	draftstream.Serve(w, r, options, source)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, source := h.Kit.Stream(r, read)
+		draftstream.Serve(w, r, options, source)
+	}
 }
