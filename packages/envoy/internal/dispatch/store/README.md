@@ -1078,7 +1078,7 @@ The write shares the row until it commits (`store.RequireRowSecurity`), and turn
 
 
 **Every stored message is a comment with the same id.**
-Dispatch writes each post to `comments` and reads it there, and only the drop below reads a message table.
+Dispatch writes each post to `comments` and reads it there.
 A comment that was a message before carries `comments.moved`.
 An address of a message, a reference to one and a stored `message.*` event mean the comment with that id.
 The keys that a comment's sends go under come from its mention and the attempt's number alone (`model.CommentMentionIdempotencyKey`), whether the comment was a message or not.
@@ -1087,31 +1087,9 @@ This target is not a mention and creates no delivery; an ordinary post or a pers
 A read of an answer with no `answer_target` takes the target of the attempt whose `reply_id` is that answer (`answerTargets` in `api/core`).
 For a comment that was a message, the key fill and the stamps keep the facts of its own time ([Key fill](#key-fill), "A comment that was a message").
 
-**The server drops the message tables once it has found each message whole in its comment.**
-`messagedrop.Run` ([`messagedrop/`](messagedrop)) does it in a process whose roles include `worker`, and the key fill waits until then ([Key fill](#key-fill), "No fill starts while a message table holds a row").
-It compares the tables (`compare.sql`) before it takes a lock that a request waits for, and again once it holds the message tables, so a difference that comes in between stops it too.
-Where the two differ for one message, every table stays and nothing is lost.
-The server then logs, at each try, `dispatch: a message differs from its comment, so the message tables, the readers of these posts and the key fill stay as they are until their repair is written`, with the id of each such message and what differs.
-Each round holds the tables of other requests for at most `BackgroundLockBound`, less than PostgreSQL's `deadlock_timeout` of a second, so PostgreSQL never ends a request that waits behind the drop.
-A round that reaches this limit gives all of its locks back, and the next one starts two seconds later, for a minute at most.
-The tables also stay while another object of the schema names one of them or a `message_id` (`messagedrop/named.go`).
-`ci_repair_outbox.message_id` does not count: it is the id under which the CI repair publishes to the broker.
-An error of the drop is logged as the name of the statement and its SQLSTATE, since PostgreSQL's own message can quote a row, and with it the words of a post.
-A database that no server has used and that holds no message loses the tables in the migration `20270102061000_message_tables_gone`.
-
-To compare them yourself, run the same script from this directory, with a login that reads every row of the tables:
-
-```bash
-psql "$DATABASE_URL" -X -1 -v ON_ERROR_STOP=1 -v VERBOSITY=sqlstate \
-  -c "set transaction isolation level repeatable read, read only; set local statement_timeout = '60s'" \
-  -f messagedrop/refusals.sql -f messagedrop/compare.sql
-```
-
-It only reads, and prints no word of a post.
-`refusals.sql` gives a row for each state in which `20270102060000_messages_left` refuses the database, with what has to end first.
-`compare.sql` gives a line `differences, <what>` with a number for each thing that it compares, and a line `difference, <what>` with the id of each message where that thing differs.
-The comparison ends at the line `compared`; the lines after it say what else the drop and the key fill wait for.
-It does not run any more once the tables are gone.
+**No message table stands.**
+The release before compared each message with its comment and then dropped the tables.
+The migration `20270102062000_records_of_the_copy_gone` refuses a database where one still stands, because nothing in this release drops it.
 
 **The graph census's comment pass states the node of a comment that has none.**
 The object pass (`graphcensus.WriteOwedObjectNodes`), which has a loop and a lease of its own (`object-nodes`), runs a comment pass each time (`writeCommentRows`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a backlog spreads over runs.
@@ -1120,27 +1098,6 @@ Until the pass states a post's node, the post resolves by its owner row's read r
 
 **A moved post's windows are its comment's own.**
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector.
-The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the moved posts owed their windows, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
-The waits for its owner locks have 500 ms in all (`store.BackgroundLockBound`), which the server enforces; past that it gives every lock back and tries again, for a minute at most.
-It marks only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
-It runs in `worker`, in the job `block index reconciliation`, on that job's one lease connection, under a lease of its own, `moved-posts`.
-
-## Retired tables
-
-Each of these stays for the build before this one, or until the moved posts' tick has reached every post, and a later release drops them together.
-
-- **`moved_posts_copy`**, with the tick that reads it (`docs/moved_window_marks.go`, `docs.Service.ReconcileMovedPosts`).
-  The build before is not ready without its `done` row, and the tick keeps its place in `windows_cursor`.
-  The deletion of the windows of messages waits for that place to be null ([Backfills](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md)).
-
-- **The row `moved_post_writers` of `key_fills`.**
-  It is no step of the fill: the build before opens it, and `messagedrop.Run` closes it at each start.
-
-- **`comment_parties_cursor`.**
-  The build before reads and moves it at each tick, and nothing in this build reads it.
-
-- **`server_build_announcements.reads_no_message_table`**, with its writer (`startup/started.go`).
-  Nothing reads it.
 
 ## Retired indexes
 
@@ -1434,21 +1391,6 @@ An agent's answer to a definition gets the project of the definition's `writer` 
 The fill and the triggers also need the indexes `events_act_session`, `events_user_agent_session` and `check_states_artifact`: `select indexrelid::regclass, indisvalid from pg_index where indexrelid in ('public.events_act_session'::regclass, 'public.events_user_agent_session'::regclass, 'public.check_states_artifact'::regclass);` has to show all three as valid.
 A release leaves an index on a large table to a background job.
 Until that job has built `events_act_session`, each request of a session that has no row yet can take up to a second longer, whether or not the fill is paused.
-
-No fill starts while a message table holds a row.
-The migration `20270102060000_messages_left` pauses a fill that has begun and has a step left, with its reason in `stopped_because`, and a trigger on `key_fill_control` refuses each `paused = false` with the same reason, also after `envoy-dispatch key-fill clear-stop`.
-The build before would otherwise walk past posts that wait for the keys of their messages.
-This ends by itself: the server drops the tables once each message has its comment, and then starts the fill again that the migration paused. One that had not begun waits for its first start, as before.
-A fill that was paused already, by somebody or by `20270101140100_direct_posts_fill`, gets no reason from the migration and stays paused after the drop: the server logs `key_fill_waits_for_a_start`, and somebody starts it then.
-Where the tables stay, the log of the server names the posts that differ.
-The drop waits until every live server runs the same build, and looks again every five minutes and each time a server joins or leaves.
-It takes the locks on the tables that requests use at the very end and for about half a second at most, its waits included, and where that is not enough it gives every lock back and tries again.
-A server of the build before that starts after the drop stops its fill at a table that is gone. Once it has left, this build lifts that stop too, and leaves every other stop as it is.
-The eight steps that walked the message tables have a `done_at` and, once the fill has begun, a `started_at`, so the build before passes over them (`StepsOfMessages`).
-`comment_deliveries_error_receipts` gets no such mark, although the build before reads `messages` in it: this build still walks it, and without it an error's text in `events` would stay open to more readers than its attempt.
-`messages_reply_previews` gets none either: this build walks the comments in it, from the first on, where the build before walked `messages`.
-So where one of these two is open, the key fill of a server that goes back stops there with `42P01`, and nothing is opened. The next server of this build lifts that stop at its start, as it does for each stop on a table or column that is gone.
-A change that takes the drop back for good first puts back what the migration changed, and ends the hold of the fill last.
 
 Once a server has run that records no session's use, begin the steps below again, also where the fill was paused at that time or had ended:
 

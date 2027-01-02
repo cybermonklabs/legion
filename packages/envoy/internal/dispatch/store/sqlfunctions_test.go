@@ -54,7 +54,7 @@ func openStoreThatServed(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStoreWithMessages(t)
 	changeRow(t, database, `insert into server_build_announcements (commit) values ('a-build')`)
-	if err := database.Migrate(t.Context()); err != nil {
+	if err := database.MigrateThrough(t.Context(), messageTablesGone); err != nil {
 		t.Fatal(err)
 	}
 	return database

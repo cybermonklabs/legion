@@ -32,8 +32,6 @@ var readinessCases = []struct {
 	configure             func(*readiness.Build)
 }{
 	{name: "every prerequisite met"},
-	{name: "no row of release 1's copy of messages", change: `delete from moved_posts_copy`},
-	{name: "release 1's copy of messages not done", change: `update moved_posts_copy set done = false`},
 	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 20261223213700`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},

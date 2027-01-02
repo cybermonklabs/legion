@@ -351,10 +351,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Posts beside the build before this one.**
   Both builds write each post as a comment and read it there, so each sees every post of the other, and a rollback starts the earlier build and runs no down script.
-  The earlier build reads a message table only in its key fill and its release passes.
-  If it starts after the tables are gone, its key fill can stop at one of them, and this build starts the fill again once no process of the earlier build is left.
-  The message tables stand until every live process serves this build and each message is whole in its comment ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
-  A build older than the earlier one reads and writes the message tables, so never run it beside this build or after a rollback.
+  The message tables are gone, and neither build reads one.
+  A build older than the earlier one reads them, so never run it beside this build or after a rollback.
 
 - **Stored documents: the block schema.**
 

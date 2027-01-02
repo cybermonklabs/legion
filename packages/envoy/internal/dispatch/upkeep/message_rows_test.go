@@ -3,10 +3,8 @@
 package upkeep_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"testing"
 
@@ -17,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,12 +31,6 @@ const commentRows = `select coalesce(string_agg(row, E'\n' order by row), '') fr
 	union all select 'state ' || s::text from embedding_window_states s where kind = 'comment_block'
 	union all select 'copy ' || v::text from meaning_vectors v where kind = 'comment_block'
 	union all select 'reference ' || r::text from refs r where from_kind = 'comment') kept`
-
-const everyWindowMarked = `update moved_posts_copy set windows_cursor = null`
-
-const dropRecordsOfTheCopy = `
-	drop table moved_posts_copy, comment_parties_cursor;
-	alter table server_build_announcements drop column reads_no_message_table`
 
 func (f *fixture) comment(t *testing.T, key, body string) string {
 	t.Helper()
@@ -130,12 +121,10 @@ func TestTheReferencesOfMessagesGo(t *testing.T) {
 	citer := f.comment(t, issue.Key, "As dispatch://"+issue.Key+"/message/"+post+" says.")
 	exec(t, f.Pool, `insert into refs (from_kind, from_id, to_kind, to_id, excerpt_text)
 		values ('message', $1, 'issue', $2, 'See the other list.'), ('message', gen_random_uuid()::text, 'issue', $2, 'Of no comment.')`, post, cited.Key)
-	exec(t, f.Pool, everyWindowMarked)
 	comments := textAt(t, f, commentRows)
 
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
-	w.ServeAs("", true)
 	for range 2 {
 		_, err := w.DeleteMessageRows(t.Context())
 		must(t, err)
@@ -159,56 +148,11 @@ func TestTheReferencesOfMessagesGo(t *testing.T) {
 	}
 }
 
-func TestTheRowsOfMessagesGoWithoutTheRecordsOfTheCopy(t *testing.T) {
-	for _, embeds := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the server has an embedder %t", embeds), func(t *testing.T) {
-			f := openFixture(t, true)
-			f.api(t)
-			id := f.comment(t, f.create(t, "Crossings", "A list.").Key, "A zebra.")
-			window(t, f, "message", id, id, "A zebra.", 3)
-			exec(t, f.Pool, dropRecordsOfTheCopy)
-			records := &logtest.Recorder{}
-			f.startWith(t, slog.New(records), func(ctx context.Context, cfg upkeep.Config) {
-				cfg.Embeds = embeds
-				upkeep.RunWithMessagesAtOnce(ctx, cfg)
-			})
-			testwait.Until(t, "the search upkeep to delete the windows of messages", func() (string, bool) {
-				var failed []string
-				for _, record := range records.Records() {
-					if record.Level >= slog.LevelWarn {
-						failed = append(failed, record.Message)
-						record.Attrs(func(attribute slog.Attr) bool {
-							failed = append(failed, attribute.String())
-							return true
-						})
-					}
-				}
-				if len(failed) != 0 {
-					t.Fatalf("the search upkeep logs %q", failed)
-				}
-				left := number(t, f, messageRowsLeft)
-				return fmt.Sprintf("%d rows left", left), left == 0
-			})
-		})
-	}
-}
-
 func TestTheRowsOfMessagesStayWhile(t *testing.T) {
 	for _, row := range []struct {
 		what           string
-		embeds         bool
 		begin, release func(t *testing.T, f *fixture)
 	}{
-		{
-			what: "a comment's windows are not marked yet and the server has an embedder", embeds: true,
-			begin:   func(*testing.T, *fixture) {},
-			release: func(t *testing.T, f *fixture) { exec(t, f.Pool, everyWindowMarked) },
-		},
-		{
-			what: "the record of the copy stands and a comment's windows are not marked yet", embeds: true,
-			begin:   func(*testing.T, *fixture) {},
-			release: func(t *testing.T, f *fixture) { exec(t, f.Pool, dropRecordsOfTheCopy) },
-		},
 		{
 			what: "a process of another build is live",
 			begin: func(t *testing.T, f *fixture) {
@@ -236,7 +180,7 @@ func TestTheRowsOfMessagesStayWhile(t *testing.T) {
 			window(t, f, "message", id, id, "A zebra.", 3)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
-			w.ServeAs("this", row.embeds)
+			w.ServeAs("this")
 			row.begin(t, f)
 			before := number(t, f, messageRowsLeft)
 			for range 3 {
