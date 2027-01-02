@@ -1851,6 +1851,7 @@ The outbox adds a late copy's session to an event that is published already, so 
 
 A build from before `legion-envoy-v102.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270101230812` dropped, and going back to one needs a backup from before that migration.
 Migration `20270101185000` refuses a database that holds an event without a state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
+Its `.down.sql` cannot run on this schema, because it reads the columns and the table that `20270101230812` and `20270101230813` drop: going back past `legion-envoy-v102.0.0` needs a backup.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
 Compare the logged workload digests of two runs before comparing their costs.

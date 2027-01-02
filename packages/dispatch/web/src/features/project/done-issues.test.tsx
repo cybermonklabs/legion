@@ -933,6 +933,13 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
 });
 
+test("a list of done issues that Dispatch refuses says so and offers no Retry", async () => {
+  answerDoneReads({ failing: "refused", issues: doneIssues(1) });
+  openProject();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not load/);
+  expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+});
+
 test("the focus stays in the page when a failed refresh over standing rows is made good by the next one", async () => {
   const server = answerDoneReads({ issues: doneIssues(30) });
   const client = openProject("/projects/CORE/issues?view=done&sort=title&size=25");

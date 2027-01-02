@@ -191,7 +191,7 @@ export function SubagentTranscript({
             <kbd className="font-sans">Esc</kbd> goes back
           </span>
         )}
-        {failed ? (
+        {failed && transcript.retry !== undefined ? (
           <Button onClick={transcript.retry} variant="link">
             Try again
           </Button>
