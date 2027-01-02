@@ -43,9 +43,7 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 	if err != nil {
 		return nil, err
 	}
-	return restartingViewer(ctx, source, func(ctx context.Context, source TransactionViewerSource) (*ReadSnapshot, error) {
-		return target.openReadSnapshot(ctx, first, classes, viewer, source)
-	})
+	return target.openReadSnapshot(ctx, first, classes, viewer, source)
 }
 
 func (p *Pool) openReadSnapshot(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) (*ReadSnapshot, error) {

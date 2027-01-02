@@ -188,10 +188,6 @@ func LockSessionTie(session string) Take {
 	return TakeOf(&SessionTie, Exclusive, Transaction, session)
 }
 
-func LockAccessGroupName(name string) Take {
-	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
-}
-
 func LockDeploymentIssueDependencies(mode Mode) Take {
 	return take(&DeploymentIssueDependencies, mode, Transaction, "")
 }
