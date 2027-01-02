@@ -149,6 +149,7 @@ type oldPodRig struct {
 	task     string
 	attempt  string
 	team     string
+	earlier  []dispatch.WorkflowAttempt
 	model    string
 	logs     *testlog.Buffer
 	holdSend atomic.Bool
@@ -223,10 +224,17 @@ func newOldPodRigWithRegistrar(t *testing.T, moves bool, backendFor func(claim.R
 	return r
 }
 
-// reserves makes attempt of task the one that the worker gets next.
+// reserves makes attempt of task the one that the worker gets next. Dispatch has accepted the report of the one
+// before it.
 func (r *oldPodRig) reserves(task, attempt string) {
 	r.t.Helper()
 	ctx := r.t.Context()
+	if r.task != "" {
+		reported, launch := r.current(), r.launch()
+		reported.Report = &report.Receipt{ID: "report-of-" + r.task, Issue: custodyTestIssue, Run: r.attempt,
+			Launch: launch.Launch, Session: launch.Session, Status: report.Accepted}
+		r.earlier = append(r.earlier, reported)
+	}
 	take, err := r.st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
 	if err != nil {
 		r.t.Fatal(err)
@@ -256,13 +264,13 @@ func (r *oldPodRig) pass() {
 	}
 }
 
-func (r *oldPodRig) reconcileLaunch() error {
+// current is the attempt of the task as Dispatch shows it.
+func (r *oldPodRig) current() dispatch.WorkflowAttempt {
 	r.t.Helper()
-	ctx := r.t.Context()
 	attempt := dispatch.WorkflowAttempt{ID: r.attempt, TaskKey: r.task, TeamRun: r.team, Current: true,
 		Definition: dispatch.WorkflowTask{ID: r.task, Role: "implementer", Repository: "acme/widgets", Model: r.model}}
 	for number := uint64(1); number <= r.launch().Launch; number++ {
-		saved, err := r.st.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: r.task, Attempt: r.attempt, Launch: number}, r.team)
+		saved, err := r.st.ReadTaskLaunch(r.t.Context(), claim.TaskLaunch{Issue: custodyTestIssue, Task: r.task, Attempt: r.attempt, Launch: number}, r.team)
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -274,9 +282,16 @@ func (r *oldPodRig) reconcileLaunch() error {
 	if lost := r.board.lostLaunch; lost != nil && !slices.Contains(r.board.retired, lost.Number) {
 		attempt.Launches = append(attempt.Launches, *lost)
 	}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
+	return attempt
+}
+
+func (r *oldPodRig) reconcileLaunch() error {
+	r.t.Helper()
+	attempt := r.current()
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: append(slices.Clone(r.earlier), attempt)}
 	slot := dispatch.WorkflowTaskSlot{Key: r.task, TeamRun: r.team, Attempt: r.attempt, LaunchReady: true, ReadinessRevision: 6}
-	return r.w.runSelectedTask(ctx, r.board, snapshot, slot, attempt)
+	return r.w.runSelectedTask(r.t.Context(), r.board, snapshot, slot, attempt)
 }
 
 func (r *oldPodRig) handle(events ...supervise.Event) {

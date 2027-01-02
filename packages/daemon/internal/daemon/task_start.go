@@ -247,10 +247,11 @@ func (s *taskStart) readWorker() {
 		NoticeDiffers: launch.RecoveryNotice != "" && c.Pending != nil && launch.RecoveryNotice != c.Pending.ID}
 	serving := s.serving()
 	f.RunsByCommand = s.w.agentRunOrdered(c.Token, c.Generation)
-	f.RunsWithKey = f.RunsByCommand && c.Locator != nil && c.Locator.Sandbox != nil
+	registers := s.w.outbox.supervisor.deps.Registrar != nil
+	f.RunsWithKey = registers && f.RunsByCommand && c.Locator != nil && c.Locator.Sandbox != nil
 	serving.Locator = nil
 	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
-	f.StartsWithKey = f.StartsByCommand && s.podRuntime
+	f.StartsWithKey = registers && f.StartsByCommand && s.podRuntime
 	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
 	f.NeedsNewProcess = s.needsNewProcess()
 	switch p := c.Pending; {
