@@ -54,6 +54,20 @@ def unmeasured(where, side, event, configuration):
     return failures
 
 
+def lost(loss):
+    """What is wrong with how the connections of a person ended who lost their project in a wave."""
+    if not loss:
+        return ["not measured, since no person lost a project in it"]
+    found = []
+    if loss["gone_before"]:
+        found.append(f"not measured, since {loss['gone_before']} of {loss['connections']} connections were gone before their person lost the project")
+    elif loss["gone_within_ten_seconds"] != loss["connections"]:
+        found.append(f"{loss['gone_within_ten_seconds']} of {loss['connections']} connections were gone ten seconds after their person lost the project")
+    if not loss["other_stays"]:
+        found.append("a connection was cut whose person had lost nothing")
+    return found
+
+
 def judge_again(configuration, waves):
     """The waves in which each session waits as the client does: all of them have to be in after five minutes."""
     failures, table = [], []
@@ -70,6 +84,7 @@ def judge_again(configuration, waves):
                 failures.append(f"{where}: not measured, since {event['in']} sessions were in and {event['renewed']} stored that their path is in use")
             if event["in_after_five_minutes"] != event["sessions"]:
                 failures.append(f"{where}: {event['in_after_five_minutes']} of {event['sessions']} sessions were in after five minutes, and {event['in']} at the end")
+            failures += [f"{where}: {found}" for found in lost(event.get("loss"))]
         table.append({
             "wave": "again", "hang_ms": 0, "side": side, "waves": len(each), "refused": median([e["refused"] for e in each.values()]),
             "last_ms": median([e["last_ms"] for e in each.values() if e["in"]]),

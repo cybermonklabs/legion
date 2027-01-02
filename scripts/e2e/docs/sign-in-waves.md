@@ -148,6 +148,11 @@ A wave `again` shows how long a real return takes, where the others compare two 
   Each session asks the auth service for a second token and dials the hub beside that.
   The hub refuses it until it has that token, and then it dials at once.
 
+- One more person, in a project of their own, loses it in second 3.
+  Each process gave ten of their sessions a token, and all of these are in before the wave.
+  The loss goes to the first process alone, as Dispatch sends it (`POST /v1/access-losses`), and again each second until that one says yes.
+  These sessions, and the one of somebody else who stays, count in no other number.
+
 - A session that the hub refuses waits as the TypeScript client does: 2 to 4 seconds, twice as long each time, and 10 to 20 at most.
   The wait counts from the start of its last try.
   So does a connection that stood before (`brokerRedialDelays`).
@@ -190,6 +195,9 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 - In each wave `again`, all sessions are in after five minutes, and no connection is cut after it got in.
   The wave is not measured where the sessions that were in are not as many as the paths that were stored as in use.
+
+- In each wave `again`, all connections of the person who loses a project are gone within ten seconds, and the connection of somebody who lost nothing stays.
+  The wave is not measured where its record tells of no loss.
 
 The judge takes the number of processes from the record of the run.
 A wave is not measured, and the run fails, where a process did not log `NATS connection cut` with the `state` `on`, or where a table did not hold the ended rows right before the wave.
@@ -238,6 +246,7 @@ It writes the verdict into the second file, prints the table and each missed lim
   `longest_without_beat_ms` is the longest time in the wave that one of the processes went without a beat, and `longest_without_look_ms` the longest time in which none of them was done with a look for ended rights.
   A process beats every 5 seconds and looks every 2, and both times are read from the databases five times a second.
   `longest_without_own_look_ms` is for each process the longest time in which it began no look itself, to about a second, as its own counters tell it.
+  `loss` tells of the person who lost a project: when each connection was gone after the loss was first sent, by the process that gave its token (`gone_ms`), and what the first process answered (`answers`).
   A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.

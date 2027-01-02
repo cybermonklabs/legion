@@ -10,6 +10,7 @@ spec.loader.exec_module(judge)
 
 LAST = {"legacy": 3000, "main": 6000, "candidate": 3500}
 REFUSED = {"legacy": 300, "main": 900, "candidate": 0}
+LOSS = {"connections": 30, "gone_before": 0, "gone_within_ten_seconds": 30, "other_stays": True}
 
 
 def wave(configuration, **values):
@@ -32,7 +33,7 @@ def evidence(plan="stops", **configuration):
                         ended_rows={"nats_ended": 2000} | ({"service_ends": 2000} if side == "candidate" else {}),
                     ))
         for side in configuration.get("again", []):
-            events.append(wave(configuration, wave="again", side=side, turn=turn, last_ms=150000, sessions=21700, renewed=21700, **{"in": 21700, "in_after_five_minutes": 21700}))
+            events.append(wave(configuration, wave="again", side=side, turn=turn, last_ms=150000, sessions=21700, renewed=21700, loss=dict(LOSS), **{"in": 21700, "in_after_five_minutes": 21700}))
     return events
 
 
@@ -179,6 +180,21 @@ class Judge(unittest.TestCase):
             ["main, again: 4 of 5 waves", "main, again, 0 ms, turn 4: not measured, since the driver ended before its record was whole, with 9 of 21700 sessions in"],
             self.failures(broken),
         )
+
+    def test_a_loss_of_access_in_a_wave_again_ends_that_persons_connections_alone(self):
+        again = evidence(again=["main"])
+        for values, says in (
+            ({}, []),
+            ({"gone_within_ten_seconds": 29}, ["main, again, turn 4: 29 of 30 connections were gone ten seconds after their person lost the project"]),
+            ({"gone_before": 1, "gone_within_ten_seconds": 29}, ["main, again, turn 4: not measured, since 1 of 30 connections were gone before their person lost the project"]),
+            ({"other_stays": False}, ["main, again, turn 4: a connection was cut whose person had lost nothing"]),
+        ):
+            with self.subTest(values):
+                other = copy.deepcopy(again)
+                other[-1]["loss"] |= values
+                self.assertEqual(self.failures(other), says)
+        del again[-1]["loss"]
+        self.assertEqual(self.failures(again), ["main, again, turn 4: not measured, since no person lost a project in it"])
 
     def test_the_use_of_each_process_is_told_and_not_judged(self):
         events = evidence(processes=2, processors=2, pod_processors=20, rounds=1, hangs_ms=[0])
