@@ -1717,7 +1717,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
 
   const openKept = (kept: StoredRun, asNew = false) => {
-    if (shownNow.current?.id !== kept.id) keepWaiting(shownNow.current);
+    if (shownNow.current?.id !== kept.id) {
+      keepWaiting(shownNow.current);
+      setChosenMode(undefined);
+    }
     const known = kept.facts ?? freshFacts();
     begin(known);
     setShown({
