@@ -97,21 +97,34 @@ refuse_launch "$isolated" '' ''
 refuse_launch "SKEW_LIVE_ARM is '', not pass or failure" "$host" "$cgroup"
 refuse_launch "SKEW_LIVE_ARM is 'both', not pass or failure" "$host" "$cgroup" both
 mkdir -p "$work/version-fails"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/version.calls"\nexit 1\n' "$work" >"$work/version-fails/docker"
+cat >"$work/version-fails/docker" <<DOCKER
+#!/bin/sh
+printf '%s\n' "\$*" >>"$work/version.calls"
+tries=0
+while [ "\$tries" -lt 100 ]; do
+  ! grep '^daemon-dispatch-skew live: step tools-ready ' "$work/launcher.log" >>"$work/version.seen" || break
+  tries=\$((tries + 1))
+  sleep 0.1
+done
+exit 1
+DOCKER
 printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$launcher" >"$work/runfiles/with-tools.sh"
 chmod +x "$work/version-fails/docker" "$work/runfiles/with-tools.sh"
 step_form='^daemon-dispatch-skew live: step ([a-z-]+) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)$'
 reach_docker() {
   local cgroup=$1 want=$2 arm=$3 status=0 output steps times
-  rm -rf -- "$work/outputs" "$work/version.calls"
-  output=$(PATH="$work/version-fails:$PATH" TEST_SRCDIR="$work/runfiles" TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
+  rm -rf -- "$work/outputs" "$work/version.calls" "$work/version.seen"
+  PATH="$work/version-fails:$PATH" TEST_SRCDIR="$work/runfiles" TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs" \
     TEST_TMPDIR="$work" LEGION_TEST_DOCKER_HOST="$host" LEGION_TEST_NET_CGROUP="$cgroup" SKEW_WITH_TOOLS=with-tools.sh \
-    SKEW_LIVE_ARM="$arm" bash "$launcher" 2>&1) || status=$?
+    SKEW_LIVE_ARM="$arm" bash "$launcher" >"$work/launcher.log" 2>&1 || status=$?
+  output=$(<"$work/launcher.log")
   printf '%s\n' "$output"
   [[ $status == 1 ]] || { echo "the launcher exited $status, want 1, with LEGION_TEST_NET_CGROUP $cgroup" >&2; exit 1; }
   grep -Fx 'daemon-dispatch-skew live: cannot read the Docker server version (docker version exited 1)' <<<"$output" ||
     { echo "the launcher did not reach docker version with LEGION_TEST_NET_CGROUP $cgroup" >&2; exit 1; }
   grep -Fx 'version --format {{.Server.Version}}' "$work/version.calls" || { echo 'the stand-in docker did not run docker version' >&2; exit 1; }
+  [[ -s $work/version.seen ]] ||
+    { echo 'the test log did not hold the step tools-ready while docker version ran, so a run that its deadline kills would leave a log without its steps' >&2; exit 1; }
   grep -E "^process cgroup .+; LEGION_TEST_NET_CGROUP $want; recorded, no verdict\$" "$work/outputs/cgroups-start.txt" ||
     { echo "cgroups-start.txt records no process cgroup beside LEGION_TEST_NET_CGROUP $want" >&2; cat "$work/outputs/cgroups-start.txt" >&2; exit 1; }
   ! grep -Fx "process cgroup $want; LEGION_TEST_NET_CGROUP $want; recorded, no verdict" "$work/outputs/cgroups-start.txt" ||

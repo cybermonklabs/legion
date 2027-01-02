@@ -108,7 +108,10 @@ Then the script compares the checkout with its commit at each path where the dae
 So the checkout of the other commit fails, also when the two commits share their first file, as the two pinned commits do.
 A first file that cannot be read or is not its commit's, or a difference at one of those paths, makes the script exit 3 before it starts Oh My Pi or a container.
 The script compares no other file of the checkout: the build action that wrote it checks each commit out from that commit's tree and counts its files and links ([`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md)), and these checks only tell the two checkouts apart and find their files.
-The check of the `.sum` files [below](#output-and-exit-status) reads each commit's tree into a scratch index with `git read-tree`, and compares the checkout with that index alone, with `core.fileMode=false`: the check compares the contents of each `.sum` file, not its mode, since a Bazel output is mode 0555.
+The script compares the two checkouts side by side.
+The check of the `.sum` files [below](#output-and-exit-status) does so too.
+For both comparisons of a checkout, the script reads its commit's tree once into one scratch index with `git read-tree`.
+`git status` compares the checkout with that index alone, writes nothing to it (`--no-optional-locks`), and runs with `core.fileMode=false`: the check compares the contents of each `.sum` file, not its mode, since a Bazel output is mode 0555.
 It drops the column of `git status` that compares the index with `HEAD`, since the scratch repository's `HEAD` names no commit of either tree.
 
 ## A run in a build Job
@@ -219,7 +222,7 @@ For a binary that prints a passing test and `PASS` and then exits 7, it checks a
 As a control, a copy of the script that takes the status from the converter writes 1 for that binary, not 7.
 It also checks that `--job` refuses the prebuilt form and that `--test-binary` needs `--prebuilt-envoy`.
 With `--prebuilt-trees`, it runs the prebuilt form on two checkouts of the fixture's two commits, each with a file that the commit lacks, made read-only as Bazel makes its outputs.
-A binary whose named test passes gets `SKEW PASS`, runs in the package directory of the daemon checkout, and finds the file of the Dispatch checkout in `LEGION_E2E_REPO_ROOT`; the script runs no `git worktree` and no `tar`, and both checkouts keep their names, modes and contents.
+A binary whose named test passes gets `SKEW PASS`, runs in the package directory of the daemon checkout, and finds the file of the Dispatch checkout in `LEGION_E2E_REPO_ROOT`; the script runs no `git worktree` and no `tar`, runs `git read-tree` once for each commit, and both checkouts keep their names, modes and contents.
 With a tree of links to each file of the two checkouts, the binary runs in the directory that holds the files.
 In a repository whose `HEAD` names no commit, as the launcher's scratch repository, the passing binary still gets `SKEW PASS` and the script names no `.sum` file; as a control, a copy that keeps the lines of `git status` that compare the index with `HEAD` fails it with exit status 3 and names the `go.sum` of both checkouts.
 A binary that changes the tracked `packages/envoy/go.sum` of a writable Dispatch checkout fails with exit status 3, and the script names that file alone as `dispatch:  M packages/envoy/go.sum`, and so does a Dispatch checkout whose `go.sum` differs from its commit.

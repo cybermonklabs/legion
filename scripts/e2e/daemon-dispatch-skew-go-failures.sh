@@ -30,7 +30,7 @@ read -r -d '' program <<'JQ' || true
   | def failed_build($name):
       ($events | map(select(.Action == "fail" and .Test == null and .Package == $name)) | .[0] // {}).FailedBuild;
     if $part == "tested" then
-      if ($packages | index($package)) != null then "failed" else ($terminal[$package] // "none") end
+      "\(if ($packages | index($package)) != null then "failed" else ($terminal[$package] // "none") end) \($packages + $builds | length)"
     elif $part == "summary" then
       ($packages[] | "FAILED package \(.)\(if failed_build(.) then ", at the build of \(failed_build(.))" else "" end)"),
       ($builds[] | "FAILED build of \(.)")
@@ -46,11 +46,12 @@ read -r -d '' program <<'JQ' || true
     end
 JQ
 
-tested=none
+tested=none failed=0
 awk '/^RESULT /' "$log"
 if [[ -e $events ]]; then
-  tested=$(jq -Rrs --arg part tested --arg status "$status" --arg package "$package" "$program" "$events")
-  jq -Rrs --arg part summary --arg status "$status" --arg package "$package" "$program" "$events"
+  found=$(jq -Rrs --arg part tested --arg status "$status" --arg package "$package" "$program" "$events")
+  tested=${found% *} failed=${found##* }
+  [[ $failed == 0 ]] || jq -Rrs --arg part summary --arg status "$status" --arg package "$package" "$program" "$events"
 fi
 if [[ $status != 0 && $tested != failed ]]; then
   line=$(PACKAGE=$package awk '
@@ -69,7 +70,7 @@ if [[ $status != 0 && $tested != failed ]]; then
   fi
 fi
 {
-  if [[ -e $events ]]; then jq -Rrs --arg part blocks --arg status "$status" --arg package "$package" "$program" "$events"; fi
+  if [[ $failed != 0 ]]; then jq -Rrs --arg part blocks --arg status "$status" --arg package "$package" "$program" "$events"; fi
   awk '/^=== output of failed / {on = 1} on {print} /^=== end of / {on = 0}' "$log"
 } | awk -v keep=30 '
   /^=== (output of failed|package|build of) / {on = 1; n = 0; print; next}
