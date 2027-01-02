@@ -108,7 +108,7 @@ func (b *moveBench) holderAsHeard(t *testing.T, role string) map[string]string {
 	t.Helper()
 	heard := map[string]string{}
 	for _, asks := range []*session{b.p.private, b.p.open} {
-		status, body := b.p.call(t, asks, http.MethodGet, "/v1/roles/"+role, nil)
+		status, body, _ := b.traffic.call(func() (int, []byte) { return b.p.call(t, asks, http.MethodGet, "/v1/roles/"+role, nil) })
 		var found listenerwire.RoleHolder
 		require.NoError(t, json.Unmarshal(body, &found), "%d %s", status, body)
 		heard[asks.identity] = found.Holder
