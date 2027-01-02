@@ -74,7 +74,8 @@ class Record(TypedDict):
     """For each of `dirs`, the names that the stage itself made there."""
     others_in: dict[str, list[str]]
     """The directories that the stage made and then listed, each with the names that it made there.
-    Where nothing is there it makes them again and sees the same, so what counts are other names."""
+    Where nothing is there it makes them again and sees the same, so what counts are other names.
+    Not one that it removed before it made it: what others put there is gone before it looks."""
     variables: list[str]
     searched: list[str]
     """The names of programs that were looked for along `PATH`. What counts is where it leads."""
@@ -298,6 +299,8 @@ class Seen:
         self.of_process: set[str] = set()  # of both, what each later stage says for itself
         self.is_deaf = False  # a program ran that nobody heard
         self.removed: set[str] = set()
+        self.emptied: set[str] = set()  # those that it took away before it made a directory there
+        self.indexes: set[str] = set()  # what SQLite keeps beside a database while that is open
         # The names in a directory before the stage changed them, if they were those of its begin.
         self.names: dict[str, dict[str, str] | None] = {}
         # When things were as it saw them, if that is another moment than its begin.
@@ -858,6 +861,8 @@ class Seen:
         self._changes(path)
         self.stands.clear()  # one of them can be below it
         self.removed.add(path)
+        if path not in self.folders:
+            self.emptied.add(path)
         self._can_be_listed(path)
 
     def _can_be_listed(self, path: str) -> None:
@@ -1858,7 +1863,8 @@ def _hear_path(seen: Seen, kind: str, path: str, look: _Look | None = None) -> N
     if _places.is_installed(path + "/"):
         return
     if path.endswith("-shm") and path[:-4] + "-wal" in seen.reads:
-        return  # only an index of what SQLite reads there, and readers write into it
+        seen.indexes.add(path)  # of what SQLite reads there, and readers write into it
+        return
     if (
         path in seen.hollow
     ):  # Python said what SQLite reads, and here its own code is heard doing it
@@ -2182,6 +2188,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         path
         for path in seen.lists
         if path not in _dirs and counts.is_in_folders(path) and is_kept_there(path) and there(path)
+        if not _is_emptied(seen, path)
     ]
     # It asked for one that was not there. Then its own output made it, so it is there in each run,
     # and the stage would see what others have in it.
@@ -2431,12 +2438,19 @@ def _by_name(names: Names) -> dict[str, str | None]:
     return found
 
 
+def _is_emptied(seen: Seen, path: str) -> bool:
+    """Whether what others put into this directory goes before the stage makes it and looks."""
+    while path and path not in seen.emptied:
+        path = path.rpartition("/")[0]
+    return path != ""
+
+
 def _found_in(seen: Seen, dirs: list[str], own_dirs: list[str]) -> dict[str, dict[str, str] | None]:
     """The names that the stage was given in each of these that changed since then, or None where
     nothing was there. Of what it changed there itself, what is there now counts: it would see that
     again. And where the directory is its own, it is there in each run."""
     found = dict[str, dict[str, str] | None]()
-    own = seen.changed() if dirs or own_dirs else set[str]()
+    own = seen.changed() | seen.indexes if dirs or own_dirs else set[str]()
     makes = own.union(own_dirs)
     for path in (*dirs, *own_dirs):
         lists = [*_earlier.given.get(path, ()), *seen.given.get(path, ())]

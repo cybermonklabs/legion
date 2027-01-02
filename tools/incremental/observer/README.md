@@ -114,6 +114,10 @@ recorder looks (`src/order.rs`). So the record has what the unit saw in either o
 one is made. To open a pipe with a name is such a call, and there nobody waits. Any other wait ends after five seconds: the record names
 it, and no call of that unit waits again.
 
+The recorder also notes what a call makes, writes to, moves or takes away before the kernel does that, and the kernel can refuse it. Once the
+recorder knows that, it takes back what it noted, and what the unit read there before is looked at again at the end. If another call of the
+unit used the place in between, nobody can say what that one found, and the unit has the gap `moved`.
+
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
@@ -218,19 +222,44 @@ lacked something, it can have missed more than that one look. So then it is the 
 
 | Way | Where | What it costs |
 | --- | --- | --- |
-| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range`: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
+| seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range` | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
-That is the stop alone. With what the recorder does in it, work that only asks for files takes many times as long as without a
-recorder, and the more so the more of it runs at once, since two threads serve all units of one plug-in. The worst case known are
-C files of one line and six headers each, compiled by `gcc -O1 -c` as units of one plug-in (medians of 8 runs of each, by turns):
+That is the stop alone. What the recorder does in it comes on top: 20 to 30 µs of its processor time for a call on average, and about as
+much by the clock where two threads serve many processes at once. So **the price follows how many calls stop in each second of the
+work, and not how long the work is**. The aim is at most 10 % by the clock for each test target. Medians, by turns with and without:
 
-| Files | `make` | Watched | |
-| --- | --- | --- | --- |
-| 240, 8 at once | 1.7 s | 9.4 s | 5.6 times as long |
-| 600, 30 at once | 1.5 s | 25 s | 17 times as long |
+| Work | Calls that stop in a second of work | Without | Watched | |
+| --- | --- | --- | --- | --- |
+| The 95 test files of a project under Bun, as one target | about 500 | 133.6 s | 135.8 s | 1.7 % longer, and 9.7 % more processor time |
+| 30 of these files, without the one that takes longest | not counted | 17.8 s | 20.3 s | 15 % longer |
+| A Lean module of 28 units, built from nothing, with the recorder on its 18 native steps | about 16,000 in these steps | 2.20 s | 2.69 s | 22 % longer |
+| 153 Go tests, each a unit, which start `git` and other programs, 30 at once | about 35,000 | 11.1 s | 88 s | 8 times as long |
+| 240 C files of one line and six headers, `gcc -O1 -c`, 8 at once | about 27,000 | 1.7 s | 9.4 s | 5.6 times as long |
+| 600 of them, 30 at once | about 27,000 | 1.5 s | 25 s | 17 times as long |
 
-Such a compile makes about 2,000 calls that stop, and little else. Work that computes loses less.
+**So the aim is met for the first row alone.**
+
+- **Bun:** the stops are not what costs there. They take half a second of the 25 that the recorder adds. Under it the main threads of the
+  program move from one processor to another 1,872 times and not 107 times, and why is not known yet. By `ptrace` the same work has
+  2.9 % more processor time, and the 30 files take 9 % longer.
+- **Lean:** of the 0.89 s of processor time that come on top, the stops take 0.27 s. Most of the rest is a fixed price: in a build that
+  starts with an empty store, the 18 records take 590 ms, and 506 ms of them are the one read of 211 files of the toolchain with 619 MB.
+  In a project of 22,340 units with 529 such steps all records together take 4.0 s of a build of 761 s.
+- **Work that starts many other programs** is the worst case known. In the 153 tests 3.2 million calls stop, and only one in seven of
+  them notes something new. Such a program looks at hundreds of files at its start and does little else. A quarter of the stops are
+  handlers for signals (`rt_sigaction`), of which a program in Go sets 50 at its start; they are the cheapest ones and take 5 % of
+  the time. More threads do not help: two serve all units of one plug-in, from four units at once on they are busy all the time, and more of them wait
+  for each other (4 threads 82 s, 8 threads 88 s, 16 threads 108 s). So such work is to be kept by what its own language says of it,
+  as the plug-in for Go tests does.
+
+Where the kernel can refuse a call that changes something, its thread stops once more behind it. Against the recorder that did this for
+fewer calls, the 153 Go tests have 7,008 more stops of 3.19 million, and the Lean module 27. By the clock the module takes between 1 % less
+and 2.5 % more than with that recorder, and for the Go tests eight rounds by turns gave no verdict. Where such a call is refused and another
+thread used the same place meanwhile, the record has a gap. That never came in these Go tests, in the Lean module and in the 95 files under
+Bun.
+
+Nobody has the recorder on who does not ask for it.
 
 Each directory on the way to a file is looked at when a unit first comes there and once more when the unit ends, since only its two
 times say that a stranger moved it away and back. Without that a wrong result could be kept, so its price is accepted. A Lean project
@@ -276,8 +305,11 @@ How a signal ends no such call (`src/guard.rs`):
 - The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
   `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
   Nobody knows how long such a call had waited by the first of these signals, so from then on it has its whole time once more, however
-  many of them come: it ends after up to twice its time. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its
-  whole time again after each.
+  many of them come: it ends after up to twice its time. Where that time stands in the program's memory (`epoll_pwait2`,
+  `io_getevents`, `semtimedop`, `rt_sigtimedwait`), the recorder does not change it, and the kernel begins with the whole of it after
+  each signal: such a call ends after up to three times its time. Measured: one of 0.4 seconds, with signals after 0.3 and 0.65
+  seconds, took 1.05 seconds. A call that waits on a socket with a time of its own (`SO_RCVTIMEO`) has its whole time again after
+  each.
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
@@ -336,6 +368,11 @@ goes on. Six looks (a stat, a read, a listing, a link on the way, a directory ab
 recorder's yes and the kernel's answer until the other unit has made its change. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
 pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
 
+`src/refused.rs` does the same for what the kernel refuses or gives: two or three calls of a unit for one name, each with each answer of the
+kernel, and somebody else who writes there at each moment. What is right it asks of the kernel: the same calls, alone, at each start at
+which the record holds. A run takes the orders in which a planted fault was found, and a fixed share of the others.
+`REFUSED_PART=1/48 cargo test --lib refused::` takes the first of 48 parts of all orders, and of forty for each group of three calls.
+
 ## What it does not do
 
 - **x86-64 Linux only.** The call numbers and the filter in `src/filter.rs` are of that machine, and `src/trace.rs` reads
@@ -377,6 +414,7 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
   types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
   Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
+  A terminal that it opens for reading by its name (`/dev/pts/3`) is such a gap too, whoever has it.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
@@ -424,8 +462,14 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
     answer where somebody has the file open for writing at the end and nobody had at the look. If that one has let go of it by
     then, or another unit read the file before and its digest is known, such a change goes unnoticed.
   - A writer on another machine that shares the mount is seen only by the time of the file.
-- **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
-  there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
+- **A stranger who writes to what a unit wrote.** What a unit wrote itself, or opened to write there, is no question of it, so nobody waits
+  for the clock there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
+- **Who comes to the unit.** If a program outside the work sends something to a server or a socket that the unit opened, or writes into its
+  named pipe or into a terminal that the unit made (`/dev/ptmx`), the unit reads that and the record does not say so. It is the same
+  where such a program puts its own server in the place of the unit's in the instant after the unit made it.
+  Nobody comes there where the recorder is started in a network of its own (`unshare --map-root-user --net`, with `lo` up) and the
+  unit has its sockets and pipes in a directory that no other user may enter. A terminal of its own can only be opened by the same user
+  and by root.
 - **A stranger who writes to a file in the instant before the unit moves it or writes to it.** The recorder looks before the kernel makes
   a call. Where the unit takes away or moves what it did not make, the recorder asks afterwards what the kernel gave. So it notices that
   somebody took the file away in between, or put one where none was. The kernel does not say what was in the file by then. If a stranger

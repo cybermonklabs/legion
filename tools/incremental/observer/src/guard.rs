@@ -185,8 +185,9 @@ impl Guard {
     /// The recorder has taken this call and lets it go on. Says whether it can wait.
     pub fn takes(&self, tid: i32, nr: i32, args: [u64; 6], next: u64) -> bool {
         let nr_ = c_long::from(nr);
-        let can_wait =
-            WAITS.contains(&nr_) || FROM_A_DESCRIPTOR.contains(&nr_) || OPENS.iter().any(|(open, ..)| *open == nr_);
+        let can_wait = WAITS.contains(&nr_)
+            || FROM_A_DESCRIPTOR.iter().any(|(reads, _)| *reads == nr_)
+            || OPENS.iter().any(|(open, ..)| *open == nr_);
         let mut taken = lock(&self.shared.taken);
         if can_wait {
             taken.insert(tid, (nr, args, next));

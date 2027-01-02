@@ -26,7 +26,7 @@ from typing import Any, cast
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _explain, _library, _stage
+from incremental_watch import _explain, _library, _places, _stage
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -309,6 +309,23 @@ def test_who_reads_a_database_changed_nothing_that_another_stage_sees(
             other.execute("select * from words").fetchall()
         for record in stages(*[OF_A_DATABASE + f"read({name!r})" + more] * 2):
             assert (record["own_changed"], record["unheard"]) == ([], [])
+
+
+@pytest.mark.parametrize("is_there", [False, True])
+def test_the_index_of_an_open_database_is_no_name_of_others(is_there: bool, root: pathlib.Path, stages: Stages) -> None:
+    """SQLite takes it away as the stage closes the database, so each run would begin another one."""
+    if is_there:
+        (root / "base").mkdir()
+    more = """
+os.makedirs("base", exist_ok=True)
+with connect("base/words.db") as base:
+    base.execute("pragma journal_mode=wal")
+    base.execute("create table words (word)")
+    base.commit()
+    assert "words.db-shm" in os.listdir("base")
+"""
+    (record,) = stages(OF_A_DATABASE + more)
+    assert record["found_in"] == {"base": _places.answer_of_names({})}
 
 
 @pytest.mark.parametrize("mode", ["wal", "delete"])
