@@ -99,6 +99,7 @@ func (t *mintedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	signed := r.Clone(r.Context())
 	signed.Header.Set("DPoP", proof)
+	// arch: sends id=broker-dispatch-proxy in="Secrets broker" to="Dispatch server" via="HTTP or HTTPS" crosses="Artifact review submissions carried by the broker proxy" direction="two-way" when="the approve binding in BROKER_PROFILES_FILE"
 	return t.base.RoundTrip(signed)
 }
 

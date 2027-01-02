@@ -8,9 +8,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles/rolestest"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,7 +18,7 @@ const perPod = gcp.DispatchConnectionsPerPod
 
 const exampleMaxConnections = 900
 
-const previousReplicasNamesNoWorkload = "connectionBudget.previousReplicas.%s names no workload: its keys are server, for the single app or the api entry, and the name of each other role entry"
+const previousReplicasNamesNoWorkload = "connectionBudget.previousReplicas.%s names no workload: its keys are server, for the single app or the api entry, the name of each other role entry, and signInFrontend's name"
 
 func exampleConnectionBudget(server, otherDatabases int) *gcp.DispatchConnectionBudgetArgs {
 	return &gcp.DispatchConnectionBudgetArgs{

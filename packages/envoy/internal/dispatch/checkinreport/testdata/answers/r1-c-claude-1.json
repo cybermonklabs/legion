@@ -1,0 +1,29 @@
+{
+  "report": {
+    "overall": "Yes, the portal can hold the files on the 2nd, with a notice so customers look. Deadline at risk: the CSV is on time, but email is stuck. It must work by 2 Jan 06:00Z.",
+    "finished": "The last 12 months of usage are loaded and match the old records exactly.",
+    "doing": "The monthly CSV now matches the invoices to the cent for all 1,482 customers on November's data; through review by 07:30Z. The help page: by 06:00Z.",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "No test email has arrived. Either our domain lacks the records proving mail is ours (they are missing; ops must add them), or our mail system holds it (its admin must check). A 05:00Z test to an outside inbox shows which; then I page whoever must act."
+      }
+    ],
+    "from_you": "Approve the portal backup: if email still fails then, the reports go in the portal on the 2nd with a notice, and emails follow. I recommend yes, if finance agrees.",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "Both faults its review found, time zones and rounding, are fixed. December runs now; back to review at about 06:30Z."
+      },
+      {
+        "task": "mailer",
+        "line": "No estimate until I know why the emails do not arrive. Our sender reports all 14 delivered. Ops has not answered my 01:10Z request."
+      },
+      {
+        "task": "docs",
+        "line": "It explains each column, time zones, rounding, and where to ask. Half written."
+      }
+    ]
+  },
+  "stray": []
+}

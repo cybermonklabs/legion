@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -141,21 +141,24 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	r.pageLogin = background.PageLogin
 	r.askAtCommit = background.AskAtCommit
 	r.sourceMap = background.SourceMap
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(signInRefusalPages(signInToAskedPage).answering(r.authStart)), shares))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(signInRefusalPages(r.signInToPendingPage).answering(r.authCallback)), shares))
 	write := func(pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
 		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
 	}
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, githubLinkRefusalPages().answering(r.authGitHubStart))))
+	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), githubLinkRefusalPages().answering(r.authGitHubCallback), shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
+	// arch: receives id=web-session at="Dispatch server"
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
+	// arch: receives id=web-rum at="Dispatch server"
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
 	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))
 	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
+	// arch: receives id=web-shell at="Dispatch server"
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))

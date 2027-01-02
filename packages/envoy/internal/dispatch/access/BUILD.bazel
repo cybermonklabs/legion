@@ -39,6 +39,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
@@ -104,6 +105,7 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/frameprojects",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asof",

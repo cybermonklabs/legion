@@ -775,7 +775,7 @@ func TestFollows_LO11_AFollowAndAnEndOutliveAStopAfterEachStep(t *testing.T) {
 					w.happens("the program starts again")
 				}
 				w.settles()
-				isHeard := slices.Contains(w.heard, "taken on "+shortTopics(run.topic)+": "+changedElsewhere)
+				isHeard := slices.Contains(w.heard, "taken on "+shortTopics(run.topic)+": "+ChangedElsewhere)
 				isMoved := w.cameBy != 0
 				host, service := slices.Contains(w.disk.saved.topics, run.topic), slices.Contains(w.topics, run.topic)
 				if w.wrong != "" || host != service || !run.ends && !host || run.ends && host && !isHeard && !isMoved {

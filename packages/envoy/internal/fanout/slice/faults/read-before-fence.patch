@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
 --- a/packages/envoy/internal/fanout/slice/takeover.go
 +++ b/packages/envoy/internal/fanout/slice/takeover.go
-@@ -97,11 +97,8 @@
+@@ -101,11 +101,8 @@
  // slice's place, waits, and goes on by itself. It returns ErrStoreChanged where a store changes meanwhile.
  func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
  	cfg = cfg.withDefaults()
@@ -12,16 +12,16 @@ diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/i
 -	start := Start{Owner: owner, Taken: time.Now()}
 +	start := Start{Taken: time.Now()}
 +	var err error
+ 	start.steps.began = start.Taken
  	if start.entries, err = newEntries(d.Mailboxes, cfg.Slice); err != nil {
  		return Start{}, err
+@@ -128,6 +125,9 @@
  	}
-@@ -122,6 +119,9 @@
- 		return Start{}, err
- 	}
+ 	start.steps.done("stores")
  	if err := start.readKept(ctx, cfg, d); err != nil {
 +		return Start{}, err
 +	}
 +	if start.Owner, err = d.Claim(ctx, cfg.Slice); err != nil {
  		return Start{}, err
  	}
- 	if err := start.awaitLook(ctx, cfg, d); err != nil {
+ 	start.steps.done("rows")

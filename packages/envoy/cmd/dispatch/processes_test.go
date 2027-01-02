@@ -202,7 +202,7 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 }
 
 func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string) (string, error) {
-	path := "/api/v1/artifacts/" + artifactID + "/text"
+	path := "/api/v2/artifacts/" + artifactID + "?include=text"
 	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
 	if err != nil {
 		return "", fmt.Errorf("GET %s: %w", path, err)
@@ -337,6 +337,7 @@ const unpublishedEventPredicate = `published_at is null and (payload ->> 'pendin
 
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
+	waitForEveryOrderPublished(t, database)
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
 		var unpublished int
@@ -347,6 +348,18 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 			return fmt.Sprintf("count unpublished events: %v", err), false
 		}
 		return fmt.Sprint(unpublished), unpublished == 0
+	})
+}
+
+func waitForEveryOrderPublished(t *testing.T, database *store.Store) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the publisher to have stored the event of each project order that a write asked for (the orders last counted)", func() (string, bool) {
+		var waiting int
+		if err := database.Pool.QueryRow(reading, `select count(*) from delivery_rank_order_wakes`).Scan(&waiting); err != nil {
+			return fmt.Sprintf("count the orders asked for: %v", err), false
+		}
+		return fmt.Sprint(waiting), waiting == 0
 	})
 }
 

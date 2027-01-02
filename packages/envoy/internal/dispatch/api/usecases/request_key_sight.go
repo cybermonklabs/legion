@@ -86,7 +86,7 @@ var (
 // answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row that doesn't exist
 // does too, and any difference would tell the two apart. So does a kept 404 of a route whose target that gate judges, and
 // of a result: it says only that the row of the path isn't there.
-func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
+func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey, state core.KeyState) bool {
 	names, refused := KeptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
 	if names == routing.KeptMarks && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {
 		return false
@@ -103,7 +103,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held):
+	case notThere && names != routing.KeptReminder, state == core.KeyAnswered && route.JudgesStoredSuccess(held):
 	case ofResult && (refused || names == routing.KeptDryRun):
 		err = s.refuseUnplacedCheck(r)
 	case requestkit.SightReadsPathRow(mounted.Sight) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):

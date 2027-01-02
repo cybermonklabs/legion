@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/checks` takes `as_of`, and answers the checks of the issue as they
+  stood at that time: the same checks, results and retractions, with the same members left out, as
+  `GET /api/v1/issues/{key}/results` answers then. `limit`, `offset` and `total` count the checks of
+  that time. `at` beside a past time is 400 `AS_OF_NOT_SERVED`, as it is there.
+time: 2027-01-02T03:45:00Z
+custom:
+  Issue: INFRA-10471

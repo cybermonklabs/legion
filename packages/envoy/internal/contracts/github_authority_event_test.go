@@ -21,9 +21,12 @@ func authorityAction(t *testing.T, name, action string) map[string]any {
 }
 
 type authorityCase struct {
-	event, action string
-	body          map[string]any
-	want          GitHubAuthorityEvent
+	event, action      string
+	name               string
+	body               map[string]any
+	repository         string
+	previousRepository string
+	want               GitHubAuthorityEvent
 }
 
 func installationAccount(body map[string]any) string {
@@ -35,6 +38,16 @@ func installationAccount(body map[string]any) string {
 
 func TestGitHubAuthorityEventNormalizerPublishesEachAuthorityAction(t *testing.T) {
 	t.Parallel()
+	renamed := readGitHubEvent(t, "repository.renamed.provider-example.json")
+	mapValue(renamed["repository"])["full_name"] = "CanonicalOrg/New-Name"
+	caseRenamed := readGitHubEvent(t, "repository.renamed.provider-example.json")
+	mapValue(caseRenamed["repository"])["full_name"] = "OctoCoders/HELLO-World"
+	transferredOrganization := readGitHubEvent(t, "repository.transferred.provider-example.json")
+	previousOwner := mapValue(nested(transferredOrganization, "changes", "owner", "from"))
+	previousOwner["organization"] = mapValue(transferredOrganization["repository"])["owner"]
+	delete(previousOwner, "user")
+	mapValue(transferredOrganization["repository"])["full_name"] = "ReceivingOrg/Canonical-Name"
+	transferredOrganization["organization"] = map[string]any{"login": "UnrelatedOrg"}
 	cases := []authorityCase{
 		{event: "installation", action: "deleted", body: readGitHubEvent(t, "installation.deleted.provider-example.json"),
 			want: GitHubAuthorityEvent{Kind: "installation", InstallationID: 2, RepositoryIDs: []int64{1296269}}},
@@ -44,6 +57,27 @@ func TestGitHubAuthorityEventNormalizerPublishesEachAuthorityAction(t *testing.T
 			want: GitHubAuthorityEvent{Kind: "installation_repositories", InstallationID: 2, RepositoryIDs: []int64{1296269}}},
 		{event: "github_app_authorization", action: "revoked", body: readGitHubEvent(t, "github_app_authorization.revoked.provider-example.json"),
 			want: GitHubAuthorityEvent{Kind: "github_app_authorization", GitHubUserID: 1}},
+		{event: "repository", action: "renamed", name: "repository.renamed provider example",
+			body:       readGitHubEvent(t, "repository.renamed.provider-example.json"),
+			repository: "Octocoders/Hello-World", previousRepository: "Octocoders/Hello-World",
+			want: GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853261}, InstallationID: 1}},
+		{event: "repository", action: "renamed", name: "repository.renamed uses canonical full_name",
+			body: renamed, repository: "CanonicalOrg/New-Name", previousRepository: "CanonicalOrg/Hello-World",
+			want: GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853261}, InstallationID: 1}},
+		{event: "repository", action: "renamed", name: "repository.renamed retains case-only spelling",
+			body: caseRenamed, repository: "OctoCoders/HELLO-World", previousRepository: "OctoCoders/Hello-World",
+			want: GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853261}, InstallationID: 1}},
+		{event: "repository", action: "transferred", name: "repository.transferred from user",
+			body:       readGitHubEvent(t, "repository.transferred.provider-example.json"),
+			repository: "Octocoders/Hello-World", previousRepository: "octocat/Hello-World",
+			want: GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853261}}},
+		{event: "repository", action: "transferred", name: "repository.transferred from organization uses canonical full_name",
+			body: transferredOrganization, repository: "ReceivingOrg/Canonical-Name", previousRepository: "Octocoders/Canonical-Name",
+			want: GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853261}}},
+		{event: "repository", action: "privatized", name: "repository.privatized ignores prior-name-looking changes",
+			body:       authorityAction(t, "repository.renamed.provider-example.json", "privatized"),
+			repository: "Octocoders/Hello-World",
+			want:       GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853261}, InstallationID: 1}},
 		{event: "installation", action: "created", body: readGitHubEvent(t, "installation.created.provider-example.json"),
 			want: GitHubAuthorityEvent{Kind: "installation", InstallationID: 957387, RepositoryIDs: []int64{186853002}}},
 		{event: "installation", action: "new_permissions_accepted", body: readGitHubEvent(t, "installation.new_permissions_accepted.provider-example.json"),
@@ -55,10 +89,14 @@ func TestGitHubAuthorityEventNormalizerPublishesEachAuthorityAction(t *testing.T
 	}
 	for _, action := range []string{"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"} {
 		cases = append(cases, authorityCase{event: "repository", action: action, body: authorityAction(t, "repository.privatized.provider-example.json", action),
-			want: GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853002}}})
+			repository: "Codertocat/Hello-World", want: GitHubAuthorityEvent{Kind: "repository", RepositoryIDs: []int64{186853002}}})
 	}
 	for _, tc := range cases {
-		t.Run(tc.event+"."+tc.action, func(t *testing.T) {
+		name := tc.name
+		if name == "" {
+			name = tc.event + "." + tc.action
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			envelopes := authorityEnvelopes(t, tc.event, tc.body)
 			if len(envelopes) != 1 {
@@ -67,14 +105,25 @@ func TestGitHubAuthorityEventNormalizerPublishesEachAuthorityAction(t *testing.T
 			if want := GithubSubject("unknown", "unknown", tc.event); tc.event != "repository" && envelopes[0].Topic != want {
 				t.Errorf("topic %q, want %q: the delivery names no repository", envelopes[0].Topic, want)
 			}
-			if want := GithubSubject("Codertocat", "Hello-World", "repository"); tc.event == "repository" && envelopes[0].Topic != want {
-				t.Errorf("topic %q, want %q", envelopes[0].Topic, want)
+			if tc.event == "repository" {
+				owner, repository, _ := strings.Cut(tc.repository, "/")
+				if want := GithubSubject(owner, repository, "repository"); envelopes[0].Topic != want {
+					t.Errorf("topic %q, want %q", envelopes[0].Topic, want)
+				}
 			}
 			if envelopes[0].PayloadSummary == "" || !strings.HasPrefix(envelopes[0].PayloadSummary, tc.event+" "+tc.action) {
 				t.Errorf("summary %q, want one that opens with %q", envelopes[0].PayloadSummary, tc.event+" "+tc.action)
 			}
+			flat := map[string]string{}
+			if err := json.Unmarshal([]byte(envelopes[0].Payload), &flat); err != nil {
+				t.Fatalf("the payload %s is no flat object of strings: %v", envelopes[0].Payload, err)
+			}
+			if flat["repo"] != tc.repository || flat["previous_repo"] != tc.previousRepository {
+				t.Errorf("payload repo %q, previous_repo %q; want %q, %q", flat["repo"], flat["previous_repo"], tc.repository, tc.previousRepository)
+			}
 			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
 			want := tc.want
+			want.Repository, want.PreviousRepository = tc.repository, tc.previousRepository
 			want.Action, want.Delivery = tc.action, envelopes[0].SourceEventID
 			if strings.HasPrefix(tc.event, "installation") {
 				want.Account = installationAccount(tc.body)
@@ -322,6 +371,8 @@ func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPay
 		{"a repository event whose id is zero", map[string]any{"kind": "repository", "action": "privatized", "repository_id": "0"}},
 		{"a repository event whose id is a number", map[string]any{"kind": "repository", "action": "privatized", "repository_id": 1}},
 		{"a repository event whose installation id is no id", map[string]any{"kind": "repository", "action": "privatized", "repository_id": "1", "installation_id": "one"}},
+		{"a repository event whose name is no string", map[string]any{"kind": "repository", "action": "renamed", "repository_id": "1", "repo": 7}},
+		{"a repository event whose previous name is no string", map[string]any{"kind": "repository", "action": "renamed", "repository_id": "1", "repo": "acme/widgets", "previous_repo": map[string]any{"name": "old"}}},
 		{"an installation event with no installation id", map[string]any{"kind": "installation", "action": "deleted", "repository_ids": "1"}},
 		{"an installation event whose list holds an empty id", map[string]any{"kind": "installation", "action": "deleted", "installation_id": "2", "repository_ids": "1,,3"}},
 		{"an installation event whose list holds a name", map[string]any{"kind": "installation_repositories", "action": "removed", "installation_id": "2", "repository_ids": "1,acme/widgets"}},
@@ -340,5 +391,50 @@ func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPay
 	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "removed", Delivery: "delivery", InstallationID: 2, Account: "octocat", RepositoryIDs: []int64{1296269, 7}}
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
+	}
+}
+
+func TestGitHubAuthorityEventDecoderPreservesRepositoryNamesAndOlderPayloads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name               string
+		payload            string
+		repository         string
+		previousRepository string
+	}{
+		{
+			name:               "current and previous names",
+			payload:            `{"kind":"repository","action":"renamed","repository_id":"186853261","installation_id":"1","repo":"CanonicalOrg/New-Name","previous_repo":"CanonicalOrg/Old-Name"}`,
+			repository:         "CanonicalOrg/New-Name",
+			previousRepository: "CanonicalOrg/Old-Name",
+		},
+		{
+			name:       "older payload with no previous name",
+			payload:    `{"kind":"repository","action":"renamed","repository_id":"186853261","installation_id":"1","repo":"CanonicalOrg/New-Name"}`,
+			repository: "CanonicalOrg/New-Name",
+		},
+		{
+			name:    "older payload with no repository names",
+			payload: `{"kind":"repository","action":"renamed","repository_id":"186853261","installation_id":"1"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			item := Envelope{
+				Source:        "github",
+				SourceEventID: "older-delivery",
+				Topic:         GithubSubject("Requested", "Alias", "repository"),
+				Payload:       tc.payload,
+			}
+			got, ok, err := DecodeGitHubAuthorityEvent(item)
+			want := GitHubAuthorityEvent{
+				Kind: "repository", Action: "renamed", Delivery: "older-delivery",
+				RepositoryIDs: []int64{186853261}, InstallationID: 1,
+				Repository: tc.repository, PreviousRepository: tc.previousRepository,
+			}
+			if err != nil || !ok || !reflect.DeepEqual(got, want) {
+				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
+			}
+		})
 	}
 }

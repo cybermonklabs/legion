@@ -2,6 +2,7 @@ package going
 
 import (
 	"fmt"
+	"maps"
 
 	"net/http"
 
@@ -60,31 +61,6 @@ func mutatingRoutes(routes []core.ApiRoute) map[string]bool {
 	return mutating
 }
 
-func servedAtV2(routes []core.ApiRoute) map[string]bool {
-	served := make(map[string]bool, len(routes))
-	for _, route := range routes {
-		if route.Version == core.ApiV2 {
-			served[route.Method+" "+route.Pattern] = true
-		}
-	}
-	return served
-}
-
-// UnservedTools names each address that a tool of the catalogue calls and that none of routes has.
-func UnservedTools(routes []core.ApiRoute) []string {
-	served := servedAtV2(routes)
-	var unserved []string
-	for tool, rows := range goingtools.WritesV2() {
-		for _, row := range rows {
-			if name := row.Method + " " + row.Pattern; !served[name] {
-				unserved = append(unserved, fmt.Sprintf("the tool %s calls %s, which no module serves", tool, name))
-			}
-		}
-	}
-	slices.Sort(unserved)
-	return slices.Compact(unserved)
-}
-
 func edgeFamilies() []string {
 	return append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...)
 }
@@ -106,16 +82,30 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-// BuildGoingCatalogueWith is the catalogue of the tools of table over routes. It leaves out a tool that
-// calls an address which none of routes has: a server composed of modules never starts with such a tool
-// (UnservedTools), and one without modules serves no operation.
 func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
 	return buildGoingCatalogueOf(toolspec.DispatchTools, routes, table)
 }
 
+func servedAtV2(routes []core.ApiRoute) map[string]bool {
+	served := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if route.Version == core.ApiV2 {
+			served[route.Method+" "+route.Pattern] = true
+		}
+	}
+	return served
+}
+
+func toolsServedBy(routes []core.ApiRoute, table map[string][]goingtools.Route) map[string][]goingtools.Route {
+	served, held := servedAtV2(routes), maps.Clone(table)
+	maps.DeleteFunc(held, func(_ string, rows []goingtools.Route) bool {
+		return slices.ContainsFunc(rows, func(row goingtools.Route) bool { return !served[row.Method+" "+row.Pattern] })
+	})
+	return held
+}
+
 func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
-	mutating := mutatingRoutes(routes)
-	served, unserved := servedAtV2(routes), map[string]bool{}
+	mutating, served := mutatingRoutes(routes), servedAtV2(routes)
 	families := edgeFamilies()
 	catalogue := core.GoingCatalogue{
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
@@ -142,7 +132,7 @@ func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute
 			name := row.Method + " " + row.Pattern
 			switch {
 			case !served[name]:
-				unserved[tool.Name] = true
+				refusals = append(refusals, fmt.Sprintf("%s: %s is no row of the route table", tool.Name, name))
 			case !mutating[name]:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no write of the route table", tool.Name, name))
 			}
@@ -193,14 +183,11 @@ func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute
 				Members:      row.Members,
 			})
 		}
-		if unserved[tool.Name] {
-			continue
-		}
 		catalogue.ByAction[tool.Name] = len(catalogue.ActionsForAPI)
 		catalogue.ActionsForAPI = append(catalogue.ActionsForAPI, entry)
 	}
 	for name := range table {
-		if _, held := catalogue.ByAction[name]; !held && !unserved[name] {
+		if _, held := catalogue.ByAction[name]; !held {
 			refusals = append(refusals, name+": no dispatch tool of that name (packages/contracts/src/dispatch-tools.ts)")
 		}
 	}

@@ -139,8 +139,10 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		late:     make(map[string]bool),
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
+		texts:    make(map[string]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
@@ -248,12 +250,14 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
+	texts        map[string]written
 	saved        map[string]bool
 	played       part
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	late         map[string]bool // the messages of the program's queue that came into the conversation after their turn
 	copies       map[string]*acpclient.Session
 	shells       []*shellRun
 	shell        *shellRun
@@ -457,6 +461,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.findWriters(r.settings.Conversation)
+	leftOut := r.leftOut()
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
@@ -481,6 +486,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.loseShells()
 	switch {
 	case r.interrupted():
+		r.calls.add(leftOut)
 		for i := range r.calls {
 			r.calls[i].owed = true
 		}
@@ -491,6 +497,21 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		r.announce()
 	}
 	return r.goOn()
+}
+
+func (r *runner) leftOut() []journal.Call {
+	program, keeps := r.program.(Unanswerer)
+	r.mu.Lock()
+	interrupted := r.interrupted()
+	r.mu.Unlock()
+	if !keeps || !interrupted {
+		return nil
+	}
+	open, err := program.Unanswered(r.settings.Conversation)
+	if err != nil {
+		r.log.Error("nobody can read which tool calls of the interrupted turn have no answer", "error", err)
+	}
+	return open
 }
 
 func (r *runner) goOn() error {

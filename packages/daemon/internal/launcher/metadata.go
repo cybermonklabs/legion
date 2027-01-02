@@ -336,6 +336,7 @@ func (s *metadataServer) token(w http.ResponseWriter, r *http.Request) {
 	source, err := s.tokenSource(scopes)
 	var token *oauth2.Token
 	if err == nil {
+		// arch: sends id=agent-google-identity in="Agents (their plugins and worker shim)" to="Other outside services" via="HTTP to a local metadata shim, then HTTPS" crosses="Worker workload assertion, token exchange, and service-account access token" direction="two-way" when="runtime.kubernetes.sandbox.microvm.metadata"
 		token, err = source.Token()
 	}
 	if err != nil {

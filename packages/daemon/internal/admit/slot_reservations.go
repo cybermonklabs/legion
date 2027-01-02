@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,9 +15,12 @@ import (
 
 type taskGrantChecksKey struct{}
 
+// ErrCapacityHoldsAdmission leaves the reservation for the next ordinary pass.
+var ErrCapacityHoldsAdmission = errors.New("provider capacity holds admission")
+
 // ReadTaskGrantChecks checks persisted reservations before an admission transaction opens.
 func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
-	if a.taskGrantCurrent == nil || len(reservations) == 0 {
+	if a.taskGrantCurrent == nil || len(reservations) == 0 || a.capacityBlocksAdmission() {
 		return ctx, nil
 	}
 	checked := make(map[string]int64, len(reservations))
@@ -28,6 +32,9 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		}
 		revision, err := a.taskGrantCurrent(ctx, reservation)
 		if err != nil {
+			if errors.Is(err, ErrCapacityHoldsAdmission) {
+				break
+			}
 			if ctx.Err() != nil {
 				return ctx, ctx.Err()
 			}

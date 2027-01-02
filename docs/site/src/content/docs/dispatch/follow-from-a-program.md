@@ -186,7 +186,18 @@ way for a topic that you took out still comes.
 ## Run one copy
 
 Run one copy of the program at a time, as `replicas: 1` and `strategy: Recreate` above do. Two copies under one account
-share one list and one place in it, so a message can go to either of them or to both.
+share one list and one place in it. So of two copies only the one that started last hands on messages. The older one
+says `a newer copy of this program runs`, and ends with an error after ten minutes.
+
+**To roll out a new version, start it as you started the old one.** The old copy can stop first, as with `Recreate`: what
+is sent in between waits for the new copy. Or the new copy can start first: the old one then stops handing on messages by
+itself, within about ten seconds. In those seconds a message can go to both.
+
+If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
+the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.
+
+A copy that is started again counts as the newest. So two copies that something starts again each time they end take the
+work from each other every ten minutes.
 
 ## When it does not work
 
@@ -196,9 +207,14 @@ share one list and one place in it, so a message can go to either of them or to 
 | `Envoy does not let in the account …` and it goes on trying | Ask whoever runs your deployment whether it knows the account's cluster or Google Cloud project. Envoy's login can also be down, and then the command gets in by itself later |
 | `Envoy does not let in the account …` and it ends | The line names the fault, such as an account that several programs share. Give the program an account of its own |
 | `no topic is left to follow` and it ends | The lines above it name the reason for each topic |
+| `a newer copy of this program runs` and it hands on nothing | Another copy started later under the same account. Stop one of the two. In a rollout that happens by itself |
+| `Envoy does not say whether a newer copy of this program runs` | Envoy cannot be reached, or its read service is older than the command. Ask whoever runs your deployment |
 | `the program has not taken …` | The program answers that message with something else than a 2xx status, or does not answer |
 
 ## If you run Envoy
+
+Update Envoy's read service, `envoy-catchup`, before the programs take a new `envoy-follow`. The command changes no topic
+until the read service says whether a newer copy of the program runs, and an older read service never says it.
 
 Wherever programs run, set `ENVOY_CATCHUP_OLD_MAIL_GIB` to 2 or more in each replica of Envoy's read service,
 `envoy-catchup`. One of them then reads old mail for all programs and agents. Two kinds of programs need it:

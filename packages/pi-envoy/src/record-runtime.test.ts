@@ -41,6 +41,7 @@ test("a save that waited behind an outage and is refused as it ends is told only
     manager,
     log: () => undefined,
     outage: recordsOutage({ show: (text) => told.push(text), stopping: () => false }),
+    lastAskAt: () => undefined,
   });
   await runtime.begin();
 

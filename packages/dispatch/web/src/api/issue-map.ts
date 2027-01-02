@@ -1,4 +1,4 @@
-import type { IssueMapResponse } from "@legion/contracts";
+import type { IssueMapResponse } from "@legion/contracts/dispatch-api-internal";
 import { queryOptions } from "@tanstack/react-query";
 
 import { EVENT_FRESH } from "../features/refs/reference-queries";

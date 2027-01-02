@@ -492,7 +492,7 @@ func (p *oncePrograms) tooLarge(t *testing.T) {
 	p.logHeld(t, issue.role, session)
 	items := p.shown(t, session)
 	requireShownOnce(t, items, comment)
-	leftOut := `"left_out":"suggestion; read the comment whole with GET /api/v1/comments/` + comment + `"`
+	leftOut := `"left_out":"suggestion; read the comment whole with GET /api/v2/comments/` + comment + `"`
 	for _, item := range items {
 		if commentIDIn(t, item) == comment && (!strings.Contains(item.Payload, leftOut) || strings.Contains(item.Payload, `\u0026\u0026`)) {
 			t.Errorf("the session was shown %.2000s, want the suggestion with its replacement left out and %s", item.Payload, leftOut)

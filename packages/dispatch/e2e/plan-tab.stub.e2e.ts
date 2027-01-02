@@ -20,7 +20,7 @@ The Plan tab shows the plan review's approval.
 
 const abortsUnanswered = knownMisses({
   project: "stub",
-  request: "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2FPLN-1%2Fsummary",
+  request: "GET //stub/api/v2/reference-reads?read=%2Fapi%2Fv1%2Fissues%2FPLN-1%2Fsummary",
   row: "the Plan view shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
 });
 

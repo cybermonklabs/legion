@@ -284,7 +284,7 @@ func (r *run) every(ctx context.Context, store *stores.Store) (uncopied, others 
 		_, found := slices.BinarySearch(others, session)
 		return found
 	})
-	uncopied = inLogOrder(ctx, uncopied, func(session string) uint64 { return rowNumber(ctx, r.clock, store, session) })
+	uncopied = inLogOrder(ctx, r.clock, uncopied, func(ctx context.Context, session string) uint64 { return rowNumber(ctx, r.clock, store, session) })
 	return uncopied, others, ctx.Err()
 }
 
@@ -298,7 +298,7 @@ func rowNumber(ctx context.Context, c clock.Clock, store *stores.Store, session 
 }
 
 func (r *run) byCopy(ctx context.Context, store *stores.Store, sessions []string) []string {
-	return inLogOrder(ctx, sessions, func(session string) uint64 {
+	return inLogOrder(ctx, r.clock, sessions, func(ctx context.Context, session string) uint64 {
 		if seq := copyNumber(ctx, r.clock, store, session); seq != 0 {
 			return seq
 		}

@@ -297,7 +297,7 @@ func (s *Store) owedIndexesOn(ctx context.Context, q Queryer) ([]OwedIndex, erro
 	if err != nil || len(owable) == 0 {
 		return nil, err
 	}
-	if stands, err := runnerTableStands(ctx, q, "public."+versionTable); err != nil || !stands {
+	if stands, err := TableStands(ctx, q, "public."+versionTable); err != nil || !stands {
 		return nil, err
 	}
 	versions, uniques := make([]int64, len(owable)), make([]bool, len(owable))
@@ -323,7 +323,9 @@ func (s *Store) owedIndexesOn(ctx context.Context, q Queryer) ([]OwedIndex, erro
 	return owed, nil
 }
 
-func runnerTableStands(ctx context.Context, q Queryer, table string) (bool, error) {
+// TableStands reads whether table stands, in a statement of its own: PostgreSQL resolves the names of a statement before its
+// conditions, so one that names a missing table fails.
+func TableStands(ctx context.Context, q Queryer, table string) (bool, error) {
 	var stands bool
 	if err := q.QueryRow(ctx, "select to_regclass($1) is not null", table).Scan(&stands); err != nil {
 		return false, fmt.Errorf("read whether %s stands: %w", table, err)
@@ -350,7 +352,7 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // though its index is built, so a hand drop makes it read again. RetireIndexes deletes both kinds
 // for retired indexes.
 func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
-	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
+	if stands, err := TableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
 		return nil, err
 	}
 	return s.declaredIndexes(ctx, s.Pool)

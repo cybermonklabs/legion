@@ -140,6 +140,8 @@ codex_config() {
     "model_provider = \($provider | tojson)",
     "approval_policy = \"never\"",
     "sandbox_mode = \"read-only\"",
+    "[features]",
+    "shell_snapshot = false",
     "[model_providers.\($provider)]",
     "name = \($provider | tojson)",
     "base_url = \($url | tojson)",
