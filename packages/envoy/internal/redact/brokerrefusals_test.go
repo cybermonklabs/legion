@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,6 +75,52 @@ func brokerRefusalCorpus(t *testing.T) []string {
 	return corpus
 }
 
+func olderBrokerRefusals(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/older-broker-refusals.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var older []string
+	if err := json.Unmarshal(raw, &older); err != nil || len(older) == 0 {
+		t.Fatalf("expected an older broker's refusals, found %d: %v", len(older), err)
+	}
+	current := brokerRefusalCorpus(t)
+	for i, row := range older {
+		if slices.Contains(current, row) {
+			t.Errorf("older broker refusal %d is in the current corpus too; remove it from testdata/older-broker-refusals.json", i+1)
+		}
+	}
+	return older
+}
+
+func TestBrokerDescriptionPrintsAnOlderBrokersRefusals(t *testing.T) {
+	for i, description := range olderBrokerRefusals(t) {
+		if BrokerDescription(description, corpusSession, corpusPerson) != description {
+			t.Errorf("older broker refusal %d was withheld", i+1)
+		}
+		if got := BrokerDescription(description, corpusSession, "other@example.com"); got == "" || got == description {
+			t.Errorf("older broker refusal %d did not replace the description naming another person", i+1)
+		}
+	}
+}
+
+func corpusRow(corpus []string, text string, form, codePrefix *regexp.Regexp) (string, string, string) {
+	for _, candidate := range corpus {
+		if candidate == text || strings.HasPrefix(candidate, text+" ") {
+			return candidate, "", ""
+		}
+		prefix, rest := oauthPrefixed(candidate)
+		if code, after, ok := strings.Cut(rest, ": "); ok && !form.MatchString(rest) && codePrefix.MatchString(code) && form.MatchString(after) {
+			prefix, rest = prefix+code+": ", after
+		}
+		if form.MatchString(rest) {
+			return candidate, prefix, rest
+		}
+	}
+	return "", "", ""
+}
+
 func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"demo"}`)) + "."
 	const split = "abc123def456.ghi789jkl012.mno345pqr678"
@@ -86,28 +133,27 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 	printed := func(description string) string {
 		return Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: description}, "http://127.0.0.1:1").Error()
 	}
-	corpus := brokerRefusalCorpus(t)
+	withheld := printed("a description\nwith a line break")
+	if strings.Contains(withheld, "line break") || !strings.Contains(withheld, "invalid_request") {
+		t.Fatalf("a description with a line break prints as %q, want it withheld and the code named", withheld)
+	}
+	current, older := brokerRefusalCorpus(t), olderBrokerRefusals(t)
 	codePrefix := regexp.MustCompile(`^[A-Za-z_]{1,32}$`)
 	for i, template := range refusalTemplates {
 		form := templateForm(template.text)
-		var row, before, body string
-		for _, candidate := range corpus {
-			if candidate == template.text || strings.HasPrefix(candidate, template.text+" ") {
-				row = candidate
-				break
-			}
-			prefix, rest := oauthPrefixed(candidate)
-			if code, after, ok := strings.Cut(rest, ": "); ok && !form.MatchString(rest) && codePrefix.MatchString(code) && form.MatchString(after) {
-				prefix, rest = prefix+code+": ", after
-			}
-			if form.MatchString(rest) {
-				row, before, body = candidate, prefix, rest
-				break
-			}
+		corpus, other := current, older
+		if template.olderBroker {
+			corpus, other = older, current
 		}
+		row, before, body := corpusRow(corpus, template.text, form, codePrefix)
 		if row == "" {
-			t.Errorf("refusal template %d, %.80q, matches no row of the broker's generated refusal corpus", i, template.text)
+			t.Errorf("refusal template %d, %.80q (older broker %t), matches no row of its broker's generated refusal corpus", i, template.text, template.olderBroker)
 			continue
+		}
+		if template.olderBroker {
+			if now, _, _ := corpusRow(other, template.text, form, codePrefix); now != "" {
+				t.Errorf("refusal template %d, %.80q, is marked as an older broker's and matches the current corpus", i, template.text)
+			}
 		}
 		if !template.general {
 			continue
@@ -119,8 +165,8 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 		for k := 1; k < len(slots)/2; k++ {
 			for _, credential := range credentials {
 				injected := before + body[:slots[2*k]] + credential + body[slots[2*k+1]:]
-				if got, want := printed(injected), `oauth2: "invalid_request" `+descriptionNotPrinted; got != want {
-					t.Errorf("the refusal %q prints %q, want the code alone", injected, got)
+				if got := printed(injected); got != withheld || strings.Contains(got, credential) || !strings.Contains(got, "invalid_request") {
+					t.Errorf("the refusal %q prints %q, want the code alone, as a withheld description %q prints", injected, got, withheld)
 				}
 			}
 		}

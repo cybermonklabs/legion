@@ -89,9 +89,10 @@ const (
 )
 
 type refusalTemplate struct {
-	text    string
-	general bool
-	code    string
+	text        string
+	general     bool
+	code        string
+	olderBroker bool
 }
 
 var refusalTemplates = []refusalTemplate{
@@ -148,6 +149,7 @@ var refusalTemplates = []refusalTemplate{
 	{text: "Token is not valid or has expired."},
 	{text: "No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key."},
 	{text: "{person}'s sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."},
+	{text: "{person} revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", olderBroker: true},
 	{text: "{person}'s sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`."},
 	{text: "{person}'s sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`."},
 	{text: "The machine login the subject token belongs to has ended."},
@@ -161,6 +163,8 @@ var refusalTemplates = []refusalTemplate{
 	{text: "Dispatch could not be asked whether the token's person sees the projects it names; try again."},
 	{text: "Dispatch could not be asked whether the token's person sees every public project; try again."},
 	{text: "Access to a project was lost while this request was decided; try again."},
+	{text: "Dispatch refused the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), or the broker could not read that file, so this broker cannot check the token's projects: its operator mounts the file and lists the broker's account as one Dispatch answers.", general: true},
+	{text: "Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind."},
 	{text: "The sign-in names no project, and its person {person} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'."},
 	{text: "Claim 'iss' from token names no issuer this broker's exchange takes."},
 	{text: "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."},
@@ -231,7 +235,10 @@ var refusalTemplates = []refusalTemplate{
 }
 
 var refusalForms = sync.OnceValue(func() []*regexp.Regexp {
-	before := `[A-Za-z_]{1,32}: |` + regexp.QuoteMeta(missingRequest+" ") + "|" + regexp.QuoteMeta(invalidGrant+" ")
+	before := `[A-Za-z_]{1,32}: `
+	for _, library := range [...]string{missingRequest, invalidGrant, brokerBusy, brokerFailed, invalidScope} {
+		before += "|" + regexp.QuoteMeta(library+" ")
+	}
 	var forms []*regexp.Regexp
 	for _, template := range refusalTemplates {
 		if template.general {

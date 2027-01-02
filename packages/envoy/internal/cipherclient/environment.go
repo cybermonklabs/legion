@@ -102,6 +102,23 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 // It refuses the pane and device-login identities, whose trades the broker takes only with the
 // pane's registered key and session or with the login's own key.
 func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) {
+	if err := refuseOwnKeyIdentity(getenv, program); err != nil {
+		return nil, err
+	}
+	return MachineIdentity(getenv)
+}
+
+// OwnKeyMachineKey is MachineKey for a program that proves its trades with a key of its own. It
+// refuses the pane and device-login identities as OwnKeyIdentity does, so it reads neither the
+// pane's registered key nor the login's key.
+func OwnKeyMachineKey(getenv func(string) string, program string) (*ecdsa.PrivateKey, error) {
+	if err := refuseOwnKeyIdentity(getenv, program); err != nil {
+		return nil, err
+	}
+	return MachineKey(getenv)
+}
+
+func refuseOwnKeyIdentity(getenv func(string) string, program string) error {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	var names string
 	switch kind {
@@ -110,9 +127,9 @@ func OwnKeyIdentity(getenv func(string) string, program string) (Source, error) 
 	case IdentityDeviceLogin:
 		names = "this machine's device login, whose trade must be proved with the login's own key"
 	default:
-		return MachineIdentity(getenv)
+		return nil
 	}
-	return nil, fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s or %s",
+	return fmt.Errorf("%s=%s names %s, and %s proves its trades with a key of its own; unset it for %s, or name %s, %s, %s or %s",
 		IdentityVar, kind, names, program, program, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
@@ -192,6 +209,9 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 }
 
 func deviceLoginSource(getenv func(string) string, client *http.Client) (*DeviceLoginIdentity, error) {
+	if err := requireDevicePersonTrade(getenv); err != nil {
+		return nil, err
+	}
 	broker, err := required(getenv, BrokerURLVar, IdentityDeviceLogin)
 	if err != nil {
 		return nil, err
@@ -206,6 +226,18 @@ func deviceLoginSource(getenv func(string) string, client *http.Client) (*Device
 	}
 	login.attempt = deviceLoginTradeAttempt(getenv(tradeAttemptVar))
 	return login, nil
+}
+
+func requireDevicePersonTrade(getenv func(string) string) error {
+	off, err := personTradeOff(getenv)
+	if err != nil {
+		return err
+	}
+	if off {
+		return fmt.Errorf("%s=off turns off every trade made as a person, and %s=%s trades this machine's device login as the person who approved it; unset one of them",
+			personTradeVar, IdentityVar, IdentityDeviceLogin)
+	}
+	return nil
 }
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {

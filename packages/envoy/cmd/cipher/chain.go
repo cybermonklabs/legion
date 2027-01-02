@@ -440,7 +440,7 @@ func machineSourceAt(ctx context.Context, base cipheraddr.Address, keep bool) (c
 			return nil, nil, &settingError{fmt.Errorf("%s=%s is not one agent-secrets takes: %s; set %s or %s, or unset it to find this machine's identity from the broker's settings",
 				cipherclient.IdentityVar, kind, why, cipherclient.IdentityMetadata, cipherclient.IdentityPool)}
 		}
-		identity, err := cipherclient.MachineIdentity(clientGetenv)
+		identity, err := cipherclient.OwnKeyIdentity(clientGetenv, "agent-secrets")
 		return identity, nil, err
 	}
 	if base.Empty() {

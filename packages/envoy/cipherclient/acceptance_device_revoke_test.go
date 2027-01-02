@@ -178,7 +178,7 @@ func TestRevokedDeviceCacheChild(t *testing.T) {
 	t.Parallel()
 	target := os.Getenv("TEST_REVOKED_DEVICE_ORIGIN")
 	if target == "" {
-		return
+		t.Fatal("TEST_REVOKED_DEVICE_ORIGIN is unset: this child runs only in the copy its parent test starts")
 	}
 	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{Getenv: os.Getenv, Origin: target})
 	if err != nil {

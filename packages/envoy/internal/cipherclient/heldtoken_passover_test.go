@@ -10,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
@@ -414,4 +416,327 @@ func TestEnrollmentCheckRequiresTheBrokersExact401(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Not parallel: rows set the process-wide metadata host.
+func TestHeldStateFollowsEachEvent(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		run  func(*testing.T) heldOutcome
+		want heldOutcome
+	}{
+		{"held past renewal, the identity read fails and may recover", heldMetadataRow(heldPastRenewal, func(w *heldWorld) {
+			w.metadata.mode.Store(metadataFails)
+		}), heldOutcome{status: http.StatusOK, sends: 1, cacheKeepsHeld: true}},
+		{"held past renewal, the broker refuses the refill for good", heldMetadataRow(heldPastRenewal, func(w *heldWorld) {
+			w.broker.refuse.Store(true)
+		}), heldOutcome{failed: true, final: true, tokenPosts: 1}},
+		{"refused for good, the identity read fails and may recover", heldMetadataRow(heldRefused, func(w *heldWorld) {
+			w.metadata.mode.Store(metadataFails)
+		}), heldOutcome{failed: true}},
+		{"another selection's refill failed, the identity read fails and may recover", heldMetadataRow(heldOtherSelectionFailed, func(w *heldWorld) {
+			w.metadata.mode.Store(metadataFails)
+		}), heldOutcome{failed: true, cacheKeepsHeld: true}},
+		{"held fresh, the origin refuses the token as not active", heldMetadataRow(heldFresh, func(w *heldWorld) {
+			w.refuseSent(0)
+		}), heldOutcome{status: http.StatusOK, sends: 2, tokenPosts: 1}},
+		{"held device login, the file holds another login with the same key", heldDeviceRow(true),
+			heldOutcome{failed: true, final: true, replaced: true}},
+		{"held device login, the file holds another login with another key", heldDeviceRow(false),
+			heldOutcome{failed: true, final: true, replaced: true}},
+		{"token file, the origin refuses it and the file is unchanged", heldTokenFileRow(false),
+			heldOutcome{status: http.StatusUnauthorized, sends: 1}},
+		{"token file, the origin refuses it and the file is replaced", heldTokenFileRow(true),
+			heldOutcome{status: http.StatusOK, sends: 2}},
+		{"broker outage, a second request waits behind the trade", heldOutageWaiterRow,
+			heldOutcome{failed: true, outage: true}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := row.run(t); got != row.want {
+				t.Errorf("got  %+v\nwant %+v", got, row.want)
+			}
+		})
+	}
+}
+
+type heldOutcome struct {
+	status                          int
+	failed, final, replaced, outage bool
+	sends, tokenPosts               int
+	cacheKeepsHeld                  bool
+}
+
+const heldOrigin = "https://example.test"
+
+type heldBroker struct {
+	url    string
+	posts  atomic.Int32
+	refuse atomic.Bool
+	outage atomic.Bool
+}
+
+func newHeldBroker(t *testing.T) *heldBroker {
+	t.Helper()
+	b := &heldBroker{}
+	b.url = newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != TokenPath || r.ParseForm() != nil {
+			http.NotFound(w, r)
+			return
+		}
+		n := int(b.posts.Add(1))
+		w.Header().Set("Content-Type", "application/json")
+		if b.outage.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"temporarily_unavailable"}`)
+			return
+		}
+		if b.refuse.Load() {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		_, answer := credentialAnswer(n, r.PostForm)
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	return b
+}
+
+type heldWorld struct {
+	cfg        SessionCredentialConfig
+	credential *SessionCredential
+	metadata   *metadataFixture
+	broker     *heldBroker
+	onRefuse   func()
+
+	mu      sync.Mutex
+	sent    []string
+	refused map[string]bool
+}
+
+func (w *heldWorld) serve(r *http.Request) (*http.Response, error) {
+	w.mu.Lock()
+	presented := r.Header.Get("Authorization")
+	w.sent = append(w.sent, presented)
+	refuse := w.refused[presented]
+	onRefuse := w.onRefuse
+	w.mu.Unlock()
+	if !refuse {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}
+	if onRefuse != nil {
+		onRefuse()
+	}
+	return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{"code":"` + oauthwire.TokenNotActiveCode + `"}`))}, nil
+}
+
+func (w *heldWorld) refuseSent(i int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.refused == nil {
+		w.refused = map[string]bool{}
+	}
+	w.refused[w.sent[i]] = true
+}
+
+func (w *heldWorld) sends() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.sent)
+}
+
+func (w *heldWorld) posts() int {
+	if w.broker == nil {
+		return 0
+	}
+	return int(w.broker.posts.Load())
+}
+
+func (w *heldWorld) request(t *testing.T) (int, error) {
+	return credentialCall(watchdogContext(t, 10*time.Second, "the request"), w.credential.Transport(roundTripFunc(w.serve)), heldOrigin+"/service")
+}
+
+func (w *heldWorld) start(t *testing.T) {
+	t.Helper()
+	w.credential = mustSessionCredential(t, w.cfg)
+	if status, err := w.request(t); err != nil || status != http.StatusOK || w.sends() != 1 {
+		t.Fatalf("setup request returned status %d with error %v after %d sends; want 200 from one send", status, err, w.sends())
+	}
+}
+
+func (w *heldWorld) cachedToken(t *testing.T) string {
+	t.Helper()
+	dir := w.cfg.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "legion", "tokens"))
+	if err != nil {
+		t.Fatal("read the session cache directory")
+	}
+	for _, file := range entries {
+		if strings.HasSuffix(file.Name(), ".lock") {
+			continue
+		}
+		var entry sessionCacheEntry
+		if json.Unmarshal(readCredentialFixture(t, filepath.Join(dir, "legion", "tokens", file.Name())), &entry) != nil {
+			t.Fatal("a session cache entry is not JSON")
+		}
+		return entry.Token.AccessToken
+	}
+	return ""
+}
+
+func (w *heldWorld) pastRenewal(t *testing.T) {
+	t.Helper()
+	w.credential.held.token.renewsAt = time.Time{}
+	if w.cfg.Getenv("XDG_RUNTIME_DIR") == "" {
+		return
+	}
+	path := onlySessionEntry(t, w.cfg.Getenv("XDG_RUNTIME_DIR"))
+	var entry sessionCacheEntry
+	if json.Unmarshal(readCredentialFixture(t, path), &entry) != nil {
+		t.Fatal("the session cache entry is not JSON")
+	}
+	entry.Token.RenewsAt = time.Now().Add(-time.Second)
+	writeCacheAuditEntry(t, path, entry)
+}
+
+func (w *heldWorld) event(t *testing.T, change func()) heldOutcome {
+	t.Helper()
+	held := w.cachedToken(t)
+	sends, posts := w.sends(), w.posts()
+	if change != nil {
+		change()
+	}
+	status, err := w.request(t)
+	var outage *UnavailableError
+	return heldOutcome{
+		status: status, failed: err != nil, final: IsFinalRefusal(err), replaced: errors.Is(err, ErrDeviceLoginReplaced),
+		outage: errors.As(err, &outage), sends: w.sends() - sends, tokenPosts: w.posts() - posts,
+		cacheKeepsHeld: held != "" && w.cachedToken(t) == held,
+	}
+}
+
+type heldState int
+
+const (
+	heldFresh heldState = iota
+	heldPastRenewal
+	heldRefused
+	heldOtherSelectionFailed
+)
+
+func heldMetadataRow(state heldState, change func(*heldWorld)) func(*testing.T) heldOutcome {
+	return func(t *testing.T) heldOutcome {
+		w := &heldWorld{metadata: newMetadataFixture(t), broker: newHeldBroker(t)}
+		env := metadataSessionEnv(t, w.broker.url, w.metadata)
+		env["XDG_RUNTIME_DIR"] = privateRuntimeFixture(t)
+		w.cfg = SessionCredentialConfig{Origin: heldOrigin, Session: sessionTradeName, Getenv: getenvOf(env)}
+		w.start(t)
+		if state != heldFresh {
+			w.pastRenewal(t)
+		}
+		if state == heldRefused {
+			w.broker.refuse.Store(true)
+			if _, err := w.request(t); !IsFinalRefusal(err) || w.sends() != 1 {
+				t.Fatalf("setup refill gave error %v after %d sends; want a final refusal and no send", err, w.sends()-1)
+			}
+		}
+		if state == heldOtherSelectionFailed {
+			writeRoleKey(t, env[KeyDirVar], testKey(t))
+			w.broker.outage.Store(true)
+			var outage *UnavailableError
+			if _, err := w.request(t); !errors.As(err, &outage) || IsFinalRefusal(err) || w.sends() != 1 {
+				t.Fatalf("setup refill for another selection gave error %v after %d sends; want the broker's outage and no send", err, w.sends()-1)
+			}
+			w.broker.outage.Store(false)
+		}
+		return w.event(t, func() { change(w) })
+	}
+}
+
+func heldDeviceRow(sameKey bool) func(*testing.T) heldOutcome {
+	return func(t *testing.T) heldOutcome {
+		w := &heldWorld{broker: newHeldBroker(t)}
+		path := filepath.Join(t.TempDir(), "device-login.json")
+		key := testKey(t)
+		login := deviceLoginCorpusFields{
+			CredentialID: "first-fixture-login", RefreshToken: "fixture-refresh", Broker: w.broker.url,
+			ExpiresAt: time.Now().Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: time.Now().Add(time.Hour),
+		}
+		writeDeviceLoginSpendFile(t, path, key, login)
+		env := map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: w.broker.url, DeviceLoginFileVar: path}
+		w.cfg = SessionCredentialConfig{Origin: heldOrigin, Session: sessionTradeName, Getenv: getenvOf(env)}
+		w.start(t)
+		w.pastRenewal(t)
+		login.CredentialID = "second-fixture-login"
+		if !sameKey {
+			key = testKey(t)
+		}
+		return w.event(t, func() { writeDeviceLoginSpendFile(t, path, key, login) })
+	}
+}
+
+func heldTokenFileRow(replaced bool) func(*testing.T) heldOutcome {
+	return func(t *testing.T) heldOutcome {
+		env := tokenFileEnv(t)
+		file, session, expiry := env[TokenFileVar], env[SessionVar], time.Now().Add(time.Hour)
+		replaceTokenFile(t, file, "fixture-file-token-1", session, expiry)
+		w := &heldWorld{cfg: SessionCredentialConfig{Origin: heldOrigin, Getenv: getenvOf(env)}}
+		w.start(t)
+		w.refuseSent(0)
+		if replaced {
+			w.onRefuse = func() { replaceTokenFile(t, file, "fixture-file-token-2", session, expiry) }
+		}
+		return w.event(t, nil)
+	}
+}
+
+func heldOutageWaiterRow(t *testing.T) heldOutcome {
+	answered, release := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool
+	w := &heldWorld{broker: &heldBroker{}}
+	w.broker.url = newRawServer(t, func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != TokenPath || r.ParseForm() != nil {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		if first.CompareAndSwap(false, true) {
+			w.broker.posts.Add(1)
+			rw.Header().Set("Retry-After", "1")
+			rw.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(rw, `{"error":"temporarily_unavailable"}`)
+			close(answered)
+			return
+		}
+		<-release
+		_, answer := credentialAnswer(int(w.broker.posts.Add(1)), r.PostForm)
+		_ = json.NewEncoder(rw).Encode(answer)
+	})
+	var freed sync.Once
+	free := func() { freed.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	w.cfg = SessionCredentialConfig{Origin: heldOrigin, Getenv: getenvOf(map[string]string{BrokerURLVar: w.broker.url, tradeAttemptVar: "100"})}
+	w.credential = credentialFixture(t, w.cfg)
+	holder := make(chan error, 1)
+	go func() {
+		status, err := w.request(t)
+		if err == nil && status != http.StatusOK {
+			err = errors.New("the holder's request was not answered 200")
+		}
+		holder <- err
+	}()
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the broker never answered the first trade with its outage")
+	}
+	got := w.event(t, nil)
+	free()
+	if err := <-holder; err != nil || w.posts() != 2 {
+		t.Errorf("the request that held the trade through the outage gave %v after %d token posts; want 200 after the outage's one retry", err, w.posts())
+	}
+	return got
 }

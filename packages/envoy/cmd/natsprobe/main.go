@@ -150,7 +150,7 @@ func credential(c clock.Clock, getenv func(string) string, tokenFile, googleAudi
 		option, _ := natscred.Service(reader)
 		return option, "service " + account, nil
 	}
-	subject, err := cipherclient.MachineIdentity(getenv)
+	subject, err := cipherclient.OwnKeyIdentity(getenv, "natsprobe")
 	if err != nil {
 		return nil, "", err
 	}
@@ -165,7 +165,7 @@ func credential(c clock.Clock, getenv func(string) string, tokenFile, googleAudi
 	if err != nil {
 		return nil, "", err
 	}
-	key, err := cipherclient.MachineKey(getenv)
+	key, err := cipherclient.OwnKeyMachineKey(getenv, "natsprobe")
 	if err != nil {
 		return nil, "", err
 	}

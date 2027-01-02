@@ -91,6 +91,8 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrServerError, "", nil, "exchange.go"},
+	{oauth2.ErrServerError, "Dispatch refused the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), or the broker could not read that file, so this broker cannot check the token's projects: its operator mounts the file and lists the broker's account as one Dispatch answers.", nil, "exchange.go"},
+	{oauth2.ErrServerError, "Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "Token is not valid or has expired.", nil, "authelia.com/provider/oauth2 handler/rfc8693/access_token_type_handler.go"},
 	{oauth2.ErrInvalidGrant, "No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.", nil, "pane_sessions.go"},
 }

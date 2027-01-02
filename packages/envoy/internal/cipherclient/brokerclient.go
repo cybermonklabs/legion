@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -242,6 +243,7 @@ type outageGate struct {
 // can run; a trade that names them also asks for the word Member in the token's authority. Replaces
 // are the sessions that this one replaces, the newest first: each trade names the first 16 until the
 // session is admitted at the hub (Client.Admitted). A trade says nothing of either where it is empty.
+// A device login's trade with no Session names DeviceLoginSessionName of its key.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -312,6 +314,13 @@ func New(cfg Config) (*Client, error) {
 	}
 	if oauthwire.ValidProjects(cfg.Projects) != nil {
 		return nil, fmt.Errorf("brokerclient: the projects to trade for are not at most %d project keys, sorted and each named once", oauthwire.MaxProjects)
+	}
+	if _, device := cfg.Subject.(*DeviceLoginIdentity); device && cfg.Session == "" {
+		thumbprint, err := proof.Thumbprint(&cfg.Key.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Session = DeviceLoginSessionName(thumbprint)
 	}
 	client := &Client{
 		wake:                 make(chan struct{}, 1),
@@ -958,17 +967,20 @@ func brokerIOError(err error) error {
 	default:
 		text = redact.ClassRequestFailed
 	}
-	return &brokerIOFailure{
+	failure := &brokerIOFailure{
 		text:      text,
 		matches:   func(target error) bool { return errors.Is(err, target) },
 		timeout:   nettimeout.InChain(err),
 		handshake: tlstimeout.IsTimeout(err),
 	}
+	errors.As(err, &failure.dial)
+	return failure
 }
 
 type brokerIOFailure struct {
 	text               string
 	matches            func(error) bool
+	dial               *net.OpError
 	timeout, handshake bool
 }
 
@@ -976,6 +988,14 @@ func (e *brokerIOFailure) Error() string        { return e.text }
 func (e *brokerIOFailure) Is(target error) bool { return e.matches(target) }
 func (e *brokerIOFailure) Timeout() bool        { return e.timeout }
 func (e *brokerIOFailure) Temporary() bool      { return e.timeout }
+
+func (e *brokerIOFailure) As(target any) bool {
+	dial, ok := target.(**net.OpError)
+	if ok && e.dial != nil {
+		*dial = e.dial
+	}
+	return ok && e.dial != nil
+}
 
 func (e *brokerIOFailure) Unwrap() error {
 	if e.handshake {

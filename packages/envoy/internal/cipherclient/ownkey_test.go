@@ -87,22 +87,42 @@ func TestOwnKeyIdentityRefusesTheIdentitiesWhoseTradeTheProgramsKeyCannotProve(t
 		if err != nil || got == nil || got.Describe() != want.Describe() {
 			t.Errorf("OwnKeyIdentity(%s) = %v, %v; its source trades with the program's own key, so want MachineIdentity's source", kind, got, err)
 		}
+		if _, err := OwnKeyMachineKey(getenvOf(env), program); err != nil && strings.Contains(err.Error(), program) {
+			t.Errorf("OwnKeyMachineKey(%s) refused by the program's name: %v; its source trades with the program's own key, so want no own-key refusal", kind, err)
+		}
 	}
 	for _, kind := range refused {
 		env := map[string]string{IdentityVar: kind, "HOME": t.TempDir()}
 		fillCorpusVariables(corpus, kind, env)
-		got, err := OwnKeyIdentity(getenvOf(env), program)
-		if got != nil || err == nil {
-			t.Errorf("OwnKeyIdentity(%s) = %v, %v; its source trades only with a key other than the program's, so want a refusal", kind, got, err)
-			continue
-		}
-		text := err.Error()
-		if strings.ContainsAny(text, "\r\n") {
-			t.Errorf("OwnKeyIdentity(%s) refused with a line break: %q", kind, text)
-		}
-		for _, part := range append([]string{program, IdentityVar, kind}, accepted...) {
-			if !strings.Contains(text, part) {
-				t.Errorf("OwnKeyIdentity(%s) refused with %q, which does not name %q", kind, text, part)
+		for entry, refuse := range map[string]func() error{
+			"OwnKeyIdentity": func() error {
+				got, err := OwnKeyIdentity(getenvOf(env), program)
+				if got != nil {
+					return nil
+				}
+				return err
+			},
+			"OwnKeyMachineKey": func() error {
+				got, err := OwnKeyMachineKey(getenvOf(env), program)
+				if got != nil {
+					return nil
+				}
+				return err
+			},
+		} {
+			err := refuse()
+			if err == nil {
+				t.Errorf("%s(%s) gave no error; its source trades only with a key other than the program's, so want a refusal", entry, kind)
+				continue
+			}
+			text := err.Error()
+			if strings.ContainsAny(text, "\r\n") {
+				t.Errorf("%s(%s) refused with a line break: %q", entry, kind, text)
+			}
+			for _, part := range append([]string{program, IdentityVar, kind}, accepted...) {
+				if !strings.Contains(text, part) {
+					t.Errorf("%s(%s) refused with %q, which does not name %q", entry, kind, text, part)
+				}
 			}
 		}
 	}

@@ -19,7 +19,7 @@ import (
 func TestDeviceLoginLockChild(t *testing.T) {
 	path := os.Getenv("TEST_DEVICE_LOGIN_LOCK_PATH")
 	if path == "" {
-		return
+		t.Fatal("TEST_DEVICE_LOGIN_LOCK_PATH is unset: this child runs only in the copy its parent test starts")
 	}
 	stale, err := time.ParseDuration(os.Getenv("TEST_DEVICE_LOGIN_LOCK_STALE"))
 	if err != nil {

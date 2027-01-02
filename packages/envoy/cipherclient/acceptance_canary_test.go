@@ -42,7 +42,7 @@ func (f canaryRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestCredentialCanaryChild(t *testing.T) {
 	capturePath := os.Getenv("TEST_CREDENTIAL_CANARY_CAPTURE")
 	if capturePath == "" {
-		return
+		t.Fatal("TEST_CREDENTIAL_CANARY_CAPTURE is unset: this child runs only in the copy its parent test starts")
 	}
 	base := ownTransport(t)
 	if endpoint := os.Getenv("TEST_CREDENTIAL_CANARY_GOOGLE"); endpoint != "" {

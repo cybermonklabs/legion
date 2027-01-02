@@ -80,7 +80,7 @@ func TestSessionCacheRigSharesTradeAndFollowsProjectedIdentity(t *testing.T) {
 func TestSessionCacheRigChild(t *testing.T) {
 	target := os.Getenv("CACHE_RIG_ORIGIN")
 	if target == "" {
-		return
+		t.Fatal("CACHE_RIG_ORIGIN is unset: this child runs only in the copy its parent test starts")
 	}
 	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{Getenv: os.Getenv, Origin: target})
 	if err != nil {

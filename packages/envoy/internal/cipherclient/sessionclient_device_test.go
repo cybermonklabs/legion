@@ -50,17 +50,68 @@ func TestSessionClientTradesDeviceLoginUnderTheRightSession(t *testing.T) {
 	}
 }
 
-func TestSessionClientDeviceLoginPersonTradeOff(t *testing.T) {
+func TestADeviceLoginWithPersonTradesOffIsRefusedAtEveryEntry(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, acceptSessionTrade)
 	env := sessionDeviceEnv(t, broker.URL(), testKey(t))
 	env["PERSON_SIGNIN_TRADE"] = " off "
-	_, err := NewSessionClient(testwait.Context(t), getenvOf(env), sessionTradeName, nil, SessionClientOptions{HTTP: ownHTTPClient(t)})
-	if err == nil || !strings.HasPrefix(err.Error(), "PERSON_SIGNIN_TRADE=off ") || !strings.Contains(err.Error(), "AGENT_SECRETS_MACHINE_IDENTITY=device-login") || strings.ContainsAny(err.Error(), "\r\n") {
-		t.Fatalf("the device login with person trades off gave %v, want a refusal naming both settings", err)
+	getenv := getenvOf(env)
+	for _, entry := range []struct {
+		name  string
+		enter func() error
+	}{
+		{"NewSessionClient", func() error {
+			_, err := NewSessionClient(testwait.Context(t), getenv, sessionTradeName, nil, SessionClientOptions{HTTP: ownHTTPClient(t)})
+			return err
+		}},
+		{"MachineIdentity", func() error {
+			_, err := MachineIdentity(getenv)
+			return err
+		}},
+		{"MachineKey", func() error {
+			_, err := MachineKey(getenv)
+			return err
+		}},
+	} {
+		err := entry.enter()
+		if err == nil || !strings.Contains(err.Error(), "PERSON_SIGNIN_TRADE=off") || !strings.Contains(err.Error(), "AGENT_SECRETS_MACHINE_IDENTITY=device-login") || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Errorf("%s with person trades off gave %v, want a one-line refusal naming both settings", entry.name, err)
+		}
 	}
 	if len(broker.Requests()) != 0 {
 		t.Fatal("the device login reached the broker with person trades off")
+	}
+}
+
+func TestADeviceLoginTradeNamesTheLoginsSessionWhenItsCallerNamesNone(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, acceptSessionTrade)
+	key := testKey(t)
+	getenv := getenvOf(sessionDeviceEnv(t, broker.URL(), key))
+	source, err := MachineIdentity(getenv)
+	if err != nil {
+		t.Fatalf("collect the device login source: %v", err)
+	}
+	loginKey, err := MachineKey(getenv)
+	if err != nil {
+		t.Fatalf("read the device login key: %v", err)
+	}
+	for _, named := range []struct{ name, session, want string }{
+		{"no session", "", "device-login-" + keyThumbprint(t, key)[:12]},
+		{"the caller's session", sessionTradeName, sessionTradeName},
+	} {
+		before := len(broker.Requests())
+		client, err := New(Config{BrokerURL: broker.Address(), Key: loginKey, Subject: source, Session: named.session, HTTP: ownHTTPClient(t)})
+		if err == nil {
+			_, err = client.Token(testwait.Context(t))
+		}
+		requests := broker.Requests()
+		if err != nil || len(requests) != before+1 {
+			t.Fatalf("%s: the trade gave %v after %d requests, want one request and a token", named.name, err, len(requests)-before)
+		}
+		if got := requests[before].Form.Get(oauthwire.FormSession); got != named.want {
+			t.Errorf("%s: the trade named the session %q, want %q", named.name, got, named.want)
+		}
 	}
 }
 

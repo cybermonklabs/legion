@@ -204,7 +204,7 @@ func TestDeviceLoginWriterChild(t *testing.T) {
 	t.Parallel()
 	writer := os.Getenv(deviceWriteProcess)
 	if writer == "" {
-		return
+		t.Fatal(deviceWriteProcess + " is unset: this child runs only in the copy its parent test starts")
 	}
 	transport := ownTransport(t)
 	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

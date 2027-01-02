@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -490,6 +492,23 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestATradeWhoseBrokerRefusesTheConnectionKeepsTheDialForCallers(t *testing.T) {
+	t.Parallel()
+	closed := testport.Refused(t)
+	client, err := New(Config{BrokerURL: cipheraddr.New("http://" + closed), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = client.Token(watchdogContext(t, 10*time.Second, "the trade"))
+	var dial *net.OpError
+	if !errors.Is(err, syscall.ECONNREFUSED) || !errors.As(err, &dial) || dial.Op != "dial" || dial.Addr == nil || dial.Addr.String() != closed {
+		t.Errorf("Token = %v (dial %+v), want a dial to %s refused (ECONNREFUSED) that errors.As reaches", err, dial, closed)
+	}
+	if err != nil && (!strings.Contains(err.Error(), closed) || dial != nil && strings.Contains(err.Error(), dial.Error())) {
+		t.Errorf("Token = %q, want it to name %s and to hold none of the dial's own text", err, closed)
 	}
 }
 

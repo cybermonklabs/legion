@@ -338,6 +338,8 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "Dispatch could not be asked whether the token's person sees every public project; try again\\.",
   "Send envoy_member=true exactly once to ask for the word member of the token's rights\\.",
   "Access to a project was lost while this request was decided; try again\\.",
+  "Dispatch refused the broker's own account token \\(BROKER_PROJECT_ACCESS_TOKEN_FILE\\), or the broker could not read that file, so this broker cannot check the token's projects: its operator mounts the file and lists the broker's account as one Dispatch answers\\.",
+  "Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind\\.",
   `The sign-in names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'\\.`,
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",

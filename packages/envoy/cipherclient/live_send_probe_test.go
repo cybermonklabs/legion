@@ -106,7 +106,7 @@ func liveProbeSend(t *testing.T) {
 //nolint:paralleltest // invoked in a subprocess only.
 func TestLiveSendProbeChild(t *testing.T) {
 	if os.Getenv(liveProbeChild) == "" {
-		return
+		t.Fatal(liveProbeChild + " is unset: this child runs only in the copy its parent test starts")
 	}
 	liveProbeSend(t)
 }
