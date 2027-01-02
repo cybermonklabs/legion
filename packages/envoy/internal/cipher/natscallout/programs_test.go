@@ -1,0 +1,175 @@
+//go:build unix
+
+package natscallout
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/program"
+)
+
+const (
+	programCluster      = "https://container.example.com/programs"
+	googleIssuer        = "https://accounts.google.com"
+	programAccount      = "system:serviceaccount:billing:billing-watch"
+	googleProgram       = "billing-watch@example-project.iam.gserviceaccount.com"
+	agentAccount        = "system:serviceaccount:example-agents:agent-session"
+	googleAgentsAccount = "agent-vm@example-project.iam.gserviceaccount.com"
+)
+
+var programOccupant = natslayout.Occupant{Kind: natslayout.KindProgram}
+
+func examplePrograms() *Programs {
+	return &Programs{
+		GoogleProjects: []string{"example-project"},
+		AgentAccounts:  []identity.Account{inCluster(agentAccount), {Kind: google.Kind, Address: googleAgentsAccount}},
+	}
+}
+
+func signedFor(t testing.TB, issuer, account string) string {
+	t.Helper()
+	claims := map[string]string{"iss": issuer, "sub": account}
+	if strings.Contains(account, "@") {
+		claims = map[string]string{"iss": issuer, "sub": "109876543210987654321", "email": account}
+	}
+	payload, err := json.Marshal(claims)
+	require.NoError(t, err)
+	part := base64.RawURLEncoding.EncodeToString
+	return part([]byte(`{"alg":"RS256"}`)) + "." + part(payload) + "." + part([]byte("signature"))
+}
+
+func programRequest(token string) Request {
+	req := serviceRequest(token)
+	req.User, req.ServerTags = natscred.ProgramUser, []string{nativeTag}
+	return req
+}
+
+func programDeps(caller identity.Caller) Deps {
+	return Deps{
+		ServiceToken: func(context.Context, string) (identity.Caller, error) { return caller, nil },
+		NeedsLayout:  true, programs: examplePrograms(),
+	}
+}
+
+func TestAProgramSignsInUnderTheNameThatItsOwnTokenGives(t *testing.T) {
+	t.Parallel()
+	label := newLabel(t, labelKey(1))
+	for _, row := range []struct {
+		name, issuer, listed string
+		account              identity.Account
+		pod                  string
+		life, lasts          time.Duration
+	}{
+		{"an account of a cluster", programCluster, "the settings' name of the cluster", inCluster(programAccount), "pod-uid", time.Hour, 10 * time.Minute},
+		{"an account of one of our projects", googleIssuer, googleIssuer, identity.Account{Kind: google.Kind, Address: googleProgram}, "", time.Hour, 10 * time.Minute},
+		{"Google's other spelling of its issuer", "accounts.google.com", googleIssuer, identity.Account{Kind: google.Kind, Address: googleProgram}, "", time.Hour, 10 * time.Minute},
+		{"a token that ends sooner", programCluster, programCluster, inCluster(programAccount), "pod-uid", 4 * time.Minute, 4 * time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			token := signedFor(t, row.issuer, row.account.Address)
+			req := programRequest(token)
+			deps := programDeps(identity.Caller{
+				Account: row.account, Issuer: row.listed, Pod: row.pod, IssuedAt: req.Received, Expiry: req.Received.Add(row.life),
+			})
+			deps.Label = readLabel(label)
+			decision, err := Decide(t.Context(), deps, nil, req)
+			require.NoError(t, err)
+
+			issuer, account, err := natscred.IssuerAndAccount(token)
+			require.NoError(t, err)
+			own, err := program.Name(issuer, account)
+			require.NoError(t, err)
+			rights := program.Rights(own)
+			contextID, err := rights.ContextID(own)
+			require.NoError(t, err)
+			grant, err := natsgrant.Program(own, contextID)
+			require.NoError(t, err)
+			require.Equal(t, Decision{
+				Name: "program/" + own, Grant: grant, Drawn: true, Account: natslayout.ProgramsAccount, Expires: req.Received.Add(row.lasts),
+				Labels: []string{label("service", row.account.Address), label("pod", row.pod)}[:labelsOf(row.pod)],
+			}, decision)
+		})
+	}
+}
+
+func labelsOf(pod string) int {
+	if pod == "" {
+		return 1
+	}
+	return 2
+}
+
+func TestWhoeverIsNoProgramOfOursGetsNoProgramsName(t *testing.T) {
+	t.Parallel()
+	inGoogle := func(address string) identity.Account { return identity.Account{Kind: google.Kind, Address: address} }
+	none := func(*Deps, *Request) {}
+	for _, row := range []struct {
+		name    string
+		account identity.Account
+		edit    func(*Deps, *Request)
+		label   string
+	}{
+		{"the accounts of agents", inCluster(agentAccount), none, "program_not_admitted"},
+		{"an agents machine of Google", inGoogle(googleAgentsAccount), none, "program_not_admitted"},
+		{"the account that a namespace's pods run as by default", inCluster("system:serviceaccount:billing:default"), none, "program_not_admitted"},
+		{"a project of another company", inGoogle("billing-watch@other-project.iam.gserviceaccount.com"), none, "program_not_admitted"},
+		{"a project whose name ends as ours does", inGoogle("billing-watch@not-example-project.iam.gserviceaccount.com"), none, "program_not_admitted"},
+		{"the default account of a project", inGoogle("123456789012-compute@developer.gserviceaccount.com"), none, "program_not_admitted"},
+		{"the address of a person", inGoogle("ada@example.com"), none, "program_not_admitted"},
+		{"an account of Google where no project is named", inGoogle(googleProgram), func(deps *Deps, _ *Request) { deps.programs.GoogleProjects = nil }, "program_not_admitted"},
+		{"a deployment that lets no program in", inCluster(programAccount), func(deps *Deps, _ *Request) { deps.programs = nil }, "no_credential"},
+		{"no token", inCluster(programAccount), func(_ *Deps, req *Request) { req.Password = "" }, "no_credential"},
+		{"a token that does not verify", inCluster(programAccount), func(deps *Deps, _ *Request) {
+			deps.ServiceToken = func(context.Context, string) (identity.Caller, error) { return identity.Caller{}, errors.New("no") }
+		}, "service_token_not_verified"},
+		{"a server of the old set", inCluster(programAccount), func(deps *Deps, req *Request) { deps.NeedsLayout, req.ServerTags = false, []string{firstHoldTag} }, "no_account"},
+		{"a server with no step", inCluster(programAccount), func(deps *Deps, req *Request) { deps.NeedsLayout, req.ServerTags = false, nil }, "no_account"},
+		{"an ended pod or account", inCluster(programAccount), func(deps *Deps, _ *Request) {
+			deps.Ended = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
+		}, "service_ended"},
+		{"an end that nobody can read", inCluster(programAccount), func(deps *Deps, _ *Request) {
+			deps.Ended = func(context.Context, string, string, time.Time) (bool, error) { return false, errors.New("no answer") }
+		}, "login_database_unread"},
+		{"a label key that nobody can read", inCluster(programAccount), func(deps *Deps, _ *Request) {
+			deps.Label = func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer }
+		}, "login_database_unread"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			req := programRequest(signedFor(t, programCluster, row.account.Address))
+			deps := programDeps(identity.Caller{Account: row.account, Pod: "pod-uid", IssuedAt: req.Received, Expiry: req.Received.Add(time.Hour)})
+			row.edit(&deps, &req)
+			decision, err := Decide(t.Context(), deps, nil, req)
+			var refused *Refusal
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, row.label, refused.Label, refused.Reason)
+			require.Empty(t, decision)
+		})
+	}
+}
+
+func TestProgramsSignInOnlyWhereTheAccountsOfAgentsAreNamed(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	settings := serviceSettings(t, noHub, keys)
+	settings.Services = []config.NATSService{operatorEntry}
+	settings.Programs = &Programs{GoogleProjects: []string{"example-project"}}
+	_, err := Start(t.Context(), settings, Deps{})
+	require.ErrorContains(t, err, "no account is named that agents' pods run as")
+}

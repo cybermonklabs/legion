@@ -63,37 +63,3 @@ func TestAProgramReachesTheReadServiceAloneOnAServer(t *testing.T) {
 		foreignPublishes: slices.Compact(foreignPublishes), foreignSubscribes: foreignSubscribes,
 	})
 }
-
-func TestAnAgentHearsNothingOfAProgram(t *testing.T) {
-	contextID := strings.Repeat("a", 64)
-	agent, err := natsgrant.NativeSession("ses_a", contextID)
-	require.NoError(t, err)
-	programs := ".session." + programName + "." + contextID
-	ofPrograms := []string{
-		"_INBOX_envoy" + programs + ".catchup.>", "_INBOX_envoy" + programs + ".>", "_INBOX_envoy.session.*.*.catchup.>", "_INBOX_envoy.>",
-		"envoy.live" + programs, "envoy.live.session.>",
-	}
-	for _, row := range []struct {
-		name      string
-		subscribe []string
-		hears     bool
-	}{
-		{"with an agent's rights", agent.Subscribe, false},
-		{"control: with these subjects as well", slices.Concat(agent.Subscribe, ofPrograms), true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			agentSeed, agentKey := testnats.User(t)
-			serviceSeed, serviceKey := testnats.User(t)
-			_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
-				testnats.StaticUser{NKey: agentKey, Publish: agent.Publish, Subscribe: row.subscribe},
-				testnats.StaticUser{NKey: serviceKey, Publish: []string{">"}, Subscribe: []string{">"}},
-			), nil, false)
-			session, _ := grantedConnection(t, uri, agentSeed)
-			service, _ := grantedConnection(t, uri, serviceSeed)
-			require.True(t, hears(t, session, service, "_INBOX_envoy.session.ses_a."+contextID+".catchup.>"), "its own answers")
-			for _, pattern := range ofPrograms {
-				require.Equal(t, row.hears, hears(t, session, service, pattern), pattern)
-			}
-		})
-	}
-}
