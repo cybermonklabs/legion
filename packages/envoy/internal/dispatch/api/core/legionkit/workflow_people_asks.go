@@ -24,19 +24,18 @@ var workflowAsksSQL = `
 	askrows.Turn, askrows.NodeAnswer, askrows.AnsweredAtText,
 ) + ` a
 	left join lateral (
-		select e.id, e.seq, e.created_at, e.actor from events e
-		where e.payload->>'id' = a.id::text and e.issue_key = $1 and e.type = 'ask.opened' and e.created_at is not null
+		select e.id, e.seq, e.created_at, e.actor from ` + askrows.EventsOf("a.id", "('ask.opened')") + `
+		where e.issue_key = $1
 		order by e.id limit 1
 	) origin on true
 	left join lateral (
-		select e.seq from events e
-		where e.payload->>'id' = a.id::text and e.issue_key = $1 and e.type in ` + workflowstore.WorkflowAskRevisionEventsSQL + ` and e.created_at is not null
+		select e.seq from ` + askrows.EventsOf("a.id", workflowstore.WorkflowAskRevisionEventsSQL) + `
+		where e.issue_key = $1
 		order by e.id desc limit 1
 	) revision on true
 	left join lateral (
-		select e.id, e.seq, e.created_at, e.actor from events e
-		where e.payload->>'id' = a.id::text and e.issue_key = $1 and e.type = 'ask.answered' and e.created_at is not null
-		  and e.payload->'answer'->>'at' = a.answered_at_text
+		select e.id, e.seq, e.created_at, e.actor from ` + askrows.EventsOf("a.id", "('ask.answered')") + `
+		where e.issue_key = $1 and e.payload->'answer'->>'at' = a.answered_at_text
 		  and e.actor->>'kind' = 'user' and e.actor->>'id' = e.payload->'answer'->>'user'
 		order by e.id limit 1
 	) answered on true
