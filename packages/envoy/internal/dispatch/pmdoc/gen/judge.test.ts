@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DocumentNode, judge, type Side, summarize, verdicts } from "./judge.ts";
+import { type DocumentNode, judge, type Side, summarize, verdicts, type Written } from "./judge.ts";
 
 const text = (words: string, ...marks: string[]): DocumentNode => ({
   type: "text",
@@ -42,6 +42,14 @@ const callout = (blockId: string): DocumentNode => ({
 const read = doc(paragraph(text("a")));
 const other = doc(paragraph(text("b")));
 
+const wrote = (tree: DocumentNode, changed: Partial<Written> = {}): Written => ({
+  text: "a\n",
+  refusal: "",
+  stored: tree,
+  editor: { pm: tree },
+  ...changed,
+});
+
 function side(tree: DocumentNode = read, changed: Partial<Side> = {}): Side {
   return {
     id: "one",
@@ -58,6 +66,7 @@ function side(tree: DocumentNode = read, changed: Partial<Side> = {}): Side {
     textRefusal: "",
     textStored: tree,
     textEditor: { pm: tree },
+    written: wrote(tree),
     display: tree,
     version: tree,
     panics: [],
@@ -112,7 +121,87 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
   {
     fault: "a text of the server's with another spacing of a list",
     of: side(doc(list(true)), { textStored: doc(list(false)) }),
-    kinds: ["spacing"],
+    kinds: ["server's spacing"],
+  },
+  {
+    fault: "a text of the editor's that the server reads as another document",
+    of: side(read, { written: wrote(read, { stored: other }) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a text of the editor's that the editor reads as another document",
+    of: side(read, { written: wrote(read, { editor: { pm: other } }) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a text of the editor's that the server refuses",
+    of: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    kinds: ["refused for the editor's text"],
+  },
+  {
+    fault: "a document that the editor cannot write",
+    of: side(read, {
+      written: wrote(read, {
+        text: null,
+        refusal: "no",
+        stored: null,
+        editor: null,
+      }),
+    }),
+    kinds: ["no text from the editor"],
+  },
+  {
+    fault: "no answer on the text of the editor",
+    of: side(read, { written: wrote(read, { stored: null, editor: null }) }),
+    kinds: [
+      "no answer on the editor's text",
+      "no answer from the editor on its own text",
+      "refused for the editor's text",
+    ],
+  },
+  {
+    fault: "a document of the page alone, which the editor writes as another one",
+    of: side(other, {
+      doc: other,
+      shown: null,
+      parsed: null,
+      display: null,
+      version: null,
+      textStored: read,
+      textEditor: { pm: read },
+      written: wrote(other),
+    }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "an id of a page's document that the editor's text brings back as another",
+    of: side(doc(callout("c1")), {
+      md: "",
+      doc: doc(callout("c1")),
+      written: wrote(doc(callout("b-000001"))),
+    }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a reading that the server's schema refuses, which the editor alone writes wrong",
+    of: side(read, {
+      editorRefused: true,
+      stored: other,
+      textStored: other,
+      textEditor: { pm: other },
+      written: wrote(other),
+    }),
+    kinds: ["reading", "editor's text", "server's schema"],
+  },
+  {
+    fault: "a text that the page's own editor writes otherwise than the headless one",
+    of: side(read, { written: wrote(read, { page: "b\n" }) }),
+    kinds: ["page's own text"],
+  },
+  {
+    fault: "a text of the editor's with another spacing of a list",
+    of: side(doc(list(true)), { written: wrote(doc(list(false))) }),
+    kinds: ["editor's spacing"],
   },
   {
     fault: "a text that the server refuses for its own text of it",
@@ -326,6 +415,7 @@ const allowed: { difference: string; of: Side }[] = [
     of: side(doc(paragraph(text("a"), text("b", "proofComment"), text("c"))), {
       textStored: doc(paragraph(text("abc"))),
       textEditor: { pm: doc(paragraph(text("abc"))) },
+      written: wrote(doc(paragraph(text("abc")))),
     }),
   },
 ];
@@ -519,7 +609,7 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     change: "the base loses a list's words and the head its spacing alone",
     base: side(doc(list(true)), { textStored: doc(list(true, "b")) }),
     head: side(doc(list(true)), { textStored: doc(list(false)) }),
-    found: ["HELD spacing, which was: server's text"],
+    found: ["HELD server's spacing, which was: server's text"],
   },
   {
     change: "another reader is wrong at the head than at the base",
@@ -528,10 +618,34 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["NEW reading"],
   },
   {
+    change: "an editor's text that the base refuses and the head reads otherwise",
+    base: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    head: side(read, { written: wrote(read, { stored: other }) }),
+    found: ["HELD editor's text, which was: refused for the editor's text"],
+  },
+  {
+    change: "an editor's text that the base reads right and the head refuses",
+    base: side(),
+    head: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    found: ["NEW refused for the editor's text"],
+  },
+  {
     change: "the editor alone changed: each side is judged with its own editor",
     base: side(),
     head: side(read, { editor: { pm: other } }),
-    found: ["NEW Parse's reading", "NEW reading", "NEW version", "NEW server's text"],
+    found: [
+      "NEW Parse's reading",
+      "NEW reading",
+      "NEW version",
+      "NEW server's text",
+      "NEW editor's text",
+    ],
+  },
+  {
+    change: "none, in a document of the page alone, which has no text for Parse",
+    base: side(read, { doc: read, parsed: null, editor: null }),
+    head: side(read, { doc: read, parsed: null, shown: null, display: null, version: null }),
+    found: [],
   },
   {
     change: "the head repairs the fault",
@@ -639,13 +753,16 @@ describe("the files of a run", () => {
     "head/shown.jsonl": ["a", "b"].map((id) => ({ id, md_readonly: { pm: read } })),
     "head/back.jsonl": ["a", "b"].map((id) => ({ id, render: { pm: read } })),
     "head/server.jsonl": ["a", "b"].map(answer),
+    "head/written.jsonl": ["a", "b"].map((id) => ({ id, text: "a\n" })),
+    "head/written/server.jsonl": [],
+    "head/written/editor.jsonl": [],
     "base/server.jsonl": ["a", "b"].map(answer),
   });
 
   function run(changed: Record<string, Row[]> = {}, ...args: string[]) {
     const at = mkdtempSync(join(tmpdir(), "judge-"));
     try {
-      for (const side of ["head", "base"]) mkdirSync(join(at, side));
+      for (const side of ["head/written", "base"]) mkdirSync(join(at, side), { recursive: true });
       for (const [path, rows] of Object.entries({ ...files(), ...changed })) {
         writeFileSync(join(at, path), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
       }
@@ -715,6 +832,24 @@ describe("the files of a run", () => {
       says: "FOUND no answer from the editor on the server's text: 2 texts",
     },
     {
+      answer: "the server's answer on the editor's text",
+      changed: {
+        "head/written.jsonl": ["a\n", "*b*\n"].map((text, n) => ({ id: "ab"[n], text })),
+        "head/written/server.jsonl": [{ id: "b", render: null }],
+        "head/written/editor.jsonl": [{ id: "b", md: { pm: read } }],
+      },
+      says: "FOUND no answer on the editor's text: 1 text",
+    },
+    {
+      answer: "the editor's answer on its own text",
+      changed: {
+        "head/written.jsonl": ["a\n", "*b*\n"].map((text, n) => ({ id: "ab"[n], text })),
+        "head/written/server.jsonl": [answer("b")],
+        "head/written/editor.jsonl": [{ id: "b", md: null }],
+      },
+      says: "FOUND no answer from the editor on its own text: 1 text",
+    },
+    {
       answer: "each stored text",
       changed: {
         "head/server.jsonl": ["a", "b"].map((id) => ({
@@ -750,7 +885,10 @@ describe("the command line", () => {
   const wrong = { pm: other };
 
   function run(
-    texts: Record<string, { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
+    texts: Record<
+      string,
+      { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode }; wrote?: string }
+    >,
     ...args: string[]
   ) {
     const at = mkdtempSync(join(tmpdir(), "judge-"));
@@ -767,6 +905,11 @@ describe("the command line", () => {
       write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
       write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
       write(`${path}/back.jsonl`, ids, () => ({ render: right }));
+      write(`${path}/written.jsonl`, ids, (key) => ({ text: texts[key].wrote ?? "a\n" }));
+      mkdirSync(join(at, path, "written"));
+      const again = ids.filter((key) => texts[key].wrote);
+      write(`${path}/written/editor.jsonl`, again, () => ({ md: wrong }));
+      write(`${path}/written/server.jsonl`, again, () => ({ stored: other }));
       write(`${path}/server.jsonl`, ids, (key) => answer(texts[key].id ?? key));
     };
     try {
@@ -817,6 +960,12 @@ describe("the command line", () => {
     expect(out).toContain("judged 2 texts");
     expect(out).toContain('HELD reading: 1 text, the shortest "b\\n"');
     expect(exitCode).toBe(0);
+  });
+
+  test("reads the editor's own text again only where the server writes another one", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: right, wrote: "*a*\n" } });
+    expect(out).toContain('FOUND editor\'s text: 1 text, the shortest "b\\n"');
+    expect(exitCode).toBe(1);
   });
 
   test("with a base fails on a fault that the base's editor did not read", () => {

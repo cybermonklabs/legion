@@ -147,7 +147,7 @@ const characters = [
   "  ",
   "  ",
   "\\",
-  ...'[]():*_`|-<>#&~!^"{}=+.1x',
+  ..."[]():*_`|-<>#&~!^\"{}=+.1x",
 ] as const;
 
 export function constructDocument(seed: number): string {
