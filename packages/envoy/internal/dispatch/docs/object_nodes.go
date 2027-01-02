@@ -15,7 +15,7 @@ import (
 )
 
 // ObjectNodesLease names the lease one object pass runs under.
-// The pass reads the tables of the issues, the documents and the asks and every document node to their end, so it must not hold BlockIndexLease, under which large documents wait for their index.
+// The pass reads the tables of the issues and the documents and every document node to their end, so it must not hold BlockIndexLease, under which large documents wait for their index.
 const ObjectNodesLease = "object-nodes"
 
 const (

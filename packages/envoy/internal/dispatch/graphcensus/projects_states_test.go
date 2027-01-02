@@ -128,7 +128,7 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 		t.Fatalf("seed a document with no node: %v", err)
 	}
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	nodes, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
+	nodes, err := readObjectNodes(ctx, database, kind, "", backfillBatch)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
@@ -179,7 +179,7 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	}
 	insertDocument("bob", first)
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	nodes, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
+	nodes, err := readObjectNodes(ctx, database, kind, "", backfillBatch)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
@@ -215,7 +215,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	ctx := context.Background()
 	at := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	const ask = "1a7e0000-0000-4000-8000-000000000001"
+	const message = "1a7e0000-0000-4000-8000-000000000001"
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('LATE', 'Late', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
@@ -224,21 +224,21 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 		t.Fatalf("seed the project and the issue: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into asks (id, issue_key, author, question, created_at)
+		insert into messages (id, issue_key, author, body, created_at)
 		values ($1, 'LATE-1', '{"kind":"user","id":"alice"}', 'Does it ship?', $2)
-	`, ask, at); err != nil {
-		t.Fatalf("seed the ask: %v", err)
+	`, message, at); err != nil {
+		t.Fatalf("seed the message: %v", err)
 	}
 	issueNode := graphstore.IssueNode("LATE-1", "LATE", alice, at)
-	askNode := graphstore.AskNode(ask, "", nil, alice, at)
+	messageNode := graphstore.MessageNode(message, "", nil, alice, at)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{issueNode, askNode}, nil); err != nil {
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{issueNode, messageNode}, nil); err != nil {
 			return err
 		}
-		issueNode.State, askNode.State = laterObjectState, laterObjectState
-		issueNode.Restates, askNode.Restates = false, false
-		issueNode.MadeAt, askNode.MadeAt = at.Add(time.Minute), at.Add(time.Minute)
-		return graphstore.Write(ctx, tx, []graphstore.Node{issueNode, askNode}, nil)
+		issueNode.State, messageNode.State = laterObjectState, laterObjectState
+		issueNode.Restates, messageNode.Restates = false, false
+		issueNode.MadeAt, messageNode.MadeAt = at.Add(time.Minute), at.Add(time.Minute)
+		return graphstore.Write(ctx, tx, []graphstore.Node{issueNode, messageNode}, nil)
 	}); err != nil {
 		t.Fatalf("write the two nodes and mark them %s: %v", laterObjectState, err)
 	}
@@ -249,7 +249,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	}
 	for _, kind := range census {
 		want := int64(0)
-		if kind.Kind == graphstore.KindAsk {
+		if kind.Kind == graphstore.KindMessage {
 			want = 1
 		}
 		if kind.Gone != 0 || kind.Orphaned != 0 || kind.Unscoped != want || kind.Findings() != want {
@@ -265,7 +265,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 		t.Errorf("the backfill reports %+v for issues, want no node and none remaining: the issue's node is there, in its project", done)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	for _, node := range []struct{ kind, id string }{{graphstore.KindIssue, "LATE-1"}, {graphstore.KindAsk, ask}} {
+	for _, node := range []struct{ kind, id string }{{graphstore.KindIssue, "LATE-1"}, {graphstore.KindMessage, message}} {
 		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 		if err != nil || !found || held.State != laterObjectState || held.Project != "LATE" {
 			t.Errorf("after the backfill the node of %s %s is %+v (held %t, %v), want it %s in project LATE",

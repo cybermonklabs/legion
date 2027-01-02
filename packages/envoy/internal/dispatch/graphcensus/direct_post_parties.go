@@ -2,7 +2,6 @@ package graphcensus
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -13,13 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const commentPassBatches = 4
-
-func writeCommentPass(ctx context.Context, database *store.Store, budget *int) (rows int64, more bool, err error) {
-	written, more, commentsErr := writeCommentRows(ctx, database, budget)
-	filled, fillErr := fillDirectPostParties(ctx, database)
-	return written.Rows + filled, more, errors.Join(commentsErr, fillErr)
-}
+// zeroUUID is where a walk over a uuid key starts: every id sorts after it.
+const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
 func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, error) {
 	var session, id string

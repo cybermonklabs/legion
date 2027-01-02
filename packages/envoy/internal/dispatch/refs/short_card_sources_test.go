@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -15,35 +16,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+func storeReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author model.Actor, frames []model.GraphFrame) string {
+	t.Helper()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	run := graphstore.Interaction{ID: uuid.NewString(), Author: author, Words: "Where is it?", At: at, EndsAt: at.Add(time.Hour)}
+	nodes, tuples := graphstore.InteractionFacts(run)
+	for _, frame := range frames {
+		value, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tuples = append(tuples, graphstore.FrameTuple(run.ID, string(value), at))
+	}
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatalf("write the saved run's interaction and frame tuples: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into going_requests (id, author) select id::uuid, made_by from graph_nodes where kind = $1 and id = $2`,
+		graphstore.KindInteraction, run.ID); err != nil {
+		t.Fatalf("record the saved run: %v", err)
+	}
+	return run.ID
+}
+
 func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author model.Actor) (string, []model.GraphFrame) {
 	t.Helper()
-	encoded, err := json.Marshal(author.Recorded())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var run string
-	if err := tx.QueryRow(ctx, `insert into going_requests (author, project, words, created_at, ends_at)
-		values ($1, '', 'Where is it?', now(), now() + interval '1 hour') returning id::text`, encoded).Scan(&run); err != nil {
-		t.Fatal(err)
-	}
 	frames := []model.GraphFrame{
 		{Sequence: 1, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved replay source data"`)}},
 		{Sequence: 2, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`4`), "items": json.RawMessage(`0`)}},
 	}
-	for _, frame := range frames {
-		data, err := json.Marshal(frame.Data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values ($1, $2, $3, $4)`,
-			run, frame.Sequence, frame.Name, data); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
-		t.Fatalf("write the saved run's interaction and frame tuples: %+v, error %v", written, err)
-	}
-	return run, frames
+	return storeReplayRun(t, ctx, tx, author, frames), frames
 }
 
 func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.T) {
@@ -87,29 +88,16 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			var run string
-			if err := tx.QueryRow(ctx, `insert into going_requests (author, project, words, created_at, ends_at)
-				values ('{"kind":"user","id":"alice"}', '', 'Where is it?', now(), now() + interval '1 hour')
-				returning id::text`).Scan(&run); err != nil {
-				t.Fatalf("record a run: %v", err)
+			saved := []model.GraphFrame{
+				{Sequence: 2, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved source-arm data"`)}},
+				{Sequence: 3, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`3`), "items": json.RawMessage(`0`)}},
 			}
+			run := storeReplayRun(t, ctx, tx, model.Actor{Kind: "user", ID: "alice"}, saved)
 			if _, err := tx.Exec(ctx, one.statement, run, one.kind, one.id); err != nil {
 				t.Fatalf("record its source: %v", err)
 			}
 			if _, err := tx.Exec(ctx, input, run, "issue", accessIssue); err != nil {
 				t.Fatalf("record the independently readable source: %v", err)
-			}
-			if _, err := tx.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values
-				($1, 2, 'text', '{"text":"saved source-arm data"}'),
-				($1, 3, 'end', '{"words":3,"items":0}')`, run); err != nil {
-				t.Fatal(err)
-			}
-			if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
-				t.Fatalf("write the source-arm interaction and frames: %+v, error %v", written, err)
-			}
-			saved := []model.GraphFrame{
-				{Sequence: 2, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved source-arm data"`)}},
-				{Sequence: 3, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`3`), "items": json.RawMessage(`0`)}},
 			}
 			for _, reader := range []struct {
 				who  model.Actor
