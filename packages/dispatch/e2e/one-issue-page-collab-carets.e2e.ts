@@ -320,6 +320,10 @@ test("End pressed on a caret a collaborator's caret shares as the written spec's
       bobEditor.locator(".proof-collab-cursor__label", { hasText: "alice" }),
       "bob's editor draws no caret of alice's once his caret left hers"
     ).toBeVisible();
+    await alicePage.keyboard.press("ArrowRight");
+    await expect
+      .poll(() => textBetweenCaretAndWords(bobEditor, "alice", WORDS), { timeout: 10_000 })
+      .not.toBe("");
     expect(
       await textBetweenCaretAndWords(bobEditor, "alice", WORDS),
       "alice's caret does not stand where bob's stood before End, at the statement's start"
