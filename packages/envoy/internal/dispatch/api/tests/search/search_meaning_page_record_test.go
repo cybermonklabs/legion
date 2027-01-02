@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type meaningPageArgument struct {
@@ -107,7 +108,13 @@ func TestRecordTheMeaningPageStatements(t *testing.T) {
 	const words = "keel varnish"
 	recorder := &meaningPageRecorder{}
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{words: apitest.QueryVector()}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll, ForceMeaningVectorWalk: true, Tracer: recorder})
+	register := func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		requests := storetest.Request(t, deps.Store)
+		requests.Pool = storetest.Traced(t, requests.Pool, recorder, nil)
+		deps.Requests = requests
+		return api.RegisterForTest(mux, lifetime, deps)
+	}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll, ForceMeaningVectorWalk: true, Tracer: recorder, Register: register})
 	ctx := t.Context()
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		issue := rig.Issue(t, project, "Varnish the keel of "+project, nil)
