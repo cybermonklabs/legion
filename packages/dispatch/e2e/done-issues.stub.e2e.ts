@@ -252,10 +252,12 @@ for (const view of ["Done", "Open"] as const) {
   });
 }
 
+// SLOW(>=2s): 4.0 s in WebKit in a gVisor pod - one load of the page at each of two widths
 test("in Done each title starts on the first line of its row @webkit", async ({ page }) => {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ height: 900, width });
-    await openView(page, "Done");
+    await page.goto("/projects/WAREHOUSES/issues?view=done");
+    await expect(page.locator("tr[data-issue-row]")).toHaveCount(rows.length);
     const titles = await page.locator("tr[data-issue-row] [data-issue-link]").evaluateAll((links) =>
       links.map((link) => {
         const words = document.createRange();
