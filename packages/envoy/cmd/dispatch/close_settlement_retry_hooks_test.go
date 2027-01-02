@@ -49,6 +49,11 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 			body: func(*testing.T, string) string { return `{"status":"done"}` },
 		},
 		{
+			name: "put_state", method: http.MethodPut,
+			path: func(key string) string { return "/api/v2/issues/" + key + "/state" },
+			body: func(*testing.T, string) string { return `{"state":"done","reason":"The work is done."}` },
+		},
+		{
 			name: "status_write", method: http.MethodPost,
 			path: func(key string) string { return "/api/v2/issues/" + key + "/status-writes" },
 			body: func(t *testing.T, key string) string {
