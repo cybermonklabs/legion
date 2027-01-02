@@ -77,18 +77,28 @@ func TestAMoveBackIsKilledAtEachStep(t *testing.T) {
 
 func killsAMover(t *testing.T, goal rolelease.Side) {
 	t.Helper()
-	for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
-		t.Run(name, func(t *testing.T) {
+	for part, dies := range map[string]func(rolemove.Step) bool{
+		"before the last copy":  func(step rolemove.Step) bool { return step < rolemove.StepRest },
+		"from the last copy on": func(step rolemove.Step) bool { return step >= rolemove.StepRest },
+	} {
+		t.Run(part, func(t *testing.T) {
 			t.Parallel()
-			b := startMoveBench(t)
-			b.goesOn(t)
-			if goal == rolelease.SideListener {
-				b.finishes(t, b.newMover(t, rolelease.SideService))
-				b.goesOn(t)
+			for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					b := startMoveBench(t)
+					b.goesOn(t)
+					if goal == rolelease.SideListener {
+						b.finishes(t, b.newMover(t, rolelease.SideService))
+						b.goesOn(t)
+					}
+					killed := b.diesAtEachWrite(t, goal, dies, late)
+					require.NotEmpty(t, killed)
+					t.Logf("on the way to the %s, movers died at %d kinds of write", goal, len(killed))
+					b.goesOn(t)
+					b.requireNothingLost(t)
+				})
 			}
-			t.Logf("on the way to the %s, movers died at %d kinds of write", goal, b.diesAtEachWrite(t, goal, late))
-			b.goesOn(t)
-			b.requireNothingLost(t)
 		})
 	}
 }
@@ -340,7 +350,7 @@ func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) 
 	}
 }
 
-func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, late bool) int {
+func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, dies func(rolemove.Step) bool, late bool) map[string]bool {
 	t.Helper()
 	killed := map[string]bool{}
 	var dead *rolemove.Mover
@@ -360,13 +370,13 @@ func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, late bool
 				arrive()
 			}
 			where = fmt.Sprintf("step %d, write %d to the %s", d.State.Step, d.Actions[0].Kind, d.Actions[0].Side)
-			return !killed[where]
+			return dies(d.State.Step) && !killed[where]
 		})
 		arrive()
 		if last.End != "" {
 			require.Equal(t, rolemove.EndDone, last.End, "%s", last.Cause)
 			require.False(t, last.Alarm, "%s", last.Cause)
-			return len(killed)
+			return killed
 		}
 		killed[where] = true
 		t.Logf("the mover to the %s dies at %s", goal, where)
