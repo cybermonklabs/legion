@@ -420,6 +420,36 @@ test.each([
   }
 );
 
+test("a question's thread opened in the pane draws no Mute in its head and offers Mute as a row of its More", async () => {
+  const user = userEvent.setup();
+  const mute = answerRoute<(body: unknown) => Promise<MarkV2>>(
+    "PATCH",
+    "/api/v2/me/marks/thread/q1"
+  ).mockResolvedValue(threadMark("q1", true));
+  const thread = replyRow("q1", { kind: "ask", muted: false, subject: "Hand the lease back?" });
+  doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+  const restoreViewport = besideTheColumn();
+  restores.push(spyOn(api, "getAsk").mockReturnValue(new Promise(() => {})));
+  const { unmount } = renderInbox("/");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:q1"]));
+    await within(pane()).findByRole("button", { name: "Dismiss: Hand the lease back?" });
+    const head = headOf(pane());
+    expect(threadControls(head)).toEqual(["Dismiss: Hand the lease back?"]);
+    expect(head.querySelector("[data-head-mute], [data-inbox-mute]")).toBeNull();
+    await user.click(within(head).getByRole("button", { name: /^More/u }));
+    const menu = await screen.findByRole("menu", { name: /^More/u });
+    await user.click(
+      await within(menu).findByRole("menuitem", { name: "Mute: Hand the lease back?" })
+    );
+    await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+    expect(mute.mock.calls[0]?.[0]).toEqual({ muted: true, version: thread.version });
+  } finally {
+    unmount();
+    restoreViewport();
+  }
+});
+
 test("a thread from a server that sends no muted draws nothing of Mute in its head or its More", async () => {
   const user = userEvent.setup();
   doneReads({

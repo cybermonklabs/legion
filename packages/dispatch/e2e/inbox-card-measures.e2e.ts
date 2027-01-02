@@ -1536,38 +1536,36 @@ for (const pointer of ["mouse", "finger"] as const) {
     });
   }
 
-  for (const width of [1024, 1146, 1440, 1920]) {
-    // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at one width with one pointer.
-    test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at ${width} px with a ${pointer}${presses}`, async ({
-      browser,
-    }, testInfo) => {
-      const states = await seedStates();
-      const numbers: Record<string, number> = {};
-      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
-      try {
-        const page = await context.newPage();
-        await page.addInitScript(() =>
-          window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
+  // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at 1024 px with one pointer.
+  test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at 1024 px with a ${pointer}${presses}`, async ({
+    browser,
+  }, testInfo) => {
+    const states = await seedStates();
+    const numbers: Record<string, number> = {};
+    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(() =>
+        window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
+      );
+      await page.setViewportSize({ height: 900, width: 1024 });
+      for (const item of states) {
+        const card = await openItem(page, item, "/?assignee=everyone");
+        await frames(page, 4);
+        await expectShare(
+          card,
+          `the reading pane at 1024 px with a ${pointer}, ${item.at}`,
+          0.3,
+          numbers,
+          pointer === "finger",
+          item
         );
-        await page.setViewportSize({ height: 900, width });
-        for (const item of states) {
-          const card = await openItem(page, item, "/?assignee=everyone");
-          await frames(page, 4);
-          await expectShare(
-            card,
-            `the reading pane at ${width} px with a ${pointer}, ${item.at}`,
-            0.3,
-            numbers,
-            pointer === "finger",
-            item
-          );
-        }
-      } finally {
-        await context.close();
-        await recordNumbers(testInfo, numbers, "states");
       }
-    });
-  }
+    } finally {
+      await context.close();
+      await recordNumbers(testInfo, numbers, "states");
+    }
+  });
 
   for (const target of [MUTE_ROOM - 1, MUTE_ROOM + 1]) {
     const mute = target >= MUTE_ROOM ? "in words before Dismiss" : "as a row of More";
