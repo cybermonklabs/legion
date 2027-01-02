@@ -338,9 +338,19 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 	if _, recorded := daemonHolds(t, admitting, released...); recorded[closed] == nil || recorded[daemonClosed] == nil {
 		t.Fatalf("after the children's todo events the daemon records %+v, want both children recorded under %s", recorded, parent)
 	}
+	read := admitting.admission.ReadTaskAdmission(ctx, []string{parent, behind, closed, daemonClosed})
+	owedPass := func(id string) {
+		t.Helper()
+		if _, err := intake.ApplyFact(read, admitting.pool, "owed-pass", "owed-pass:capacity:"+id, intake.OwedPass{Since: time.Now()}, admitting.handlers...); err != nil {
+			t.Fatalf("apply the owed admission pass %s: %v", id, err)
+		}
+	}
+	owedPass("line")
 	ask, asked := admitting.admission.TakeRankAsk()
 	if !asked || !slices.Contains(ask.Starting, closed) || !slices.Contains(ask.Starting, daemonClosed) {
-		t.Fatalf("after the children's todo events the daemon asks the rank %+v (asked %t), want %s and %s among the issues starting", ask, asked, closed, daemonClosed)
+		_, _, pass := admitting.admission.OwedPasses()
+		t.Fatalf("after an owed pass that read Dispatch's admission the daemon asks the rank %+v (asked %t), want %s and %s among the issues starting; the pass reports %+v",
+			ask, asked, closed, daemonClosed, pass)
 	}
 	if _, err := w.applyAdmissionFact(ctx, "delivery-rank", fmt.Sprintf("delivery-rank:%s:capacity:%d", project, ask.ID), w.fetchDeliveryRank(ctx, ask)); err != nil {
 		t.Fatalf("apply Dispatch's delivery rank: %v", err)
@@ -348,10 +358,7 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 	if taken, _ := admitting.admission.RankDecision(); taken != ask.ID {
 		t.Fatalf("the daemon holds rank decision %d, want Dispatch's answer to ask %d", taken, ask.ID)
 	}
-	read := admitting.admission.ReadTaskAdmission(ctx, []string{parent, behind, closed, daemonClosed})
-	if _, err := intake.ApplyFact(read, admitting.pool, "owed-pass", "owed-pass:capacity:admission", intake.OwedPass{Since: time.Now()}, admitting.handlers...); err != nil {
-		t.Fatalf("apply the owed admission pass: %v", err)
-	}
+	owedPass("admission")
 	holders, recorded := daemonHolds(t, admitting, released...)
 	_, _, pass := admitting.admission.OwedPasses()
 	for _, key := range released {
