@@ -342,6 +342,7 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 		return err
 	}
 	var forgotten bool
+	// arch: sends id=dispatch-pg-delivery in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Pull requests, check results and merge reconciliation state" direction="two-way"
 	err := tx.QueryRow(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,

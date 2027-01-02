@@ -1150,6 +1150,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
+      // arch: sends id=agent-envoy-registration in="Agents (their plugins and worker shim)" to="Envoy listener" via="HTTP or HTTPS" crosses="Session identity, subscriptions, role claims, and clean registration removal" direction="two-way" when="ENVOY_URL or envoy.url"
       const body = answerJson(
         await postInTurn("subscribe", input.sessionID, subscribeBody(input), {
           actingSession: input.sessionID,
@@ -1192,6 +1193,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       let made = 0;
       let response: z.infer<typeof EnvelopeResponseSchema>;
       try {
+        // arch: sends id=agent-envoy-send in="Agents (their plugins and worker shim)" to="Envoy listener" via="HTTP or HTTPS" crosses="Direct messages, role messages, and topic events" direction="two-way" when="ENVOY_URL or envoy.url"
         const answer = await post(
           "send",
           "/v1/messages/send",
@@ -1453,6 +1455,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       if (input.title !== undefined) search.set("title", input.title);
       if (input.include !== undefined) search.set("include", input.include);
       const query = search.size === 0 ? "" : `?${search.toString()}`;
+      // arch: sends id=agent-envoy-lookups in="Agents (their plugins and worker shim)" to="Envoy listener" via="HTTP or HTTPS" crosses="Session list, role holder, and presence data" direction="two-way" when="ENVOY_URL or envoy.url"
       return SessionWireSchema.array().parse(
         answerJson(
           await request("listSessions", `/v1/sessions${query}`, {}),

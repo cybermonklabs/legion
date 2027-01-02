@@ -93,6 +93,7 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 	}
 	pulls, rested := r.pick(now)
 	if len(pulls) == 0 && rested.IsZero() || now.Sub(r.listed) >= PassInterval {
+		// arch: receives id=listener-dispatch-merge-state at="Dispatch server"
 		recs, err := records(ctx, b, pullKeys, r.log())
 		if err != nil {
 			r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))

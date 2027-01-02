@@ -107,6 +107,7 @@ export function loadRum(config: RumConfig): void {
   void importRumSDK()
     .then(({ datadogRum }) => {
       const build = runningBuild();
+      // arch: sends id=web-rum in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Browser performance and user interaction telemetry" direction="two-way" when="DISPATCH_RUM_APPLICATION_ID"
       datadogRum.init({
         ...config,
         beforeSend: (event, context) => scrubRumEvent(event, resourceSince, context),

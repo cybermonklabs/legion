@@ -2084,6 +2084,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
 		var pull *bus.SessionPull
+		// arch: receives id=dispatch-session-delivery at="Envoy listener"
 		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, m.pullBound, bus.PullRequeued(start.Requeued)); err == nil {
 			run.dropWake()
 			return start, pull, relayRetry
@@ -3298,6 +3299,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			next, cancelNext = c.WithDeadline(standing.ctx, deadline)
 		}
+		// arch: receives id=broker-listener-session-wake at="Envoy listener"
 		msg, err := pull.Next(next)
 		cancelNext()
 		if err != nil {
@@ -3721,6 +3723,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		publish = m.publish
 	}
 	frame.gapLeftOut, frame.gapOwed = false, false
+	// arch: sends id=listener-session-delivery in="Envoy listener" to="Agents (their plugins and worker shim)" via="Core NATS or the listener WebSocket relay" crosses="Stored messages, replay gap notices, and delivery receipts" direction="two-way" when="ENVOY_NATS_URL or ENVOY_INBOUND=listener on the agent"
 	err := publish(ctx, out, bound)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
