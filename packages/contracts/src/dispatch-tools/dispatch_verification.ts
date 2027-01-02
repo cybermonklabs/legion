@@ -4,7 +4,7 @@ export function dispatch_verification() {
   return {
     name: "dispatch_verification",
     order: 3650,
-    example: { repo: "acme/widgets", pr: 12 },
+    example: { repo: "acme/widgets", pr: 12, revision: 7 },
     description:
       "Read Dispatch's verification decision for a pull request. " +
       "By default this is the newest decision the verification writer stored for the pull request, at the head it was decided at; " +

@@ -135,9 +135,9 @@ func TestTheVerificationWriterStartsOnlyWithItsEntries(t *testing.T) {
 			t.Errorf("the publisher logs under %q; want its own prefix, since the writer logs each post with its pull request and the writer's prefix there logs the post twice",
 				publisher.LogPrefix)
 		}
-		if writer.AppID != 5341305 || writer.Pool != database.Pool || writer.Reader == nil || !slices.Equal(writer.Repos, entries) ||
+		if writer.AppID != 5341305 || writer.Reader == nil || !slices.Equal(writer.Repos, entries) ||
 			writer.Log == nil || writer.Clock == nil {
-			t.Errorf("the writer is %+v; want App 5341305, the database's pool, a reader and the entries %v", writer, entries)
+			t.Errorf("the writer is %+v; want App 5341305, a reader and the entries %v", writer, entries)
 		}
 
 		recording := &recordingVerificationWriter{ran: make(chan struct{})}

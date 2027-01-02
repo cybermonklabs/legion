@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -109,6 +110,18 @@ func TestDispatchBootRecordsTheDefaultBranchOutsideTheMergeWindow(t *testing.T) 
 
 func TestDispatchBootRecoversAnUnapprovedVerificationHead(t *testing.T) {
 	t.Parallel()
+	t.Run("cold window", func(t *testing.T) {
+		t.Parallel()
+		requireVerificationHeadAtBoot(t, false)
+	})
+	t.Run("window with a recent complete read", func(t *testing.T) {
+		t.Parallel()
+		requireVerificationHeadAtBoot(t, true)
+	})
+}
+
+func requireVerificationHeadAtBoot(t *testing.T, warm bool) {
+	t.Helper()
 	database := branchBootDatabase(t)
 	ctx, pool := t.Context(), database.Pool
 	const issue = "NEWBR-1"
@@ -124,6 +137,15 @@ func TestDispatchBootRecoversAnUnapprovedVerificationHead(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select exists (select 1 from pull_request_heads where repo = $1 and number = 7)`, branchBootRepo).Scan(&held); err != nil || held {
 		t.Fatalf("before boot, #%d has a head row: %t (%v)", 7, held, err)
 	}
+	var priorRead time.Time
+	var natsURL string
+	if warm {
+		if err := pool.QueryRow(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, complete_read_at)
+			values ($1, 'main', $2, '{}', now(), now()) returning complete_read_at`, branchBootRepo, windowOffBase).Scan(&priorRead); err != nil {
+			t.Fatalf("seed the recent window read: %v", err)
+		}
+		_, natsURL = testnats.Start(t)
+	}
 
 	github := verificationBootGitHub(t)
 	env := githubAppEnv(t, github)
@@ -132,11 +154,12 @@ func TestDispatchBootRecoversAnUnapprovedVerificationHead(t *testing.T) {
 	env["DISPATCH_MERGE_BOT_MODES"] = branchBootRepo + "=off"
 	env["DISPATCH_VERIFICATION"] = "on"
 	env["DISPATCH_VERIFICATION_REPOS"] = branchBootRepo + "=NEWBR"
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env})
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: env, NATSURL: natsURL})
 	process.waitHealthy(t)
 	testwait.Until(t, "the complete boot read of "+branchBootRepo, func() (withOutput[bool], bool) {
 		var complete bool
-		err := pool.QueryRow(ctx, `select exists (select 1 from merge_window_repositories where repo = $1 and complete_read_at is not null)`, branchBootRepo).Scan(&complete)
+		err := pool.QueryRow(ctx, `select exists (select 1 from merge_window_repositories where repo = $1 and complete_read_at > $2)`,
+			branchBootRepo, priorRead).Scan(&complete)
 		return readWith(complete, process.Output), err == nil && complete
 	})
 	var head, owner, state string
@@ -148,6 +171,10 @@ func TestDispatchBootRecoversAnUnapprovedVerificationHead(t *testing.T) {
 	if err != nil || head != windowOffHead || owner != issue || state != "open" || windowFacts {
 		t.Fatalf("after the complete boot read, #%d has head %q, issue %q, state %q, window facts %t (%v); want %s, %s, open and no window facts",
 			7, head, owner, state, windowFacts, err, windowOffHead, issue)
+	}
+	off := logLineStarting("dispatch: verification writer off:").holding("repositories", branchBootRepo+"=NEWBR")
+	if !off.in(process.Output.String()) || logLine("dispatch: verification writer on").in(process.Output.String()) {
+		t.Fatalf("boot without an origin must report the verification writer off for %s:\n%s", branchBootRepo, process.Output)
 	}
 }
 

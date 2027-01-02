@@ -22,9 +22,8 @@ type verificationWriterRun interface {
 // and gives no reason, where DISPATCH_VERIFICATION is off, DISPATCH_VERIFICATION_REPOS holds no
 // entry, or this process's roles run no writer. It builds none and gives the reason where
 // gitHub, the merge window's primary App client, is missing or names no App id: the writer posts
-// its runs as that App, and keys each stored post by the App's id. The writer links each stored
-// decision on the canonical origin of the origins the API reads links at (DISPATCH_SERVER_URL),
-// and on none where the boot has no server URL.
+// its runs as that App, and keys each stored post by the App's id. It also needs the API's
+// canonical origin to link each stored decision.
 func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verification.Writer, string) {
 	boot := state.boot
 	if !boot.Verification || len(boot.VerificationRepos) == 0 || !state.runner.allows(jobVerificationWriter) {
@@ -36,11 +35,14 @@ func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verifi
 	case gitHub.AppID() == 0:
 		return nil, "the check runs it posts need the GitHub App's numeric id (DISPATCH_APP_ID)"
 	}
-	pool, log, clk := state.database.Pool, slog.Default(), clock.Real()
 	deps := state.appCtx.APIDeps()
+	origin := deps.Origins.Canonical()
+	if origin == "" {
+		return nil, "the check runs it posts need a canonical origin to link to each stored decision"
+	}
+	pool, log, clk := state.database.Pool, slog.Default(), clock.Real()
 	return &verification.Writer{
 		AppID:  gitHub.AppID(),
-		Pool:   pool,
 		Reader: apidelivery.NewVerificationReader(deps),
 		// No LogPrefix: the publisher logs each post under its own prefix, and the writer logs the
 		// post with its repository and pull request; the writer's prefix there would log it twice.
@@ -49,7 +51,7 @@ func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verifi
 		Repos:  boot.VerificationRepos,
 		Log:    log,
 		Clock:  clk,
-		Origin: deps.Origins.Canonical(),
+		Origin: origin,
 	}, ""
 }
 

@@ -67,7 +67,6 @@ func newAPIWriter(t *testing.T, served *api.ServerForTest, project string) *apiW
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	return &apiWriter{t: t, pool: pool, github: github, logs: logs, writer: &verification.Writer{
 		AppID:  client.AppID(),
-		Pool:   pool,
 		Reader: apidelivery.NewVerificationReader(*deps),
 		Publisher: &mergewindow.CheckPublisher{Pool: pool, GitHub: client, CheckName: checknames.DispatchVerificationCheck,
 			Tables: mergewindow.CheckRunTables, Log: log, Clock: clock.Real()},
