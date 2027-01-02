@@ -503,6 +503,7 @@ go_test(
         "json_fault_test.go",
         "large_bodies_test.go",
         "later_read_test.go",
+        "legion_hold_words_test.go",
         "legion_wait_copies_test.go",
         "refusal_site_test.go",
         "registries_test.go",
@@ -513,6 +514,7 @@ go_test(
         "write_credential_test.go",
         "write_recipients_test.go",
     ],
+    data = ["//packages/daemon/internal/record:held.go"],  # keep
     embed = [":core"],
     deps = [
         "//packages/envoy/cipheroauth",

@@ -262,6 +262,20 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 	if err != nil {
 		return err
 	}
+	var holds []*legion.HeldIssue
+	for _, admission := range admissions {
+		if admission == nil {
+			continue
+		}
+		for index := range admission.Held {
+			if hold := &admission.Held[index]; seenKeys[hold.Issue] {
+				holds = append(holds, hold)
+			}
+		}
+	}
+	if err := core.WithholdLegionHolds(ctx, q, holds); err != nil {
+		return err
+	}
 	for index := range items {
 		item := &items[index]
 		if observedNothing(item.Value) {

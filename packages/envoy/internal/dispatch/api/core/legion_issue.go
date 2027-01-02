@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"slices"
@@ -84,6 +85,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		return LegionIssueResponse{}, err
 	}
 	var current legion.IssueCurrent
+	var misses bool
 	_, err = legion.GetSettings(ctx, tx, answer.Project)
 	switch {
 	case errors.Is(err, legion.ErrNoSettings):
@@ -91,8 +93,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 		return LegionIssueResponse{}, err
 	default:
 		answer.Configured = true
-		misses, err := CallerMissesProject(ctx, tx)
-		if err != nil {
+		if misses, err = CallerMissesProject(ctx, tx); err != nil {
 			return LegionIssueResponse{}, err
 		}
 		viewer, _ := ViewerFrom(ctx)
@@ -131,11 +132,13 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 			} else if blockers, err = legionBlockersSeen(ctx, tx, blockers); err != nil {
 				return LegionIssueResponse{}, err
 			}
-			reason, err := seenHoldReason(ctx, tx, detail, current.Admission.HoldReasonOf(key))
-			if err != nil {
-				return LegionIssueResponse{}, err
+			hold := current.Admission.HoldOf(key)
+			if misses {
+				if err := WithholdLegionHolds(ctx, tx, []*legion.HeldIssue{&hold}); err != nil {
+					return LegionIssueResponse{}, err
+				}
 			}
-			answer.StartWait, answer.StartHoldReason = childStartWait(&answer, current.Admission, len(blockers) != 0, reason)
+			answer.StartWait, answer.StartHoldReason = childStartWait(&answer, current.Admission, len(blockers) != 0, hold.Reason)
 		}
 	}
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerCountsIssueRuns, func(owner store.Queryer) (err error) {
@@ -179,46 +182,122 @@ func childStartWait(answer *LegionIssueResponse, admission *legion.Admission, bl
 	}
 }
 
-func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, reason string) (string, error) {
-	if !ViewerHidesRows(ctx) {
-		return reason, nil
-	}
-	var told bool
-	var keys, seen []string
-	var err error
-	switch reason {
-	case "label_off", "task_stopped", "close_waits", "at_work", "unclassified":
-		told = true
-	case "dispatch_blocker":
-		told = len(issue.UnmetBlockers) != 0
-	case "children_first", "awaiting_children":
-		_, seen, err = issuesAroundSeen(ctx, q, issue.Key, openChildrenOf)
-		told = len(seen) != 0
-	case legion.HoldDesignGate, "tree_closed", "tree_parked", "ancestry", "root_awaiting_person":
-		keys, seen, err = issuesAroundSeen(ctx, q, issue.Key, refs.IssueAncestors)
-		told = len(seen) == len(keys)
-	}
-	if !told {
-		reason = ""
-	}
-	return reason, err
+type legionHoldBasis int
+
+const (
+	holdOnItself legionHoldBasis = iota + 1
+	holdOnBlockers
+	holdOnChildren
+	holdOnIssuesAbove
+)
+
+var legionHoldBases = map[string]legionHoldBasis{
+	"label_off": holdOnItself, "task_stopped": holdOnItself, "close_waits": holdOnItself, "at_work": holdOnItself, "unclassified": holdOnItself,
+	"dispatch_blocker": holdOnBlockers,
+	"children_first":   holdOnChildren, "awaiting_children": holdOnChildren,
+	legion.HoldDesignGate: holdOnIssuesAbove, "tree_closed": holdOnIssuesAbove, "tree_parked": holdOnIssuesAbove,
+	"ancestry": holdOnIssuesAbove, "root_awaiting_person": holdOnIssuesAbove,
 }
 
-func issuesAroundSeen(ctx context.Context, q store.Queryer, key string, around func(context.Context, store.Queryer, string) ([]string, error)) (keys, seen []string, err error) {
-	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) error {
-		var err error
-		if keys, err = around(ctx, owner, key); err != nil {
+var legionHoldReads = []struct {
+	basis     legionHoldBasis
+	statement string
+}{
+	{holdOnBlockers, `select i.key, ` + store.IssueUnmetBlockersOf("i.key") + ` from issues i where i.key = any($1::text[])`},
+	{holdOnChildren, `select parent_key, array_agg(key) from issues
+		where parent_key = any($1::text[]) and status not in ('done', 'icebox') group by parent_key`},
+	{holdOnIssuesAbove, `select i.key, ` + refs.IssueAncestorsTerm("i.parent_key") + ` from issues i where i.key = any($1::text[])`},
+}
+
+// WithholdLegionHolds keeps in each of holds what the caller, who misses rows, sees: the names in HeldBy, and the reason
+// where the caller sees what it rests on. A hold that loses its reason loses its names too.
+func WithholdLegionHolds(ctx context.Context, q store.Queryer, holds []*legion.HeldIssue) error {
+	if len(holds) == 0 {
+		return nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	asked, around := map[legionHoldBasis][]string{}, map[legionHoldBasis]map[string][]string{}
+	var named, gated []string
+	for _, hold := range holds {
+		basis := legionHoldBases[hold.Reason]
+		if basis == holdOnIssuesAbove || len(hold.HeldBy) == 0 {
+			asked[basis] = append(asked[basis], hold.Issue)
+		}
+		named = append(named, hold.HeldBy...)
+	}
+	above := func(hold *legion.HeldIssue) []string {
+		return slices.Concat(hold.HeldBy, around[holdOnIssuesAbove][hold.Issue])
+	}
+	var unseen, unseenGates map[string]bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
+		for _, read := range legionHoldReads {
+			if around[read.basis], err = issuesAround(ctx, owner, read.statement, asked[read.basis]); err != nil {
+				return err
+			}
+			for _, keys := range around[read.basis] {
+				named = append(named, keys...)
+			}
+		}
+		if unseen, err = HiddenIssueKeys(ctx, owner, named); err != nil {
 			return err
 		}
-		seen, err = SeenIssueKeys(ctx, owner, keys)
+		for _, hold := range holds {
+			if hold.Reason == legion.HoldDesignGate {
+				gated = append(append(gated, hold.Issue), above(hold)...)
+			}
+		}
+		unseenGates, err = issuesOfUnseenGates(ctx, owner, gated)
 		return err
-	})
-	return keys, seen, err
+	}); err != nil {
+		return err
+	}
+	hidden := func(key string) bool { return unseen[key] }
+	told := func(hold *legion.HeldIssue) bool {
+		switch basis := legionHoldBases[hold.Reason]; basis {
+		case holdOnItself:
+			return true
+		case holdOnBlockers, holdOnChildren:
+			holders := hold.HeldBy
+			if len(holders) == 0 {
+				holders = around[basis][hold.Issue]
+			}
+			return slices.ContainsFunc(holders, func(key string) bool { return !unseen[key] })
+		case holdOnIssuesAbove:
+			return !slices.ContainsFunc(above(hold), hidden) &&
+				(hold.Reason != legion.HoldDesignGate ||
+					!slices.ContainsFunc(append(above(hold), hold.Issue), func(key string) bool { return unseenGates[key] }))
+		}
+		return false
+	}
+	for _, hold := range holds {
+		if !told(hold) {
+			hold.Reason, hold.HeldBy = "", nil
+		}
+		hold.HeldBy = without(hold.HeldBy, hidden)
+	}
+	return nil
 }
 
-func openChildrenOf(ctx context.Context, q store.Queryer, key string) (children []string, err error) {
-	err = q.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where parent_key = $1 and status not in ('done', 'icebox')`, key).Scan(&children)
-	return children, err
+func issuesAround(ctx context.Context, q store.Queryer, statement string, keys []string) (map[string][]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	slices.Sort(keys)
+	rows, err := q.Query(ctx, statement, slices.Compact(keys))
+	if err != nil {
+		return nil, fmt.Errorf("read the issues that holds rest on: %w", err)
+	}
+	around := map[string][]string{}
+	if _, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var key string
+		var others []string
+		err := row.Scan(&key, &others)
+		around[key] = others
+		return key, err
+	}); err != nil {
+		return nil, fmt.Errorf("read the issues that holds rest on: %w", err)
+	}
+	return around, nil
 }
 
 func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueState {
