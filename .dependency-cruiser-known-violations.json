@@ -1345,12 +1345,6 @@
   },
   {
     "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/InboxRowFrame.tsx",
-    "to": "packages/dispatch/web/src/features/issue/issue-priority.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list/IssueCard.tsx",
     "to": "packages/dispatch/web/src/features/issue/ProgressChips.tsx",
     "owner": "INFRA-1196"
@@ -1359,12 +1353,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list/IssueCard.tsx",
     "to": "packages/dispatch/web/src/features/issue/RouteReach.tsx",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/IssueCard.tsx",
-    "to": "packages/dispatch/web/src/features/issue/issue-priority.ts",
     "owner": "INFRA-1196"
   },
   {
@@ -1395,12 +1383,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list/priority.tsx",
     "to": "packages/dispatch/web/src/features/issue/badge-select.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/priority.tsx",
-    "to": "packages/dispatch/web/src/features/issue/issue-priority.ts",
     "owner": "INFRA-1196"
   },
   {

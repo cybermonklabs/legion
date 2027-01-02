@@ -1,0 +1,200 @@
+import { Button, Kbd } from "@legion/design/ui";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
+
+import { CONTROL } from "../../components/control-names";
+import { type FilterChip, filterChips } from "../../components/filter-chips";
+import { type FilterTriggerProps, PanelChips } from "../../components/list/ControlRow";
+import { PanelTrigger } from "../../components/PanelTrigger";
+import { useFitTextarea } from "../../hooks/useFitTextarea";
+import { surfaceMutedHoverBg, tableFilterActive } from "../../theme/classes";
+import {
+  borderDefault,
+  borderTransparent,
+  focusVisibleRing,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
+import type { BarHint } from "../going/plan-card/usePlanBar";
+import { RunControls, type RunControlsModel } from "../going/RunControls";
+import { BOX_FIELD, BOX_FRAME, BOX_SIDE, ScopeChip } from "./ScopeChip";
+import type { BarScopeChip } from "./useBarScope";
+
+const FILTER_WORD = "Filters";
+
+const NO_CHIPS: readonly FilterChip[] = [];
+
+const FILTER_LOOK = `inline-flex shrink-0 items-center rounded-md border px-2 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+
+export interface BarBoxProps {
+  readonly chips?: readonly FilterChip[];
+  readonly combobox?: {
+    readonly activeId: string | undefined;
+    readonly controls: string;
+    readonly expanded: boolean;
+  };
+  readonly fieldRef?: RefCallback<HTMLTextAreaElement> | undefined;
+  readonly filter?: FilterTriggerProps | undefined;
+  readonly inputRef: RefObject<HTMLTextAreaElement | null>;
+  readonly label: string;
+  readonly onChange: (value: string) => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  readonly onStop: (() => void) | undefined;
+  readonly placeholder: string;
+  readonly scope: BarScopeChip | undefined;
+  readonly value: string;
+}
+
+export function BarBox({
+  chips = NO_CHIPS,
+  combobox,
+  fieldRef,
+  filter,
+  inputRef,
+  label,
+  onChange,
+  onKeyDown,
+  onStop,
+  placeholder,
+  scope,
+  value,
+}: BarBoxProps): ReactNode {
+  const scopeId = useId();
+  const frame = useRef<HTMLDivElement>(null);
+  const toBox = () => inputRef.current?.focus();
+  useFitTextarea(inputRef, value);
+  useEffect(() => {
+    const held = frame.current;
+    if (held === null) return;
+    const pressed = (event: MouseEvent) => {
+      if (event.target !== held) return;
+      event.preventDefault();
+      inputRef.current?.focus();
+    };
+    held.addEventListener("mousedown", pressed);
+    return () => held.removeEventListener("mousedown", pressed);
+  }, [inputRef]);
+  return (
+    <div className={BOX_FRAME} data-control={CONTROL.controlRow} ref={frame}>
+      {scope === undefined && chips.length === 0 ? null : (
+        <div className={`${BOX_SIDE} min-w-0 flex-wrap`}>
+          {scope === undefined ? null : (
+            <ScopeChip chip={scope} describes={scopeId} onWiden={toBox} />
+          )}
+          {filterChips(
+            chips.map((chip) => ({
+              ...chip,
+              remove: () => {
+                chip.remove();
+                toBox();
+              },
+            })),
+            "compact"
+          )}
+        </div>
+      )}
+      {/* biome-ignore lint/plugin/native-control: the command bar's box is a combobox whose text runs to several lines; the shared Textarea takes no combobox role, no active option and no class to sit in the bar's frame. */}
+      <textarea
+        {...(combobox === undefined
+          ? {}
+          : {
+              "aria-activedescendant": combobox.activeId,
+              "aria-controls": combobox.controls,
+              "aria-expanded": combobox.expanded,
+              "data-control": CONTROL.searchBox,
+              role: "combobox",
+            })}
+        aria-describedby={scope === undefined ? undefined : scopeId}
+        aria-label={label}
+        className={BOX_FIELD}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={placeholder}
+        ref={fieldRef ?? inputRef}
+        rows={1}
+        spellCheck={false}
+        value={value}
+      />
+      {filter === undefined ? null : <FilterButton chips={chips} filter={filter} />}
+      {onStop === undefined ? null : (
+        <div className={BOX_SIDE}>
+          <Button
+            onClick={() => {
+              onStop();
+              toBox();
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            variant="secondary-compact"
+          >
+            Stop
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const HINT = `text-xs ${textMutedOnSurface}`;
+
+function EnterHint({ hint }: { readonly hint: BarHint }): ReactNode {
+  if (hint.enter === false) return hint.words;
+  return (
+    <>
+      <Kbd>Enter</Kbd> {hint.words}
+    </>
+  );
+}
+
+export function BoxFoot({
+  controls,
+  hint,
+}: {
+  readonly controls: RunControlsModel | undefined;
+  readonly hint: BarHint | undefined;
+}): ReactNode {
+  const said =
+    hint === undefined ? undefined : (
+      <span className={HINT} data-bar-hint="">
+        <EnterHint hint={hint} />
+      </span>
+    );
+  if (controls !== undefined) return <RunControls controls={controls}>{said}</RunControls>;
+  return said === undefined ? null : <p className="mt-1 min-h-4 text-right">{said}</p>;
+}
+
+function FilterButton({
+  chips,
+  filter,
+}: {
+  readonly chips: readonly FilterChip[];
+  readonly filter: FilterTriggerProps;
+}): ReactNode {
+  const { children: fields, count = 0, ...trigger } = filter;
+  return (
+    <div className={BOX_SIDE}>
+      <PanelTrigger
+        {...trigger}
+        appearance={{
+          kind: "class",
+          className: `${FILTER_LOOK} ${count > 0 ? `${borderTransparent} ${tableFilterActive}` : `${borderDefault} ${textMutedOnSurface} ${surfaceMutedHoverBg}`}`,
+        }}
+        label={count > 0 ? `${FILTER_WORD} · ${count}` : FILTER_WORD}
+        panelLabel={FILTER_WORD}
+        size="compact"
+      >
+        {(close) => (
+          <>
+            {chips.length === 0 ? null : <PanelChips chips={chips} clearance="" size="compact" />}
+            {fields(close)}
+          </>
+        )}
+      </PanelTrigger>
+    </div>
+  );
+}

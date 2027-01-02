@@ -242,8 +242,7 @@ function CountWords({ count, label }: { readonly count: ButtonCount; readonly la
   );
 }
 
-export type ButtonProps = PressProps &
-  (
+export type ButtonProps = PressProps & { readonly enterKey?: boolean } & (
     | {
         readonly children: string;
         readonly count?: ButtonCount;
@@ -285,6 +284,8 @@ export type ButtonProps = PressProps &
       }
   );
 
+const ENTER_KEY_MARK = "M12.5 3.5v4a2 2 0 0 1-2 2H4M6.5 7 4 9.5 6.5 12";
+
 export type InlineButtonProps = Omit<PressProps, "type"> &
   InlinePresentation & {
     readonly children: ReactNode;
@@ -296,7 +297,7 @@ export type InlineButtonProps = Omit<PressProps, "type"> &
 
 export function Button(props: ButtonProps | InlineButtonProps) {
   if (props.variant === "inline") return <PressButton {...props} square={false} />;
-  const { children, count, icon, ...press } = props;
+  const { children, count, icon, enterKey = false, ...press } = props;
   return (
     <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
@@ -305,6 +306,21 @@ export function Button(props: ButtonProps | InlineButtonProps) {
       ) : (
         <CountWords count={count} label={children} />
       )}
+      {enterKey ? (
+        <svg
+          aria-hidden="true"
+          className="hidden size-4 shrink-0 pointer-fine:block"
+          data-enter-key=""
+          fill="none"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth={1.5}
+          viewBox="0 0 16 16"
+        >
+          <path d={ENTER_KEY_MARK} />
+        </svg>
+      ) : null}
     </PressButton>
   );
 }

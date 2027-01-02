@@ -1,9 +1,10 @@
 import { Fragment, type ReactNode } from "react";
 
-import { FixedTimestamp, timeTitle } from "../../components/list/age";
+import { FixedTimestamp, timeTitle, useRelativeTimeTick } from "../../components/list/age";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { ItemChip } from "./ItemChip";
 import { buildReferencePath } from "./routes";
-import { instantOf, timeLinkIssue } from "./time-link";
+import { instantOf, saysAgo, timeLinkIssue } from "./time-link";
 
 const TIME_LINK = /\[([^[\]\n]*)\]\(\s*(dispatch-time:[^)\s]*)\s*\)/giu;
 
@@ -11,10 +12,17 @@ export function timeWords(markdown: string): string {
   return markdown.replace(TIME_LINK, (_link, words: string) => words);
 }
 
+export function AgoWords({ at }: { readonly at: string }): ReactNode {
+  useRelativeTimeTick();
+  return relativeTimeLabel(new Date(at), Date.now()) ?? at;
+}
+
 function AgentTime({
+  ago,
   instant,
   words,
 }: {
+  readonly ago: boolean;
   readonly instant: string | undefined;
   readonly words: string;
 }): ReactNode {
@@ -31,7 +39,7 @@ function AgentTime({
   if (instant === undefined) return shown;
   return (
     <FixedTimestamp at={instant} title={hover}>
-      {shown}
+      {ago && issue === undefined ? <AgoWords at={instant} /> : shown}
     </FixedTimestamp>
   );
 }
@@ -43,7 +51,11 @@ export function TimedWords({ text }: { readonly text: string }): ReactNode {
     parts.push(
       <Fragment key={link.index}>
         {text.slice(at, link.index)}
-        <AgentTime instant={instantOf(link[2] ?? "")} words={link[1] ?? ""} />
+        <AgentTime
+          ago={saysAgo(link[2] ?? "")}
+          instant={instantOf(link[2] ?? "")}
+          words={link[1] ?? ""}
+        />
       </Fragment>
     );
     at = link.index + link[0].length;

@@ -1,4 +1,4 @@
-import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { Actor, ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
@@ -10,6 +10,7 @@ import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
 import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { DELIVERY_WORDS } from "./delivery-words";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
@@ -357,12 +358,7 @@ export const RESULT_VERDICT_WORDS = joinWords("RESULT_VERDICT_WORDS", {
   pass: "Pass",
 } as const);
 
-export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
-  failed: "Not delivered",
-  pending: "Sending",
-  queued: "Queued",
-  sent: "Sent",
-} as const satisfies Record<DeliveryAttemptState, string>);
+export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", DELIVERY_WORDS);
 
 export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
   cycle: {

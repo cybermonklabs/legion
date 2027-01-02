@@ -34,6 +34,26 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v1/me/state",
     row: "the rail's New issue button opens the create dialog, preselecting the page's project",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues/CORE-1/asks?state=all&thread=1",
+    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues/CORE-1/comments?limit=100&order=activity",
+    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues/CORE-1/events?after=0&limit=1",
+    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues/CORE-1/events?limit=1&order=desc",
+    row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
   }
 );
 

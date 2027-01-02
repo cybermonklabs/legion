@@ -13,6 +13,7 @@ import {
   projectAccessPersonRequest,
   projectAccessRequest,
   type WriteBounds,
+  writeRequest,
 } from "../api/client";
 import { type DeleteRoute, GONE_ANSWERS } from "../api/delete-routes";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
@@ -191,6 +192,23 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.denyCredentialRecord("record-1", { code: "ABCD-1234" }, bounds),
   "PUT /api/v2/going-requests/{}/cancellation": (api, bounds) =>
     api.cancelGoingRequest("going-1", "stopped", bounds),
+  "PUT /api/v2/going-runs/{}/plan-review": (api, bounds) =>
+    api.send(
+      writeRequest(
+        "put",
+        "/api/v2/going-runs/{id}/plan-review",
+        { id: "run-1" },
+        { decision: "reject", plan: 1, version: "v1" }
+      ),
+      bounds
+    ),
+  "PUT /api/v2/going-runs/{}/reversal": (api, bounds) =>
+    api.send(writeRequest("put", "/api/v2/going-runs/{id}/reversal", { id: "run-1" }), bounds),
+  "PUT /api/v2/going-runs/{}/state": (api, bounds) =>
+    api.send(
+      writeRequest("put", "/api/v2/going-runs/{id}/state", { id: "run-1" }, { state: "stopped" }),
+      bounds
+    ),
   "PUT /api/v2/members/{}": (api, bounds) =>
     api.putMember("bob@example.com", { member_kind: "full" }, bounds),
   "PUT /api/v2/projects/{}/access": (api, bounds) =>
