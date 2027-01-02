@@ -206,3 +206,8 @@ WORKFLOW_NOT_SHOWN
 
 # The request did not arrive whole: the same request can succeed when it is sent again.
 REQUEST_BODY_UNREADABLE
+
+# Which projects a new token lists: each code has words of its own on the Settings page, which say what to
+# change in the choice of projects.
+PROJECTS_REQUIRED
+TOKEN_PROJECTS_INPUT

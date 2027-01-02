@@ -2,8 +2,10 @@ package access
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/dispatchops/tokens"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -33,7 +35,7 @@ func (h tokenHandlers) create(ctx context.Context, in *tokens.CreateInput) (*tok
 	}
 	made, err := (&Server{Server: h.server()}).createAgentTokenFrom(ctx, person, createAgentTokenInput(in.Body))
 	if err != nil {
-		return nil, err
+		return nil, memberRefusal(err)
 	}
 	return &tokens.CreateAnswer{Body: tokens.CreatedToken{Token: tokens.Token(made.AgentToken), Secret: made.Token}}, nil
 }
@@ -50,7 +52,7 @@ func (h tokenHandlers) change(ctx context.Context, in *tokens.ChangeInput) (*tok
 	}
 	changed, err := s.updateAgentTokenScopesFrom(ctx, in.ID, person, reach, updateAgentTokenScopesInput(in.Body), missing)
 	if err != nil {
-		return nil, err
+		return nil, memberRefusal(err)
 	}
 	return &tokens.Answer{Body: tokens.Token(changed)}, nil
 }
@@ -63,6 +65,16 @@ func (h tokenHandlers) authorizeChange(ctx context.Context, request *routing.Req
 	id := request.PathValue("id")
 	_, err = (&Server{Server: h.server()}).heldAgentToken(ctx, id, person.ID, missingAgentTokenV2(id))
 	return err
+}
+
+// memberRefusal answers a member of the body that does not fit as Huma's own check of the body does. The
+// old addresses, which share the work, keep codes of their own for these refusals.
+func memberRefusal(err error) error {
+	refused, ok := errors.AsType[*apicode.Refused](err)
+	if !ok || refused.Code != apicode.AgentTokenInput && refused.Code != apicode.TokenScopesInput {
+		return err
+	}
+	return apicode.RefuseInput(refused.Input, apicode.InvalidInput, "body.%s: %s", refused.Input, refused.Message)
 }
 
 func tokenOwner(callers routing.Callers) (model.Actor, error) {

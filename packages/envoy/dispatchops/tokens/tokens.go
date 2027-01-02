@@ -35,9 +35,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, CreateAn
 		CreatesCredential: true,
 		AnswerHoldsSecret: true,
 		Refusals: []apicode.Refusal{
-			valueInvalid, scopesInvalid, scopeNotHeld, projectsMissing,
-			{Condition: apicode.AgentTokenNameBlank, Code: apicode.AgentTokenInput},
-			{Condition: apicode.AgentTokenExpiryOutOfBounds, Code: apicode.AgentTokenInput},
+			valueInvalid, scopeNotHeld, projectsMissing,
 			{Condition: apicode.TokenProjectsInvalid, Code: apicode.TokenProjectsInput},
 		},
 	},
@@ -59,7 +57,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		OwnerRules:        []ownerrule.Rule{ownerrule.ManagesPersonalTokens},
 		CreatesCredential: true,
 		Refusals: []apicode.Refusal{
-			valueInvalid, scopesInvalid, scopeNotHeld, projectsMissing,
+			valueInvalid, scopeNotHeld, projectsMissing,
 			{Condition: apicode.AgentTokenMissing, Code: apicode.AgentTokenNotFound},
 		},
 	},
@@ -67,7 +65,6 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 
 var (
 	valueInvalid    = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
-	scopesInvalid   = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
 	scopeNotHeld    = apicode.Refusal{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired}
 	projectsMissing = apicode.Refusal{Condition: apicode.TokenProjectsMissing, Code: apicode.ProjectsRequired}
 )

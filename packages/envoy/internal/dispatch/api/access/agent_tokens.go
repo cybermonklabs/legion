@@ -252,7 +252,7 @@ func (s *Server) answerNewAgentToken(w http.ResponseWriter, r *http.Request, act
 func (s *Server) createAgentTokenFrom(ctx context.Context, actor model.Actor, input createAgentTokenInput) (CreateAgentTokenResponse, error) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
-		return CreateAgentTokenResponse{}, core.Errorf(apicode.AgentTokenInput, "name is required")
+		return CreateAgentTokenResponse{}, apicode.RefuseInput("name", apicode.AgentTokenInput, "name is required")
 	}
 	scopes, err := tokenScopes(actor, input.Scopes)
 	if err != nil {
@@ -295,7 +295,7 @@ func (s *Server) createAgentTokenFrom(ctx context.Context, actor model.Actor, in
 		return err
 	})
 	if input.ExpiresAt != nil && errors.Is(err, pgx.ErrNoRows) {
-		return CreateAgentTokenResponse{}, core.Errorf(apicode.AgentTokenInput,
+		return CreateAgentTokenResponse{}, apicode.RefuseInput("expires_at", apicode.AgentTokenInput,
 			"expires_at %s is not after now, or is more than 366 days after it: a token expires after its mint, and at most 366 days after it",
 			input.ExpiresAt.UTC().Format(time.RFC3339Nano))
 	}
@@ -362,11 +362,11 @@ func (s *Server) answerAgentTokenScopes(w http.ResponseWriter, r *http.Request, 
 // person's, one out of the request's reach, or none, is missing, the 404 of the caller's route.
 func (s *Server) updateAgentTokenScopesFrom(ctx context.Context, id string, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput, missing error) (model.AgentToken, error) {
 	if input.Scopes == nil {
-		return model.AgentToken{}, core.Errorf(apicode.TokenScopesInput,
+		return model.AgentToken{}, apicode.RefuseInput("scopes", apicode.TokenScopesInput,
 			"scopes is required: it is the whole set the token is to hold")
 	}
 	if slices.Contains(*input.Scopes, model.ScopeRead) {
-		return model.AgentToken{}, core.Errorf(apicode.TokenScopesInput,
+		return model.AgentToken{}, apicode.RefuseInput("scopes", apicode.TokenScopesInput,
 			"no token's scopes change to or from read: a token that writes never gains read, and a read-only token keeps the scopes it was made with. A person makes a new token for that, and revokes this one")
 	}
 	scopes, err := tokenScopes(actor, input.Scopes)
@@ -404,7 +404,7 @@ func (s *Server) updateAgentTokenScopesFrom(ctx context.Context, id string, acto
 			return model.AgentToken{}, fmt.Errorf("update agent token scopes: %w", err)
 		}
 		if readOnly {
-			return model.AgentToken{}, core.Errorf(apicode.TokenScopesInput,
+			return model.AgentToken{}, apicode.RefuseInput("scopes", apicode.TokenScopesInput,
 				"this token is read only, and a read-only token keeps the scopes it was made with. A person makes a new token for other scopes, and revokes this one")
 		}
 		if widensUnlisted {
@@ -449,7 +449,7 @@ func tokenScopes(actor model.Actor, requested *[]string) ([]string, error) {
 	scopes := make([]string, 0, len(tokenWords))
 	for _, scope := range *requested {
 		if !slices.Contains(tokenWords, scope) {
-			return nil, core.Errorf(apicode.TokenScopesInput,
+			return nil, apicode.RefuseInput("scopes", apicode.TokenScopesInput,
 				"%q is no scope this deployment knows; the scopes are %s, %s, %s, %s, %s and %s",
 				scope, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate, model.ScopeRead)
 		}
@@ -464,14 +464,14 @@ func tokenScopes(actor model.Actor, requested *[]string) ([]string, error) {
 		}
 	}
 	if slices.Contains(scopes, model.ScopeApprove) && !slices.Contains(scopes, model.ScopePerson) {
-		return nil, core.Errorf(apicode.TokenScopesInput,
+		return nil, apicode.RefuseInput("scopes", apicode.TokenScopesInput,
 			"a token holding %s holds %s too: settling what a person settles needs a credential that acts as that person",
 			model.ScopeApprove, model.ScopePerson)
 	}
 	if slices.Contains(scopes, model.ScopeRead) &&
 		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) ||
 			slices.Contains(scopes, model.ScopeSettings) || slices.Contains(scopes, model.ScopeIssueCreate)) {
-		return nil, core.Errorf(apicode.TokenScopesInput,
+		return nil, apicode.RefuseInput("scopes", apicode.TokenScopesInput,
 			"a token holding %s holds it alone or beside %s, never beside %s, %s, %s or %s: those scopes permit writes",
 			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate)
 	}

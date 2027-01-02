@@ -148,7 +148,7 @@ func (w tokenCallerWorld) hold(t *testing.T, method string, cases []tokenCase, v
 			statuses[answers[1][0].status]++
 			for round, when := range []string{"", ", sent once more"} {
 				was, is := answers[0][round], answers[1][round]
-				if c.misfit != "" && was.status == http.StatusBadRequest {
+				if c.misfit != "" && was.status == http.StatusBadRequest && was.code != apicode.ProjectsRequired.Name() {
 					if is.status != http.StatusBadRequest || is.code != apicode.InvalidInput.Name() || !strings.Contains(is.fields, c.misfit) {
 						t.Errorf("%s, as %s%s: the final address answered %s, want 400 %s that names %s", c.name, kind.Id, when, is, apicode.InvalidInput.Name(), c.misfit)
 					}
@@ -184,15 +184,15 @@ func TestATokenIsMadeForEachCallerAsAtItsOldAddress(t *testing.T) {
 		{name: "a token whose other members are null", want: 201, again: 409, send: body(map[string]any{"name": "nulls", "scopes": nil, "projects": nil, "expires_at": nil})},
 		{name: "a read-only token", want: 201, again: 409, send: body(map[string]any{"name": "reader", "scopes": []string{model.ScopeRead}})},
 		{name: "a read-only token that lists a project", want: 400, again: 400, send: body(map[string]any{"name": "reader", "scopes": []string{model.ScopeRead}, "projects": []string{callerfixture.CallerOtherProject}})},
-		{name: "a token that reads and approves", want: 400, again: 400, send: body(map[string]any{"name": "both", "scopes": []string{model.ScopeRead, model.ScopePerson, model.ScopeApprove}})},
-		{name: "a token that approves as no person", want: 400, again: 400, send: body(map[string]any{"name": "nobody", "scopes": []string{model.ScopeApprove}})},
+		{name: "a token that reads and approves", want: 400, again: 400, send: body(map[string]any{"name": "both", "scopes": []string{model.ScopeRead, model.ScopePerson, model.ScopeApprove}}), misfit: "scopes"},
+		{name: "a token that approves as no person", want: 400, again: 400, send: body(map[string]any{"name": "nobody", "scopes": []string{model.ScopeApprove}}), misfit: "scopes"},
 		{name: "a token that sets p0", want: 201, again: 409, send: body(map[string]any{"name": "first", "scopes": []string{model.ScopeP0}})},
 		{name: "a token that lists no project there is", want: 400, again: 400, send: body(map[string]any{"name": "nowhere", "scopes": person, "projects": []string{"NOWHERE"}})},
-		{name: "a token with no name", want: 400, again: 400, send: body(map[string]any{"name": " "})},
+		{name: "a token with no name", want: 400, again: 400, send: body(map[string]any{"name": " "}), misfit: "name"},
 		{name: "a token of an unknown scope", want: 400, again: 400, send: body(map[string]any{"name": "unknown", "scopes": []string{"everything"}}), misfit: "scopes"},
-		{name: "a token that ended before it began", want: 400, again: 400, send: body(map[string]any{"name": "ended", "expires_at": "2020-01-01T00:00:00Z"})},
+		{name: "a token that ended before it began", want: 400, again: 400, send: body(map[string]any{"name": "ended", "expires_at": "2020-01-01T00:00:00Z"}), misfit: "expires_at"},
 		{name: "a token that works for a year", want: 201, again: 409, send: body(map[string]any{"name": "year", "expires_at": now.Add(365 * 24 * time.Hour)})},
-		{name: "a token that works for 367 days", want: 400, again: 400, send: body(map[string]any{"name": "late", "expires_at": now.Add(367 * 24 * time.Hour)})},
+		{name: "a token that works for 367 days", want: 400, again: 400, send: body(map[string]any{"name": "late", "expires_at": now.Add(367 * 24 * time.Hour)}), misfit: "expires_at"},
 		{name: "a token for a person it names", want: 201, again: 409, send: body(map[string]any{"name": "given", "owner": callerfixture.CallerOutsider})},
 		{name: "a body past the limit", want: 413, again: 413, send: body(map[string]any{"name": strings.Repeat("n", 2<<20)})},
 		{name: "a body without a name", want: 400, again: 400, send: body(map[string]any{"scopes": person}), misfit: "name"},
@@ -248,7 +248,7 @@ func TestATokensScopesChangeForEachCallerAsAtItsOldAddress(t *testing.T) {
 		{name: "an id that is none", want: 404, again: 404, send: missing("none")},
 		{name: "a scope that some do not hold", want: 200, again: 200, send: change("alice", both, map[string]any{"scopes": []string{model.ScopeP0}})},
 		{name: "a change to read only", want: 400, again: 400, send: change("alice", both, map[string]any{"scopes": []string{model.ScopeRead}}), misfit: "scopes"},
-		{name: "a read-only token", want: 400, again: 400, send: change("alice", []string{model.ScopeRead}, map[string]any{"scopes": person})},
+		{name: "a read-only token", want: 400, again: 400, send: change("alice", []string{model.ScopeRead}, map[string]any{"scopes": person}), misfit: "scopes"},
 		{name: "a body without the scopes", want: 400, again: 400, send: change("alice", both, map[string]any{}), misfit: "scopes"},
 		{name: "a field that no change takes", want: 200, again: 200, send: change("alice", both, map[string]any{"scopes": person, "name": "renamed"})},
 		{name: "scopes that are null", want: 400, again: 400, send: change("alice", both, map[string]any{"scopes": nil}), misfit: "scopes"},
