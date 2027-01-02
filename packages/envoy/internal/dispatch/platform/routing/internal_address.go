@@ -20,6 +20,8 @@ const (
 	SearchMeasure        Program = "scripts/search-measure"
 	SecretsBroker        Program = "the secrets broker"
 	SessionDatabaseGuard Program = "the guard of the session databases"
+	SessionWatch         Program = "the session watch"
+	TheoremSession       Program = "theorem-session"
 	WebPage              Program = "the web page"
 	Worker               Program = "the worker of the launch"
 )

@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A legacy receipt includes both Sandbox UIDs and the generation, with prior_registration only for a " +
 			"keyed legacy service. " +
 			"An exact retry of the current legacy assignment returns the stored receipt without reading Envoy.",
-		Handler: (&Server{Server: s}).assignSessionMove, Resource: "assign", Kind: routing.KindCollection,
+		Handler: (&Server{Server: s}).postAssignedSessionMove, Resource: "assign", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: sessionMoveAssignInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: sessionMoveAssigned{}},
 		Scope: routing.ScopeSession, NoRequestKey: true, NoSession: true,

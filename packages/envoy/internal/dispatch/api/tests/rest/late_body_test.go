@@ -675,6 +675,22 @@ func (v *lapsingVerifier) VerifyClaims(ctx context.Context, raw string, into ...
 // Control: a question answered by the caller the request carries writes the late assignment.
 func TestAServiceAccountsWriteWhoseBodyEndsAfterItsTokenIsRefused(t *testing.T) {
 	t.Parallel()
+	for name, at := range map[string]serviceAccountWrite{
+		"api v2":       {http.MethodPost, "/api/v2/session-moves/assign", `"session_id":"` + apitest.BrokerTestSession + `"`},
+		"api internal": {http.MethodPatch, "/api/internal/session-moves/" + apitest.BrokerTestSession, `"state":"assigned"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testAServiceAccountsWriteWhoseBodyEndsAfterItsToken(t, at)
+		})
+	}
+}
+
+// serviceAccountWrite is the address of a move's assignment and the first member of its body there.
+type serviceAccountWrite struct{ method, path, names string }
+
+func testAServiceAccountsWriteWhoseBodyEndsAfterItsToken(t *testing.T, at serviceAccountWrite) {
+	t.Helper()
 	fake := clocktest.New(time.Now())
 	issuer := apitest.NewServiceTokenIssuer(t)
 	verifier := &lapsingVerifier{ServiceTokenVerifier: issuer.Verifier(t)}
@@ -687,8 +703,7 @@ func TestAServiceAccountsWriteWhoseBodyEndsAfterItsTokenIsRefused(t *testing.T) 
 	claims["exp"] = time.Now().Add(-time.Hour).Unix()
 	expired := issuer.Mint(t, issuer.Signing, claims)
 	assign := func(sandbox, generation string) *http.Request {
-		request := httptest.NewRequest(http.MethodPost, "/api/v2/session-moves/assign",
-			strings.NewReader(`{"session_id":"`+apitest.BrokerTestSession+`","sandbox_uid":"`+sandbox+`","person":"alice","generation":"`+generation+`"}`))
+		request := httptest.NewRequest(at.method, at.path, strings.NewReader(`{`+at.names+`,"sandbox_uid":"`+sandbox+`","person":"alice","generation":"`+generation+`"}`))
 		request.Header = apitest.WithBearer(token)
 		request.Header.Set("Content-Type", "application/json")
 		return request

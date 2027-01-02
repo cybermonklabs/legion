@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"401 UNAUTHORIZED here as on every route, and every other caller with a credential, any broker token among them, " +
 			"is 403 SESSION_MOVE_CONSUMER_REQUIRED (a restricted member 403 RESTRICTED_MEMBER) before anything is read. An absent reservation or one that expired without " +
 			"being consumed is 404 SESSION_MOVE_NOT_FOUND. A mismatched session or owner is 403 NOT_AUTHOR. A reservation or assignment superseded by a later assignment is 409 ALREADY_ACTIONED.",
-		Handler: (&Server{Server: s}).consumeSessionMove, Resource: "consume", Kind: routing.KindCollection,
+		Handler: (&Server{Server: s}).postConsumedSessionMove, Resource: "consume", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: sessionMoveConsumeInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: sessionMoveConsumed{}},
 		Scope: routing.ScopeSession, NoRequestKey: true, NoSession: true,

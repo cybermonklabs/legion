@@ -491,7 +491,8 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 				params[p.In+" "+p.Name] = true
 			}
 			switch name {
-			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign":
+			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign",
+				"PUT /api/internal/session-moves/{session_id}", "PATCH /api/internal/session-moves/{session_id}":
 				if params["query session"] {
 					t.Errorf("%s: this route takes no session query parameter", name)
 				}

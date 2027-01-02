@@ -1349,6 +1349,8 @@ function apiPathProblem(value: unknown): string | undefined {
   if (reserves !== undefined) {
     return method === reserves ? undefined : `path ${named} requires method ${reserves}.`;
   }
+  const unsentMove = `path ${named} is a session-move request this command does not send: it sends only PUT /api/internal/session-moves/<session id> and POST ${SESSION_MOVE_API_PATH}, each exactly so.`;
+  if (path.startsWith("/api/internal/session-moves")) return unsentMove;
   if (!API_ROUTE_PATTERN.test(path)) {
     return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
@@ -1362,9 +1364,7 @@ function apiPathProblem(value: unknown): string | undefined {
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;
   }
-  if (isSessionMoveRoute(route)) {
-    return `path ${named} is a session-move request this command does not send: it sends only ${SESSION_MOVE_API_PATH}, exactly so, with method POST.`;
-  }
+  if (isSessionMoveRoute(route)) return unsentMove;
   return undefined;
 }
 

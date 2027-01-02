@@ -41,11 +41,14 @@ import (
 // reservation's.
 func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, onlyTheListedWatchOfItsOwnClusterConsumesASessionMove)
+}
+
+func onlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T, calls moveCalls) {
 	central, other, untrusted := apitest.NewServiceTokenIssuer(t), apitest.NewServiceTokenIssuer(t), apitest.NewServiceTokenIssuer(t)
 	const (
 		sandbox  = "019a0000-1234-7000-8000-0000000000c1"
 		session  = "019a0000-1234-7000-8000-0000000000c2"
-		consume  = "/api/v2/session-moves/consume"
 		sameName = "system:serviceaccount:engineering:move-watch"
 	)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
@@ -58,23 +61,22 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 		values ($1, 'alice', 'box@project.iam.gserviceaccount.com', $2::uuid, clock_timestamp() + interval '15 minutes')`,
 		session, sandbox)
 	body := map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": "alice"}
+	whoami := func(map[string]string) (string, string, map[string]string) { return http.MethodGet, "/api/v2/me", nil }
 	for _, refused := range []struct {
-		name, method, path, token string
+		name  string
+		call  moveCall
+		token string
 	}{
-		{"a token for the API server's audience", http.MethodPost, consume,
+		{"a token for the API server's audience", calls.consume,
 			central.Mint(t, central.Signing, central.Claims(apitest.SessionMoveWatch, "https://kubernetes.default.svc"))},
-		{"the same subject from another trusted cluster", http.MethodPost, consume, other.MintAs(t, apitest.SessionMoveWatch)},
-		{"the same account name in another namespace", http.MethodPost, consume, central.MintAs(t, sameName)},
-		{"an issuer Dispatch does not trust", http.MethodPost, consume, untrusted.MintAs(t, apitest.SessionMoveWatch)},
-		{"the listed token on the reservation route", http.MethodPost, "/api/v2/session-moves", central.MintAs(t, apitest.SessionMoveWatch)},
-		{"the listed token on whoami", http.MethodGet, "/api/v2/me", central.MintAs(t, apitest.SessionMoveWatch)},
+		{"the same subject from another trusted cluster", calls.consume, other.MintAs(t, apitest.SessionMoveWatch)},
+		{"the same account name in another namespace", calls.consume, central.MintAs(t, sameName)},
+		{"an issuer Dispatch does not trust", calls.consume, untrusted.MintAs(t, apitest.SessionMoveWatch)},
+		{"the listed token on the reservation route", calls.reserve, central.MintAs(t, apitest.SessionMoveWatch)},
+		{"the listed token on whoami", whoami, central.MintAs(t, apitest.SessionMoveWatch)},
 	} {
-		var sent any
-		if refused.method == http.MethodPost {
-			sent = body
-		}
-		if response := apitest.AgentRequest(t, handler, refused.method, refused.path, sent, refused.token); response.Code != http.StatusUnauthorized {
-			t.Errorf("%s: %s %s answered %d %s, want 401", refused.name, refused.method, refused.path, response.Code, response.Body.String())
+		if response := refused.call.by(t, handler, refused.token, body); response.Code != http.StatusUnauthorized {
+			t.Errorf("%s answered %d %s, want 401", refused.name, response.Code, response.Body.String())
 		}
 	}
 	var consumed bool
@@ -82,7 +84,7 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 		session).Scan(&consumed); err != nil || consumed {
 		t.Fatalf("after the refusals the reservation is consumed: %t (%v), want it held", consumed, err)
 	}
-	taken := apitest.AgentRequest(t, handler, http.MethodPost, consume, body, central.MintAs(t, apitest.SessionMoveWatch))
+	taken := calls.consume.by(t, handler, central.MintAs(t, apitest.SessionMoveWatch), body)
 	apitest.RequireTaken(t, "the listed watch consumes the reservation", taken, http.StatusOK)
 	if got := apitest.DecodeBody[access.SessionMoveConsumedForTest](t, taken); got.SessionID != session {
 		t.Fatalf("consumed = %+v, want the session %s", got, session)
@@ -91,6 +93,10 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 
 func TestConsumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, consumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming)
+}
+
+func consumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testing.T, calls moveCalls) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -107,8 +113,7 @@ func TestConsumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testi
 				values ($1, 'alice@example.com', 'box', $2::uuid, clock_timestamp() + interval '15 minutes')`,
 				session, tc.uid)
 			consume := func(expectedSession, expectedPerson string) *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/session-moves/consume",
-					map[string]string{"sandbox_uid": tc.uid, "session_id": expectedSession, "person": expectedPerson}, token)
+				return calls.consume.by(t, handler, token, map[string]string{"sandbox_uid": tc.uid, "session_id": expectedSession, "person": expectedPerson})
 			}
 			refusal := consume(tc.session, tc.person)
 			if refusal.Code != http.StatusForbidden {
@@ -133,6 +138,10 @@ func TestConsumeSessionMoveChecksExpectedSessionAndOwnerBeforeConsuming(t *testi
 
 func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, sessionMoveReservationRequiresCurrentRegistrationProof)
+}
+
+func sessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T, calls moveCalls) {
 	const current = "first-sessions-current-proof"
 	for _, row := range []struct {
 		name, proof, hash, principal, code string
@@ -186,15 +195,18 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 			answer := apitest.PersonScopedTokenAnswer(box.Jkt)
 			answer.Machine = "box@project.iam.gserviceaccount.com"
 			rig.Broker.Says(token, answer)
-			body := map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000003"}
+			fields := map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": "019a0000-1234-7000-8000-000000000003"}
 			if row.proof != "" {
-				body["registration_proof"] = row.proof
+				fields["registration_proof"] = row.proof
 			}
-			reserved := rig.Serve(box.Presenting(t, http.MethodPost, "/api/v2/session-moves", token, body))
+			method, path, body := calls.reserve(fields)
+			reserved := rig.Serve(box.Presenting(t, method, path, token, body))
 			if row.proof != "" && strings.Contains(reserved.Body.String(), row.proof) {
 				t.Fatal("response contains the registration proof")
 			}
-			if row.code != "" {
+			if row.proof == "" && calls.noProof != row.code {
+				apitest.RequireRefused(t, reserved, http.StatusBadRequest, calls.noProof)
+			} else if row.code != "" {
 				apitest.RequireRefused(t, reserved, row.status, row.code)
 			} else {
 				apitest.RequireTaken(t, "the current registration reserves its move", reserved, row.status)
@@ -205,6 +217,10 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 
 func TestASessionMovesBodyThatCannotBeReadAnswersItsOwnCode(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, aSessionMovesBodyThatCannotBeReadAnswersItsOwnCode)
+}
+
+func aSessionMovesBodyThatCannotBeReadAnswersItsOwnCode(t *testing.T, calls moveCalls) {
 	box := testserver.NewBrokerCaller(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Oidc: apitest.NewServiceTokenIssuer(t).Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -224,10 +240,11 @@ func TestASessionMovesBodyThatCannotBeReadAnswersItsOwnCode(t *testing.T) {
 			"REQUEST_BODY_UNREADABLE", "could not read the request body"},
 		{"a read that fails after the JSON", io.MultiReader(strings.NewReader(`{} `), iotest.ErrReader(errors.New(canary))),
 			"REQUEST_BODY_UNREADABLE", "could not read the request body"},
-		{"a body that ends inside its JSON", strings.NewReader(`{"registration_proof":"` + canary), "INVALID_JSON", "invalid session move reservation body"},
-		{"a value of the wrong kind", strings.NewReader(`{"sandbox_uid":5,"registration_proof":"` + canary + `"}`), "INVALID_JSON", "invalid session move reservation body"},
+		{"a body that ends inside its JSON", strings.NewReader(`{"registration_proof":"` + canary), calls.unfit, calls.unfitWords},
+		{"a value of the wrong kind", strings.NewReader(`{"sandbox_uid":5,"registration_proof":"` + canary + `"}`), calls.unfit, calls.unfitWords},
 	} {
-		request := box.Presenting(t, http.MethodPost, "/api/v2/session-moves", token, map[string]string{})
+		method, path, body := calls.reserve(map[string]string{"session_id": apitest.BrokerTestSession})
+		request := box.Presenting(t, method, path, token, body)
 		request.Body, request.ContentLength = io.NopCloser(row.body), -1
 		refused := rig.Serve(request)
 		problem := apitest.DecodeBody[dispatchwire.Problem](t, refused)
@@ -242,6 +259,10 @@ func TestASessionMovesBodyThatCannotBeReadAnswersItsOwnCode(t *testing.T) {
 
 func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, firstSessionMoveAssignmentUsesRegistrationOwner)
+}
+
+func firstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T, calls moveCalls) {
 	for _, tc := range []struct {
 		name, state, principal, stoppedPerson, label, code string
 		stoppedNonPerson, stoppedUnsupported               bool
@@ -320,9 +341,8 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 				EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 			})
-			assign := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
-				map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
-					"person": tc.label, "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.MintAs(t, apitest.SessionMoveWatch))
+			assign := calls.assign.by(t, rig.Handler, issuer.MintAs(t, apitest.SessionMoveWatch), map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
+				"person": tc.label, "generation": "2026-12-21T14:25:00.123456789Z"})
 			if tc.code != "" {
 				apitest.RequireRefused(t, assign, tc.status, tc.code)
 				var count int
@@ -353,6 +373,10 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 
 func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, sessionMoveAssignmentRechecksOwnerAfterListenerLookup)
+}
+
+func sessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T, calls moveCalls) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	listener := httptest.NewUnstartedServer(nil)
 	testcleanup.Add(t, listener.Close)
@@ -407,17 +431,15 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 	})
 	listener.Start()
 
-	assign := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
-		map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
-			"person": "marin", "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.MintAs(t, apitest.SessionMoveWatch))
+	assign := calls.assign.by(t, rig.Handler, issuer.MintAs(t, apitest.SessionMoveWatch), map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
+		"person": "marin", "generation": "2026-12-21T14:25:00.123456789Z"})
 	apitest.RequireRefused(t, assign, http.StatusForbidden, "NOT_AUTHOR")
 	current, err := core.CurrentSessionMoveForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestSession)
 	if err != nil || core.SessionMoveCurrentSandboxForTest(&current) != "" {
 		t.Errorf("assignment after the competing reservation = %+v, err=%v; want no assignment", current, err)
 	}
-	assign = apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
-		map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
-			"person": "robin", "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.MintAs(t, apitest.SessionMoveWatch))
+	assign = calls.assign.by(t, rig.Handler, issuer.MintAs(t, apitest.SessionMoveWatch), map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": destination,
+		"person": "robin", "generation": "2026-12-21T14:25:00.123456789Z"})
 	apitest.RequireTaken(t, "assign with the owner the competing reservation recorded", assign, http.StatusOK)
 	if got := apitest.DecodeBody[access.SessionMoveConsumedForTest](t, assign).Person; got != "robin@example.com" {
 		t.Errorf("assigned person = %q, want the reservation's owner", got)
@@ -426,6 +448,10 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 
 func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, anOlderPendingReservationCannotReplaceAnAssignment)
+}
+
+func anOlderPendingReservationCannotReplaceAnAssignment(t *testing.T, calls moveCalls) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -438,13 +464,11 @@ func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 		values ($1, $2, 'box', $3, clock_timestamp() + interval '15 minutes', clock_timestamp() - interval '1 minute')`,
 		apitest.BrokerTestSession, person, reserved)
 	watch := issuer.MintAs(t, apitest.SessionMoveWatch)
-	assign := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
-		map[string]string{"sandbox_uid": assigned, "session_id": apitest.BrokerTestSession,
-			"person": person, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, watch)
+	assign := calls.assign.by(t, rig.Handler, watch, map[string]string{"sandbox_uid": assigned, "session_id": apitest.BrokerTestSession,
+		"person": person, "generation": time.Now().UTC().Format(time.RFC3339Nano)})
 	apitest.RequireTaken(t, "install the newer assignment", assign, http.StatusOK)
 
-	consume := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/consume",
-		map[string]string{"sandbox_uid": reserved, "session_id": apitest.BrokerTestSession, "person": person}, watch)
+	consume := calls.consume.by(t, rig.Handler, watch, map[string]string{"sandbox_uid": reserved, "session_id": apitest.BrokerTestSession, "person": person})
 	if consume.Code != http.StatusConflict {
 		t.Errorf("delayed consume: status %d, want 409", consume.Code)
 	} else {
@@ -463,16 +487,19 @@ func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 
 func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, sessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox)
+}
+
+func sessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *testing.T, calls moveCalls) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
-	const path = "/api/v2/session-moves/assign"
 	const sessionID = "019a0000-1234-7000-8000-000000000001"
 	const sandbox = "019a0000-1234-7000-8000-000000000003"
 	assign := func(subject, session, person, generation string) *httptest.ResponseRecorder {
-		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, path,
-			map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": person, "generation": generation}, issuer.MintAs(t, subject))
+		return calls.assign.by(t, rig.Handler, issuer.MintAs(t, subject),
+			map[string]string{"sandbox_uid": sandbox, "session_id": session, "person": person, "generation": generation})
 	}
 	const generation = "2026-12-21T14:25:00.123456789Z"
 	apitest.SeedExec(t, rig.Database, "the session's current assignment", `
@@ -518,6 +545,10 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 
 func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, personPodMustBeAttestedToCurrentSessionMoveAssignment)
+}
+
+func personPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T, calls moveCalls) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
@@ -536,13 +567,11 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 		values ($1, 'alice', 'box', $2::uuid, clock_timestamp() + interval '15 minutes')`, apitest.BrokerTestSession, a)
 	watch := issuer.MintAs(t, apitest.SessionMoveWatch)
 	consume := func(uid, person string) *httptest.ResponseRecorder {
-		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/consume",
-			map[string]string{"sandbox_uid": uid, "session_id": apitest.BrokerTestSession, "person": person}, watch)
+		return calls.consume.by(t, rig.Handler, watch, map[string]string{"sandbox_uid": uid, "session_id": apitest.BrokerTestSession, "person": person})
 	}
 	apitest.RequireTaken(t, "the watch consumes the box's move", consume(a, "alice"), http.StatusOK)
 	assign := func(uid, session, person, generation string) *httptest.ResponseRecorder {
-		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign",
-			map[string]string{"sandbox_uid": uid, "session_id": session, "person": person, "generation": generation}, watch)
+		return calls.assign.by(t, rig.Handler, watch, map[string]string{"sandbox_uid": uid, "session_id": session, "person": person, "generation": generation})
 	}
 	const obsolete = "019a0000-1234-7000-8000-000000000005"
 	const wrongOwner = "019a0000-1234-7000-8000-000000000006"
@@ -632,6 +661,10 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 
 func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, sessionMoveReservationRequiresConfiguredConsumers)
+}
+
+func sessionMoveReservationRequiresConfiguredConsumers(t *testing.T, calls moveCalls) {
 	caller := testserver.NewBrokerCaller(t)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession {
@@ -648,8 +681,10 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	answer.Machine = "box@project.iam.gserviceaccount.com"
 	rig.Broker.Says(token, answer)
-	reserved := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/session-moves", token,
-		map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000003"}))
+	method, path, body := calls.reserve(map[string]string{
+		"session_id": apitest.BrokerTestSession, "sandbox_uid": "019a0000-1234-7000-8000-000000000003", "registration_proof": "a proof",
+	})
+	reserved := rig.Serve(caller.Presenting(t, method, path, token, body))
 	apitest.RequireRefused(t, reserved, http.StatusForbidden, "NOT_AUTHOR")
 }
 
@@ -659,6 +694,10 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 // rests on another's; the live box's own key, the control, reserves.
 func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, aSessionMoveReservationIsBoundToTheLiveRegistrationsKey)
+}
+
+func aSessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T, calls moveCalls) {
 	const (
 		boxMachine = "box@project.iam.gserviceaccount.com"
 		sandbox    = "019a0000-1234-7000-8000-000000000003"
@@ -699,8 +738,8 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 			answer := apitest.PersonScopedTokenAnswer(row.presenting.Jkt)
 			answer.Machine = row.machine
 			rig.Broker.Says(token, answer)
-			reserved := rig.Serve(row.presenting.Presenting(t, http.MethodPost, "/api/v2/session-moves", token,
-				map[string]string{"sandbox_uid": sandbox, "registration_proof": proof}))
+			method, path, body := calls.reserve(map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": sandbox, "registration_proof": proof})
+			reserved := rig.Serve(row.presenting.Presenting(t, method, path, token, body))
 			if reserved.Code != row.want ||
 				row.want == http.StatusForbidden && !strings.Contains(reserved.Body.String(), "current Envoy registration") {
 				t.Fatalf("status=%d body=%s, want %d (a refusal naming the registration's key)", reserved.Code,
@@ -720,6 +759,10 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 // secrets broker did not attest to that Sandbox is not that session's credential.
 func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, aSessionMoveKeepsItsOwnIDOnOneSandbox)
+}
+
+func aSessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T, calls moveCalls) {
 	const (
 		sourceID   = "019a0000-1234-7000-8000-000000000001"
 		otherID    = "019a0000-1234-7000-8000-000000000005"
@@ -727,8 +770,6 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		secondBox  = "019a0000-1234-7000-8000-000000000004"
 		thirdBox   = "019a0000-1234-7000-8000-000000000006"
 		boxMachine = "box@project.iam.gserviceaccount.com"
-		reservePth = "/api/v2/session-moves"
-		consumePth = "/api/v2/session-moves/consume"
 		proof      = "the-boxs-registration-proof"
 	)
 	var sourceLive atomic.Bool
@@ -793,13 +834,14 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	secondBoxOfAlice := actor("a-second-box-of-alice", sourceID, "alice", "second-box@project.iam.gserviceaccount.com", false, "")
 	otherKeySameBox := actor("another-key-on-the-same-box", sourceID, "alice", boxMachine, false, "")
 	watch := func(uid string) *httptest.ResponseRecorder {
-		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, consumePth,
-			map[string]string{"sandbox_uid": uid, "session_id": sourceID, "person": "alice"}, issuer.MintAs(t, apitest.SessionMoveWatch))
+		return calls.consume.by(t, rig.Handler, issuer.MintAs(t, apitest.SessionMoveWatch),
+			map[string]string{"sandbox_uid": uid, "session_id": sourceID, "person": "alice"})
 	}
-	reserveOn := func(uid string) map[string]string {
-		return map[string]string{"sandbox_uid": uid, "registration_proof": proof}
+	reserve := func(caller writer, session, uid string) *httptest.ResponseRecorder {
+		method, path, body := calls.reserve(map[string]string{"session_id": session, "sandbox_uid": uid, "registration_proof": proof})
+		return caller(method, path, body)
 	}
-	reserve := reserveOn(sandbox)
+	consumed := map[string]string{"sandbox_uid": sandbox, "session_id": sourceID, "person": "alice"}
 
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "TEST", "Move a session", "A test spec")
 	asked := box(http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Which transport?"})
@@ -812,26 +854,29 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		Ask model.Ask `json:"ask"`
 	}](t, approval).Ask.ID
 
-	apitest.RequireRefused(t, box(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
-	apitest.RequireRefused(t, box(http.MethodPost, reservePth+"?session="+sourceID, reserve), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
-	apitest.RequireRefused(t, apitest.AgentRequest(t, rig.Handler, http.MethodPost, consumePth+"?session="+sourceID, reserve,
+	apitest.RequireRefused(t, reserve(box, sourceID, sandbox), http.StatusForbidden, "NOT_AUTHOR")
+	method, path, body := calls.reserve(map[string]string{"session_id": sourceID, "sandbox_uid": sandbox, "registration_proof": proof})
+	apitest.RequireRefused(t, box(method, path+"?session="+sourceID, body), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
+	method, path, body = calls.consume(consumed)
+	apitest.RequireRefused(t, apitest.AgentRequest(t, rig.Handler, method, path+"?session="+sourceID, body,
 		issuer.MintAs(t, apitest.SessionMoveWatch)), http.StatusBadRequest, "QUERY_KEY_UNKNOWN")
-	if response := box(http.MethodPost, reservePth, map[string]string{}); response.Code != http.StatusBadRequest {
-		t.Errorf("a reservation naming no Sandbox uid answered %d %s, want 400", response.Code, response.Body.String())
+	for _, uid := range []string{"", "a Sandbox", "00000000-0000-0000-0000-000000000000", strings.ToUpper("019a0000-1234-7000-8000-00000000000a")} {
+		apitest.RequireRefused(t, reserve(box, sourceID, uid), http.StatusBadRequest, calls.noSandbox)
+		apitest.RequireRefused(t, watch(uid), http.StatusBadRequest, calls.noSandbox)
 	}
 	sourceLive.Store(true)
 	for name, caller := range map[string]writer{"a pod's token under the same id": samePod, "a person token of no box": machineless} {
-		if response := caller(http.MethodPost, reservePth, reserve); response.Code != http.StatusForbidden {
+		if response := reserve(caller, sourceID, sandbox); response.Code != http.StatusForbidden {
 			t.Fatalf("%s reserved a move: %d %s, want 403", name, response.Code, response.Body.String())
 		}
 	}
 	for name, caller := range map[string]writer{"a second box of the same person": secondBoxOfAlice, "another key on the same box": otherKeySameBox} {
-		if response := caller(http.MethodPost, reservePth, reserve); response.Code != http.StatusForbidden ||
+		if response := reserve(caller, sourceID, sandbox); response.Code != http.StatusForbidden ||
 			!strings.Contains(response.Body.String(), "current Envoy registration") {
 			t.Errorf("%s reserved the source's move: %d %s, want 403 naming the registration's key", name, response.Code, response.Body.String())
 		}
 	}
-	reserved := box(http.MethodPost, reservePth, reserve)
+	reserved := reserve(box, sourceID, sandbox)
 	apitest.RequireTaken(t, "the live box session reserves its move", reserved, http.StatusCreated)
 	answer := apitest.DecodeBody[access.SessionMoveAnswerForTest](t, reserved)
 	if answer.SessionID != sourceID || answer.SandboxUID != sandbox || reserved.Header().Get("Cache-Control") != "no-store" ||
@@ -839,17 +884,17 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		t.Fatalf("reservation = %+v (Cache-Control %q), want the caller's own id on its Sandbox for about 15 minutes",
 			answer, reserved.Header().Get("Cache-Control"))
 	}
-	apitest.RequireRefused(t, box(http.MethodPost, reservePth, reserveOn(secondBox)), http.StatusForbidden, "NOT_AUTHOR")
-	apitest.RequireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
+	apitest.RequireRefused(t, reserve(box, sourceID, secondBox), http.StatusForbidden, "NOT_AUTHOR")
+	apitest.RequireRefused(t, reserve(otherBox, otherID, sandbox), http.StatusForbidden, "NOT_AUTHOR")
 
-	apitest.RequireRefused(t, box(http.MethodPost, consumePth, reserve), http.StatusForbidden, "SESSION_MOVE_CONSUMER_REQUIRED")
-	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPost, consumePth, reserve, issuer.MintAs(t, "system:serviceaccount:engineering:task-runner")); response.Code != http.StatusUnauthorized {
+	apitest.RequireRefused(t, box(method, path, body), http.StatusForbidden, "SESSION_MOVE_CONSUMER_REQUIRED")
+	if response := calls.consume.by(t, rig.Handler, issuer.MintAs(t, "system:serviceaccount:engineering:task-runner"), consumed); response.Code != http.StatusUnauthorized {
 		t.Fatalf("an unlisted service account consumed a move: %d %s, want 401", response.Code, response.Body.String())
 	}
 	apitest.RequireRefused(t, watch(secondBox), http.StatusNotFound, "SESSION_MOVE_NOT_FOUND")
-	consumed := watch(sandbox)
-	apitest.RequireTaken(t, "the watch consumes the reservation", consumed, http.StatusOK)
-	if got := apitest.DecodeBody[access.SessionMoveConsumedForTest](t, consumed); got.SessionID != sourceID || got.Person != "alice" {
+	taken := watch(sandbox)
+	apitest.RequireTaken(t, "the watch consumes the reservation", taken, http.StatusOK)
+	if got := apitest.DecodeBody[access.SessionMoveConsumedForTest](t, taken); got.SessionID != sourceID || got.Person != "alice" {
 		t.Fatalf("consumed = %+v, want the box session's own id %s for alice", got, sourceID)
 	}
 	consumedTime := func() time.Time {
@@ -874,12 +919,12 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		}
 	}
 	sameAssignment("after the first")
-	apitest.RequireRefused(t, box(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
-	apitest.RequireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
+	apitest.RequireRefused(t, reserve(box, sourceID, sandbox), http.StatusForbidden, "NOT_AUTHOR")
+	apitest.RequireRefused(t, reserve(otherBox, otherID, sandbox), http.StatusForbidden, "NOT_AUTHOR")
 	sameAssignment("after the refused reservations")
 
-	apitest.RequireTaken(t, "a new move after the consumed one", box(http.MethodPost, reservePth, reserveOn(thirdBox)), http.StatusCreated)
-	apitest.RequireRefused(t, otherBox(http.MethodPost, reservePth, reserve), http.StatusForbidden, "NOT_AUTHOR")
+	apitest.RequireTaken(t, "a new move after the consumed one", reserve(box, sourceID, thirdBox), http.StatusCreated)
+	apitest.RequireRefused(t, reserve(otherBox, otherID, sandbox), http.StatusForbidden, "NOT_AUTHOR")
 	if _, err := rig.Database.Pool.Exec(context.Background(), `update session_moves set expires_at = clock_timestamp() - interval '1 second' where session_id = $1 and consumed_at is null`, sourceID); err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +932,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	sameAssignment("after the next reservation expired unconsumed")
 
 	registered.Store(sourceID, podKey.Jkt)
-	if response := box(http.MethodPost, reservePth, reserveOn("019a0000-1234-7000-8000-000000000007")); response.Code != http.StatusForbidden ||
+	if response := reserve(box, sourceID, "019a0000-1234-7000-8000-000000000007"); response.Code != http.StatusForbidden ||
 		!strings.Contains(response.Body.String(), "current Envoy registration") {
 		t.Errorf("the box's old token after the takeover reserved a move: %d %s, want 403 naming the registration's key", response.Code, response.Body.String())
 	}
@@ -941,6 +986,10 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 // the target for another person, and an unattested pod token are refused.
 func TestALegacyMoveFencesPodTokensToItsTargetSandbox(t *testing.T) {
 	t.Parallel()
+	atEachMoveAddress(t, aLegacyMoveFencesPodTokensToItsTargetSandbox)
+}
+
+func aLegacyMoveFencesPodTokensToItsTargetSandbox(t *testing.T, calls moveCalls) {
 	const (
 		legacyAccount = "system:serviceaccount:agent-sessions:agent-session"
 		source        = "019a0000-1234-7000-8000-0000000000d1"
@@ -973,10 +1022,10 @@ func TestALegacyMoveFencesPodTokensToItsTargetSandbox(t *testing.T) {
 		rig.Broker.Says(token, answer)
 		return rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
 	}
-	assigned := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/session-moves/assign", map[string]string{
+	assigned := calls.assign.by(t, rig.Handler, issuer.MintAs(t, apitest.SessionMoveWatch), map[string]string{
 		"session_id": apitest.BrokerTestSession, "sandbox_uid": target, "person": person,
 		"generation": "2026-12-21T14:25:00.123456789Z", "legacy_source_sandbox_uid": source,
-	}, issuer.MintAs(t, apitest.SessionMoveWatch))
+	})
 	apitest.RequireTaken(t, "the central watch assigns the legacy move", assigned, http.StatusOK)
 	if receipt := apitest.DecodeBody[access.SessionMoveAssignedForTest](t, assigned); receipt.SandboxUID != target || receipt.LegacySourceSandboxUID != source ||
 		receipt.PriorRegistration == nil || receipt.PriorRegistration.KeyThumbprint != "old-key" {

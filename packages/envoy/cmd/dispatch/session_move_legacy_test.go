@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -32,8 +34,35 @@ const (
 	testDifferentLegacyUID = "019a0000-1234-7000-8000-000000000002"
 )
 
+// legacyMoveAddress is an address that takes an assignment: the request that carries fields there, and the
+// code of input that no legacy move has.
+type legacyMoveAddress struct {
+	request func(fields map[string]string) (method, path string, body map[string]string)
+	invalid string
+}
+
 func TestLegacySessionMoveAssign(t *testing.T) {
 	t.Parallel()
+	for name, at := range map[string]legacyMoveAddress{
+		"api v2": {invalid: "INVALID_ASK", request: func(fields map[string]string) (string, string, map[string]string) {
+			return http.MethodPost, "/api/v2/session-moves/assign", fields
+		}},
+		"api internal": {invalid: "INVALID_INPUT", request: func(fields map[string]string) (string, string, map[string]string) {
+			body := maps.Clone(fields)
+			delete(body, "session_id")
+			body["state"] = sessionmoves.Assigned
+			return http.MethodPatch, "/api/internal/session-moves/" + fields["session_id"], body
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testLegacySessionMoveAssign(t, at)
+		})
+	}
+}
+
+func testLegacySessionMoveAssign(t *testing.T, at legacyMoveAddress) {
+	t.Helper()
 	central, other := oidctest.New(t), oidctest.New(t)
 	centralKey, otherKey := central.PublishKey(t, "central"), other.PublishKey(t, "other")
 	const audience = "dispatch"
@@ -92,11 +121,12 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	handler := routerFor(t, config(true), options)
 	assign := func(t *testing.T, handler http.Handler, body map[string]string, token string) *httptest.ResponseRecorder {
 		t.Helper()
-		encoded, err := json.Marshal(body)
+		method, path, sent := at.request(body)
+		encoded, err := json.Marshal(sent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		request := httptest.NewRequest(http.MethodPost, "/api/v2/session-moves/assign", bytes.NewReader(encoded))
+		request := httptest.NewRequest(method, path, bytes.NewReader(encoded))
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -131,15 +161,15 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	}
 	seedMove := func(t *testing.T, target, id, person string, assigned bool) {
 		t.Helper()
-		var at *time.Time
+		var moved *time.Time
 		if assigned {
 			old := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
-			at = &old
+			moved = &old
 		}
 		_, err := database.Pool.Exec(t.Context(), `
 			insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at, generation)
 			values ($1, $2, $3, 'box', clock_timestamp() + interval '15 minutes', $4, $4)`,
-			target, id, person, at)
+			target, id, person, moved)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,10 +182,10 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	}{
 		{name: "other issuer of listed subject", wrongWatch: "issuer", status: 403, code: "SESSION_MOVE_CONSUMER_REQUIRED"},
 		{name: "other listed subject of same issuer", wrongWatch: "subject", status: 403, code: "SESSION_MOVE_CONSUMER_REQUIRED"},
-		{name: "owner label is not a full login", login: "alice", status: 400, code: "INVALID_ASK"},
-		{name: "noncanonical owner", login: "Alice@EXAMPLE.com", status: 400, code: "INVALID_ASK"},
-		{name: "malformed source UID", source: "not-a-uuid", status: 400, code: "INVALID_ASK"},
-		{name: "source and destination are identical", source: "destination", status: 400, code: "INVALID_ASK"},
+		{name: "owner label is not a full login", login: "alice", status: 400, code: at.invalid},
+		{name: "noncanonical owner", login: "Alice@EXAMPLE.com", status: 400, code: at.invalid},
+		{name: "malformed source UID", source: "not-a-uuid", status: 400, code: at.invalid},
+		{name: "source and destination are identical", source: "destination", status: 400, code: at.invalid},
 		{name: "listener returns wrong session", registryProblem: "session", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "no stopped record", registryProblem: "missing", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "registry unavailable", registryProblem: "unavailable", status: 503, code: "ENVOY_UNAVAILABLE"},

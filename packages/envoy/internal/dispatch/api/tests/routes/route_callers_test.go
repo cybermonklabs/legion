@@ -383,6 +383,24 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: issue, admitted: true},
 		}
 	}
+	moveCases := []callerCase{
+		{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
+		{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
+		{why: "a person's pod's token", caller: podToken, dpop: true, refusal: apicode.NotAuthor},
+		{why: "a broker token minted on a box for another session", caller: boxToken("s-box", "s-other"), dpop: true, refusal: apicode.NotAuthor},
+		{why: "a session's own box sign-in token", caller: boxToken("s-box", "s-box"), dpop: true, admitted: true},
+		{why: "a session's own box sign-in token whose owner folds to no login", caller: func() core.ResolvedCallerForTest {
+			caller := boxToken("s-box", "s-box")
+			core.ResolvedCallerActorForTest(&caller).Owner = new("  ")
+			return caller
+		}(), dpop: true, refusal: apicode.NotAuthor},
+	}
+	moveRecordCases := []callerCase{
+		{why: "a person at a browser", caller: person, refusal: apicode.SessionMoveConsumerRequired},
+		{why: "the shared token", caller: shared, refusal: apicode.SessionMoveConsumerRequired},
+		{why: "a service account the consumers do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.SessionMoveConsumerRequired},
+		{why: "a service account the consumers list", caller: serviceAccount(listedSessionMoveConsumer), admitted: true},
+	}
 	privacyAckCases := []callerCase{
 		{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"store": "archive"}, refusal: apicode.Code{}},
 		{why: "a person at a browser", caller: person, path: map[string]string{"store": "archive"}, refusal: apicode.PrivacyStoreRequired},
@@ -603,24 +621,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{apitest.LatestReportReadRow, reportCases(false)},
 		{apitest.ReceiptReportReadRow, reportCases(false)},
 		{apitest.InternalReportReadRow, reportCases(false)},
-		{"POST /api/v2/session-moves", []callerCase{
-			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
-			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
-			{why: "a person's pod's token", caller: podToken, dpop: true, refusal: apicode.NotAuthor},
-			{why: "a broker token minted on a box for another session", caller: boxToken("s-box", "s-other"), dpop: true, refusal: apicode.NotAuthor},
-			{why: "a session's own box sign-in token", caller: boxToken("s-box", "s-box"), dpop: true, admitted: true},
-			{why: "a session's own box sign-in token whose owner folds to no login", caller: func() core.ResolvedCallerForTest {
-				caller := boxToken("s-box", "s-box")
-				core.ResolvedCallerActorForTest(&caller).Owner = new("  ")
-				return caller
-			}(), dpop: true, refusal: apicode.NotAuthor},
-		}},
-		{"POST /api/v2/session-moves/assign", []callerCase{
-			{why: "a person at a browser", caller: person, refusal: apicode.SessionMoveConsumerRequired},
-			{why: "the shared token", caller: shared, refusal: apicode.SessionMoveConsumerRequired},
-			{why: "a service account the consumers do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.SessionMoveConsumerRequired},
-			{why: "a service account the consumers list", caller: serviceAccount(listedSessionMoveConsumer), admitted: true},
-		}},
+		{"POST /api/v2/session-moves", moveCases},
+		{"PUT /api/internal/session-moves/{session_id}", moveCases},
+		{"POST /api/v2/session-moves/assign", moveRecordCases},
+		{"PATCH /api/internal/session-moves/{session_id}", moveRecordCases},
 		{"POST /api/v2/session-moves/consume", []callerCase{
 			{why: "a session's own box sign-in token", caller: boxToken("s-box", "s-box"), dpop: true, refusal: apicode.SessionMoveConsumerRequired},
 			{why: "a service account the consumers list", caller: serviceAccount(listedSessionMoveConsumer), admitted: true},

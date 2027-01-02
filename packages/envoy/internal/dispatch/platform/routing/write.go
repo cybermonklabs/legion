@@ -70,7 +70,7 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 	if request, ok := RequestOf(ctx.Context()); ok {
 		request.MarkRefused()
 		if !request.handling && status < http.StatusInternalServerError {
-			err = readFault(err, errs)
+			err = readFault(err, errs, request.sensitive)
 		}
 	}
 	err = coded(err)
@@ -102,8 +102,9 @@ func coded(err error) error {
 // readFault is the refusal of a request that Huma could not read into an operation's input: of its first
 // fault alone, as the server's decoder refuses. A fault that carries a refusal of its own, such as one
 // that a Resolve gives, is refused as it is. Huma names a fault by its text, so a length, a list or an
-// object over its bound is told from any other by the start of that text.
-func readFault(err error, errs []error) error {
+// object over its bound is told from any other by the start of that text. That text can quote the body, so
+// a fault of a body that is sensitive (BodyForm.Sensitive) is refused in words that say nothing of it.
+func readFault(err error, errs []error, sensitive bool) error {
 	if len(errs) > 0 {
 		err = errs[0]
 	}
@@ -113,6 +114,9 @@ func readFault(err error, errs []error) error {
 			return err
 		}
 		return apicode.Refuse(apicode.InvalidInput, "%s", err.Error())
+	}
+	if sensitive && strings.HasPrefix(fault.Location, "body") {
+		return apicode.Refuse(apicode.InvalidInput, "body: it does not fit what this operation takes, and it can hold a secret, so this refusal quotes nothing of it")
 	}
 	code := apicode.InvalidInput
 	for _, most := range []string{validation.MsgExpectedMaxLength, validation.MsgExpectedMaxItems, validation.MsgExpectedMaxProperties} {

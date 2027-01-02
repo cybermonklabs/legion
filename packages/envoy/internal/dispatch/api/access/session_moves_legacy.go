@@ -50,63 +50,63 @@ func (s *Server) readLegacyMoveRegistration(ctx context.Context, sessionID strin
 	}
 }
 
-func (s *Server) recordLegacySessionMove(ctx context.Context, input sessionMoveAssignInput, sandbox, source uuid.UUID, generation time.Time) (sessionMoveAssigned, error) {
-	var assigned bool
-	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesSessionMoves, func(q store.Queryer) error {
-		current, err := core.CurrentSessionMove(ctx, q, input.SessionID)
-		assigned = current.MatchesAssignment(input.SandboxUID, generation)
+func (s *Server) recordLegacySessionMove(ctx context.Context, move sessionMoveAssignment) (sessionMoveAssigned, error) {
+	var held bool
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesSessionMoves, func(q store.Queryer) error {
+		current, err := core.CurrentSessionMove(ctx, q, move.session)
+		held = current.MatchesAssignment(move.sandbox.String(), move.generation)
 		return err
 	}); err != nil {
 		return sessionMoveAssigned{}, err
 	}
 	var prior *cipheroauth.PriorRegistration
 	readErr := errSessionMoveLegacyRegistry
-	if !assigned {
-		prior, readErr = s.readLegacyMoveRegistration(ctx, input.SessionID)
+	if !held {
+		prior, readErr = s.readLegacyMoveRegistration(ctx, move.session)
 	}
 
-	assignment := sessionMoveAssigned{
-		sessionMoveConsumed:    sessionMoveConsumed{SessionID: input.SessionID, Person: input.Person},
-		SandboxUID:             input.SandboxUID,
-		LegacySourceSandboxUID: *input.LegacySourceSandboxUID,
-		Generation:             generation.UTC().Format(time.RFC3339Nano),
+	assigned := sessionMoveAssigned{
+		sessionMoveConsumed:    sessionMoveConsumed{SessionID: move.session, Person: move.person},
+		SandboxUID:             move.sandbox.String(),
+		LegacySourceSandboxUID: move.source.String(),
+		Generation:             move.generation.UTC().Format(time.RFC3339Nano),
 	}
 	err := s.changeSessionMoves(ctx, func(tx pgx.Tx) error {
-		if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
+		if err := lockSessionMoves(ctx, tx, move.session); err != nil {
 			return err
 		}
-		current, err := core.CurrentSessionMove(ctx, tx, input.SessionID)
+		current, err := core.CurrentSessionMove(ctx, tx, move.session)
 		if err != nil {
 			return err
 		}
-		if current.Sandbox != "" && current.Person != input.Person {
+		if current.Sandbox != "" && current.Person != move.person {
 			return errSessionMoveOwnerConflict
 		}
-		if current.MatchesAssignment(input.SandboxUID, generation) {
+		if current.MatchesAssignment(move.sandbox.String(), move.generation) {
 			var principal, thumbprint *string
 			err := tx.QueryRow(ctx, `
 				select prior_registration_principal, prior_registration_key_thumbprint from session_moves
-				where sandbox_uid = $1 and legacy_source_sandbox_uid = $2`, sandbox, source).Scan(&principal, &thumbprint)
+				where sandbox_uid = $1 and legacy_source_sandbox_uid = $2`, move.sandbox, *move.source).Scan(&principal, &thumbprint)
 			if err != nil {
 				return err
 			}
 			if principal != nil && thumbprint != nil {
-				assignment.PriorRegistration = &cipheroauth.PriorRegistration{Principal: *principal, KeyThumbprint: *thumbprint}
+				assigned.PriorRegistration = &cipheroauth.PriorRegistration{Principal: *principal, KeyThumbprint: *thumbprint}
 			}
 			return nil
 		}
-		if current.Sandbox != "" && (current.Sandbox != assignment.LegacySourceSandboxUID || !generation.After(current.Generation)) {
+		if current.Sandbox != "" && (current.Sandbox != assigned.LegacySourceSandboxUID || !move.generation.After(current.Generation)) {
 			return errStaleSessionMoveGeneration
 		}
-		var held, pending bool
+		var taken, pending bool
 		err = tx.QueryRow(ctx, `select
 			exists (select 1 from session_moves where sandbox_uid = $1),
 			exists (select 1 from session_moves where session_id = $2 and consumed_at is null and expires_at > clock_timestamp())`,
-			sandbox, input.SessionID).Scan(&held, &pending)
+			move.sandbox, move.session).Scan(&taken, &pending)
 		if err != nil {
 			return err
 		}
-		if held {
+		if taken {
 			return pgx.ErrNoRows
 		}
 		if readErr != nil {
@@ -115,8 +115,8 @@ func (s *Server) recordLegacySessionMove(ctx context.Context, input sessionMoveA
 		if pending {
 			return errSessionMoveLegacyPending
 		}
-		assignment.PriorRegistration = prior
-		return insertSessionMove(ctx, tx, input, sandbox, input.Person, generation, prior)
+		assigned.PriorRegistration = prior
+		return insertSessionMove(ctx, tx, move, move.person, prior)
 	})
-	return assignment, err
+	return assigned, err
 }

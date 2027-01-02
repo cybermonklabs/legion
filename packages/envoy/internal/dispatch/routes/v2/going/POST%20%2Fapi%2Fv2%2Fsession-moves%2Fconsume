@@ -1,1 +1,1 @@
-for programs: PUT /api/internal/session-moves/{session_id}
+for programs: PATCH /api/internal/session-moves/{session_id}

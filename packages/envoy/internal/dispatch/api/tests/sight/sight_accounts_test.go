@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,6 +19,7 @@ const (
 	sightMovedSandbox = "01a0e090-4848-4473-8cc5-0000000d15b1"
 	sightLeftSandbox  = "01a0e090-4848-4473-8cc5-0000000d15b2"
 	sightNextSandbox  = "01a0e090-4848-4473-8cc5-0000000d15b3"
+	sightLastSandbox  = "01a0e090-4848-4473-8cc5-0000000d15b4"
 )
 
 type sightListedRoute struct {
@@ -36,6 +38,7 @@ var sightListedRoutes = map[string]sightListedRoute{
 	"GET /api/v2/access/projects/{key}/repositories":        {account: apitest.ProjectRepositoryReader, shows: []string{"project", "repositories[]"}, reason: "the secrets broker tells an edge listener the repositories of a project that is the listener's"},
 	"GET /api/v2/projects/{key}/privacy-state":              {account: apitest.PrivacyTestStoreSubject, shows: []string{"project"}, reason: "a store asks whether it has to hold the project back"},
 	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}": {account: apitest.PrivacyTestStoreSubject, body: map[string]any{"revision": 1, "held": "held"}, refused: apicode.PrivacyRevisionStale, reason: "a store says that it holds the project back while it turns private, and HIDDEN is private already"},
+	"PATCH /api/internal/session-moves/{session_id}":        {account: apitest.SessionMoveWatch, body: map[string]any{"state": sessionmoves.Assigned, "sandbox_uid": sightLastSandbox, "person": apitest.SightControl, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, reason: "the watch of the workspaces says which sandbox a session moves to next, and gets the session and person that it named"},
 	"POST /api/v2/session-moves/consume":                    {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightUUIDSession, "sandbox_uid": sightMovedSandbox, "person": apitest.SightControl}, reason: "the watch of the workspaces asks whose session moves into its sandbox, and gets the session and person that it named"},
 	"POST /api/v2/session-moves/assign":                     {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightBothUUIDSession, "sandbox_uid": sightNextSandbox, "person": apitest.SightControl, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, reason: "the watch of the workspaces says which sandbox a session moves to next, and gets the session and person that it named"},
 }

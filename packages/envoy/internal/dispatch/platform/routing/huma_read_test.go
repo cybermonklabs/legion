@@ -568,6 +568,46 @@ func TestABodyThatCannotBeReadIsRefusedByItsMember(t *testing.T) {
 	}
 }
 
+func TestTheRefusalOfASensitiveBodySaysNothingOfIt(t *testing.T) {
+	type secret struct {
+		ID    string `json:"id" required:"true" format:"uuid"`
+		Proof string `json:"proof" required:"true" format:"uri"`
+	}
+	type input struct {
+		Kept string `query:"kept" enum:"yes,no"`
+		Body secret
+	}
+	const words = "the-secret%zz"
+	serve := func(form BodyForm) http.Handler {
+		return serveRead(t, false, Bind(Operation[input, struct{}]{
+			Huma: huma.Operation{Method: http.MethodPost, Path: "/secret"}, Policy: Policy{Versions: OnlyV2}, Body: form,
+		}, func(context.Context, *input) (*struct{}, error) { return &struct{}{}, nil }, Hooks{}))
+	}
+	hidden, shown := serve(BodyForm{Sensitive: true}), serve(BodyForm{})
+	const valid = `{"id":"019a0000-1234-7000-8000-000000000001","proof":"urn:a"}`
+	if answer := sendRead(hidden, "/api/v2/secret", valid, nil); answer.Code != http.StatusNoContent {
+		t.Errorf("a body that fits answered %d %s, want 204", answer.Code, answer.Body)
+	}
+	for _, body := range []string{
+		`{"id":"019a0000-1234-7000-8000-000000000001","proof":"` + words + `"}`,
+		`{"` + words + `":1,"` + words + `":2}`,
+		`{"proof":` + words + `}`,
+		`{"` + words + `":"\u0000"}`,
+	} {
+		answer := sendRead(hidden, "/api/v2/secret", body, nil)
+		if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"INVALID_INPUT"`) ||
+			strings.Contains(answer.Body.String(), words) {
+			t.Errorf("the sensitive body %s answered %d %s, want 400 INVALID_INPUT that quotes nothing of it", body, answer.Code, answer.Body)
+		}
+	}
+	if answer := sendRead(shown, "/api/v2/secret", `{"`+words+`":1,"`+words+`":2}`, nil); !strings.Contains(answer.Body.String(), words) {
+		t.Errorf("a body that is not sensitive answered %s, want the member named", answer.Body)
+	}
+	if answer := sendRead(hidden, "/api/v2/secret?kept=maybe", valid, nil); !strings.Contains(answer.Body.String(), "query.kept") {
+		t.Errorf("a query key that does not fit answered %s, want it named", answer.Body)
+	}
+}
+
 func TestHumaRefusesAKeyThatItsInputDoesNotHold(t *testing.T) {
 	binding := Bind(Operation[struct{}, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/bare"}, Policy: Policy{Versions: OnlyV2}},
 		func(context.Context, *struct{}) (*struct{}, error) { return &struct{}{}, nil }, Hooks{})

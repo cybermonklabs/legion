@@ -609,10 +609,7 @@ function saysNoRoute(status: number, code: string | undefined, error: string | u
 }
 
 async function answersNoRoute(response: Response): Promise<boolean> {
-  if (response.status !== 404) {
-    void response.body?.cancel().catch(() => undefined);
-    return false;
-  }
+  if (response.status !== 404) return false;
   try {
     const { code, error } = asErrorShape(await response.json());
     return saysNoRoute(response.status, code, error);
@@ -4242,7 +4239,9 @@ export class DispatchClient {
         );
       }
       const message = "Dispatch session move reservation response body omitted";
-      if (await answersNoRoute(response)) throw new Error(`${message} (HTTP 404 NO_ROUTE)`);
+      const noRoute = await answersNoRoute(response);
+      void response.body?.cancel().catch(() => undefined);
+      if (noRoute) throw new Error(`${message} (HTTP 404 NO_ROUTE)`);
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
       return { status: response.status, payload: { message, status: response.status } };
     }

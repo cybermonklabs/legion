@@ -59,6 +59,7 @@ type Request struct {
 
 	writer            http.ResponseWriter
 	address           *url.URL
+	sensitive         bool
 	handling, refused bool
 }
 
@@ -389,7 +390,7 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 		var raw []byte
 		value := layer.Request(r)
 		if value != nil {
-			value.writer, value.address = w, r.URL
+			value.writer, value.address, value.sensitive = w, r.URL, binding.facts.Body.Sensitive
 			if binding.reader != nil {
 				request := r
 				value.ReadInput = func() (any, error) { return binding.reader(request) }
