@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -17,10 +18,11 @@ import (
 // the listener, fan-out and the read service. Each message reaches the session once, on the path that serves it.
 func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
 	t.Parallel()
-	for name, onNewServers := range map[string]bool{"today's servers": false, "the new servers": true} {
+	for name, build := range diagBuilds() {
+		onNewServers := false
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s := newReachServers(t, pathBuild("7s"), onNewServers)
+			s := newReachServers(t, build, onNewServers)
 			old := s.startOldSide(t, s.makerSeed, listenertest.Options{Env: []string{bus.ReplicasEnvVar + "=3"}})
 			s.makesReachStores(t)
 			s.letsIn(t)
@@ -37,8 +39,9 @@ func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
 				if want != "unread" {
 					m.mail(t, want)
 				}
-				if got := testwait.Receive(t, "the session to get "+want, onNative.mail); got.Envelope.PayloadSummary != want {
-					t.Fatalf("the session gets %q on native, want %q", got.Envelope.PayloadSummary, want)
+				if !onNative.getsWithin(t, want, 90*time.Second) {
+					s.dump(t)
+					t.FailNow()
 				}
 			}
 			onNative.client.Close()

@@ -384,6 +384,7 @@ type reachSession struct {
 }
 
 func (p *reachSession) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
+	p.says("give", item)
 	if item.Mail != nil && item.Mail.Message != nil {
 		p.mail <- *item.Mail.Message
 	}
@@ -393,9 +394,10 @@ func (p *reachSession) Give(_ context.Context, item nativeclient.Item, answer fu
 	return nil
 }
 
-func (p *reachSession) Tell(nativeclient.Word) {}
+func (p *reachSession) Tell(word nativeclient.Word) { p.says("tell", word) }
 
 func (p *reachSession) Save(_ context.Context, news nativeclient.SessionNews, stored func(error)) {
+	p.says("save", news)
 	if news.List != nil {
 		p.topics <- news.List.Topics
 	}

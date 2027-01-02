@@ -73,9 +73,10 @@ func startsProgram(t *testing.T, name, listens string, settings ...string) {
 	p := cmdtest.Start(t, name, command)
 	t.Cleanup(func() {
 		if said := p.Output.String(); t.Failed() {
-			t.Logf("%s said at last:\n%s", name, said[max(0, len(said)-10_000):])
+			t.Logf("%s said at last:\n%s", name, said[max(0, len(said)-60_000):])
 		}
 	})
+	diagPrograms = append(diagPrograms, address)
 	testwait.Until(t, name+" to be ready", func() (string, bool) {
 		select {
 		case <-p.Exited:
