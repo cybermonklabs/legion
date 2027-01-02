@@ -54,9 +54,6 @@ func placeDirectPosts(classes RowSecurityList) {
 			table.giveTargets(name, secondProjectsOf(table.Parents))
 		})
 	}
-	change("comment_block_refs", func(table *RowSecurityTable) {
-		table.Targets = append(table.Targets, secondProjectOf(commentOf("comment_id")))
-	})
 	change("comment_deliveries", func(table *RowSecurityTable) {
 		table.giveTargets("comment_deliveries", from{copiedRowOf(secondProjectOf(commentOf("comment_id")))})
 		table.ErrorAuthorFrom = "message_deliveries"
