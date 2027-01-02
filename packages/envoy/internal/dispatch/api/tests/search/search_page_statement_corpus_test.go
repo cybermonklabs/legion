@@ -74,6 +74,16 @@ func TestPageStatementOnCorpus(t *testing.T) {
 	logPageBenchCorpus(t, database)
 	logPageBenchDiag(t, database, "restored")
 	if os.Getenv("PAGE_BENCH_WARM") != "" {
+		before, _ := database.SearchItemsUnwrittenRows(ctx)
+		unwritten, err := database.SearchItemsUnwritten(ctx)
+		if err != nil {
+			t.Fatalf("read the notes of unwritten rows: %v", err)
+		}
+		if _, err := database.WriteOutSearchIndexes(ctx, unwritten, false); err != nil {
+			t.Fatalf("write the search indexes out: %v", err)
+		}
+		after, _ := database.SearchItemsUnwrittenRows(ctx)
+		t.Logf("DIAG warm unwritten_rows before=%d after=%d", before, after)
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make the meaning vector partitions: %v", err)
 		}
