@@ -35,6 +35,12 @@ func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 	if !ok {
 		return BlockPath{}, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
+	return blockPathAt(doc, blockID, indexes, func(_, row, column int, table *Node) (string, bool) {
+		return headerAbove(spansBefore(doc, table), table, row, column)
+	}), nil
+}
+
+func blockPathAt(doc *Node, blockID string, indexes []int, headerOf func(depth, row, column int, table *Node) (string, bool)) BlockPath {
 	path := BlockPath{ID: blockID, Path: make([]BlockPathEntry, len(indexes))}
 	node := doc
 	for depth, index := range indexes {
@@ -42,14 +48,16 @@ func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 		id := node.ID()
 		path.Path[depth] = BlockPathEntry{Type: node.Type, ID: id, Index: index}
 		if node.Type == "table" {
-			path.Table = tablePosition(doc, node, id, indexes[depth+1:])
+			path.Table = tablePosition(node, id, indexes[depth+1:], func(row, column int) (string, bool) {
+				return headerOf(depth, row, column, node)
+			})
 		}
 	}
 	path.Type = node.Type
-	return path, nil
+	return path
 }
 
-func tablePosition(doc, table *Node, id string, below []int) *TablePosition {
+func tablePosition(table *Node, id string, below []int, headerOf func(row, column int) (string, bool)) *TablePosition {
 	position := &TablePosition{ID: id}
 	if len(below) == 0 {
 		return position
@@ -60,13 +68,16 @@ func tablePosition(doc, table *Node, id string, below []int) *TablePosition {
 		return position
 	}
 	column := below[1]
-	header, _ := headerAbove(spansBefore(doc, table), table, row, column)
+	header, _ := headerOf(row, column)
 	position.Column, position.Header = &column, &header
 	return position
 }
 
 func headerAbove(spans *renderer, table *Node, row, column int) (string, bool) {
-	header := layoutTable(spans, table).cellHeaders(table, row)[column]
+	return headerText(table, layoutTable(spans, table).cellHeaders(table, row)[column])
+}
+
+func headerText(table *Node, header int) (string, bool) {
 	if header < 0 {
 		return "", false
 	}

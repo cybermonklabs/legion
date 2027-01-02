@@ -99,11 +99,15 @@ func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint
 	if live == nil {
 		return nil, roomPoint{}, false, errDocUnloaded
 	}
-	fragment := s.fragmentOf(live)
+	fragment, rendering := s.fragmentOf(live), s.renderingOf(live)
 	var snapshot *pmdoc.Node
 	var readErr error
+	var kept keptBlocks
 	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
 		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+		if rendering != nil {
+			kept = rendering.standingTree()
+		}
 	})
 	if err != nil {
 		return nil, roomPoint{}, settles, err
@@ -111,6 +115,9 @@ func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint
 	valid, validErr := validOwnedTree(snapshot, readErr)
 	if validErr != nil {
 		return nil, point, settles, validErr
+	}
+	if rendering != nil {
+		rendering.checkTree(live, kept, valid.Node())
 	}
 	return valid.Node(), point, settles, nil
 }

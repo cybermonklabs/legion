@@ -952,6 +952,21 @@ The six share one module, which pins their dependency versions, and one image; t
   The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
   They write only into blocks that the replacement made anew, whose kept answers they drop, and look in the other blocks only whether one still holds the id of the replaced one.
 
+- An open document keeps its tree while it is in use: each top-level block holds the node that was last read of it (`roomBlock`, `internal/dispatch/docs/room_tree.go`).
+  An agent's edit uses it, and so does each read that the stored version does not answer: of the blocks, of a block's path, and of a text after a change (`roomRendering.residentRead`).
+  The first use reads the whole tree, a commit drops the node of each block that it touched, and the next use reads the missing nodes under the document's lock.
+  Each use counts five minutes anew, and so does a text that the stored version answers, which begins no tree.
+  After them the pass that closes unused documents drops the tree, so a document that a page only shows holds none.
+  Beside the tree the document keeps the last answer until the next change: its blocks, their tokens, and an index of 16 bytes for each block.
+  By the index a block's path is found in the tree without a walk of it (`pmdoc.BlockIndex`).
+  The nodes stand in the list of blocks that each commit brings up to date, so no second list can fall behind the document.
+  All are dropped where the note of a commit fails, where that list is made anew, and where the process serves another block schema.
+  Every edit of the document takes the same nodes, also at the same time, so the rule above holds for each of them.
+  A block whose node does not say all that the document holds of it, as one with two texts side by side, is never kept, because the write of an edit must then look at the block itself (`pmdoc.ReadKeptBlocks`).
+  A text that the document holds in one piece shares its words with the tree.
+  Every other reader gives a node words of its own, since a node that outlives its document would keep the whole update that the words came in.
+  A settlement reads the whole document for itself and compares it with the kept nodes: where one differs, it logs an error and drops them all (`roomRendering.checkTree`).
+
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
   Only the seed of a test database and tests write one beside it, through `askstest.SettleAtOnce`, which takes no such proof.
@@ -1174,7 +1189,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that the heap tests load (`chargeCoversOpenDocuments` in `room_limit_heap_test.go`).
   Once it is loaded, it is charged for what it holds (`openCharge`): what the ygo fork counts in the document (`crdt.Doc.HeldBytes`), what cuts can still add to it (`crdt.Doc.CutBytes`), and two bytes for each stored byte, for the kept rendering of its text.
   A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
-  What its rendering keeps is charged as it changes (`roomRendering.chargeKept`): 192 bytes for each block, and the blocks of the last read until the next edit drops them.
+  What its rendering keeps is charged as it changes (`roomRendering.chargeKept`): 192 bytes for each block, the tree that it keeps, and the blocks of the last read until the next edit drops them.
+  The words of the tree are charged as if they were its own, though most are the document's, so the charge is a little too high and never too low.
   The same test holds the charge to the heap of the shapes that cost the most.
   An edit is charged what its update can add to any document (`crdt.UpdateHeldBytes`) and three bytes for each of its own, and the next fold counts the document again.
   A count after every edit would take milliseconds for a document of 40,000 pieces.
@@ -1436,6 +1452,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `docs.LoadBeforeLock` names what an edit prepares before its transaction, and `store.Pool.BeginInTurnLoading` runs that as a step of the edit's turn, with no connection held by the turn and no lock.
   The edit loads and renders the stored document, or copies the open one, and reads its tree.
+  Of the tree of a copy it reads only the blocks whose nodes the open document does not keep (`pmdoc.ReadUnsharedKeeping`).
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
   While an edit loads, neither it nor a write that waits for its document holds up a later write of the issue that needs none of their documents, so a message can pass them; after the load the edit goes on in its old place.
