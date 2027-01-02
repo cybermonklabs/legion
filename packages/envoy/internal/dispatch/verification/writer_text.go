@@ -134,7 +134,8 @@ func (pr DecidedPR) readLine(origin string) string {
 	if origin == "" {
 		return "Read the decision: " + command
 	}
-	return fmt.Sprintf("Read the decision: [%s#%d at revision %d](%s), or %s", pr.Repo, pr.Number, pr.Revision, pr.decisionLink(origin), command)
+	_ = pr.decisionLink(origin)
+	return "Read the decision: " + command
 }
 
 // decisionLink is the address on origin of pr's stored decision: the route GET
