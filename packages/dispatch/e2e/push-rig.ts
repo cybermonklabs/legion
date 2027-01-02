@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "@playwright/test";
 
 import { sessionCookieName } from "./api";
+import { type StackBus, stackBus } from "./harness-bus";
 import { targetedListeners } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { webDistOf } from "./harness-processes";
@@ -107,10 +108,15 @@ interface PushStandby {
   readonly standbyPID: number;
   crashPrimary(): Promise<void>;
 }
-export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolean }>({
+export const pushTest = test.extend<{
+  rig: PushRig;
+  requireSessionCookie: boolean;
+  withStandby: boolean;
+}>({
   requireSessionCookie: [false, { option: true }],
+  withStandby: [false, { option: true }],
   rig: [
-    async ({ requireSessionCookie }, use, info) => {
+    async ({ requireSessionCookie, withStandby }, use, info) => {
       const stack = stackValue(process.env, "DATABASE_URL");
       if (stack === undefined) throw new Error("The stack names no DATABASE_URL");
       const name = `push_${randomUUID().replaceAll("-", "_")}`;
@@ -121,11 +127,15 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
       let server: Harness | undefined;
       let standby: Harness | undefined;
       let cookieGate: CookieGate | undefined;
+      let bus: StackBus | undefined;
       let queries: PsqlConnection | undefined;
       await createServerDatabase(stack, name);
       try {
         if (requireSessionCookie) cookieGate = await startCookieGate();
         await mkdir(info.outputDir, { recursive: true });
+        if (withStandby) {
+          bus = await stackBus({ dir: info.outputPath("bus") }).start(0, info.outputDir);
+        }
         let pushPort: string | undefined;
         const watched = watchOutput(
           supervisor.startPiped("the fake push service", ["bun", fake], here, process.env),
@@ -159,6 +169,7 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
           DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: randomUUID(),
           DISPATCH_E2E_PUSH_VAPID_KEY: scalar.toString("base64url"),
           DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS: push,
+          ...(bus ? { DISPATCH_E2E_NATS_URLS: bus.url } : {}),
           ...(cookieGate ? { DISPATCH_E2E_SERVER_URL: cookieGate.origin } : {}),
           ...(ports.fakeBroker.port ? { FAKE_BROKER_PORT: String(ports.fakeBroker.port) } : {}),
           ...(ports.fakeEnvoy.port ? { FAKE_ENVOY_PORT: String(ports.fakeEnvoy.port) } : {}),
@@ -196,8 +207,8 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
           cookieGate,
           openDatabaseSession: () => openPsql(database),
           startStandby: async () => {
-            if (!server || cookieGate || standby)
-              throw new Error("A standby needs one direct server");
+            if (!server || cookieGate || standby || !bus)
+              throw new Error("A standby needs one direct server and the option withStandby");
             const primary = server.processes.find(
               ({ listener }) => listener.key === "dispatch"
             )?.child;
@@ -232,6 +243,7 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
         await cookieGate?.stop();
         await server?.stop();
         await standby?.stop();
+        await bus?.stop();
         await supervisor.stop();
         await dropDatabase(stack, name);
       }

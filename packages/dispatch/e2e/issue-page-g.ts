@@ -1,4 +1,3 @@
-import type { Actor, ArtifactUploadResponse } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -6,6 +5,8 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+
+import type { Actor, ArtifactUploadResponse } from "../web/src/api/types";
 import {
   BLOCK_TYPE_NAMES,
   CONTROL_LABELS,

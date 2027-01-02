@@ -955,7 +955,7 @@ func TestANoticeOfALossCountsEachTimeItGoesOut(t *testing.T) {
 		rig.join(t, expirySession)
 		began := false
 		rig.deps.consumers.beforeRegister = sync.OnceFunc(func() {
-			if record, _ := rig.deps.known.Get(rig.sessionID); expiryPending(record.Expiry, nil) {
+			if record, _ := rig.deps.known.Get(rig.sessionID); record.Expiry.PendingBeside(nil) {
 				t.Errorf("UNKNOWN: a notice is due before the registration begins: %+v", record.Expiry)
 			}
 			lost := rig.store(t, rig.inbox())
@@ -1010,7 +1010,7 @@ func TestANoticeOfALossCountsEachTimeItGoesOut(t *testing.T) {
 		}
 		probe := func(frame *relayFrame, data string) error {
 			ctx := testwait.Context(t)
-			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses())
+			_, err := rig.relays.sendProbe(ctx, ctx, frame.run, frame, message(data), framePasses(), nil)
 			return err
 		}
 		requireProbe := func(frame *relayFrame, data string) {
@@ -1411,32 +1411,10 @@ func TestAReturningSessionIsToldWhatItWasOwedBeforeItsRelayStartedAndNotThatRela
 			}); err != nil {
 				t.Fatalf("record what %s is owed before it returns: %v", rig.sessionID, err)
 			}
-			front := session.FrontKeyStream(lost.StreamID)
-			held, release := make(chan struct{}), make(chan struct{})
-			let := sync.OnceFunc(func() { close(release) })
-			t.Cleanup(let)
-			rig.deps.consumers.beforeAnswer = sync.OnceFunc(func() {
-				close(held)
-				<-release
-			})
-			body, answers := rig.registration(t, expiryReturn{confirms: true}), make(chan *httptest.ResponseRecorder, 1)
-			go func() { answers <- rig.send(t, body) }()
-			testwait.Receive(t, "the registration to be held before it writes the session's record", held)
-			frontGapStep(t, "the front report of the relay that the registration started to land in the record", func() (string, bool) {
-				record, found, err := rig.deps.known.Read(testwait.Context(t), rig.sessionID)
-				if err != nil || !found || record.Expiry == nil {
-					return fmt.Sprintf("found %t: %v", found, err), false
-				}
-				return fmt.Sprintf("%+v", record.Expiry.Reports), slices.ContainsFunc(record.Expiry.Reports, func(report session.ExpiryReport) bool {
-					return report.Key.StreamID == front
-				})
-			})
-			let()
-			answer := expiryAnswerOf(t, testwait.Receive(t, "the registration's answer", answers))
-			rig.deps.consumers.beforeAnswer = nil
+			answer := rig.comeBackBehindItsRelay(t, expiryReturn{confirms: true}, func() {}, func() {})
 			rig.store(t, rig.inbox())
 			requireFrameGap(t, frontGapReceive(t, "the relay's first frame after the answer", rig.standIn.frames), true)
-			if !answer.gap || answer.key == nil || answer.key.StreamID == front {
+			if !answer.gap || answer.key == nil || answer.key.StreamID == session.FrontKeyStream(lost.StreamID) {
 				t.Fatalf("the answer to %s's return is %s, want a gap under a key other than its relay's front gap, which its first frame tells", rig.sessionID, answer.raw)
 			}
 			if row.under != nil && *answer.key != *row.under {
@@ -1718,9 +1696,7 @@ func TestALateDeleteLeavesTheRecordAndTheConsumerOfARestartedSession(t *testing.
 			if !pause.reachedBefore(t, "the other listener's delete to reach the restart", ended) {
 				t.Fatalf("UNKNOWN: the delete ended as %d before the restart", end)
 			}
-			if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, rig.sessionID)); err != nil {
-				t.Fatalf("delete the stopped session's consumer: %v", err)
-			}
+			rig.removeConsumer(t)
 			back := expiryReturn{epoch: "epoch-2", resume: &rig.resume}
 			told := rig.requireLoss(t, "at the restart", back, lost)
 			awaitSessionConsumerStored(t, testnats.Connect(t, rig.url), rig.sessionID)
@@ -1769,20 +1745,21 @@ func (r *expiryRig) relayReported(streamID string, front session.ExpiryKey, at u
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	for record := range r.relays.expiryRecordsLocked(r.sessionID, streamID) {
-		record.expiry.reported = frontReport{key: front, at: at}
+		record.expiry.reported = []frontReport{{key: front, at: at}}
 	}
 }
 
 func TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name       string
-		told, lost bool
-		wantTold   bool
+		name                  string
+		told, lost, confirmed bool
+		wantTold              bool
 	}{
-		{"the session has answered nothing since", true, false, true},
-		{"the wait for a further notice is over", false, false, false},
-		{"the registration tells a loss of its own", false, true, true},
+		{"the session has answered nothing since", true, false, false, true},
+		{"the wait for a further notice is over", false, false, false, false},
+		{"the registration tells a loss of its own", false, true, false, true},
+		{"the registration confirms that front, which an earlier frame told without the loss", true, true, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1809,6 +1786,12 @@ func TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfI
 			if row.lost {
 				held.Lost = []session.ExpiryCandidate{{StreamID: stream, Sequence: waiting + 1000, StoredAt: 1}}
 			}
+			const heard = 1
+			ask := expiryAsk{heard: heard, made: relay.Began()}
+			if row.confirmed {
+				held.Reports[0].Losses = []session.ExpiryKey{held.Lost[0].Key()}
+				ask.confirmed = &front
+			}
 			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 				expiry := held
 				record.Expiry = &expiry
@@ -1820,16 +1803,16 @@ func TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfI
 				record, _ := rig.deps.known.Get(rig.sessionID)
 				return record.Expiry != nil && len(record.Expiry.Reports) == 1
 			})
-			const heard = 1
 			rig.relayReported(stream, front, heard+1)
 
-			notice, err := rig.relays.judgeExpiryNotice(testwait.Context(t), rig.sessionID, stream, expiryAsk{heard: heard, made: relay.Began()})
+			notice, err := rig.relays.judgeExpiryNotice(testwait.Context(t), rig.sessionID, stream, ask)
 			if err != nil || (notice != nil) != row.lost {
 				t.Fatalf("the registration's notice is %+v (%v), want one: %t", notice, err, row.lost)
 			}
 			after := rig.readExpiry(t, rig.sessionID)
-			if !slices.ContainsFunc(after.Reports, func(report session.ExpiryReport) bool { return report.Key == front }) || !slices.Contains(after.Notices, front) {
-				t.Errorf("the record holds the reports %+v and the notices %+v, want the front report %+v back", after.Reports, after.Notices, front)
+			reported := slices.ContainsFunc(after.Reports, func(report session.ExpiryReport) bool { return report.Key == front })
+			if noticed := slices.Contains(after.Notices, front); reported == row.confirmed || noticed == row.confirmed {
+				t.Errorf("the record holds the reports %+v and the notices %+v, want the front report %+v back: %t", after.Reports, after.Notices, front, !row.confirmed)
 			}
 			if after.Told != row.wantTold {
 				t.Errorf("the record says that the session waits for its answer before a further notice: %t, want %t", after.Told, row.wantTold)
@@ -1885,36 +1868,48 @@ func TestAnAnswerThatSaysAFrontGapHasTheKeyUnderWhichItsRelayReportedIt(t *testi
 	}
 }
 
+func TestAFrontGapStandsForALossThatEndsInItWhereMoreHasLeftSinceItsFrame(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		store    func(rig *expiryRig, t *testing.T) uint64
+		endsInIt bool
+	}{
+		{"the later mail is another session's", (*expiryRig).storeBeside, true},
+		{"the later mail is the session's own", func(rig *expiryRig, t *testing.T) uint64 { return rig.store(t, rig.inbox()) }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			lost := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: rig.store(t, rig.inbox())}
+			last := row.store(rig, t)
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, last)
+			gone := rig.frontKey(t, lost.Sequence)
+			for when, ask := range []expiryAsk{{gone: &gone, start: &session.ExpiryAnswer{}, run: &relayRun{}}, {confirmed: &gone}} {
+				if _, err := rig.relays.judgeExpiryNotice(testwait.Context(t), rig.sessionID, lost.StreamID, ask); err != nil {
+					t.Fatalf("judge the record beside the relay's first frame, and at its confirmation (%d): %v", when, err)
+				}
+			}
+			expiry := rig.readExpiry(t, rig.sessionID)
+			if expiry.Judged.Sequence != last {
+				t.Fatalf("UNKNOWN: the record was judged with the mail through %d gone, want through %d", expiry.Judged.Sequence, last)
+			}
+			told := slices.ContainsFunc(expiry.Reports, func(report session.ExpiryReport) bool { return slices.Contains(report.Losses, lost) })
+			if held := len(expiry.Lost) > 0; told == row.endsInIt || held == row.endsInIt {
+				t.Errorf("once the gap through %d is confirmed, the record holds the losses %+v and the reports %+v, want the loss told again: %t",
+					gone.Sequence, expiry.Lost, expiry.Reports, !row.endsInIt)
+			}
+		})
+	}
+}
+
 func awayWithItsConsumer(t *testing.T) (rig *expiryRig, standIn *sessionStandIn, back expiryReturn) {
 	t.Helper()
-	url, clock := expiryURL(t), &stateClock{}
-	rig = expiryRigOn(t, newRelayRigUnownedOnAs(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax, nil,
-		session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now)))
-	budgetsUntilTheDeadline(t, rig.deps)
-	rig.join(t, "ses_front_one_key")
-	standIn = rig.attach(t, answerDone)
-	var finished uint64
-	for range 2 {
-		rig.store(t, rig.inbox())
-		finished = rig.finish(t, standIn)
-	}
-	clock.advance(3 * session.GoneHorizon)
-	rig.harness.sessions.PruneLapsed()
-	testwait.Eventually(t, "the relay to end as the session's entry lapses", func() bool {
-		rig.relays.framesMu.Lock()
-		defer rig.relays.framesMu.Unlock()
-		for record := range rig.relays.records {
-			if record.sessionID == rig.sessionID && !record.ending && !record.ended {
-				return false
-			}
-		}
-		return true
-	})
-	clock.advance(-3 * session.GoneHorizon)
-	if _, err := rig.consumers.Info(testwait.Context(t), rig.sessionID); err != nil {
-		t.Fatalf("UNKNOWN: the consumer of %s after its entry lapsed: %v, want it standing", rig.sessionID, err)
-	}
-	return rig, standIn, expiryReturn{confirms: true, resume: &finished}
+	away := newFrontGapTwiceRig(t)
+	budgetsUntilTheDeadline(t, away.deps)
+	away.away(t)
+	return away.expiryRig, away.standIn, expiryReturn{confirms: true, resume: &away.wrote}
 }
 
 func (r *expiryRig) deleteThrough(t *testing.T, through uint64) {
@@ -2035,4 +2030,36 @@ func TestAFrontGapBehindTheOneThatTheRelayToldIsNotToldAfterIt(t *testing.T) {
 	requireOneFrontKey(t, rig.frontKey(t, told), answer, frame)
 	awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
 	rig.requireNoLoss(t, "at the confirmation of the later gap, which covers the one that the registration found", back.confirming(answer.key))
+}
+
+func TestALossAfterTheFrontGapOfAFrameHasANoticeOfItsOwn(t *testing.T) {
+	t.Parallel()
+	rig, standIn, back := awayWithItsConsumer(t)
+	standIn.close()
+	standIn = startSessionStandIn(t, rig.url, rig.sessionID, answerReceived)
+	finished, gone, lost := *back.resume, rig.storeBeside(t), rig.storeBeside(t)
+	rig.store(t, rig.inbox())
+	open := session.ExpiryOpenSet{StreamID: rig.streamID(t), Sequence: finished, StoredAt: rig.storedAt(t, finished).UnixMilli(),
+		AccessFacts: session.ExpiryAccessFacts{Asks: &session.ExpiryAsks{}}}
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+		if record.Expiry == nil {
+			record.Expiry = &session.KnownExpiry{StreamID: open.StreamID}
+		}
+		record.Expiry.Open = []session.ExpiryOpenSet{open}
+		return nil
+	}); err != nil {
+		t.Fatalf("record that mail after %d can wait for the session: %v", finished, err)
+	}
+	rig.deleteThrough(t, gone)
+	var told lossKey
+	answer := rig.comeBackBehindItsRelay(t, expiryReturn{confirms: true}, func() {}, func() {
+		told = rig.requireFrameNames(t, standIn.receive(t, 1)[0], rig.frontKey(t, gone))
+		rig.awaitStartJudged(t)
+		rig.deleteThrough(t, lost)
+	})
+	requireNoLossIn(t, "at the registration, which finds a possible loss that is due in an hour", answer)
+	rig.requireNoLoss(t, "at the confirmation of the frame's front gap", expiryReturn{}.confirming(&told))
+	rig.takes(t)
+	rig.setClock(rig.now().Add(session.ExpiryLossPatience))
+	rig.requireLoss(t, "an hour after the loss, which came after the front gap that the session confirmed", expiryReturn{}, lost)
 }

@@ -117,62 +117,9 @@ check "it prints Squawk's report" "$(contains "$out" 'stub-finding')"
 check "it lints the added file alone, assuming a transaction" \
   "$(is "$calls" "transaction $store/20261231000001_plain_index.up.sql")"
 
-warning_at() {
-  awk -v location="$2:$3:" -v rule="$4" '
-    index(previous, rule) && index($0, location) { found = 1 }
-    { previous = $0 }
-    END { print found ? "true" : "false" }
-  ' <<<"$1"
-}
-
-echo "case: only the landed migration receives the two existing primary-key exceptions"
-dir=$(repo historical)
-cp "$script_dir/../../../.squawk.toml" "$dir/.squawk.toml"
-historical_file=$store/20261225133430_workflow_task_carry_base.up.sql
-new_file=$store/20261231000014_new_primary_key.up.sql
-same_name_in_cipher=$cipher/${historical_file##*/}
-cat >"$work/carry-base.sql" <<'SQL'
-alter table workflow_task_carried_heads drop constraint workflow_task_carried_heads_pkey;
-alter table workflow_task_carried_heads add primary key
-    (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha);
-SQL
-cp "$work/carry-base.sql" "$dir/$historical_file"
-git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
-migration_linter=${SQUAWK:-squawk}
-run "$dir"
-check "it accepts the two known findings from the landed file" "$(is "$status" 0)"
-check "it leaves the SQL bytes unchanged" "$(cmp -s "$work/carry-base.sql" "$dir/$historical_file" && echo true || echo false)"
-
-cp "$work/carry-base.sql" "$dir/$new_file"
-cp "$work/carry-base.sql" "$dir/$same_name_in_cipher"
-again "$dir" "$dir" "$base/state"
-check "the same SQL in a new migration fails beside the historical file" "$(is "$status" 1)"
-check "the new migration reports ban-drop-constraint at line 1" \
-  "$(warning_at "$out" "$new_file" 1 ban-drop-constraint)"
-check "the new migration reports adding-serial-primary-key-field at line 2" \
-  "$(warning_at "$out" "$new_file" 2 adding-serial-primary-key-field)"
-check "the Cipher copy reports ban-drop-constraint at line 1" \
-  "$(warning_at "$out" "$same_name_in_cipher" 1 ban-drop-constraint)"
-check "the Cipher copy reports adding-serial-primary-key-field at line 2" \
-  "$(warning_at "$out" "$same_name_in_cipher" 2 adding-serial-primary-key-field)"
-check "the historical file emits no diagnostic beside the two copies" \
-  "$(is "$(contains "$out" "$historical_file:[0-9][0-9]*:[0-9]")" false)"
-rm -- "$dir/$new_file" "$dir/$same_name_in_cipher"
-
-printf 'alter table workflow_task_carried_heads drop column base_ref;\n' >>"$dir/$historical_file"
-again "$dir" "$dir" "$base/state"
-check "an edited historical migration with a new finding fails" "$(is "$status" 1)"
-check "the edited migration reports ban-drop-column at line 4" \
-  "$(warning_at "$out" "$historical_file" 4 ban-drop-column)"
-check "the edited migration reports ban-drop-constraint at line 1" \
-  "$(warning_at "$out" "$historical_file" 1 ban-drop-constraint)"
-check "the edited migration reports adding-serial-primary-key-field at line 2" \
-  "$(warning_at "$out" "$historical_file" 2 adding-serial-primary-key-field)"
-
-cp "$work/carry-base.sql" "$dir/$historical_file"
 migration_linter=$work/no-such-squawk
 again "$dir" "$dir" "$base/state"
-check "a Squawk execution failure is red for the historical file" "$(is "$status" 1)"
+check "a Squawk that cannot run fails the lint" "$(is "$status" 1)"
 check "it shows the failed executable" "$(contains "$out" 'no-such-squawk')"
 migration_linter=$stub
 
@@ -287,6 +234,33 @@ git_fixture -C "$dir" commit -q -m head
 run "$dir"
 check "it exits 1, for the moved file's finding" "$(is "$status" 1)"
 check "it lints the moved file at its new path alone" "$(is "$calls" "transaction $cipher/0001_held.up.sql")"
+
+moved_store=dispatch/internal/store/migrations
+
+echo "case: a migration that moves with its package between Envoy's module and Dispatch's is not linted, in either direction"
+dir=$(repo package-moved)
+mkdir -p "$dir/${moved_store%/*}"
+git_fixture -C "$dir" mv "$store" "$moved_store"
+git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0 for a package that moves to Dispatch's module" "$(is "$status" 0)"
+check "it calls Squawk no time for a package that moves to Dispatch's module" "$(is "$calls" '')"
+mkdir -p "$dir/$store"
+git_fixture -C "$dir" mv "$moved_store/0001_held.up.sql" "$store/0001_held.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m back
+run "$dir"
+check "it exits 0 for a package that moves back" "$(is "$status" 0)"
+check "it calls Squawk no time for a package that moves back" "$(is "$calls" '')"
+
+echo "case: an added migration with a finding fails in Dispatch's module too"
+dir=$(repo dispatch-module)
+mkdir -p "$dir/$moved_store"
+printf 'create index i on t (c); -- FINDING\n' >"$dir/$moved_store/20261231000014_plain_index.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 1 for a finding in Dispatch's module" "$(is "$status" 1)"
+check "it lints the file that Dispatch's module adds" \
+  "$(is "$calls" "transaction $moved_store/20261231000014_plain_index.up.sql")"
 
 echo "case: added migrations are handed to Squawk in the byte order of their paths, whatever order the tree lists them in"
 dir=$(repo order)

@@ -80,7 +80,7 @@ func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to in
 		if !stored[number].File {
 			continue
 		}
-		holdsBytes, err := s.versionHoldsBytes(ctx, artifactID, number)
+		holdsBytes, err := versionHoldsBytes(ctx, s.Deps.Store.Pool, artifactID, number)
 		if err != nil {
 			return versions.Stored{}, versions.Stored{}, err
 		}

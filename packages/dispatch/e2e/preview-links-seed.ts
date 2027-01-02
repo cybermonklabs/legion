@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import type { GraphEdge } from "@legion/contracts";
+import type { GraphEdge } from "../web/src/api/types";
 import { issueProject } from "../web/src/lib/issue-key";
 import {
   compareCounts,

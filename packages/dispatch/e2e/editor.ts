@@ -1,4 +1,3 @@
-import type { Ask } from "@legion/contracts";
 import type { ParagraphReading } from "@legion/proof-editor/reading";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
@@ -11,6 +10,7 @@ import {
   type WebSocketRoute,
 } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import type { Ask } from "../web/src/api/types";
 import type { EditorHandle } from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
@@ -107,8 +107,11 @@ export function authorships(blocks: Locator): Promise<[string, string | null][][
   return blocks.evaluateAll(authorshipIn);
 }
 
-export function connectedDot(scope: Page | Locator): Locator {
-  return scope.getByRole("status", { name: "connected" });
+export function connectedDot(
+  scope: Page | Locator,
+  { behindDialog = false }: PageReading = {}
+): Locator {
+  return scope.getByRole("status", { includeHidden: behindDialog, name: "connected" });
 }
 
 export async function openSpec(

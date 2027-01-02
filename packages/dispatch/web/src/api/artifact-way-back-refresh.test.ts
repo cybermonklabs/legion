@@ -387,9 +387,9 @@ test("a document's delete and restore refresh its own Referenced by read with no
 
 test("a project document's delete and restore refresh its subscribers and leave another's alone", () => {
   const reads = [
-    [["subscribers", "artifact-3"], []],
-    [["subscribers", "artifact-4"], []],
-    [["subscribers", "CORE-1"], []],
+    [["subscribers", "artifact-3"], { rows: [] }],
+    [["subscribers", "artifact-4"], { rows: [] }],
+    [["subscribers", "CORE-1"], { rows: [] }],
   ] as const;
   for (const type of ["artifact.removed", "artifact.restored"] as const) {
     expect(staleAfter(wayBackEvent(type, null), reads)).toEqual([

@@ -33,9 +33,9 @@ import type {
   UpdateIssueInput,
   UserIssueState,
 } from "../../../api/types";
+import { issueStatuses } from "../../../lib/issue-status";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
-import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
@@ -169,7 +169,7 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
 
 function renderHeader(shown: IssueDetails) {
   const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];

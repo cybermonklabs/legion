@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -117,10 +117,6 @@
- // word in place of the text, its number of bytes too: the reader learns from none of them that something
- // is hidden, nor how long it is.
- func (f Form) Cut(text []byte) (Copy, error) {
+@@ -131,10 +131,6 @@
+ // holds them beside its text, for whoever judges it again. It holds none where they are too many, and none
+ // beside a word.
+ func (f Form) Cut(text []byte, sources []string) (Copy, error) {
 -	text, err := withoutGithubBody(text)
 -	if err != nil {
 -		return Copy{}, err

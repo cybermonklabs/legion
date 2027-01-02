@@ -23,10 +23,12 @@ import (
 // at another number or gave no answer.
 var ErrAnswer = errors.New("the log failed the load")
 
-// LoadConfig is how Load writes a window.
+// LoadConfig is how Load writes a window. Began, where it is not nil, hears when the window's first record is due,
+// before that record goes out.
 type LoadConfig struct {
 	InFlight int
 	Standing func(ctx context.Context, last uint64) error
+	Began    func(at time.Time)
 }
 
 // Loaded is what Load wrote: the numbers of the log that the window took and, for each of its
@@ -90,6 +92,7 @@ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loa
 			return nil, err
 		}
 	}
+	l.began = cfg.Began
 	err = l.records()
 	l.loaded.Ended, l.loaded.Whole, l.loaded.Held = time.Now(), err == nil, l.blocked.Nanoseconds()
 	if err != nil {
@@ -111,6 +114,7 @@ type loader struct {
 	pad      []byte
 	blocked  time.Duration
 	loaded   *Loaded
+	began    func(at time.Time)
 }
 
 func newLoader(ctx context.Context, js jetstream.JetStream, w *Window, inFlight int, last uint64) *loader {
@@ -133,6 +137,9 @@ func (l *loader) standing() error {
 
 func (l *loader) records() error {
 	l.loaded.Began = time.Now()
+	if l.began != nil {
+		l.began(l.loaded.Began)
+	}
 	for _, r := range l.w.Records {
 		if l.w.Arrangement.Paced {
 			var at time.Time
@@ -248,14 +255,10 @@ func (l *loader) send(msg *nats.Msg) error {
 }
 
 func (l *loader) list(list ReplayList) error {
-	sets := l.w.Arrangement.Sets
-	for set := range sets {
-		of := ReplayList{Session: SetName(list.Session, set, sets), Kind: list.Kind, Topics: make([]string, len(list.Topics))}
-		for i, topic := range list.Topics {
-			var err error
-			if of.Topics[i], err = l.subject(topic, set); err != nil {
-				return fmt.Errorf("a topic of %s: %w", list.Session, err)
-			}
+	for set := range l.w.Arrangement.Sets {
+		of, err := l.w.ListIn(set, list)
+		if err != nil {
+			return err
 		}
 		l.loaded.Lists++
 		write := fmt.Sprintf("%032x", l.loaded.Lists)

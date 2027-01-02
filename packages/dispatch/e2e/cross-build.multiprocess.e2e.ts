@@ -8,10 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
-  type BlockSchema,
   DISPATCH_WEB_CAPABILITIES_HEADER,
-  type LiveClientFrame,
-  type LiveServerFrame,
   NO_ROUTE_RETRY_DELAYS_MS,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
@@ -21,6 +18,7 @@ import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
 import { logFields } from "../scripts/dispatch-log-line";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
@@ -31,6 +29,7 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
+  e2eAgentToken,
   getAsk,
   getComment,
   getCommentBlocks,
@@ -57,6 +56,7 @@ import {
   pinnedTo,
   processPinCookie,
   responseAttributionHeader,
+  servesThisTree,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
@@ -231,7 +231,7 @@ const testWithAAlone = test.extend<{ browserWithAAlone: { browser: Browser; admi
       const manifest = manifestOf("a");
       const page = { creatable: schemaCreatable(manifest), version: manifest.version };
       const live = await liveDashboardProcesses();
-      // Both fixtures contain only a heading and plain text, which use schema version 1.
+      // Both fixtures contain only headings and plain text, which use schema version 1.
       const documentSince = 1;
       const admission = JSON.stringify({ documentSince, live, page });
       console.log(`A's writable document fixture: ${admission}`);
@@ -626,7 +626,7 @@ testWithAAlone(
     const onA = { process: "a" } as const;
     await createProject({ key: "XBL", name: "Cross build lock" }, onA);
     const issue = await createIssue(
-      { project: "XBL", spec: "# Locked\n\nWritten before the lock.\n", title: "A held lock" },
+      { project: "XBL", spec: "Written before the lock.\n", title: "A held lock" },
       onA
     );
     const artifactId = issue.primary_artifact_id;
@@ -1555,8 +1555,9 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
     })
     .toEqual(entries);
   async function read(process: DispatchProcess) {
-    const response = await fetch(new URL("/api/v2/block-schema", baseUrl), {
-      headers: pinnedTo(process),
+    const path = servesThisTree(process) ? "/api/v2/schema" : "/api/v2/block-schema";
+    const response = await fetch(new URL(path, baseUrl), {
+      headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(process) },
     });
     expect(response.status, `${builds[process]} reports its installed schema`).toBe(200);
     const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}") as {

@@ -523,7 +523,7 @@
     "limit": 24,
     "ellipsis": "…",
     "head": "see…",
-    "note": "The link names CORE-1: its address is read as any span is, the period after the key dropped, as readTextReferences and text.Extract read it. The cut falls in that address, so it moves back to the link's [, as it does for the same link without the period. A copy that read the link's address as the parser's whole destination, the period kept, would find no reference there and cut it by length."
+    "note": "The link names CORE-1: its address is read as any span is, the period after the key dropped, as readTextReferences and text.ExtractAt read it. The cut falls in that address, so it moves back to the link's [, as it does for the same link without the period. A copy that read the link's address as the parser's whole destination, the period kept, would find no reference there and cut it by length."
   },
   {
     "name": "a title in parentheses that opens another is no title, so the link inside it is one of its own",

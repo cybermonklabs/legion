@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  When the executing daemon proves a task launch's session, team run, and binding, Dispatch includes its saved brief in the launch check. The worker reads the brief through its task-text request.

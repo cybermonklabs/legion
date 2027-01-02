@@ -1,7 +1,8 @@
-import { DISPATCH_TEXT_REFERENCES, type Issue } from "@legion/contracts";
+import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { statusText } from "../web/src/features/project/board-model";
+import type { Issue } from "../web/src/api/types";
+import { statusText } from "../web/src/lib/issue-status";
 import { type FakeSession, openAgents, setLiveSessions } from "./agents";
 import {
   createAsk,
