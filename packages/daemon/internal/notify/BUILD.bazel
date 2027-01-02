@@ -35,6 +35,7 @@ go_test(
         "publish_answers_test.go",
         "publish_request_test.go",
         "request_too_large_test.go",
+        "review_receipt_test.go",
         "role_answer_test.go",
         "role_holder_test.go",
         "role_service_test.go",
