@@ -105,6 +105,26 @@ func TestTheBootGoesOnByTheRanksWhileDispatchCanReadNoOrder(t *testing.T) {
 	requireCaptureLine(t, w, "after the next order", captureNext)
 }
 
+func TestALineWithAnIssueWhoseRankIsUnreadKeepsItsOrder(t *testing.T) {
+	t.Parallel()
+	const unread, reason = "CAPTURE-3", "the dependency closure exceeds the delivery rank issue limit"
+	answer := captureRanksWithoutOrder()
+	answer.Ranks.Order = slices.DeleteFunc(answer.Ranks.Order, func(placed issues.PlacedIssue) bool { return placed.Issue == unread })
+	answer.Ranks.Unread = []issues.UnreadIssue{{Issue: unread, RankUnread: issues.RankUnread{Code: "RANK_BOUND", Reason: reason}}}
+	w := captureRuntime(t, func(rw http.ResponseWriter, r *http.Request) { writeFixtureWork(t, rw, r, answer) })
+	storeCaptureOrder(t, w, 7, captureStored)
+	if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
+		t.Fatalf("the boot's reconcile: %v", err)
+	}
+
+	startFixtureRankReader(t, w)
+	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the daemon to say why the line has no newer order", func() bool {
+		state := captureState(t, w)
+		return state.Unread != nil && strings.Contains(state.Unread.Reason, reason)
+	})
+	requireCaptureLine(t, w, "with an issue whose rank is unread", captureStored)
+}
+
 func TestARunningDaemonFollowsTheRanksWhileDispatchCanReadNoOrder(t *testing.T) {
 	t.Parallel()
 	var work atomic.Pointer[issues.ProjectWork]
