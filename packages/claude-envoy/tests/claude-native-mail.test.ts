@@ -15,6 +15,8 @@ import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
+import { type HostRecord, hostRecord } from "@legion/envoy-client/host/records"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
@@ -27,11 +29,14 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
+import { createClaudeHostRecords } from "../src/claude-host-records"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
+import { sessionHandoffFile } from "../src/session-identity"
+import { agentMailTo } from "./agent-mail"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -50,6 +55,7 @@ import {
   ELSEWHERE,
   Machine,
   MESSAGE,
+  PEOPLE,
   personMail,
   SESSION,
   sideAnswer,
@@ -70,6 +76,7 @@ const QUESTION = "99999999-9999-4999-8999-999999999999"
 const KEPT = "77777777-7777-4777-8777-777777777777"
 const GIVEN_BACK = "88888888-8888-4888-8888-888888888888"
 const REMOVAL = "66666666-6666-4666-8666-666666666666"
+const LATER_REMOVAL = "66666666-6666-4666-8666-666666666667"
 const LISTED_AT = { logId: "log-a", listSeq: 1n, write: "write-a" }
 const LATER_QUESTIONS = 10
 const LATER_CARDS = 20
@@ -387,6 +394,11 @@ async function refusesWhatItWasAsked({ envoy: { library } }: NativeRun): Promise
     refused: asked.map(({ topic }) => ({ topic, reason: "not_allowed" })),
   })
 }
+
+const laterRemoval = (topics: string[], askedAt: number): string =>
+  removalNotice(topics, askedAt)
+    .replaceAll(REMOVAL, LATER_REMOVAL)
+    .replaceAll("card-removal", "card-later-removal")
 
 const relayServes = (relay: FakeNatsServer): Promise<unknown> =>
   until("the relay to open on its own server", () =>
@@ -960,6 +972,25 @@ test.each([
   },
 )
 
+test.each([
+  { removal: "from before that follow", topic: ISSUE_MESSAGE_TOPIC, offset: -60_000 },
+  { removal: "of another topic", topic: TEAM_TOPIC, offset: 60_000 },
+])(
+  "a removal by Dispatch $removal that comes before the list leaves a follow waiting for the list",
+  async (row) => {
+    const first = await startUnlisted()
+    await tool(first, "envoy_subscribe", { topics: [row.topic] })
+    const removal = removalNotice([ISSUE_MESSAGE_TOPIC], Date.now() + row.offset)
+    expect(await first.envoy.library.give("m-1", removal)).toBe("handled")
+    await first.process.kill()
+    const { library } = (await startNative({ machine: first.machine })).envoy
+    expect(await library.options.host.wholeList()).toBe("not-known")
+    expect(wishesOf(library)).toContainEqual(
+      expect.objectContaining({ topic: row.topic, kind: "follow" }),
+    )
+  },
+)
+
 test("a removal by Dispatch from before a follow that was made before the list came leaves the topic after a restart on the relay", async () => {
   const first = await startUnlisted()
   const askedAt = Date.now() - 60_000
@@ -1421,21 +1452,43 @@ describe("what a session was asked for while it signed in", () => {
   })
 })
 
-test("the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it", async () => {
-  const first = await startNative({ machine: await unlistedMachine() })
-  const relay = new StandInEnvoy("legacy")
-  const second = await startSession({ envoy: relay, machine: first.machine })
-  await relayOpens(relay)
-  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
-  await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-  const isListed = await isListedBy(second, TEAM_TOPIC)
-  await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  expect({ isListed, asked: asksOf(first) }).toEqual({
-    isListed: true,
-    asked: expect.arrayContaining([`follow ${TEAM_TOPIC}`]),
-  })
-})
+test.each([
+  { when: "no registration on the relay comes", registers: false },
+  { when: "one comes", registers: true },
+])(
+  "the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it once, where $when before the next one here",
+  async ({ registers }) => {
+    const first = await startNative({ machine: await unlistedMachine() })
+    const relay = new StandInEnvoy("legacy")
+    const second = await startSession({ envoy: relay, machine: first.machine })
+    await relayOpens(relay)
+    await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
+    const atOnce = asksOf(first)
+    const ask = first.envoy.library.changes.find(({ topic }) => topic === TEAM_TOPIC)?.id ?? "none"
+    if (registers) {
+      await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+      const records = claudeHostRecordsFile(first.machine.configDir, SESSION)
+      await until("the listener's answer to close the ask", async () =>
+        (await readFile(records, "utf8"))
+          .split("\n")
+          .some((line) => line.includes('"answered"') && line.includes(ask)),
+      )
+    }
+    await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+    expect({
+      atOnce,
+      asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
+      follows: [first, second].map(({ process }) =>
+        process.session.topics().filter((topic) => topic === TEAM_TOPIC),
+      ),
+    }).toEqual({
+      atOnce: [`follow ${TEAM_TOPIC}`],
+      asked: [`follow ${TEAM_TOPIC}`],
+      follows: [[TEAM_TOPIC], [TEAM_TOPIC]],
+    })
+  },
+)
 
 test("a topic in two spellings ends as one, and neither comes back after a restart", async () => {
   const full = "notifications.dispatch.issue.CORE.CORE-1.message"
@@ -1569,7 +1622,8 @@ test.each([
 ])(
   "$mail names the session that it came for where the process already serves the next one",
   async ({ raw }) => {
-    const { envoy, process } = await startNative()
+    const { envoy, machine, process } = await startNative()
+    await rm(sessionHandoffFile(machine.stateDirectory, globalThis.process.pid))
     process.identity.set(ELSEWHERE)
     void envoy.library.give("message-late", raw())
     await until("Claude Code to get it", () => process.writtenFor.length > 0)
@@ -1731,6 +1785,289 @@ test("a person's unsubscribe from before a follow on the relay leaves the topic 
   expect(issueTopicsOf(second)).toEqual(topics)
 })
 
+test.each(
+  CARD_PATHS.flatMap((on) =>
+    [
+      { second: "accepted", does: "leaves it" },
+      { second: "refused", does: "leaves it" },
+      { second: "not made", does: "ends it" },
+    ].map((row) => ({ ...row, on, path: on.path })),
+  ),
+)(
+  "on $path, a person's unsubscribe from between two follows of an issue's topic in its two spellings $does where the second is $second",
+  async ({ on, path, second }) => {
+    try {
+      const start = Date.now()
+      setSystemTime(new Date(start))
+      const run = await startNative()
+      await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      run.envoy.library.changes.splice(0)
+      setSystemTime(new Date(start + 20_000))
+      if (second !== "not made") await tool(run, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+      if (second === "refused") await refusesWhatItWasAsked(run)
+      await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+      if (path === "the relay") {
+        await run.envoy.moveToRelay()
+        await relayOpens(run.envoy)
+      }
+      const followed = issueTopicsOf(run)
+      expect(await on.give(run, removalNotice([ISSUE_TOPIC], start + 10_000))()).toBe(on.shown)
+      expect(issueTopicsOf(run)).toEqual(second === "not made" ? [] : followed)
+    } finally {
+      setSystemTime()
+    }
+  },
+)
+
+describe("an issue's topic that another process of the session follows later in its other spelling", () => {
+  const [onRelay] = CARD_PATHS
+  if (onRelay === undefined) throw new Error("no path is the relay")
+  const startsOnRelay = async (machine?: Machine): Promise<NativeRun> =>
+    await onRelay.start(machine ?? (await new Machine().create()))
+  const endsOnlyWithANewerRequest = async (
+    { give, shown }: CardPath,
+    run: NativeRun,
+    askedBefore: number,
+  ): Promise<void> => {
+    const followed = issueTopicsOf(run)
+    expect(await give(run, removalNotice([FULL_ISSUE_TOPIC], askedBefore))()).toBe(shown)
+    expect(issueTopicsOf(run)).toEqual(followed)
+    const newer = laterRemoval([FULL_ISSUE_TOPIC], Date.now() + 5_000)
+    expect(await give(run, newer, 2, 2)()).toBe(shown)
+    expect(issueTopicsOf(run)).toEqual([])
+  }
+
+  test.each(CARD_PATHS)(
+    "stays through a person's unsubscribe from before that follow, on $path",
+    async (on) => {
+      const other = await startNative()
+      const own = await on.start(other.machine)
+      await tool(own, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      const { length } = issueTopicsOf(own)
+      const betweenTheFollows = Date.now()
+      await tool(other, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+      await tool(own, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+      expect(issueTopicsOf(own)).toHaveLength(2 * length)
+      await endsOnlyWithANewerRequest(on, own, betweenTheFollows)
+    },
+  )
+
+  test("stays through that unsubscribe where the time of that follow is saved late, and Envoy refuses the first spelling", async () => {
+    const other = await startsOnRelay()
+    const own = await startsOnRelay(other.machine)
+    await tool(own, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const older = issueTopicsOf(own)
+    await tool(other, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    const betweenTheFollows = Date.now()
+    const time = other.process.holdSave(
+      ({ kind, payload }) =>
+        kind === "relay-position" && payload.follows?.[FULL_ISSUE_TOPIC] !== undefined,
+    )
+    const following = tool(other, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+    await time.reached
+    await tool(own, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(own)).toHaveLength(2 * older.length)
+    time.letIn()
+    await following
+
+    await other.envoy.moveToNative()
+    await until("the native path to open", () => other.envoy.libraries.length > 0)
+    const refused = older.map((topic) => ({ topic, reason: "not_allowed" }))
+    await other.envoy.library.save({ refused })
+    await tool(own, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+    expect(issueTopicsOf(own)).toHaveLength(older.length)
+    await endsOnlyWithANewerRequest(onRelay, own, betweenTheFollows)
+  })
+
+  test.each(CARD_PATHS)(
+    "stays through an unsubscribe from before that follow where Envoy had refused that spelling before, on $path",
+    async (on) => {
+      const other = await startNative()
+      const own = await on.start(other.machine)
+      const reads = async (topic: string, count: number): Promise<void> => {
+        await tool(own, "envoy_subscribe", { topics: [topic] })
+        await until(
+          "this process to read the saved list",
+          () => issueTopicsOf(own).length === count,
+        )
+      }
+      await tool(own, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      const { length } = issueTopicsOf(own)
+      if (own.envoy.libraries.length > 0) own.envoy.library.changes.splice(0)
+      other.envoy.library.changes.splice(0)
+      const asking = own.envoy.libraries.length > 0 ? own : other
+      await tool(asking, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+      await reads(TEAM_TOPIC, 2 * length)
+      await refusesWhatItWasAsked(asking)
+      await reads(OTHER_TEAM_TOPIC, length)
+      const askedAt = Date.now()
+      await tool(other, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+      await reads("notifications.team.third", 2 * length)
+      await endsOnlyWithANewerRequest(on, own, askedAt - 1)
+    },
+  )
+
+  test.each([
+    { asked: "after", offset: 3_000, stays: false },
+    { asked: "before", offset: -3_000, stays: true },
+  ])(
+    "is judged by the time of that follow where an earlier save holds its line back, for an unsubscribe from $asked it",
+    async (row) => {
+      try {
+        setSystemTime(new Date())
+        const later = (ms: number) => setSystemTime(new Date(Date.now() + ms))
+        const other = await startsOnRelay()
+        const own = await startsOnRelay(other.machine)
+        await tool(own, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+        await tool(other, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+        later(10_000)
+        const earlier = other.process.holdSave(({ kind }) => kind === "follow-change")
+        const before = tool(other, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+        await earlier.reached
+        const followedAt = Date.now()
+        const following = tool(other, "envoy_subscribe", { topics: [FULL_ISSUE_TOPIC] })
+        await settled()
+        later(6_000)
+        earlier.letIn()
+        await Promise.all([before, following])
+        await tool(own, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+        later(20_000)
+        const followed = issueTopicsOf(own)
+        expect(followed).toHaveLength(4)
+        const notice = removalNotice([FULL_ISSUE_TOPIC], followedAt + row.offset)
+        expect(await onRelay.give(own, notice)()).toBe("done")
+        expect(issueTopicsOf(own)).toEqual(row.stays ? followed : [])
+      } finally {
+        setSystemTime()
+      }
+    },
+  )
+})
+
+test.each([
+  { on: "from just after", offset: 1_900, stays: false },
+  { on: "from before", offset: -5_000, stays: true },
+])(
+  "a person's unsubscribe $on a follow is judged by the agent's own ask also where the process reads that follow back, since a dial of the relay failed",
+  async (row) => {
+    const envoy = new StandInEnvoy()
+    let given: { readonly tokens?: { trade(): Promise<unknown> } | undefined } | undefined
+    let dials = 0
+    Object.assign(envoy, {
+      dial: {
+        dialRelay: async (_session: unknown, asked: typeof given) => {
+          given = asked
+          dials += 1
+          throw new Error("the dial of the relay fails")
+        },
+      },
+    })
+    const run = await startSession({ envoy, machine: await new Machine().create() })
+    await until("the native path to open", () => envoy.libraries.length > 0)
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const followedAt = Date.now()
+    const before = envoy.libraries.length
+    await envoy.moveToRelay()
+    await until("the dial to fail", () => dials > 0)
+    await envoy.moveToNative()
+    await given?.tokens?.trade().catch(() => undefined)
+    await until("the native path to open again", () => envoy.libraries.length > before)
+    await tool(run, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    const followed = issueTopicsOf(run)
+    expect(followed).toHaveLength(2)
+    const notice = removalNotice([ISSUE_TOPIC], followedAt + row.offset)
+    expect(await envoy.library.give("m-1", notice)).toBe("handled")
+    expect(issueTopicsOf(run)).toEqual(row.stays ? followed : [])
+  },
+)
+
+test("a saved name without a known ask brings no message from before its follow after a start on the relay", async () => {
+  const first = await startSession({ envoy: new StandInEnvoy("legacy") })
+  await relayOpens(first.envoy)
+  const before = Date.now() - 60_000
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await first.process.kill()
+  const { configDir } = first.machine
+  const transcriptPath = first.machine.transcript(SESSION)
+  const records = createClaudeHostRecords({ binding: PEOPLE, configDir, transcriptPath })
+  const named = { operation: "change", added: { asked: [TEAM_TOPIC] }, removed: {} } as const
+  await records.append(PEOPLE, [hostRecord(PEOPLE, "follow-change", named, 0)])
+
+  const envoy = new StandInEnvoy("legacy")
+  await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  const times = { "card-before": before, "card-after": Date.now() }
+  for (const [at, [name, storedAt]] of Object.entries(times).entries()) {
+    const reply = `_INBOX.${name}`
+    envoy.relay.emitRelay(SESSION, {
+      subject: TEAM_TOPIC,
+      seq: at + 1,
+      reply,
+      storedAt: new Date(storedAt).toISOString(),
+      raw: agentMailTo(TEAM_TOPIC, name),
+    })
+    expect(await envoy.relay.settled(reply)).toBe("done")
+  }
+  const shown = Object.keys(times).map((name) => first.machine.shown(wordsOf(name)))
+  expect(await Promise.all(shown)).toEqual([0, 1])
+})
+
+test("a person's unsubscribe ends a topic that only Envoy's list brought, also in a second process of the session that runs since before it", async () => {
+  const first = await startNative()
+  const second = await startNative({ machine: first.machine })
+  const askedAt = Date.now() - 60_000
+  const topics = [ISSUE_TOPIC.slice(0, -2), ISSUE_TOPIC]
+  await first.envoy.library.save({ list: { topics, leavesOut: [], at: LISTED_AT } })
+  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await until("the second process to read the list", () => issueTopicsOf(second).length === 2)
+  const notice = removalNotice([ISSUE_TOPIC], askedAt)
+  expect(await second.envoy.library.give("m-1", notice)).toBe("handled")
+  expect(issueTopicsOf(second)).toEqual([])
+})
+
+describe("a person's unsubscribe that comes late to one process, while the other one is asked for the topic on the native path", () => {
+  const HOUR = 60 * 60_000
+  const CARD = ISSUE_MESSAGE_TOPIC
+  const machineFollowing = async (named: string, topics: readonly string[]): Promise<Machine> => {
+    const machine = await new Machine().create()
+    const records = createClaudeHostRecords({
+      binding: PEOPLE,
+      configDir: machine.configDir,
+      transcriptPath: machine.transcript(SESSION),
+    })
+    const native = { list: { topics, leavesOut: [], at: { ...LISTED_AT, listSeq: "1" } } }
+    const follows = { operation: "replace", topics, asked: [named], native } as const
+    const at = Date.now() - 2 * HOUR
+    await records.append(PEOPLE, [hostRecord(PEOPLE, "follow-change", follows, at)])
+    return machine
+  }
+
+  test.each([
+    { to: "the relay", named: ISSUE_TOPIC },
+    { to: "the native path", named: ISSUE_TOPIC },
+    { to: "the relay", named: CARD },
+  ])(
+    "leaves $named, which the other one had left before that ask, where it comes by $to",
+    async (row) => {
+      const topics =
+        row.named === ISSUE_TOPIC ? [ISSUE_TOPIC.slice(0, -2), ISSUE_TOPIC] : [row.named]
+      const machine = await machineFollowing(row.named, topics)
+      const first = await startNative({ machine })
+      const path = CARD_PATHS.find(({ path }) => path === row.to)
+      const second = await path?.start(machine)
+      if (path === undefined || second === undefined) throw new Error("no such path")
+      await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+      await tool(first, "envoy_unsubscribe", { topics: [row.named] })
+      await tool(first, "envoy_subscribe", { topics: [row.named] })
+      const removal = removalNotice([row.named], Date.now() - HOUR)
+      expect(await path.give(second, removal)()).toBe(path.shown)
+      for (const run of [second, first, second])
+        await tool(run, "envoy_subscribe", { topics: [`notifications.team.${row.to.length}`] })
+      expect([first, second].map(issueTopicsOf)).toEqual([topics, topics])
+    },
+  )
+})
+
 test("a session that a resume leaves stays at Envoy, and the next one takes its role and replaces none", async () => {
   const run = await startNative()
   const { envoy, process } = run
@@ -1802,6 +2139,152 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
   })
 
   test.each([
+    { before: "has read the topic", reads: true, isListed: true },
+    { before: "has not read the topic", reads: false, isListed: true },
+    {
+      before: "has read the topic, and Envoy has not answered for it",
+      reads: true,
+      isListed: false,
+    },
+    { before: "has not read it, and Envoy has not answered for it", reads: false, isListed: false },
+  ])(
+    "stays through an unsubscribe from before the ask of a second process for the same name, where that one $before",
+    async ({ reads, isListed }) => {
+      const first = await startNative()
+      const second = await startNative({ machine: first.machine })
+      await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      const topics = issueTopicsOf(first)
+      if (isListed) await listed(first.envoy, topics)
+      if (reads) {
+        await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+        expect(issueTopicsOf(second)).toEqual(topics)
+      }
+      const askedAt = Date.now() + MINUTE
+      setSystemTime(new Date(Date.now() + 2 * MINUTE))
+      await tool(second, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      await settled()
+      const notice = removalNotice([ISSUE_TOPIC], askedAt)
+      expect(await first.envoy.library.give("m-1", notice)).toBe("handled")
+      expect(issueTopicsOf(first)).toEqual(topics)
+      const later = laterRemoval([ISSUE_TOPIC], Date.now() + MINUTE)
+      expect(await first.envoy.library.give("m-2", later)).toBe("handled")
+      expect(issueTopicsOf(first)).toEqual([])
+    },
+  )
+
+  const savedLines = async ({ machine }: NativeRun): Promise<readonly string[]> => {
+    const file = await readFile(claudeHostRecordsFile(machine.configDir, SESSION), "utf8")
+    return file.split("\n").filter((line) => line !== "")
+  }
+  const followedTwice = async () => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    await listed(first.envoy, topics)
+    const between = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    const before = (await savedLines(first)).length
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await until("the line of the repeat", async () => (await savedLines(first)).length > before)
+    return { first, topics, between, after: Date.now() + MINUTE }
+  }
+
+  test("leaves what another process left and the agent then followed again, where Envoy's list comes from the first follow", async () => {
+    const first = await startNative()
+    const second = await startNative({ machine: first.machine })
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    const { library } = first.envoy
+    const answered = library.changes.splice(0).map(({ id }) => id)
+    await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(second)).toEqual(topics)
+    await tool(second, "envoy_unsubscribe", { topics: [ISSUE_TOPIC] })
+    const between = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await library.save({ answered, list: { topics, leavesOut: [], at: LISTED_AT } })
+    await settled()
+    expect(library.changes.filter(({ kind }) => kind === "unfollow")).toEqual([])
+    expect(issueTopicsOf(await startNative({ machine: first.machine }))).toEqual(topics)
+    expect(await library.give("m-1", removalNotice([ISSUE_TOPIC], between))).toBe("handled")
+    expect(issueTopicsOf(first)).toEqual(topics)
+    const later = laterRemoval([ISSUE_TOPIC], Date.now() + MINUTE)
+    expect(await library.give("m-2", later)).toBe("handled")
+    expect(issueTopicsOf(first)).toEqual([])
+  })
+
+  test("saves each ask for a name once, the first one too", async () => {
+    const run = await startNative()
+    const asksAfter = async (later: string) => {
+      await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      await tool(run, "envoy_subscribe", { topics: [later] })
+      const asked = `"asked":["${ISSUE_TOPIC}`
+      return (await savedLines(run)).filter((line) => line.includes(asked)).length
+    }
+    expect(await asksAfter(TEAM_TOPIC)).toBe(1)
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    expect(await asksAfter(OTHER_TEAM_TOPIC)).toBe(2)
+  })
+
+  test.each(ROUTES)("leaves what the agent followed once more after it, %s", async (route) => {
+    const { first, topics, between } = await followedTwice()
+    expect(issueTopicsOf(await restarted(first, route, between))).toEqual(topics)
+  })
+
+  test.each(ROUTES)("ends what the agent had followed twice before it, %s", async (route) => {
+    const { first, after } = await followedTwice()
+    expect(issueTopicsOf(await restarted(first, route, after))).toEqual([])
+  })
+
+  test("leaves the answer to a repeated follow as it is, where the records refuse its line", async () => {
+    const { first } = await followedTwice()
+    const repeat = () => tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const usual = await repeat()
+    first.process.refuses("saves")
+    const stderr = spyOn(process.stderr, "write").mockReturnValue(true)
+    try {
+      expect(await repeat()).toEqual(usual)
+      await settled()
+      const refused = stderr.mock.calls.filter(([said]) =>
+        String(said).includes("a repeated follow was not saved"),
+      )
+      expect(refused).toHaveLength(1)
+    } finally {
+      stderr.mockRestore()
+    }
+  })
+
+  test("leaves what the agent followed once more after it, where that call named a topic that is not followed too", async () => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    await listed(first.envoy, topics)
+    const askedAt = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    await tool(first, "envoy_subscribe", {
+      topics: [ISSUE_TOPIC, "notifications.envoy.kept.example"],
+    })
+    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(await restarted(first, "as a message", askedAt))).toEqual(topics)
+  })
+
+  test("finds no time of a repeated follow whose line comes after the agent has left the topic", async () => {
+    const { first } = await followedTwice()
+    const { free } = await first.process.lockRecords()
+    const named = { topics: [ISSUE_TOPIC] }
+    const answers = [tool(first, "envoy_subscribe", named), tool(first, "envoy_unsubscribe", named)]
+    await free()
+    await Promise.all(answers)
+    await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    const records = (await savedLines(first)).map((raw) => ({
+      raw,
+      record: JSON.parse(raw) as HostRecord,
+    }))
+    const { asked, lastAskAt } = savedFollows({ records })
+    expect([asked, lastAskAt.get(ISSUE_TOPIC)]).toEqual([[TEAM_TOPIC], undefined])
+  })
+
+  test.each([
     [ISSUE_TOPIC, FULL_ISSUE_TOPIC],
     [FULL_ISSUE_TOPIC, ISSUE_TOPIC],
   ])(
@@ -1867,6 +2350,75 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
       expect(issueTopicsOf(run)).toEqual([])
     },
   )
+
+  test("leaves what the agent followed again after it, where Envoy had not confirmed an earlier one before the restart", async () => {
+    const first = await startNative()
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await listed(first.envoy, issueTopicsOf(first))
+    const earlier = laterRemoval([ISSUE_TOPIC], Date.now() + 10_000)
+    expect(await first.envoy.library.give("m-0", earlier)).toBe("handled")
+    await listed(first.envoy, [])
+    const askedAt = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    await listed(first.envoy, topics)
+    expect(topics).toHaveLength(2)
+    expect(issueTopicsOf(await restarted(first, "as a message", askedAt))).toEqual(topics)
+  })
+
+  test("ends what the agent had followed before it, where an earlier save was late", async () => {
+    const first = await startNative()
+    const earlier = first.process.holdSave(({ kind }) => kind === "follow-change")
+    const before = tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    await earlier.reached
+    const following = tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await settled()
+    const askedAt = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    earlier.letIn()
+    await Promise.all([before, following])
+    await listed(first.envoy, [...issueTopicsOf(first), TEAM_TOPIC])
+    expect(issueTopicsOf(first)).toHaveLength(2)
+    expect(issueTopicsOf(await restarted(first, "as a message", askedAt))).toEqual([])
+  })
+
+  describe("where Envoy's list lacked the topic for a time", () => {
+    const list = async (run: NativeRun, topics: readonly string[], listSeq: bigint) => {
+      const { library } = run.envoy
+      const answered = library.changes.splice(0).map(({ id }) => id)
+      await library.save({
+        answered,
+        list: { topics, leavesOut: [], at: { ...LISTED_AT, listSeq } },
+      })
+    }
+    const broughtBack = async () => {
+      const run = await startNative({ heartbeatMs: 1 })
+      await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      const topics = issueTopicsOf(run)
+      await list(run, topics, 1n)
+      await list(run, [], 2n)
+      await until("the topic to leave", () => issueTopicsOf(run).length === 0)
+      await list(run, topics, 3n)
+      await until("the topic to be back", () => issueTopicsOf(run).length === topics.length)
+      return { run, topics }
+    }
+
+    test.each([{ isRestarted: false }, { isRestarted: true }])(
+      "leaves what the agent had followed after it, with a restart before it: $isRestarted",
+      async ({ isRestarted }) => {
+        const askedAt = Date.now() - MINUTE
+        const { run, topics } = await broughtBack()
+        if (isRestarted) {
+          expect(issueTopicsOf(await restarted(run, "as a message", askedAt))).toEqual(topics)
+          return
+        }
+        const notice = removalNotice([ISSUE_TOPIC], askedAt)
+        expect(await run.envoy.library.give("m-1", notice)).toBe("handled")
+        expect(issueTopicsOf(run)).toEqual(topics)
+      },
+    )
+  })
 
   test("ends a topic that came with Envoy's list after it", async () => {
     const first = await startNative()
