@@ -9,6 +9,7 @@ import { devSignInPath } from "./api";
 import { keepTodaysConversation } from "./conversation-option";
 import type { FakePush, FakePushSubscription } from "./fake-push";
 import type { PushRig } from "./push-rig";
+import { markTestCalls } from "./test-call";
 
 const alice = "alice";
 const settings = "/settings";
@@ -17,6 +18,7 @@ const ship = "Ship";
 const title = "New release";
 
 async function signIn(context: BrowserContext, origin: string) {
+  markTestCalls(context.request);
   const response = await context.request.get(new URL(devSignInPath(alice), origin).href, {
     maxRedirects: 0,
   });
