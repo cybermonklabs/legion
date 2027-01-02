@@ -998,7 +998,8 @@ job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 # kubectl.log, and scratch-sql-events "create|delete NAME LINE". A set of the tier FAKE_SCRATCH_TIER_FAIL
 # fails, and FAKE_SCRATCH_TIER_KEPT is the tier that every answer names. A verb FAKE_SCRATCH_SQL_FAIL names
 # fails: its container ends with exit 1 and its log gives the reason. With FAKE_WORKERS_SET_LOST the set
-# that takes max_worker_processes away fails once it did so. Any other completes, create,
+# that takes max_worker_processes away fails once it did so, and the next one finds no such flag. Any other completes, create,
+# FAKE_SCRATCH_SETS_LOST=N: Cloud SQL refuses each of the first N sets;
 # FAKE_SCRATCH_CLONES_LOST=N: Cloud SQL takes each of the first N clones and leaves its instance FAILED;
 # FAKE_SCRATCH_LOG_LOST: no log of a tool's Job can be read;
 # FAKE_SCRATCH_SET_TAKES=N: a set's operation is done after N seconds, so a tool that waits less gives it up;
@@ -1011,7 +1012,7 @@ scratch_gives_up() {
 }
 scratch_failed() {
   [ -z "${FAKE_SCRATCH_TIER_FAIL:-}" ] || [ "$(scratch_args "$1" | paste -sd' ' | cut -d' ' -f1,3,4)" != "set --tier $FAKE_SCRATCH_TIER_FAIL" ] || return 0
-  [ ! -e "$FAKE_DIR/sq.$1.lost.yaml" ] || return 0
+  [ ! -e "$FAKE_DIR/sq.$1.lost.yaml" ] && [ ! -e "$FAKE_DIR/sq.$1.refused.yaml" ] || return 0
   ! scratch_gives_up "$1" || return 0
   if [ -n "${FAKE_WORKERS_SET_LOST:-}" ] && [[ $(scratch_args "$1" | paste -sd' ') == *" --no-flag max_worker_processes" ]]; then
     rm -f -- "$FAKE_DIR/workers"
@@ -1419,6 +1420,9 @@ case $verb in
       printf '%s %s\n' "$(job_line)" "$(scratch_args "$name" | paste -sd' ')" >>"$FAKE_DIR/scratch-sql-calls"
       if [ "$(scratch_args "$name" | head -n1)" = clone ] && (($(grep -c '^[0-9]* clone ' "$FAKE_DIR/scratch-sql-calls") <= ${FAKE_SCRATCH_CLONES_LOST:-0})); then
         : >"$FAKE_DIR/sq.$name.lost.yaml"
+      fi
+      if [ "$(scratch_args "$name" | head -n1)" = set ] && (($(grep -c '^[0-9]* set ' "$FAKE_DIR/scratch-sql-calls") <= ${FAKE_SCRATCH_SETS_LOST:-0})); then
+        : >"$FAKE_DIR/sq.$name.refused.yaml"
       fi
       printf 'create %s %s\n' "$name" "$(job_line)" >>"$FAKE_DIR/scratch-sql-events"
     elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: catalog$' <<<"$input"; then
@@ -2992,6 +2996,10 @@ case $verb in
           exit 0
         fi
         if scratch_failed "$name"; then
+          if [ -n "${FAKE_WORKERS_SET_LOST:-}" ] && (($(grep -c ' --no-flag max_worker_processes$' "$FAKE_DIR/scratch-sql-calls") > 1)); then
+            printf 'dispatch-scratch-sql: --no-flag max_worker_processes: %s has no such flag\n' "${sq[1]}"
+            exit 0
+          fi
           printf 'scratch tool: %s %s: waiting for the operation\n' "${sq[0]}" "${sq[1]}"
           printf 'scratch tool: %s %s: Cloud SQL refused the operation: quota exceeded for the tier\n' "${sq[0]}" "${sq[1]}"
           exit 0
@@ -4562,7 +4570,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_INDEX_BUILT FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_SCRATCH_SET_TAKES FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_MULTIPLY_NO_STEPS FAKE_INDEX_BUILT FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_SETS_LOST FAKE_SCRATCH_LOG_LOST FAKE_SCRATCH_SET_TAKES FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_FILL_RULES FAKE_FILL_RULES_AFTER FAKE_COPY_CHECK FAKE_COPY_CHECK_FAIL FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_WORKERS_STUCK FAKE_DEADLOCK_STUCK FAKE_INSIGHTS FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -5635,6 +5643,28 @@ part_units() {
   CMD=tenfold bound=$(copy_step_bound)
   [ "$bound" = 86400 ] || fail "another command's multiply is bounded at $bound s, not at a day"
 ) || exit 1
+
+# refused_for LIFE TAKES: how long after its first refusal a preparation stops asking for a set that Cloud SQL always
+# refuses, on an instance that lives LIFE hours, where each refusal takes TAKES seconds.
+refused_for() (
+  source "$cluster"
+  # shellcheck disable=SC2034 # the functions of cluster.sh read them
+  CMD=prepare SCRATCH_SQL_DIR=$tmp SCRATCH_SET_TRIES=$PREPARE_TRIES takes=$2
+  echo 0 >"$tmp/refused-clock"
+  : >"$tmp/scratch-sql-set-refused.log"
+  now() { cat "$tmp/refused-clock"; }
+  sleep() { echo $(($(now) + $1)) >"$tmp/refused-clock"; }
+  # shellcheck disable=SC2034
+  scratch_sql_run() { sleep "$takes"; SCRATCH_SQL_WHY="no room"; return 1; }
+  SCRATCH_TRY_SECONDS=$(prepare_try_seconds "$(hold_at $(($1 * 3600)))") || exit 1
+  (scratch_set refused --flag a=1) >/dev/null 2>&1 && exit 1
+  echo $(($(now) - $2))
+)
+for bound in "191 0 20100 21600" "191 1800 18000 23400" "6 0 4800 5400"; do
+  read -r life takes least most <<<"$bound"
+  took=$(refused_for "$life" "$takes") && ((took >= least && took <= most)) ||
+    fail "a preparation on an instance of $life hours whose set is refused after $takes s each time asks for ${took:-unknown} s, not $least to $most: 6 hours or a quarter of that life"
+done
 
 (
   source "$cluster"
@@ -12229,7 +12259,7 @@ prepare_setup() {
   prep_base=("${prep_core[@]}" --neighbour-profile "$nprofile" --neighbour-schema "$nschema")
   prep_args=("${prep_base[@]}" --prod-address "$cloudsql_prod_addr" --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on --dispatch-env DISPATCH_MEANING_GRAPH_BUILD_MEMORY=44GB
     --dispatch-env DISPATCH_MEANING_GRAPH_BUILD_CPUS=10 --dispatch-env DISPATCH_MEANING_GRAPH_BUILD_WORKERS=4 --graph-build-timeout 18h)
-  export FAKE_FAST_SLEEP='70 30 10' FAKE_COPY_MULTIPLE=12 FAKE_MIGRATE=carries
+  export FAKE_FAST_SLEEP='300 70 30 10' FAKE_COPY_MULTIPLE=12 FAKE_MIGRATE=carries
   scratch_env "$inst"
 }
 
@@ -13097,6 +13127,19 @@ FAKE_EXEC_FAIL='1|VACUUM (FREEZE, ANALYZE)|loadgen neighbour-seed' FAKE_WORKERS_
   jq -e '.frozen_at != null' "$fake/runner/work/copy/prepare.json" >/dev/null && ! grep -qx "delete $inst" <(scratch_verbs) ||
   fail "prepare whose freeze and neighbour-seed lost their server once, and whose set lost its answer, exited $RC, did not run them again or deleted the copy: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
 pass "a freeze and a neighbour-seed that fail once run again, the latter with -replace, a set that failed after it worked is taken from the server, and prepare ships the copy"
+}
+
+part_prepare_refused() {
+
+prepare_stop_setup "$tmp/root-prepare-refused-machine"
+FAKE_SCRATCH_CLONES_LOST=3 FAKE_SCRATCH_SETS_LOST=2 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) && jq -e '.frozen_at != null' "$fake/runner/work/copy/prepare.json" >/dev/null && ! grep -qx "delete $inst" <(scratch_verbs) ||
+  fail "prepare whose clone Cloud SQL refused three times, and then a change of a flag twice, exited $RC or deleted the copy: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
+[ "$(scratch_verbs | cut -d' ' -f1,2 | head -n 11 | paste -sd';')" = "create $part;clone $inst;delete $m1inst;clone $inst;delete $m1inst;clone $inst;delete $m1inst;clone $inst;set $inst;set $inst;set $inst" ] ||
+  fail "prepare did not delete each clone that Cloud SQL lost and ask for the clone, and then for the change of the flags, again: $(scratch_verbs)"
+grep -qE "GOOGLE REFUSED a clone .*the next try is at 20[0-9T:-]+Z: .*'code': 'INTERNAL'" "$tmp/out" && grep -qE 'GOOGLE REFUSED a change .*the next try is at 20[0-9T:-]+Z: .*quota exceeded for the tier' "$tmp/out" ||
+  fail "prepare did not say in one line what Cloud SQL answered and when it asks again: $(grep -F 'try' "$tmp/out")"
+pass "a preparation whose 1x clone Cloud SQL refuses three times, and then a change of its flags twice, asks again and ships its copy"
 }
 
 part_prepare_mark_stops() {
@@ -14536,13 +14579,14 @@ part_shape_kept_instance() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-kept
-FAKE_JUDGE_INPUT_FAIL=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_core[@]}" --wave 1 --run-kind control-delay \
+FAKE_JUDGE_INPUT_FAIL=1 FAKE_SCRATCH_SETS_LOST=2 FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 300" run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_core[@]}" --wave 1 --run-kind control-delay \
   --fault-delay 'GET /api/v1/search=2s' --drop-neighbours --keep-instance
 ((RC == 1)) || fail "shape --keep-instance whose replay stopped exited $RC, not 1: $(cat "$tmp/out")"
 in_order "delay=$(kline 'DISPATCH_TEST_ROUTE_DELAY=GET /api/v1/search=2s')" "replay=$(kline 'run -source mix -allow-foreign -name shape ')"
-[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set" ] || fail "shape --keep-instance deleted its clone: $(scratch_verbs)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set set set" ] ||
+  fail "shape --keep-instance deleted its clone, or did not ask again for the change that Cloud SQL refused twice: $(scratch_verbs)"
 grep -qF -- "delete $inst" "$tmp/out" || fail "shape --keep-instance does not name the kept clone's delete command: $(cat "$tmp/out")"
-pass "unless --keep-instance (a control-delay run with its search delay here), shape deletes the clone after a replay that stopped the run; with it, it keeps the clone and names its delete command"
+pass "unless --keep-instance (a control-delay run with its search delay here), shape deletes the clone after a replay that stopped the run; with it, it keeps the clone and names its delete command; a change of the clone that Cloud SQL refuses twice is asked for again"
 }
 
 # shape_stopped NAME HOW WANT VERBS: the last shape run ended naming WANT, a pattern of grep HOW, before
@@ -15448,6 +15492,12 @@ FAKE_SCRATCH_CLONES_LOST=1 FAKE_SCRATCH_LOG_LOST=1 run_cluster derive "${up_args
   fail "derive exited $RC and asked for another clone though it could not read whether the failed one left an instance: $(scratch_verbs)"
 
 reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-refused-move
+FAKE_SCRATCH_SETS_LOST=2 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
+((RC == 0)) && [ "$(scratch_verbs | cut -d' ' -f1,2 | paste -sd';')" = "clone $prep;set $inst;set $inst;set $inst" ] ||
+  fail "derive whose move Cloud SQL refused twice exited $RC or did not ask for it on the same clone until it was made: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
+
+reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-derive-endless-move
 FAKE_SCRATCH_SET_TAKES=999999999 run_cluster derive "${up_args[@]}" --dispatch-commit "$commit_ok" "${derive_args[@]}" --prepare-record "$tmp/prepare-kept.json"
 waited=$(sed -n "s/.*operation 0a1b on $inst is not done after \\([0-9]*\\)s.*/\\1/p" "$tmp/out" | head -n1)
@@ -15455,7 +15505,7 @@ left=$(($(date -u -d "$da" +%s) - EPOCHSECONDS))
 ((RC == 1)) && [ -n "$waited" ] && ((waited > 8 * 3600 && waited < left)) ||
   fail "derive (exit $RC) did not give up a move that never ends after more than a slow day's hours and before its instance's end, $left s ahead: $(cat "$tmp/out")"
 
-pass "derive clones the prepared instance, sets its shape, waits for a move of three hours and gives up one that never ends before its instance does, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql; it clones a copy whose --prepare-record keeps the search index rule, refuses by name one whose build failed, whose search_items_search is not the head's definition or that left search_items_search_next or search_items_search_old, before the tool runs, and clones it given INFRA-7302's fix (--search-index-fix)"
+pass "derive clones the prepared instance, sets its shape, asks again for a move that Cloud SQL refuses, waits for a move of three hours and gives up one that never ends before its instance does, brings the copy up on it behind its guard, reads the dump's snapshot the clone holds, freezes and checkpoints, reads the copy server's now() as frozen_at, ships instance.json and derive.json (with dump_snapshot, finished_at, frozen_at, disk_type and --shapes) and no copy.json, writes no ready time, runs down and keeps the clone until its delete-after; it refuses a missing, malformed or repeated --shapes; a refused guard stops it before the freeze and leaves the clone with its delete command; it takes no --variant-sql; it clones a copy whose --prepare-record keeps the search index rule, refuses by name one whose build failed, whose search_items_search is not the head's definition or that left search_items_search_next or search_items_search_old, before the tool runs, and clones it given INFRA-7302's fix (--search-index-fix)"
 }
 
 calibrate_setup() {
