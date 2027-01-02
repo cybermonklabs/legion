@@ -551,9 +551,13 @@ func TestAGatewayWithNoSubmitMethodKeepsTheMessage(t *testing.T) {
 	g.bare["m1"] = -32601
 	s, o := runSubmitter(t, g, relayToken)
 	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
-	waitFor(t, func() bool { return slices.Contains(g.delivered(), "m1") })
-	if _, ok := o.get("m1"); ok {
-		t.Fatal("a message was settled by a gateway with no submit method")
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.open) == 1 && !s.open[0].sending && s.open[0].after.After(time.Now())
+	})
+	if _, ok := o.get("m1"); ok || !slices.Contains(g.delivered(), "m1") {
+		t.Fatal("a message was settled by a gateway with no submit method, or never reached it")
 	}
 	g.mu.Lock()
 	delete(g.bare, "m1")
