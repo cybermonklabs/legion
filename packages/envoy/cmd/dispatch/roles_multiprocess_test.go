@@ -214,7 +214,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobVerificationWriter:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -1176,6 +1176,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
+	{name: "verification-writer", otherTest: "TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-consumer-" + consumernames.DispatchDeliveryDurable},
@@ -2180,6 +2181,10 @@ var workerAloneWork = []workerAloneRow{
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
 	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
+	{job: jobVerificationWriter, unitTests: []string{
+		"TestTheVerificationWriterStartsOnlyWithItsEntries",
+		"TestTheWriterPostsTheDecisionOfEachOpenPullRequestOfAnOwedIssue",
+	}},
 }
 
 func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {

@@ -62,18 +62,26 @@ func (w *recordingVerificationWriter) Run(ctx context.Context, leases duty.Lease
 
 // verificationWriterState is a worker's start with DISPATCH_VERIFICATION and
 // DISPATCH_VERIFICATION_REPOS as given, its wakes configured and its lease callers reserved.
+// Every reservation hands out the one lease pool, so each job that reserved a caller gets a lease
+// value of its own here: a run handed another job's lease, or none, is told from the writer's.
 func verificationWriterState(t *testing.T, database *store.Store, on bool, repos verification.RepoEntries) *startupState {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	leases, err := reserveBootLeases(workerRole, store.NewLeaseCallers(workerRole))
+	callers := store.NewLeaseCallers(workerRole)
+	leases, err := reserveBootLeases(workerRole, callers)
 	if err != nil {
 		t.Fatalf("reserve the worker's lease callers: %v", err)
+	}
+	for id, lease := range leases.jobs {
+		if lease != nil {
+			leases.jobs[id] = new(store.LeasePool)
+		}
 	}
 	state := &startupState{
 		ctx: ctx, cancel: cancel, database: database, met: metrics.New(),
 		listenerHub: &pglisten.Hub{}, natsClient: &bus.Client{}, appCtx: &routes.AppContext{},
-		runner: jobRunner{roles: workerRole}, leases: leases,
+		runner: jobRunner{roles: workerRole}, leaseCallers: callers, leases: leases,
 		boot: bootConfig{deliveryBootConfig: deliveryBootConfig{Verification: on, VerificationRepos: repos}},
 	}
 	state.configureWakes()
@@ -161,8 +169,29 @@ func TestTheVerificationWriterStartsOnlyWithItsEntries(t *testing.T) {
 		if len(recording.times) == 2 && recording.times[1].Sub(recording.times[0]) != time.Second {
 			t.Errorf("the catch-up ran again %s after it failed; want 1s", recording.times[1].Sub(recording.times[0]))
 		}
-		if lease := state.leases.jobs[jobVerificationWriter]; lease == nil || recording.leases != duty.Leases(lease) {
-			t.Errorf("the run took the leases %v; want the job's own lease caller %v", recording.leases, lease)
+		if row := jobs[jobVerificationWriter]; !slices.Equal(row.callers, []string{"verification writer"}) || !slices.Equal(row.duties, []string{"verification-writer"}) {
+			t.Errorf("the writer's job declares the callers %q and the leases %q; want the caller %q for the writer's lease %q",
+				row.callers, row.duties, "verification writer", "verification-writer")
+		}
+		reserved := 0
+		for _, caller := range state.leaseCallers.Reserved() {
+			if caller == "verification writer" {
+				reserved++
+			}
+		}
+		if reserved != 1 {
+			t.Errorf("the worker reserved %d lease callers named %q; want one", reserved, "verification writer")
+		}
+		if lease := state.leases.jobs[jobVerificationWriter]; lease == nil {
+			t.Error("the writer's job holds no lease of its own")
+		} else if recording.leases != duty.Leases(lease) {
+			took := "no job's lease"
+			for id, other := range state.leases.jobs {
+				if other != nil && duty.Leases(other) == recording.leases {
+					took = "the lease of " + jobs[id].name
+				}
+			}
+			t.Errorf("the run took %s; want the writer's own", took)
 		}
 		if recording.wake != state.wakes.verificationOwed {
 			t.Error("the run is woken by another channel than the owed channel's")
