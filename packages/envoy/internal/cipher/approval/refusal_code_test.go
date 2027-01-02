@@ -103,7 +103,7 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 			form.Set("record", later.recordID)
 			return b.FromPage(t, "/approve", form)
 		}, http.StatusForbidden, "RECORD_NOT_PRINTED"},
-		{"a decision by an approver Dispatch holds", func(t *testing.T) ciphertest.Response {
+		{"a decision by a held approver", func(t *testing.T) ciphertest.Response {
 			r.hold(ada)
 			defer r.release(ada)
 			return b.FromPage(t, "/approve", decision(formA, "approve"))

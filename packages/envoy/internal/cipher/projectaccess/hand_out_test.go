@@ -34,17 +34,11 @@ type personScript struct {
 	body   string
 }
 
-func (s *personScript) answer(kind, held string, asOf, until time.Time) {
-	body := fmt.Sprintf(`{"member_kind":%q,"as_of":%q`, kind, asOf.Format(time.RFC3339Nano))
-	if held != "" {
-		body += `,"held":` + held
-	}
-	if !until.IsZero() {
-		body += fmt.Sprintf(`,"not_held_until":%q`, until.Format(time.RFC3339Nano))
-	}
+func (s *personScript) answer(kind string, asOf time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.status, s.body = http.StatusOK, body+"}"
+	s.status = http.StatusOK
+	s.body = fmt.Sprintf(`{"member_kind":%q,"as_of":%q}`, kind, asOf.Format(time.RFC3339Nano))
 }
 
 func (s *personScript) down() {
@@ -68,14 +62,13 @@ func (s *personScript) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 
 type hangingKeeper struct {
 	projectaccess.Keeper
-	kind     store.MemberKind
-	standing store.Standing
+	kind store.MemberKind
 
 	mu                   sync.Mutex
 	began, running, most int
 }
 
-func (k *hangingKeeper) KeepPersonAnswer(ctx context.Context, _, _ string, _ *bool, _ time.Time, _ *time.Time, _ int64) error {
+func (k *hangingKeeper) KeepMemberKind(ctx context.Context, _, _ string, _ time.Time, _ int64) error {
 	k.mu.Lock()
 	k.began++
 	k.running++
@@ -94,10 +87,6 @@ func (*hangingKeeper) AccessCounts(context.Context, []accesscount.Name) (accessc
 
 func (k *hangingKeeper) KeptMemberKind(context.Context, string) (store.MemberKind, bool, error) {
 	return k.kind, true, nil
-}
-
-func (k *hangingKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {
-	return k.standing, true, nil
 }
 
 func (k *hangingKeeper) writes() (began, most int) {
@@ -132,24 +121,14 @@ func (r *keptRig) awaitKept(t *testing.T) {
 }
 
 func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.T) {
-	const minute = time.Minute
 	for _, row := range []struct {
-		name, kind, held string
-		asOf, until      time.Duration
-		required         bool
-		waits            time.Duration
+		name, kind string
+		waits      time.Duration
 	}{
-		{name: "a full member not held", kind: "full", held: "false", asOf: -minute},
-		{name: "a full member not held until later", kind: "full", held: "false", asOf: -minute, until: minute},
-		{name: "a restricted member", kind: "restricted", held: "false", asOf: -minute, waits: oneWrite},
-		{name: "no member", kind: "none", held: "false", asOf: -minute, waits: oneWrite},
-		{name: "a kind the broker does not know", kind: "guest", held: "false", asOf: -minute, waits: oneWrite},
-		{name: "a held full member", kind: "full", held: "true", asOf: -minute, waits: oneWrite},
-		{name: "a full member with held left out", kind: "full", asOf: -minute, waits: oneWrite},
-		{name: "a deadline that has passed", kind: "full", held: "false", asOf: -minute, until: -minute / 2, waits: oneWrite},
-		{name: "a deadline no later than the answer", kind: "full", held: "false", asOf: minute, until: minute, waits: oneWrite},
-		{name: "no deadline where one is required", kind: "full", held: "false", asOf: -minute, required: true, waits: oneWrite},
-		{name: "a deadline ahead where one is required", kind: "full", held: "false", asOf: -minute, until: minute, required: true},
+		{name: "a full member", kind: "full"},
+		{name: "a restricted member", kind: "restricted", waits: oneWrite},
+		{name: "no member", kind: "none", waits: oneWrite},
+		{name: "a kind the broker does not know", kind: "guest", waits: oneWrite},
 	} {
 		for _, asked := range []struct {
 			name   string
@@ -163,14 +142,9 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 			t.Run(row.name+"/"+asked.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					start := time.Now()
-					var until time.Time
-					if row.until != 0 {
-						until = start.Add(row.until)
-					}
 					dispatch, keeper := &personScript{}, &hangingKeeper{}
-					dispatch.answer(row.kind, row.held, start.Add(row.asOf), until)
+					dispatch.answer(row.kind, start.Add(-time.Minute))
 					r := scriptedRig(dispatch, keeper)
-					r.client.RequireDeadline = row.required
 
 					memberKind := func() error {
 						kind, err := r.client.MemberKind(asked.under(t.Context()), keptAda)
@@ -185,15 +159,6 @@ func TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored(t *testing.
 					asks := []func() error{memberKind}
 					if asked.shared {
 						asks = append(asks, memberKind)
-					}
-					if asked.shared && row.held == "false" {
-						asks = append(asks, func() error {
-							answer, err := r.client.Person(t.Context(), keptAda)
-							if err != nil || answer.Held || answer.MemberKind != row.kind {
-								return fmt.Errorf("Person = %+v, %w; want %s, not held", answer, err, row.kind)
-							}
-							return nil
-						})
 					}
 					type result struct {
 						err  error
@@ -232,7 +197,7 @@ func TestAnswersHandedOutFirstAreWrittenTwoAtATimeAndWaitInABoundedNumber(t *tes
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		dispatch, keeper := &personScript{}, &hangingKeeper{}
-		dispatch.answer("full", "false", start, time.Time{})
+		dispatch.answer("full", start)
 		r := scriptedRig(dispatch, keeper)
 		ask := func(n int) time.Duration {
 			return r.answeredAfter(t, fmt.Sprintf("person-%d@example.com", n), projectaccess.MemberFull)
@@ -264,32 +229,27 @@ func TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite(t *testing.T
 		stored := time.Now()
 		dispatch := &personScript{}
 		r := scriptedRig(dispatch, &hangingKeeper{
-			kind:     store.MemberKind{Kind: projectaccess.MemberFull, AsOf: stored},
-			standing: store.Standing{AsOf: stored},
+			kind: store.MemberKind{Kind: projectaccess.MemberFull, AsOf: stored},
 		})
-		taken := stored.Add(time.Second)
-		dispatch.answer("restricted", "true", taken, time.Time{})
+		dispatch.answer("restricted", stored.Add(time.Second))
 		if took := r.answeredAfter(t, keptAda, projectaccess.MemberRestricted); took != oneWrite {
 			t.Fatalf("the answer that takes her rights came after %s; want it stored first, for %s", took, oneWrite)
-		}
-		if kept, found, err := r.client.KeptHold(t.Context(), keptAda); err != nil || !found || !kept.Held || !kept.AsOf.Equal(taken) {
-			t.Fatalf("KeptHold after the held answer's failed write = %+v (found %t), %v; want held as of %v", kept, found, err, taken)
 		}
 
 		time.Sleep(projectaccess.CacheTTL)
 		given := time.Now()
-		dispatch.answer("full", "false", given, time.Time{})
+		dispatch.answer("full", given)
 		if took := r.answeredAfter(t, keptAda, projectaccess.MemberFull); took != 0 {
 			t.Fatalf("the answer that gives them back came after %s; want at once", took)
 		}
 		r.awaitKept(t)
 		lines := r.warned(keepFailedLine, keptAda)
+		if len(lines) != 2 {
+			t.Fatalf("the failed writes logged %v; want one entry for each of the two writes", lines)
+		}
 		last := lines[len(lines)-1]
 		if last["member_kind"] != projectaccess.MemberFull || last["as_of"] != given.UTC().Format(time.RFC3339Nano) || last["error"] != context.DeadlineExceeded.Error() {
 			t.Fatalf("the late failure logged %v; want the kind, the time and the error of the answer handed out", last)
-		}
-		if kept, found, err := r.client.KeptHold(t.Context(), keptAda); err != nil || !found || kept.Held || !kept.AsOf.Equal(stored) {
-			t.Fatalf("KeptHold after the late failure = %+v (found %t), %v; want the older hold forgotten and the stored row", kept, found, err)
 		}
 		dispatch.down()
 		time.Sleep(projectaccess.CacheTTL)
@@ -303,74 +263,57 @@ type lateKeeper struct {
 	began, release chan struct{}
 }
 
-func (k *lateKeeper) KeepPersonAnswer(ctx context.Context, person, kind string, held *bool, asOf time.Time, until *time.Time, count int64) error {
+func (k *lateKeeper) KeepMemberKind(ctx context.Context, person, kind string, asOf time.Time, count int64) error {
 	if asOf.Equal(k.late) {
 		close(k.began)
 		<-k.release
 		ctx = context.WithoutCancel(ctx)
 	}
-	return k.Keeper.KeepPersonAnswer(ctx, person, kind, held, asOf, until, count)
+	return k.Keeper.KeepMemberKind(ctx, person, kind, asOf, count)
 }
 
 func TestALateWriteDoesNotReplaceANewerAnswer(t *testing.T) {
-	for _, newer := range []struct {
-		name, kind string
-		held       bool
-	}{
-		{"restricted", projectaccess.MemberRestricted, false},
-		{"held", projectaccess.MemberFull, true},
-	} {
-		t.Run(newer.name, func(t *testing.T) {
-			st := storetest.Open(t)
-			t1 := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
-			t2 := t1.Add(time.Second)
-			dispatch := &personScript{}
-			server := httptest.NewServer(dispatch)
-			t.Cleanup(server.Close)
-			keeper := &lateKeeper{Keeper: st, late: t1, began: make(chan struct{}), release: make(chan struct{})}
-			free := sync.OnceFunc(func() { close(keeper.release) })
-			t.Cleanup(free)
-			r := newKeptRig(server.URL, "token", keeper)
+	st := storetest.Open(t)
+	t1 := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+	t2 := t1.Add(time.Second)
+	dispatch := &personScript{}
+	server := httptest.NewServer(dispatch)
+	t.Cleanup(server.Close)
+	keeper := &lateKeeper{Keeper: st, late: t1, began: make(chan struct{}), release: make(chan struct{})}
+	free := sync.OnceFunc(func() { close(keeper.release) })
+	t.Cleanup(free)
+	r := newKeptRig(server.URL, "token", keeper)
 
-			dispatch.answer("full", "false", t1, time.Time{})
-			first := make(chan error, 1)
-			go func() {
-				_, err := r.client.MemberKind(testwait.Context(t), keptAda)
-				first <- err
-			}()
-			testwait.Receive(t, "the write of the older answer to begin", keeper.began)
-			dispatch.answer(newer.kind, fmt.Sprint(newer.held), t2, time.Time{})
-			r.clock.advance(time.Second)
-			if kind, err := r.client.MemberKind(projectaccess.Fresh(t.Context()), keptAda); err != nil || kind != newer.kind {
-				t.Fatalf("MemberKind asked afresh = %q, %v; want %s", kind, err, newer.kind)
-			}
-			free()
-			if err := testwait.Receive(t, "the older answer", first); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.client.AwaitKept(testwait.Context(t)); err != nil {
-				t.Fatal(err)
-			}
-
-			if asOf := keptKind(t, st, keptAda, newer.kind, "the older answer's late write"); !asOf.Equal(t2) {
-				t.Fatalf("the kept kind rests on %v; want the newer answer's %v", asOf, t2)
-			}
-			dispatch.down()
-			r.clock.advance(projectaccess.CacheTTL)
-			if kept, found, err := r.client.KeptHold(t.Context(), keptAda); err != nil || !found || kept.Held != newer.held || !kept.AsOf.Equal(t2) {
-				t.Fatalf("KeptHold after the older answer's late write = %+v (found %t), %v; want held %t as of %v", kept, found, err, newer.held, t2)
-			}
-			if !newer.held {
-				r.refused(t, keptAda, "while Dispatch is down after the older answer's late write")
-			}
-		})
+	dispatch.answer(projectaccess.MemberFull, t1)
+	first := make(chan error, 1)
+	go func() {
+		_, err := r.client.MemberKind(testwait.Context(t), keptAda)
+		first <- err
+	}()
+	testwait.Receive(t, "the write of the older answer to begin", keeper.began)
+	dispatch.answer(projectaccess.MemberRestricted, t2)
+	r.clock.advance(time.Second)
+	if kind, err := r.client.MemberKind(projectaccess.Fresh(t.Context()), keptAda); err != nil || kind != projectaccess.MemberRestricted {
+		t.Fatalf("MemberKind asked afresh = %q, %v; want restricted", kind, err)
 	}
+	free()
+	if err := testwait.Receive(t, "the older answer", first); err != nil {
+		t.Fatal(err)
+	}
+	r.awaitKept(t)
+
+	if asOf := keptKind(t, st, keptAda, projectaccess.MemberRestricted, "the older answer's late write"); !asOf.Equal(t2) {
+		t.Fatalf("the kept kind rests on %v; want the newer answer's %v", asOf, t2)
+	}
+	dispatch.down()
+	r.clock.advance(projectaccess.CacheTTL)
+	r.refused(t, keptAda, "while Dispatch is down after the older answer's late write")
 }
 
 func TestAwaitKeptWaitsForTheAnswersHandedOutFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dispatch := &personScript{}
-		dispatch.answer("full", "false", time.Now(), time.Time{})
+		dispatch.answer("full", time.Now())
 		r := scriptedRig(dispatch, &hangingKeeper{})
 		for _, person := range []string{keptAda, keptCarol} {
 			asked := time.Now()

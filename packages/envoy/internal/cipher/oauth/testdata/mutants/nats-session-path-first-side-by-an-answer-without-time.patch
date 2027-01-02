@@ -2,8 +2,6 @@
 # package: ./internal/cipher/oauth/
 # must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/within-a-second-of-its-end/bound-to-nobody/on-none
 # must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/within-a-second-of-its-end/bound-to-the-listener-alone/on-none
-# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-passed-deadline/bound-to-nobody/on-none
-# must fail: TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding/a-passed-deadline/bound-to-the-listener-alone/on-none
 --- a/packages/envoy/internal/ciphertoken/hub.go
 +++ b/packages/envoy/internal/ciphertoken/hub.go
 @@ -31,9 +31,6 @@

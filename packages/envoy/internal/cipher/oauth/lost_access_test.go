@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -55,9 +54,8 @@ func (d *holdDispatch) keepsIn(f *fixture) *holdDispatch {
 // restarted is d as a broker sees it that has just started and reaches it through client at url: it
 // remembers no answer of its own.
 func (d *holdDispatch) restarted(url string, client *http.Client) *holdDispatch {
-	again := &holdDispatch{standIn: d.standIn, account: d.account, access: projectaccess.New(url, d.account, client), store: d.store}
+	again := &holdDispatch{standIn: d.standIn, account: d.account, access: projectaccess.New(url, d.account, client), gate: d.gate, store: d.store}
 	again.access.UseClock(again.now)
-	again.gate = hold.New(hold.Config{Access: again.access, Now: again.now})
 	return again
 }
 
@@ -128,6 +126,7 @@ func podEntryTrade(t *testing.T, d *holdDispatch) lateTrade {
 	d.keepsIn(f.fixture)
 	f.registers(t, account, "pod-uid-1", lostSession)
 	form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
+	form.Set(oauthwire.FormMember, "true")
 	return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) { return f.exchange(t, form, newKey(t)) }, refused: "invalid_request"}
 }
 

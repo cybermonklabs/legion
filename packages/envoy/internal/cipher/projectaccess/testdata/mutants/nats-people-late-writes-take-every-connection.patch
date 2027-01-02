@@ -3,7 +3,7 @@
 # must fail: TestAnswersHandedOutFirstAreWrittenTwoAtATimeAndWaitInABoundedNumber
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -74,7 +74,7 @@
+@@ -70,7 +70,7 @@
  	kept := &keeping{
  		keeper:         keeper,
  		unstored:       semaphore.NewWeighted(maxCached),
@@ -11,4 +11,4 @@
 +		turns:          semaphore.NewWeighted(maxCached),
  		log:            log,
  		unkept:         map[string]unkeptKind{},
- 		unkeptHeld:     map[string]cachedPerson{},
+ 		unkeptProjects: map[accessKey]time.Time{},

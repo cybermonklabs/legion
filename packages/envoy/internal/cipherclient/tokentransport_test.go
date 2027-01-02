@@ -62,6 +62,63 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 }
 
+func TestAWaitingTokenCallTradesAgainWhenTheOtherTradeTokenIsDiscardedOrExpired(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"discarded", "expired"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+				return http.StatusOK, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 600}
+			})
+			clock := clocktest.New(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC))
+			client, err := NewWithTimeouts(Config{
+				BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(),
+				HTTP: &http.Client{Transport: ownTransport(t)}, Now: clock.Now,
+			}, clock)
+			if err != nil {
+				t.Fatalf("NewWithTimeouts: %v", err)
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			waiting, resume := make(chan struct{}), make(chan struct{})
+			letWaiterRun := sync.OnceFunc(func() { close(resume) })
+			defer letWaiterRun()
+			waiter := testwait.WaitedOn(ctx, func() {
+				close(waiting)
+				<-resume
+			})
+			type tradeResult struct {
+				token *Token
+				err   error
+			}
+			answered := make(chan tradeResult, 1)
+			client.armedMu.Lock()
+			unlock := sync.OnceFunc(client.armedMu.Unlock)
+			defer unlock()
+			go func() {
+				token, err := client.Token(waiter)
+				answered <- tradeResult{token: token, err: err}
+			}()
+			testwait.Receive(t, "the first caller to wait for the trade lock", waiting)
+			unlock()
+			first := mustToken(t, client, ctx)
+			if state == "discarded" {
+				client.Discard(first)
+			} else {
+				clock.Set(first.Expiry)
+			}
+			letWaiterRun()
+			result := testwait.Receive(t, "the waiting caller's token", answered)
+			if result.err != nil || result.token == nil || result.token.AccessToken != "token-1" {
+				t.Fatalf("the waiter answered %+v, %v after token-0 was %s; want token-1", result.token, result.err, state)
+			}
+			if n := len(broker.Requests()); n != 2 {
+				t.Fatalf("the broker saw %d trades; want 2", n)
+			}
+		})
+	}
+}
+
 func TestARefusalWithAnotherCodeKeepsTheToken(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {

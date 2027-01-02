@@ -1,0 +1,14 @@
+# service-end-last-look-skips-hold: the last look checks only the grants.
+# package: ./internal/cipher/proxy/
+# must fail: TestARequestIsCheckedAgainBeforeItLeaves
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -599,7 +599,7 @@
+ func (s *Server) lastLook(ctx context.Context, call *carriedCall) *readRefusal {
+ 	now := s.clock.Now()
+ 	stale, operator := s.carried.uncheckedSince(call, now.Add(-lastLookAfter))
+-	askHold := operator != "" && now.Sub(call.admitted.hold) > requests.CheckLife
++	askHold := false
+ 	if len(stale) == 0 && !askHold {
+ 		return nil
+ 	}

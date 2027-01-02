@@ -30,7 +30,7 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 			ctx := t.Context()
 			login := open(t, storetest.URL(t))
 			tables := []string{"session_paths", "session_path_changes", "session_lists", "nats_hold", "oauth_access_tokens",
-				"oauth_narrowed_access_tokens", "oauth_refresh_tokens", "person_standing", "person_member_kind", "oauth_session_bindings"}
+				"oauth_narrowed_access_tokens", "oauth_refresh_tokens", "person_member_kind", "oauth_session_bindings"}
 			execute := func(sql string, args ...any) {
 				t.Helper()
 				_, err := login.Pool.Exec(ctx, sql, args...)
@@ -51,7 +51,6 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 				}
 				execute(`insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint)
 					select 'narrowed-'||$1::text||i, $1::text||i, $3::jsonb, now() + interval '1 day', 'k' from generate_series(1, $2::int) i`, prefix, rows, request)
-				execute(`insert into person_standing (person, held, answered_at) select $1::text||i, false, now() from generate_series(1, $2::int) i`, prefix, rows)
 				execute(`insert into person_member_kind (person, member_kind, as_of) select $1::text||i, 'full', now() from generate_series(1, $2::int) i`, prefix, rows)
 				execute(`insert into oauth_session_bindings (session, principal, expires_at)
 					select $1::text||i, 'person:a', now() + interval '1 day' from generate_series(1, $2::int) i`, prefix, rows)
@@ -143,10 +142,6 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 				{"a read of a refresh token", func(stored, _ string) error {
 					_, err := tokens.GetRefreshTokenSession(ctx, stored, newSession())
 					return orNone(err)
-				}},
-				{"a read of a person's hold", func(stored, _ string) error {
-					_, _, err := persons.PersonStanding(ctx, stored)
-					return err
 				}},
 				{"a read of a person's kind", func(stored, _ string) error {
 					_, _, err := persons.KeptMemberKind(ctx, stored)

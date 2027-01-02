@@ -1451,15 +1451,8 @@ func carryRefusal(now time.Time, call *carriedCall) *cutCall {
 	return nil
 }
 
-// carryHold is why the hold of operator, the person that a grant of carried calls acts for, ends
-// those calls, by the gate's Verdict, and nil for no person (an unmapped pod's grant, a service's)
-// and while the gate serves them. The watch asks it at each reading (readWatched), as a request
-// does (holdRefusal) but for two things: any answer that holds the person ends the calls, a held
-// answer the broker could not keep among them (hold.HeldUnkept), since that answer still says
-// Dispatch holds them; and of the checks that decide nothing, one whose person's last not-held
-// answer has passed its deadline (hold.DeadlinePassed) ends the calls too, 503 HOLD_UNCHECKABLE in
-// fixed words, since that deadline is the bound the broker serves the person to and a call opened
-// before it must not outlive it.
+// carryHold ends carried calls for a held person. If the check is unavailable, the watch
+// logs the error and continues to check the grant.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil
@@ -1467,16 +1460,9 @@ func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	switch v := s.hold.Decide(ctx, operator); v.Kind {
 	case hold.Served:
 		return nil
-	case hold.Held, hold.HeldUnkept:
+	case hold.Held:
 		return &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
-	case hold.DeadlinePassed:
-		s.logHoldUnread(ctx, operator, v.Err)
-		status, code, words := v.Refusal()
-		return &cutCall{status, code, words}
 	default:
-		// Every other check that decides nothing — Dispatch refusing the broker's own account
-		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
-		// — leaves the calls to the checks after it, logged as a read that failed is.
 		s.logHoldUnread(ctx, operator, v.Err)
 	}
 	return nil

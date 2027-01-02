@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -16,16 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
-	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -292,7 +284,7 @@ func TestAPathIsAskedOnlyForASessionThatNothingElseRefuses(t *testing.T) {
 		{"a session that the writer hold refuses", good, holdAnswer{}, []string{"hold"}, labelHoldUnknown},
 		{"a token that is not live", dead, released, nil, labelTokenNotLive},
 		{"a proof of another key", &other, released, nil, labelKeyMismatch},
-		{"a person whom Dispatch holds", held, released, nil, labelMembershipHeld},
+		{"a held person", held, released, nil, labelMembershipHeld},
 		{"an answer that holds no time", stale, released, nil, labelTokenNotLive},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -358,35 +350,14 @@ func TestASessionsAnswerIsHeldToItsDeadlineAfterItsPathAndList(t *testing.T) {
 	}
 }
 
-func hangingDispatch(t *testing.T, asked chan<- struct{}) string {
-	t.Helper()
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		asked <- struct{}{}
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(release) })
-	return server.URL
+type holdDecisionContext struct {
+	context.Context
+	at time.Time
 }
 
-type notHeldKeeper struct {
-	projectaccess.Keeper
-	asOf time.Time
-}
+func (c holdDecisionContext) Deadline() (time.Time, bool) { return c.at, true }
 
-func (notHeldKeeper) AccessCounts(context.Context, []accesscount.Name) (accesscount.Counts, error) {
-	return accesscount.Counts{}, nil
-}
-
-func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {
-	return store.Standing{AsOf: k.asOf}, true, nil
-}
-
-func TestTheQuestionToDispatchLeavesTimeForTheHoldRowThePathAndTheList(t *testing.T) {
+func TestAConnectLeavesTimeForTheWriterHoldRowThePathAndTheList(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, slow string }{
 		{"a path and a list that are read at the end of their limits", ""},
@@ -397,10 +368,6 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowThePathAndTheList(t *testin
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
-			dispatchAsked := make(chan struct{}, 1)
-			access := projectaccess.New(hangingDispatch(t, dispatchAsked), projectaccesstest.StaticAccount("token"), nil)
-			access.Keep(notHeldKeeper{asOf: start.Add(-time.Minute)}, nil, nil)
-			gate := hold.New(hold.Config{Access: access, Clock: fake})
 			s := newSession(t, "ses_a", 15*time.Minute)
 			base := introspector(s)
 			signer := newHoldSigner(t)
@@ -410,11 +377,8 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowThePathAndTheList(t *testin
 			deps := Deps{
 				Clock: fake, NativeGrant: natsgrant.NativeSession,
 				Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-					answer, err := base(ctx, token)
-					if err != nil {
-						return answer, err
-					}
-					return oauth.HoldAnswer(answer, gate.Decide(ctx, answer.Person))
+					fake.Advance(600 * time.Millisecond)
+					return base(ctx, token)
 				},
 				Hold: NewHoldView(func(ctx context.Context) (natshold.Reading, bool, error) {
 					ctx, cancel := fake.WithTimeout(ctx, natshold.ReadDeadline-time.Nanosecond)
@@ -442,18 +406,16 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowThePathAndTheList(t *testin
 					}
 				},
 			}
-			ctx, cancel := holdDecisionClock{fake}.WithDeadline(t.Context(), start.Add(1500*time.Millisecond))
+			deadline := start.Add(1500 * time.Millisecond)
+			ctx, cancel := fake.WithDeadline(t.Context(), deadline)
 			t.Cleanup(cancel)
 			req := s.request(t, "nonce")
 			result := make(chan error, 1)
 			go func() {
-				_, err := Decide(ctx, deps, nil, req)
+				_, err := Decide(holdDecisionContext{Context: ctx, at: deadline}, deps, nil, req)
 				result <- err
 			}()
 
-			testwait.Receive(t, "Dispatch to be asked whether it holds the person", dispatchAsked)
-			fake.AwaitArmedAt(t, "the end of the question to Dispatch", start.Add(600*time.Millisecond))
-			fake.Advance(600 * time.Millisecond)
 			testwait.Receive(t, "the hold's row to be read", rowAsked)
 			fake.Advance(500*time.Millisecond - time.Nanosecond)
 			testwait.Receive(t, "the session's path to be asked", pathAsked)
@@ -468,7 +430,7 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowThePathAndTheList(t *testin
 					fake.Advance(200 * time.Millisecond)
 					refused := requirePathRefusal(t, testwait.Receive(t, "the decision", result), "ses_a", labelPathTryAgain)
 					require.ErrorIs(t, refused.Cause, context.DeadlineExceeded)
-					require.NoError(t, ctx.Err(), "the question about the %s ended with the decision's budget and not at its own limit", read.name)
+					require.NoError(t, ctx.Err(), "the decision's budget expired while waiting for the %s", read.name)
 					return
 				}
 				fake.Advance(200*time.Millisecond - time.Nanosecond)

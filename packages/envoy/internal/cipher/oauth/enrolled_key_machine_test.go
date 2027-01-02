@@ -107,10 +107,9 @@ func TestAHoldReachesTheTokensUnderThePersonsMachinesName(t *testing.T) {
 func TestABoxWaitsWhileNobodyCanTellWhetherTheMachinesPersonIsHeld(t *testing.T) {
 	t.Parallel()
 	b := newBoxUnder(t, adasMachine)
-	b.dispatch.standIn.SetDown(true)
-	b.dispatch.loseStore()
+	b.dispatch.standIn.SetHoldUncheckable(true)
 	status, body := b.exchange(t, b.boxTrade(t, signInMachine, b.session), b.key)
-	refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", "Dispatch could not be asked whether the holder of this session name is held")
+	refusedSaying(t, status, body, http.StatusServiceUnavailable, "temporarily_unavailable", uncheckableWords)
 	if description, _ := body["error_description"].(string); strings.Contains(description, person) {
 		t.Errorf("the refusal says %q, which names the person %s", description, person)
 	}
@@ -170,6 +169,7 @@ func TestAPanesNameIsJudgedByThePersonOfItsRegistration(t *testing.T) {
 			broker := b.restarted(t, row.now...)
 
 			b.dispatch.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+			b.dispatch.pastCache()
 			b.dispatch.hold(otherPerson)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")

@@ -734,9 +734,9 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `broker_unreachable` | 503 | The secrets broker gave no usable answer to a token's introspection: none, a status other than `200` (its own `503` among them), or a `200` the listener cannot use |
 | `token_unchecked` | 503 | The token's check failed, and neither the token nor the broker is known to be at fault (a spent-proof store that did not answer, for one) |
 | `identity_unchecked` | 503 | An identity token whose issuer's discovery or key set could not be read |
-| `BROKER_UNAVAILABLE` | 503 | The broker's answer that the token's person is not held has lapsed |
+| `BROKER_UNAVAILABLE` | 503 | A legacy `not_held_until` deadline in the broker's answer has passed |
 | `BROKER_TOKEN_NOT_ACTIVE` | 401 | The broker says the token is not live |
-| `MEMBERSHIP_HELD` | 401 | Dispatch holds the token's person |
+| `MEMBERSHIP_HELD` | 401 | The broker reports that the token's person is held |
 | `DELEGATION_ONLY_TOKEN` | 403 | A delegated token asked for more than its policy permits |
 | `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |
 | `role_view_not_ready` | 503 | The listener's copy of the role claims cannot be served, since its watch ended or has not filled; the error keeps the words of a bus that did not answer, which deployed clients read |
@@ -2775,7 +2775,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `membership_held` (`refuseHeldBrokerToken`): the broker answers the token's person held, answered 401 `MEMBERSHIP_HELD`.
 
-- `membership_lapsed` (`refuseLapsedBrokerToken`): the broker's deadline for the person not being held has passed, answered 503 `BROKER_UNAVAILABLE`.
+- `membership_lapsed` (`refuseLapsedBrokerToken`): a legacy `not_held_until` deadline in the broker's answer has passed, answered 503 `BROKER_UNAVAILABLE`.
 
 - `delegation_only` (`apiAuth`): a delegated broker token, which serves only `POST /v1/messages/send`, answered 403 `DELEGATION_ONLY_TOKEN`.
 

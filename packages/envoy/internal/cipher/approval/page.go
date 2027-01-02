@@ -808,11 +808,8 @@ func firstRecordID(values []string) string {
 // commits before the revoke reads the person's sessions, made while the account still held the
 // address, or waits for the revoke to commit and decides nothing.
 //
-// Once the form checks out, and before any record is decided, the hold gate (Config.Hold) is
-// asked whether Dispatch holds the signed-in person, so no ask is made under the person's lock
-// that each decision takes: a held approver's POST decides nothing and is answered the page's
-// refusal, 403 in the broker's own words, and while the gate cannot tell, the same page with 503.
-// The hold is asked before the restricted-member read. The record's own page asks nothing.
+// The hold check runs before the member-kind read and before any decision locks the approver.
+// A held approver's request gets 403. An unavailable verdict gets 503. Both decide nothing.
 func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session) {
 	if !p.sameOrigin(r) {
 		refuseOrigin(w)
@@ -928,12 +925,7 @@ func writePolicyStale(w http.ResponseWriter, decide, committed []string) {
 	writeMessage(w, http.StatusServiceUnavailable, codePolicyStale, m)
 }
 
-// refuseHeld asks the hold gate whether Dispatch holds login, the signed-in approver, and answers
-// the page's refusal when it does or cannot tell, reporting whether it refused, by the gate's
-// Verdict and in its words (hold.Verdict.Refusal): 403 for hold.Held, and 503 for every kind that
-// decides nothing, a held answer the gate could not keep among them, saying why in fixed words and
-// logging the gate's own error, which can carry the database's user, name and address, alone. A
-// broker with no gate holds nobody.
+// refuseHeld writes the approval page's refusal for a held or uncheckable approver.
 func (p *Page) refuseHeld(w http.ResponseWriter, r *http.Request, login string) bool {
 	v := p.cfg.Hold.Decide(r.Context(), login)
 	status, code, words := v.Refusal()
@@ -941,10 +933,10 @@ func (p *Page) refuseHeld(w http.ResponseWriter, r *http.Request, login string) 
 	case hold.Served:
 		return false
 	case hold.Held:
-		writeMessage(w, status, code, say("Held", words+".", "Nothing was decided."))
+		writeMessage(w, status, code, say("Held", words, "Nothing was decided."))
 	default:
-		slog.Error("approval page: whether Dispatch holds the approver cannot be read, so nothing was decided", "login", login, "error", v.Err)
-		writeMessage(w, status, code, say("Unavailable", strings.ToUpper(words[:1])+words[1:]+".", "Nothing was decided. Try again shortly."))
+		slog.Error("approval page: cannot check the approver's hold, so nothing was decided", "login", login, "error", v.Err)
+		writeMessage(w, status, code, say("Unavailable", words, "Nothing was decided."))
 	}
 	return true
 }

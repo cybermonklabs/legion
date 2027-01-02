@@ -132,6 +132,7 @@ export function natsBrokerStandIns(prefix: string) {
     const minted: Minted[] = [];
     const state = {
       down: false,
+      held: false,
       unregistered: false,
       minted,
       revoked: new Set<string>(),
@@ -168,6 +169,9 @@ export function natsBrokerStandIns(prefix: string) {
           if (releaseFailure) await releaseFailure;
           state.failuresSent += 1;
           return new Response("the broker is away", { status: 503 });
+        }
+        if (state.held) {
+          return Response.json({ error: "membership_held" }, { status: 400 });
         }
         if (state.unregistered) return unregisteredPodResponse(form.get("session") ?? "");
         let header: { readonly jwk: JsonWebKey };

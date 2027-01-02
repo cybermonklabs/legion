@@ -221,7 +221,7 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 //
 // A caller that sends a Proof header must be a session the broker authenticates, as on every
 // session route (sessionCaller: 401 PROOF_INVALID, or 503 when the proof cannot be checked), and
-// one whose enrollment names a person Dispatch holds is refused as on every session route
+// one whose enrollment names a held person is refused as on every session route
 // (refuseHeld of the operator its proof's verification read: 403 MEMBERSHIP_HELD, or 503
 // HOLD_UNCHECKABLE). Any other is answered as before, once the reread is done: whether the broker
 // serves the name, why not, and as which type. That is more than a request for the secret tells a

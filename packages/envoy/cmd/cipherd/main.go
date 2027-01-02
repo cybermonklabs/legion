@@ -179,11 +179,16 @@ func oauthSecretReadTimeout(cfg config.Config) time.Duration {
 const clientCheckInterval = time.Hour
 
 func main() {
-	setUpLogging(os.Stderr)
 	if len(os.Args) > 1 {
+		setUpLogging(os.Stderr)
 		os.Exit(runSubcommand(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 	}
 	flag.Parse()
+	serveBroker(nil)
+}
+
+func serveBroker(holdGate *hold.Gate) {
+	setUpLogging(os.Stderr)
 
 	ctx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopNotify()
@@ -308,7 +313,6 @@ func main() {
 	}
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
-		projectClient.RequireDeadline = cfg.HoldRequiresDeadline
 		projectClient.Keep(st, slog.Default(), registry)
 		projectAccess = projectClient
 	}
@@ -419,18 +423,18 @@ func main() {
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
 		Member:         projectaccess.Members(projectAccess, cfg.WorkspaceDomains()),
 		PaneRegistrars: cfg.PaneRegistrars, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
+	exchangeConfig.Hold = holdGate
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
-	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
-		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
-		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
 	} else {
 		slog.Info("project access check", "state", "off",
 			"detail", "BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is")
-		slog.Info("hold of refused people", "state", "off", "reason", "BROKER_PROJECT_ACCESS_URL is not set")
+	}
+	if holdGate == nil {
+		slog.Info("hold of refused people", "state", "off", "reason", "no hold source is configured")
 	}
 	logPodRegistrars(cfg, identities)
 	paired := make([][2]string, len(cfg.SessionAccountPairs))

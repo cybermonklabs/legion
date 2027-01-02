@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const keptAnswerAge = 2 * time.Hour
@@ -46,10 +45,7 @@ var namedProjectEntries = []namedProjectEntry{
 				return f.exchange(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 			},
 			learnPersonOnly: func(t *testing.T) {
-				t.Helper()
-				if kind, err := d.access.MemberKind(t.Context(), person); err != nil || kind != projectaccess.MemberFull {
-					t.Fatalf("MemberKind(%s) while Dispatch answers = %q, %v; want %q", person, kind, err, projectaccess.MemberFull)
-				}
+				readMemberKind(t, d.access, person, projectaccess.MemberFull)
 			},
 		}
 	}},
@@ -83,7 +79,15 @@ func newNamedProjectTrade(t *testing.T, entry namedProjectEntry, rows map[string
 	t.Helper()
 	d := newHoldDispatch(t, rows)
 	d.standIn.SetMemberKind(person, kind)
+	readMemberKind(t, d.access, person, kind)
 	return entry.start(t, d)
+}
+
+func readMemberKind(t *testing.T, access *projectaccess.Client, login, want string) {
+	t.Helper()
+	if kind, err := access.MemberKind(t.Context(), login); err != nil || kind != want {
+		t.Fatalf("MemberKind(%s) while Dispatch answers = %q, %v; want %q", login, kind, err, want)
+	}
 }
 
 func (nt namedProjectTrade) learn(t *testing.T, want int) {
@@ -162,6 +166,8 @@ func TestAnActingMachineUsesItsOwnSavedPublicProjectTwoHoursIntoADispatchOutage(
 	f := newSignInFixtureWith(t, d.configure,
 		listing(nil, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet, Person: otherPerson, Project: project}))
 
+	readMemberKind(t, d.access, otherPerson, projectaccess.MemberFull)
+
 	status, body := machineTrade(t, f, signInMachine, session)
 	accessTokenOf(t, status, body)
 	status, body = personTrade(t, f, person, signInMachine, session)
@@ -218,7 +224,7 @@ func TestANamedProjectIsRefusedTwoHoursIntoADispatchOutageWithoutAKeptPublicAndA
 			visibility: projectaccess.VisibilityPublic, visible: true,
 		},
 		{
-			name: "a-held-person", kind: projectaccess.MemberFull, held: true, before: http.StatusBadRequest,
+			name: "a-held-person", kind: projectaccess.MemberFull, held: true, before: http.StatusOK,
 			rows: publicProjectRows(), visibility: projectaccess.VisibilityPublic, visible: true,
 		},
 		{name: "a-project-never-asked-about", kind: projectaccess.MemberFull, rows: publicProjectRows()},
@@ -229,9 +235,6 @@ func TestANamedProjectIsRefusedTwoHoursIntoADispatchOutageWithoutAKeptPublicAndA
 				t.Run(entry.name, func(t *testing.T) {
 					t.Parallel()
 					nt := newNamedProjectTrade(t, entry, row.rows, row.kind)
-					if row.held {
-						nt.dispatch.hold(person)
-					}
 					if row.before == 0 {
 						nt.learnPersonOnly(t)
 					} else {
@@ -239,13 +242,16 @@ func TestANamedProjectIsRefusedTwoHoursIntoADispatchOutageWithoutAKeptPublicAndA
 					}
 					nt.requireKept(t, row.visibility, row.visible, row.kind)
 					if row.held {
-						standing, found, err := nt.dispatch.store.PersonStanding(t.Context(), person)
-						if err != nil || !found || !standing.Held {
-							t.Fatalf("the broker kept the standing %+v (found %t, %v) for %s before the outage; want held", standing, found, err, person)
-						}
+						nt.dispatch.hold(person)
+						nt.refused(t, "the held person's trade while Dispatch answers", http.StatusBadRequest, oauthwire.MembershipHeld, heldWords)
 					}
 					nt.outage()
 					nt.refused(t, "the trade two hours into the Dispatch outage", http.StatusServiceUnavailable, "temporarily_unavailable", "try again")
+					if row.held {
+						nt.dispatch.standIn.SetHeld(person, false)
+						status, body := nt.trade(t)
+						nt.requireServed(t, "the released person's trade during the same outage", status, body)
+					}
 				})
 			}
 		})
@@ -280,13 +286,16 @@ func requireDelegationRefusedDuringOutage(t *testing.T, age time.Duration) {
 	if err != nil || !found || saved.Visibility != "public" || !saved.Visible || saved.AskedAt.IsZero() {
 		t.Fatalf("kept project %s for %s = %+v (found %t, %v); want a dated public, visible answer", project, person, saved, found, err)
 	}
-	testwait.Eventually(t, "the broker to keep the delegation subject's full member kind", func() bool {
-		member, found, err := st.KeptMemberKind(t.Context(), person)
-		if err != nil {
-			t.Fatalf("read the delegation subject's kept member kind: %v", err)
-		}
-		return found && member.Kind == "full" && !member.AsOf.IsZero()
-	})
+	access := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	access.Keep(st, nil, nil)
+	readMemberKind(t, access, person, projectaccess.MemberFull)
+	if err := access.AwaitKept(t.Context()); err != nil {
+		t.Fatalf("await the delegation subject's kept member kind: %v", err)
+	}
+	member, found, err := st.KeptMemberKind(t.Context(), person)
+	if err != nil || !found || member.Kind != projectaccess.MemberFull || member.AsOf.IsZero() {
+		t.Fatalf("the delegation subject's kept member kind = %+v (found %t, %v); want dated and full", member, found, err)
+	}
 
 	dispatch.SetDown(true)
 	clock.Set(saved.AskedAt.Add(age))
@@ -334,7 +343,7 @@ func TestALaterKeptAnswerEndsTheOutageTradeOfANamedProject(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("KeptMemberKind(%s) = %+v (found %t, %v); want the kept full", person, member, found, err)
 			}
-			if err := d.store.KeepPersonAnswer(t.Context(), person, projectaccess.MemberRestricted, nil, member.AsOf.Add(time.Second), nil, 0); err != nil {
+			if err := d.store.KeepMemberKind(t.Context(), person, projectaccess.MemberRestricted, member.AsOf.Add(time.Second), 0); err != nil {
 				t.Fatalf("keep %s restricted as a note does: %v", person, err)
 			}
 		}},
@@ -382,6 +391,7 @@ func TestAnAccessLossRefusesTheNextPodTradeDuringADispatchOutage(t *testing.T) {
 			f := newExchangeFixture(t, d.configure)
 			d.keepsIn(f.fixture)
 			key := newKey(t)
+			readMemberKind(t, d.access, person, projectaccess.MemberFull)
 			f.registers(t, account, "pod-uid-1", lostSession)
 			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
 			f.exchanged(t, form, key)

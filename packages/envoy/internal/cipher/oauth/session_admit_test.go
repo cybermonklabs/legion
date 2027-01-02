@@ -4,14 +4,12 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -215,7 +213,7 @@ func TestAPersonIsAdmittedOnlyWhileTheirMachinesOwnTradeWouldBeGranted(t *testin
 
 	d.hold(otherPerson)
 	status, body = machineTrade(t, f, signInMachine, session)
-	expectTrade(t, "the machine's own trade while Dispatch holds its entry's person", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(otherPerson))
+	expectTrade(t, "the machine's own trade while its entry's person is held", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords)
 	status, body = personTrade(t, f, person, signInMachine, session)
 	refusedOfferingOnlyAnotherName(t, status, body, session)
 
@@ -267,37 +265,9 @@ func TestAnAdmittedTokenLivesNoLongerThanItsMachinesAuthorizationIsRead(t *testi
 		t.Errorf("the person's token under a name of their own introspects %+v, %v, want the ordinary lifetime, past five minutes", own, err)
 	}
 
-	d.standIn.SetNotHeldUntil(otherPerson, time.Now().Add(2*time.Minute))
-	d.pastCache()
-	status, body = personTrade(t, f, person, signInMachine, session)
-	expiresWithin(t, f, "the token admitted while Dispatch serves the entry's person for two minutes", accessTokenOf(t, status, body), 2*time.Minute)
-
 	d.hold(otherPerson)
 	status, body = personTrade(t, f, person, signInMachine, session)
 	refusedOfferingOnlyAnotherName(t, status, body, session)
-}
-
-func TestAnAdmittedTokensDeadlineIsFixedAtTheGateAndNotCountedAgain(t *testing.T) {
-	t.Parallel()
-	const session = "entry-person-session"
-	var armed atomic.Bool
-	var reads atomic.Int64
-	moving := clocktest.WithNow(clocktest.Held(), func() time.Time {
-		if armed.Load() && reads.Add(1) > 1 {
-			return time.Now().Add(3 * time.Minute)
-		}
-		return time.Now()
-	})
-	f, d := newEntryPersonMachine(t, session, func(c *oauth.Config) { c.Exchange.Clock = moving })
-	served := time.Now().Add(2 * time.Minute)
-	d.standIn.SetNotHeldUntil(otherPerson, served)
-	d.pastCache()
-	armed.Store(true)
-	status, body := personTrade(t, f, person, signInMachine, session)
-	answer, err := f.provider.IntrospectAs(context.Background(), accessTokenOf(t, status, body), testReader)
-	if err != nil || !answer.Active || answer.ExpiresAt > served.Unix() {
-		t.Errorf("the admitted token introspects %+v, %v, want live and expiring by %s, the deadline its machine's person is served until", answer, err, served.UTC())
-	}
 }
 
 func TestASelectedAccessClockKeepsTheMachinesAdmissionDeadline(t *testing.T) {
@@ -306,9 +276,7 @@ func TestASelectedAccessClockKeepsTheMachinesAdmissionDeadline(t *testing.T) {
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Listed: []string{otherPerson}},
 	}, person, otherPerson)
-	d.gate = hold.New(hold.Config{Access: d.access, Now: selected.Now})
-	until := selected.Now().Add(120 * time.Second)
-	d.standIn.SetNotHeldUntil(otherPerson, until)
+	until := selected.Now().Add(5 * time.Minute)
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
 		d.configure(c)
 		c.AccessLifetime = time.Hour
@@ -319,46 +287,36 @@ func TestASelectedAccessClockKeepsTheMachinesAdmissionDeadline(t *testing.T) {
 	accessTokenOf(t, status, body)
 	status, body = personTrade(t, f, person, signInMachine, "selected-admission")
 	token := accessTokenOf(t, status, body)
-	f.requireAccessExpiry(t, token, body, until, 120)
+	f.requireAccessExpiry(t, token, body, until, 300)
 }
 
 func TestAnAdmittedApproveGrantEndsByItsMachinesDeadline(t *testing.T) {
 	t.Parallel()
 	const session = "entry-person-session"
-	f, d := newEntryPersonMachine(t, session, func(c *oauth.Config) { c.Approve = approveSettings() })
+	f, _ := newEntryPersonMachine(t, session, func(c *oauth.Config) { c.Approve = approveSettings() })
 	grants := oauthstore.ApproveGrants{Store: oauthstore.New(f.pool)}
-	for _, c := range []struct {
-		name  string
-		until time.Time
-		bound time.Duration
-	}{
-		{"an admission five minutes long", time.Time{}, 5 * time.Minute},
-		{"Dispatch serving the entry's person two minutes more", time.Now().Add(2 * time.Minute), 2 * time.Minute},
-	} {
-		d.standIn.SetNotHeldUntil(otherPerson, c.until)
-		d.pastCache()
-		latest := time.Now().Add(c.bound + time.Second)
-		status, body := f.exchange(t, f.placeholderForm(t, session), newKey(t))
-		if status != http.StatusOK {
-			t.Fatalf("%s: the placeholder trade = %d %v, want 200", c.name, status, body)
-		}
-		if seconds, _ := body["expires_in"].(float64); seconds <= 0 || seconds > c.bound.Seconds() {
-			t.Errorf("%s: expires_in = %v, want at most %v seconds", c.name, body["expires_in"], c.bound.Seconds())
-		}
-		id, _ := body[oauthwire.ExtraGrantID].(string)
-		grant, err := grants.MintedByID(context.Background(), strings.TrimPrefix(id, "approve:"))
-		if err != nil {
-			t.Fatalf("%s: the grant %s: %v", c.name, id, err)
-		}
-		if grant.ExpiresAt.After(latest) {
-			t.Errorf("%s: the grant ends at %s, want by %s", c.name, grant.ExpiresAt.UTC(), latest.UTC())
-		}
-		minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, newKey(t)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		expiresWithin(t, f, c.name+": the grant's token", minted, c.bound)
+	const bound = 5 * time.Minute
+	latest := time.Now().Add(bound + time.Second)
+	status, body := f.exchange(t, f.placeholderForm(t, session), newKey(t))
+	if status != http.StatusOK {
+		t.Fatalf("the placeholder trade = %d %v, want 200", status, body)
 	}
+	if seconds, _ := body["expires_in"].(float64); seconds <= 0 || seconds > bound.Seconds() {
+		t.Errorf("expires_in = %v, want a positive value of at most %v seconds", body["expires_in"], bound.Seconds())
+	}
+	id, _ := body[oauthwire.ExtraGrantID].(string)
+	grant, err := grants.MintedByID(context.Background(), strings.TrimPrefix(id, "approve:"))
+	if err != nil {
+		t.Fatalf("the grant %s: %v", id, err)
+	}
+	if grant.ExpiresAt.After(latest) {
+		t.Errorf("the grant ends at %s, want by %s", grant.ExpiresAt.UTC(), latest.UTC())
+	}
+	minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, newKey(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiresWithin(t, f, "the grant's token", minted, bound)
 }
 
 func TestAnUndecidedMachineIsTemporarilyUnavailable(t *testing.T) {

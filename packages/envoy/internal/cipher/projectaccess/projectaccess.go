@@ -74,7 +74,6 @@ var (
 	ErrKeptLimited       = errors.New("projectaccess: dispatch gave no usable answer, and last answered that the person is a restricted member")
 	// ErrKeptUnread is no ErrUnchecked: the person can be a restricted member.
 	ErrKeptUnread  = errors.New("projectaccess: the member kind kept for the person cannot be read")
-	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
 	errUnavailable = errors.New("projectaccess: dispatch is unavailable")
 	errStillAsking = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
@@ -217,9 +216,6 @@ type Client struct {
 	Commit string
 
 	FailureTTL time.Duration
-
-	// RequireDeadline is whether an answer that a person is not held counts only where it names a deadline.
-	RequireDeadline bool
 
 	read dispatchread.Reader
 	now  func() time.Time

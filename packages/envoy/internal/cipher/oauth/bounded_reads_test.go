@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -40,7 +39,6 @@ func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider, bound time.Dur
 
 type silentDispatch struct {
 	access *projectaccess.Client
-	gate   *hold.Gate
 }
 
 func newSilentDispatch(t *testing.T) *silentDispatch {
@@ -51,15 +49,15 @@ func newSilentDispatch(t *testing.T) *silentDispatch {
 		t.Fatalf("open the kept answers' store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil, 0); err != nil {
-		t.Fatalf("keep %s as a full member who is not held: %v", person, err)
+	if err := st.KeepMemberKind(context.Background(), person, projectaccess.MemberFull, time.Now().Add(-time.Minute), 0); err != nil {
+		t.Fatalf("keep %s as a full member: %v", person, err)
 	}
 	access.Keep(st, nil, nil)
-	return &silentDispatch{access: access, gate: hold.New(hold.Config{Access: access})}
+	return &silentDispatch{access: access}
 }
 
 func (d *silentDispatch) configure(c *oauth.Config) {
-	c.Exchange.Projects, c.Exchange.Hold = d.access, d.gate
+	c.Exchange.Projects = d.access
 }
 
 func expectMintedInBound(t *testing.T, what string, status int, body map[string]any, took, bound time.Duration, capture *logtest.Recorder) {
@@ -74,8 +72,6 @@ func expectMintedInBound(t *testing.T, what string, status int, body map[string]
 		t.Errorf("%s wrote %d %q lines, want none", what, lines, oauthFailedLine)
 	}
 }
-
-const holdServedOnKeptLine = "broker: Dispatch could not be asked whether a person is held; serving on its last answer"
 
 func endedAtDeadline(capture *logtest.Recorder, message string) bool {
 	for _, record := range capture.Records() {
@@ -125,7 +121,6 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	d := newSilentDispatch(t)
-	d.gate = hold.New(hold.Config{Access: d.access, AskTimeout: 100 * time.Millisecond})
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		c.Exchange.KeysWaitArm = nil
 		d.configure(c)
@@ -137,9 +132,6 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), newKey(t))
 	expectMintedInBound(t, "the no-project entry's trade while Dispatch hangs", status, body, time.Since(start), bound, capture)
-	if !endedAtDeadline(capture, holdServedOnKeptLine) {
-		t.Errorf("no %q line names a passed deadline, want the hold's ask to run out its AskTimeout", holdServedOnKeptLine)
-	}
 	if !endedAtDeadline(capture, projectaccess.KeptFullMessage) {
 		t.Errorf("no %q line names a passed deadline, want the member-kind read to end at the route's bound less the reserve", projectaccess.KeptFullMessage)
 	}

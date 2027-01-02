@@ -1,6 +1,7 @@
 package projectaccesstest
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 )
 
 const (
@@ -42,20 +45,21 @@ type Server struct {
 	Token   string
 	Account StaticAccount
 
-	released     bool
-	mu           sync.Mutex
-	rows         map[string]Row
-	people       map[string]string
-	calls        int
-	projectCalls int
-	down         bool
-	projectsDown bool
-	answer       *rawAnswer
-	stall        time.Duration
-	held         map[string]bool
-	until        map[string]time.Time
-	asOf         time.Time
-	on           map[string]func()
+	released        bool
+	mu              sync.Mutex
+	rows            map[string]Row
+	people          map[string]string
+	calls           int
+	projectCalls    int
+	down            bool
+	projectsDown    bool
+	answer          *rawAnswer
+	stall           time.Duration
+	held            map[string]bool
+	holdUncheckable bool
+	releasedUntil   map[string]time.Time
+	asOf            time.Time
+	on              map[string]func()
 }
 
 type rawAnswer struct {
@@ -87,7 +91,7 @@ func newServer(t testing.TB, rows map[string]Row, people map[string]string, rele
 	}
 	s := &Server{
 		Token: "dispatch-access-" + hex.EncodeToString(bearer[:]), released: released,
-		rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, until: map[string]time.Time{},
+		rows: map[string]Row{}, people: map[string]string{}, held: map[string]bool{}, releasedUntil: map[string]time.Time{},
 		on: map[string]func(){},
 	}
 	for key, row := range rows {
@@ -181,17 +185,39 @@ func (s *Server) SetHeld(person string, held bool) {
 	s.held[person] = held
 }
 
+// SetHoldUncheckable makes the direct hold source unavailable.
+func (s *Server) SetHoldUncheckable(uncheckable bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holdUncheckable = uncheckable
+}
+
+// HoldSource supplies verdicts to an in-process broker independently of the HTTP fixture.
+func (s *Server) HoldSource(_ context.Context, person string) hold.Verdict {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	verdict := hold.Verdict{Person: person, Kind: hold.Served}
+	switch {
+	case s.holdUncheckable:
+		verdict.Kind = hold.Uncheckable
+	case s.held[person]:
+		verdict.Kind = hold.Held
+	}
+	return verdict
+}
+
+// SetNotHeldUntil sets the legacy deadline supplied by NewReleasedServer.
 func (s *Server) SetNotHeldUntil(person string, until time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if until.IsZero() {
-		delete(s.until, person)
+		delete(s.releasedUntil, person)
 		return
 	}
-	s.until[person] = until
+	s.releasedUntil[person] = until
 }
 
-func (s *Server) standing(person string) (bool, time.Time, time.Time) {
+func (s *Server) personAnswer(person string) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
@@ -199,10 +225,15 @@ func (s *Server) standing(person string) (bool, time.Time, time.Time) {
 		asOf = s.asOf.Add(time.Microsecond)
 	}
 	s.asOf = asOf
-	if s.held[person] {
-		return true, asOf, time.Time{}
+	answer := map[string]any{"member_kind": s.kindLocked(person), "as_of": asOf.Format(time.RFC3339Nano)}
+	if s.released {
+		held := s.held[person]
+		answer["held"] = held
+		if until := s.releasedUntil[person]; !held && !until.IsZero() {
+			answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
+		}
 	}
-	return false, asOf, s.until[person]
+	return answer
 }
 
 func (s *Server) SetRow(key string, row Row) {
@@ -284,12 +315,7 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_QUERY", "error": "person is required"})
 			return
 		}
-		held, asOf, until := s.standing(person)
-		answer := map[string]any{"person": person, "member_kind": s.kind(person), "held": held, "as_of": asOf.Format(time.RFC3339Nano)}
-		if !until.IsZero() {
-			answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
-		}
-		writeJSON(w, http.StatusOK, answer)
+		writeJSON(w, http.StatusOK, s.personAnswer(person))
 	case repositories:
 		row, held := s.row(repositoriesKey)
 		if !held || repositoriesKey == "" || strings.Contains(repositoriesKey, "/") {
@@ -336,6 +362,10 @@ func (s *Server) row(key string) (Row, bool) {
 func (s *Server) kind(person string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.kindLocked(person)
+}
+
+func (s *Server) kindLocked(person string) string {
 	if kind, held := s.people[person]; held && person != "" {
 		return kind
 	}

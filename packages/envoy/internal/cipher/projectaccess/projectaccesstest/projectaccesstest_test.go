@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -115,4 +116,31 @@ func TestReleasedServerAnswersEachProjectRouteAlike(t *testing.T) {
 			t.Errorf("%s counted %d project calls for the three routes, want 3", c.name, counted)
 		}
 	}
+}
+
+func TestThePersonRouteAndHoldSourceAreIndependent(t *testing.T) {
+	t.Parallel()
+	const person = "ada@example.com"
+	server := NewServer(t, nil, map[string]string{person: "full"})
+	wantVerdict := func(want hold.Kind) {
+		t.Helper()
+		if got := server.HoldSource(t.Context(), person); got.Kind != want || got.Person != person {
+			t.Fatalf("HoldSource(%s) = %+v; want kind %v for %s", person, got, want, person)
+		}
+	}
+	wantVerdict(hold.Served)
+	server.SetDown(true)
+	server.SetHeld(person, true)
+	wantVerdict(hold.Held)
+	server.SetDown(false)
+	server.SetHoldUncheckable(true)
+	wantVerdict(hold.Uncheckable)
+
+	status, answer := fixtureRequest(t, server, http.MethodGet, personPath+"?person="+person, server.Token)
+	if status != http.StatusOK || len(answer) != 2 || answer["member_kind"] != "full" || answer["as_of"] == nil {
+		t.Fatalf("the person route while the source is uncheckable = %d %v; want full with as_of", status, answer)
+	}
+	server.SetHeld(person, false)
+	server.SetHoldUncheckable(false)
+	wantVerdict(hold.Served)
 }

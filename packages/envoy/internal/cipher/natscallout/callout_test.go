@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -330,13 +333,34 @@ func TestTheHubRefusesASessionWhosePersonDispatchHolds(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	served, held := newSession(t, "ses_served", 15*time.Minute), newSession(t, "ses_held", 15*time.Minute)
-	held.answer.Held = true
-	startService(t, url, keys, Deps{Introspect: introspector(served, held)}, Decide)
+	served.answer.Person = "served@example.com"
+	served.authorize(t, native.TokenAnswer{Scope: ciphertoken.ProjectScopePerson, OnBehalfOf: "person:served@example.com"})
+	gate := hold.New(func(_ context.Context, person string) hold.Verdict {
+		if person == held.answer.Person {
+			return hold.Verdict{Kind: hold.Held, Person: person}
+		}
+		return hold.Verdict{Kind: hold.Served, Person: person}
+	})
+	base := introspector(served, held)
+	registry := metrics.New()
+	service := startService(t, url, keys, Deps{
+		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			answer, err := base(ctx, token)
+			if err != nil {
+				return answer, err
+			}
+			return oauth.HoldAnswer(answer, gate.Decide(ctx, answer.Person))
+		},
+		Metrics: NewMetrics(registry),
+	}, Decide)
 
 	_, err := connectSession(t, url, held, nil)
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted a session whose person Dispatch holds")
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted a session whose person the sign-in service holds")
 	_, err = connectSession(t, url, served, nil)
-	require.NoError(t, err, "the hub refused a session whose person Dispatch does not hold")
+	require.NoError(t, err, "the hub refused a session whose person the sign-in service does not hold")
+	service.Close()
+	require.Equal(t, 1, refusedFor(t, registry, labelMembershipHeld))
+	require.Zero(t, refusedFor(t, registry, labelBudget))
 }
 
 func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T) {

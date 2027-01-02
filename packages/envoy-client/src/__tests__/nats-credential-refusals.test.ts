@@ -97,6 +97,92 @@ describe("keepNatsCredential with a refused live token", () => {
     }
   });
 
+  test("two refusals during a hold discard nothing: the token in hand is presented at each dial until another lands, and the hold's trades come at most once per retry wait", async () => {
+    const wire = { open: 0 };
+    const realFetch = globalThis.fetch;
+    const countedFetch = async (...args: Parameters<typeof fetch>): Promise<Response> => {
+      wire.open += 1;
+      try {
+        return await realFetch(...args);
+      } finally {
+        wire.open -= 1;
+      }
+    };
+    globalThis.fetch = Object.assign(countedFetch, { preconnect: realFetch.preconnect });
+    const second = async (): Promise<void> => {
+      await turnsUntil("no trade on the wire", () => wire.open === 0);
+      jest.advanceTimersByTime(1_000);
+      for (let turns = 0; turns < 5; turns += 1) await turn();
+    };
+    let stop = () => {};
+    try {
+      const broker = stubBroker(600);
+      const env = podEnvironment(broker.url);
+      const { credential, dropped } = askedOf(brokerNatsCredential(env, "ses_held"));
+      const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+      const state = () => `${broker.state.trades} trades, ${broker.state.minted.length} minted`;
+      await credential.ready();
+      const presented = (nonce: string) =>
+        (credential.authenticator(nonce) as { auth_token: string } | undefined)?.auth_token;
+      const first = presented("nonce-1");
+      expect(first).toBeDefined();
+      stop = keepNatsCredential(fake.connection, credential, () => {});
+      broker.state.held = true;
+      fake.push("error", VIOLATION);
+      fake.push("error", VIOLATION);
+      await readerAtRest(fake);
+      expect(dropped.length).toBe(1);
+      jest.advanceTimersByTime(1);
+      await turnsUntil(
+        "the trade that the second refusal asks for",
+        () => broker.state.trades === 2,
+        { state }
+      );
+      await credential.ready();
+      expect(
+        presented("nonce-2"),
+        "the second refusal during a hold discarded the live token: the next dial presents nothing"
+      ).toBe(first);
+      const headers = await brokerCredential(env, "ses_held").headers(
+        "GET",
+        "http://listener.test/"
+      );
+      expect(headers["Authorization"]).toBe(`DPoP ${first}`);
+
+      for (let at = 0; at < 180; at += 1) {
+        await second();
+        expect(presented(`nonce-held-${at}`), `the dial ${at + 1} s into the hold`).toBe(first);
+      }
+      const held = broker.state.trades - 2;
+      const told = `${held} trades in three minutes of hold: the retry wait, 15 s doubling to 60 s with no jitter that brings a trade sooner, allows at most 4, at 15, 45, 105 and 165 s`;
+      expect(held, told).toBeLessThanOrEqual(4);
+      expect(
+        held,
+        `the hold stopped the trades that see its release. ${told}`
+      ).toBeGreaterThanOrEqual(3);
+      expect(broker.state.minted.length).toBe(1);
+
+      broker.state.held = false;
+      expect(presented("nonce-released"), "the dial after the release").toBe(first);
+      await turnsUntil(
+        "the token traded after the release, and a reconnect with it",
+        () => broker.state.minted.length >= 2 && fake.reconnects.length > 0,
+        {
+          state,
+          each: () => {
+            if (wire.open === 0) jest.advanceTimersByTime(1_000);
+          },
+        }
+      );
+      const after = presented("nonce-after");
+      expect(after).not.toBe(first);
+      expect(broker.state.minted.slice(1).map((one) => one.value)).toContain(after ?? "");
+    } finally {
+      stop();
+      globalThis.fetch = realFetch;
+    }
+  });
+
   test("the warning repeated after a drop says no token is dropped again until the connection is back", async () => {
     let generation = 0;
     let expiresAt = Date.now() + 10 * 3_600_000;
@@ -281,11 +367,14 @@ describe("keepNatsCredential with a refused live token", () => {
     }
   });
 
-  test("a token dropped while the broker is away is presented no more", async () => {
+  test("a token dropped while the broker is away is presented until another lands", async () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
     await credential.ready();
-    credential.authenticator("nonce-1");
+    const first = broker.state.minted[0]?.value;
+    expect(first).toBeDefined();
+    expect(credential.authenticator("nonce-1")).toMatchObject({ auth_token: first });
+    const expiresAt = credential.expiresAt().getTime();
     const fake = fakeConnection(() => {});
     const stop = keepNatsCredential(fake.connection, credential, () => {});
     try {
@@ -295,8 +384,8 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turnsUntil("traded after the drop", () => broker.state.trades > 1);
-      expect(credential.authenticator("nonce-2")).toBeUndefined();
-      expect(credential.expiresAt().getTime()).toBe(0);
+      expect(credential.authenticator("nonce-2")).toMatchObject({ auth_token: first });
+      expect(credential.expiresAt().getTime()).toBe(expiresAt);
     } finally {
       stop();
     }

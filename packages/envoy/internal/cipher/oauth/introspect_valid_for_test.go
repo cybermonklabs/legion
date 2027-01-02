@@ -1,8 +1,12 @@
 package oauth_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -39,8 +43,8 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := f.introspected(t, row.token)
-			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 6 {
-				t.Fatalf("a newly minted %s token = %+v, want active with valid_for 6", row.name, answer)
+			if !answer.Active || answer.Held || answer.ValidFor == nil || *answer.ValidFor != 6 || answer.NotHeldUntil != 0 {
+				t.Fatalf("a newly minted %s token = %+v, want active and served with valid_for 6", row.name, answer)
 			}
 		})
 	}
@@ -62,10 +66,16 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 
 	d.hold(person)
 	answer = f.introspected(t, machine)
-	if !answer.Active || !answer.Held || answer.Thumbprint != thumbprint(t, key) || answer.ValidFor == nil || *answer.ValidFor != 6 {
+	if !answer.Active || !answer.Held || answer.Thumbprint != thumbprint(t, key) || answer.ValidFor == nil || *answer.ValidFor != 6 || answer.NotHeldUntil != 0 {
 		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 6: a hold revokes nothing", answer)
 	}
-	d.refuseAccount()
+	d.standIn.SetDown(true)
+	d.standIn.SetHeld(person, false)
+	answer = f.introspected(t, machine)
+	if !answer.Active || answer.Held || answer.Thumbprint != thumbprint(t, key) || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("the original machine token after release during a Dispatch outage = %+v, want active, served, its original key and valid_for 6", answer)
+	}
+	d.standIn.SetHoldUncheckable(true)
 	answer, err := f.provider.IntrospectAs(context.Background(), machine, testReader)
 	var uncheckable *oauth.HoldUncheckableError
 	if !errors.As(err, &uncheckable) || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
@@ -73,8 +83,36 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	}
 	answer = f.introspected(t, read)
 	if !answer.Active || answer.Person != "" || answer.Service != readService || answer.ValidFor == nil || *answer.ValidFor != 6 {
-		t.Fatalf("the personless control while Dispatch refuses the broker = %+v, want its live service identity and valid_for 6", answer)
+		t.Fatalf("the personless control while holds cannot be checked = %+v, want its live service identity and valid_for 6", answer)
 	}
+}
+
+func introspectWithoutHoldDeadline(t *testing.T, rig *ciphertest.Rig, token string) oauthwire.Introspection {
+	t.Helper()
+	form := url.Values{"token": {token}}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, rig.URL+"/v1/oauth/introspect", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+rig.ListenerToken)
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var wire json.RawMessage
+	if err := json.NewDecoder(response.Body).Decode(&wire); err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("introspection = %d %s, %v; want a successful JSON response", response.StatusCode, wire, err)
+	}
+	if bytes.Contains(wire, []byte(`"not_held_until"`)) {
+		t.Fatalf("introspection contains the retired not_held_until field: %s", wire)
+	}
+	var answer oauthwire.Introspection
+	if err := json.Unmarshal(wire, &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer
 }
 
 // If this test fails because it is brittle, delete it.
@@ -103,12 +141,11 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		d.configure(c)
 		c.IntrospectionNow = func() time.Time { return moment }
 	})
-	d.standIn.SetNotHeldUntil(person, moment.Add(2800*time.Millisecond))
 	ada := f.devBoxToken(t, newKey(t), person)
 	expiring := f.devBoxToken(t, newKey(t), servedBob)
 	capped := f.devBoxToken(t, newKey(t), servedBob)
 	for token, expires := range map[string]time.Time{
-		ada: moment.Add(time.Hour), expiring: moment.Add(5600 * time.Millisecond), capped: moment.Add(time.Hour),
+		ada: moment.Add(3600 * time.Millisecond), expiring: moment.Add(5600 * time.Millisecond), capped: moment.Add(time.Hour),
 	} {
 		_, signature, _ := strings.Cut(token, ".")
 		if tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
@@ -120,7 +157,7 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 	rows := []struct {
 		name, token, validFor string
 	}{
-		{"ada, served until 2.8 s on", ada, "2"},
+		{"ada's token expiring 3.6 s on", ada, "2"},
 		{"bob's token expiring 5.6 s on", expiring, "4"},
 		{"bob's token expiring an hour on", capped, "6"},
 		{"ada again", ada, "2"},
@@ -231,51 +268,52 @@ func TestTheBrokerRigUsesItsAccessClockForIssuedAndIntrospectedExpiry(t *testing
 		t.Fatalf("introspection = %+v, want active with exp %d and valid_for 6", answer, want.Unix())
 	}
 	selected.Advance(14 * time.Second)
-	answer = rig.Introspect(t, token)
+	answer = introspectWithoutHoldDeadline(t, rig, token)
 	if !answer.Active || answer.ExpiresAt != want.Unix() || answer.ValidFor == nil || *answer.ValidFor != 5 {
 		t.Fatalf("introspection after fourteen selected seconds = %+v, want active with exp %d and valid_for 5", answer, want.Unix())
 	}
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		ciphertest.ExchangeProject: {Visibility: "private", Owner: ciphertest.ExchangePerson},
 	}, map[string]string{ciphertest.ExchangePerson: projectaccess.MemberFull})
-	deadline := selected.Now().Add(5 * time.Second)
-	dispatch.SetNotHeldUntil(ciphertest.ExchangePerson, deadline)
+	heldExpiry := selected.Now().Add(20 * time.Second)
 	heldRig := ciphertest.NewRig(t, ciphertest.WithAccessLifetime(20*time.Second),
-		ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, nil), ciphertest.WithAccessClock(selected))
+		ciphertest.WithDispatchAccess(dispatch.URL, dispatch.Account, nil), ciphertest.WithHoldSource(dispatch.HoldSource), ciphertest.WithAccessClock(selected))
 	heldForm := exchangeForm(heldRig.MintSubjectToken(t, ciphertest.ExchangeAccount, "access-clock-held-pod"), oauthwire.SubjectTokenTypeKubernetes, ciphertest.ExchangeSession)
 	heldResult := postToken(heldRig.URL+"/v1/oauth/token", heldForm, dpopProof(t, newKey(t), heldRig.URL+"/v1/oauth/token"))
 	if heldResult.err != nil {
 		t.Fatal(heldResult.err)
 	}
 	heldToken := accessTokenOf(t, heldResult.status, heldResult.body)
-	if answer := heldRig.Introspect(t, heldToken); !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 5 {
-		t.Fatalf("held-rig introspection before deadline = %+v, want active with valid_for 5", answer)
+	if answer := heldRig.Introspect(t, heldToken); !answer.Active || answer.Held || answer.ExpiresAt != heldExpiry.Unix() || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("the rig with a serving hold source = %+v, want active with exp %d and valid_for 6", answer, heldExpiry.Unix())
 	}
-	selected.Set(deadline)
-	if answer := heldRig.Introspect(t, heldToken); !answer.Active || answer.Held || answer.NotHeldUntil != oauthwire.NotHeldUntilPassed || answer.ValidFor == nil || *answer.ValidFor != 0 {
-		t.Fatalf("held-rig introspection at deadline = %+v, want active with not_held_until %d and valid_for 0", answer, oauthwire.NotHeldUntilPassed)
+	dispatch.SetHeld(ciphertest.ExchangePerson, true)
+	selected.Set(heldExpiry.Add(-6 * time.Second))
+	answer = introspectWithoutHoldDeadline(t, heldRig, heldToken)
+	if !answer.Active || !answer.Held || answer.ExpiresAt != heldExpiry.Unix() || answer.ValidFor == nil || *answer.ValidFor != 5 {
+		t.Fatalf("the rig with a held token six seconds before expiry = %+v, want active and held with valid_for 5", answer)
+	}
+	selected.Set(heldExpiry)
+	if answer := heldRig.Introspect(t, heldToken); !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 0 {
+		t.Fatalf("the held token at expiry = %+v, want active and held with explicit valid_for 0", answer)
 	}
 }
 
 func TestLiveIntrospectionEmitsAtMostSixSeconds(t *testing.T) {
 	t.Parallel()
 	moment := time.Now().Add(time.Hour).Truncate(time.Second)
-	d := newHoldDispatch(t, nil, person)
 	f := newExchangeFixture(t, func(c *oauth.Config) {
-		d.configure(c)
 		c.IntrospectionNow = func() time.Time { return moment }
 	})
 	token := f.devBoxToken(t, newKey(t), person)
 	_, signature, _ := strings.Cut(token, ".")
 	for _, row := range []struct {
-		name         string
-		expires      time.Time
-		holdDeadline time.Time
-		want         int64
+		name    string
+		expires time.Time
+		want    int64
 	}{
-		{"unconstrained", moment.Add(time.Hour), time.Time{}, 6},
-		{"expiry", moment.Add(5 * time.Second), time.Time{}, 4},
-		{"hold", moment.Add(time.Hour), moment.Add(3 * time.Second), 3},
+		{"unconstrained", moment.Add(time.Hour), 6},
+		{"expiry", moment.Add(5 * time.Second), 4},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
@@ -283,8 +321,6 @@ func TestLiveIntrospectionEmitsAtMostSixSeconds(t *testing.T) {
 				where signature = $1`, signature, row.expires); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("set the token's stored expiry: %v", err)
 			}
-			d.standIn.SetNotHeldUntil(person, row.holdDeadline)
-			d.pastCache()
 			answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
 			if err != nil {
 				t.Fatal(err)

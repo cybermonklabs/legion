@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (ts *testServer) replica(t *testing.T, adjust func(*oauth.Config), holdGate *hold.Gate) string {
@@ -38,12 +36,6 @@ func (ts *testServer) replica(t *testing.T, adjust func(*oauth.Config), holdGate
 	deps.Hold = holdGate
 	api.Register(mux, deps)
 	return srv.URL
-}
-
-func secondGate(ts *testServer, dispatchURL string, account *brokerAccount) (*projectaccess.Client, *hold.Gate) {
-	access := projectaccess.New(dispatchURL, account, nil)
-	access.Keep(ts.Store, nil, nil)
-	return access, hold.New(hold.Config{Access: access})
 }
 
 func introspectAt(t *testing.T, client *http.Client, base, bearer, token string) oauthwire.Introspection {
@@ -132,7 +124,9 @@ func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900Millise
 
 func revokedTokenIsLastAcceptedWithinTenSeconds(t *testing.T, delay time.Duration) {
 	b := newHoldBroker(t)
-	access, gate := secondGate(b.testServer, b.dispatch.URL, &brokerAccount{bearer: b.dispatch.Token})
+	access := projectaccess.New(b.dispatch.URL, b.dispatch.Account, nil)
+	access.Keep(b.Store, nil, nil)
+	gate := hold.New(b.dispatch.HoldSource)
 	second := b.replica(t, func(c *oauth.Config) {
 		c.Exchange.Projects, c.Exchange.Hold = access, gate
 		c.IntrospectionNow = func() time.Time { return time.Now().Add(time.Second) }
@@ -251,8 +245,8 @@ checking:
 func TestIntrospectionReadsThePrimaryIncludingHolds(t *testing.T) {
 	t.Parallel()
 	b := newHoldBroker(t)
-	access, gate := secondGate(b.testServer, "http://"+testport.Refused(t), &brokerAccount{bearer: b.dispatch.Token})
-	second := b.replica(t, func(c *oauth.Config) { c.Exchange.Projects, c.Exchange.Hold = access, gate }, gate)
+	gate := hold.New(b.dispatch.HoldSource)
+	second := b.replica(t, func(c *oauth.Config) { c.Exchange.Hold = gate }, gate)
 	ada := b.login(t, heldAda, "primary-read-host")
 	token := b.exchangeFor(t, ada, "ses-primary-read")
 	transport := &http.Transport{}
@@ -267,17 +261,11 @@ func TestIntrospectionReadsThePrimaryIncludingHolds(t *testing.T) {
 		}
 	}
 	expect(b.URL, "first", "before any hold", false)
-	if err := b.access.AwaitKept(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	expect(second, "second", "before any hold, from the standing the first kept", false)
+	expect(second, "second", "before any hold", false)
 
-	b.dispatch.SetHeld(heldAda, true)
-	expect(b.URL, "first", "once Dispatch holds her, inside its cache of Dispatch's answer", false)
-	expect(second, "second", "once Dispatch holds her, before the first asked again", false)
-	b.clock.pastCache()
-	expect(b.URL, "first", "past its cache", true)
-	expect(second, "second", "from the standing the first kept past its cache", true)
+	b.hold()
+	expect(second, "second", "as soon as the source holds her", true)
+	expect(b.URL, "first", "as soon as the source holds her", true)
 
 	if status, body := b.ui(t, http.MethodPost, "/v1/launcher-credentials/"+ada.credential+"/revoke-by-approver", map[string]any{"approver": heldAda}); status != http.StatusOK {
 		t.Fatalf("revoke %s's machine login = %d: %s", heldAda, status, body)

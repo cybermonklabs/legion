@@ -1,65 +1,61 @@
 package hold
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 )
 
-func TestVerdictReadsEachCheckInTheOneOrder(t *testing.T) {
-	const ada = "ada@example.com"
-	stored := errors.New(`failed to connect to user=broker database=broker_db host=10.0.0.7: connection refused`)
-	heldWords := ada + "'s credentials are held by Dispatch; they work again when " + ada + " signs in to Dispatch, or when Dispatch can confirm " + ada + " with Google again"
-	cannot := func(reason string) string { return "whether Dispatch holds " + ada + " cannot be read: " + reason }
-	for _, c := range []struct {
+func TestVerdictRefusalUsesFixedWords(t *testing.T) {
+	const person = "ada@example.com"
+	const heldWords = "Your credentials are held by the sign-in service. Sign in to Dispatch again to end the hold. Nothing needs to be issued again."
+	const uncheckableWords = "Cipher cannot reach the sign-in service, so it cannot check holds. Nothing is revoked. Try again in a few minutes. A new sign-in does not help."
+	diagnostic := errors.New("failed to connect to user=broker database=broker_db host=10.0.0.7: connection refused")
+	for _, tc := range []struct {
 		name   string
-		err    error
 		kind   Kind
 		status int
 		code   string
 		words  string
 	}{
-		{"a person the gate serves", nil, Served, 0, "", ""},
-		{"a held answer the broker keeps", fmt.Errorf("%w: %s", errHeld, ada), Held, http.StatusForbidden, "MEMBERSHIP_HELD", heldWords},
-		{"a held answer the broker could not keep", heldUnwritten(ada, stored), HeldUnkept,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not keep Dispatch's answer that holds them")},
-		{"a held answer the broker could not keep, joined the other way round",
-			errors.Join(fmt.Errorf("%w: %s", errHeld, ada), fmt.Errorf("%w: %s: %w", errUncheckable, ada, stored)), HeldUnkept,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not keep Dispatch's answer that holds them")},
-		{"a not-held answer past its deadline", fmt.Errorf("%w: %s: %w, %s", errUncheckable, ada, errDeadlinePassed, "2026-11-16T00:05:00Z"), DeadlinePassed,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them")},
-		{"Dispatch refusing the broker's own account", fmt.Errorf("%w: %s: %w", errUncheckable, ada, fmt.Errorf("%w: dispatch answered 403", dispatchread.ErrBrokerRefused)), BrokerRefused,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("Dispatch refused the broker's own account")},
-		{"a not-held answer naming no deadline where the broker requires one", fmt.Errorf("%w: %s: %w", errUncheckable, ada, errNoDeadline), Uncheckable,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("Dispatch's answer that they are not held names no deadline, which this broker requires")},
-		{"no answer kept where the broker requires one", fmt.Errorf("%w: %s: %w", errUncheckable, ada, errNoAnswer), Uncheckable,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not ask Dispatch, and keeps no answer Dispatch gave for them")},
-		{"an error matching no sentinel", errors.New("hold: a person's hold is checked, and none was named"), Uncheckable,
-			http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", cannot("the broker could not ask Dispatch, nor read the last answer Dispatch gave")},
+		{"served", Served, 0, "", ""},
+		{"held", Held, http.StatusForbidden, "MEMBERSHIP_HELD", heldWords},
+		{"uncheckable", Uncheckable, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", uncheckableWords},
 	} {
-		kind, words := decode(c.err)
-		v := Verdict{Kind: kind, Person: ada, Err: c.err, words: words}
-		if v.Kind != c.kind {
-			t.Errorf("the Kind of %s = %d, want %d", c.name, v.Kind, c.kind)
-		}
-		status, code, words := v.Refusal()
-		if status != c.status || code != c.code || words != c.words {
-			t.Errorf("the refusal of %s = %d %q %q, want %d %q %q", c.name, status, code, words, c.status, c.code, c.words)
-		}
-		if strings.Contains(words, "user=") || strings.Contains(words, "10.0.0.7") {
-			t.Errorf("the refusal of %s says %q, which repeats the error behind it", c.name, words)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			v := Verdict{Kind: tc.kind, Person: person, Err: diagnostic}
+			status, code, words := v.Refusal()
+			if status != tc.status || code != tc.code || words != tc.words {
+				t.Errorf("Refusal() = %d %q %q, want %d %q %q", status, code, words, tc.status, tc.code, tc.words)
+			}
+			if got := v.Words(); got != tc.words {
+				t.Errorf("Words() = %q, want %q", got, tc.words)
+			}
+			if strings.Contains(words, "user=") || strings.Contains(words, "10.0.0.7") || strings.Contains(words, person) {
+				t.Errorf("Refusal() exposed a diagnostic or person in %q", words)
+			}
+		})
+	}
+
+	v := Verdict{Kind: Held, Person: person, Err: diagnostic}
+	if got := v.HeldWords(); got != heldWords {
+		t.Errorf("HeldWords() = %q, want %q", got, heldWords)
 	}
 }
 
 func TestDecideOfANilGateServes(t *testing.T) {
 	var g *Gate
-	if v := g.Decide(context.Background(), "ada@example.com"); v.Kind != Served || v.Err != nil {
-		t.Fatalf("a nil gate's Decide = %+v, want Served with no error", v)
+	for _, person := range []string{"ada@example.com", "", "  "} {
+		want := Verdict{Kind: Served, Person: person}
+		if got := g.Decide(t.Context(), person); got != want {
+			t.Errorf("a nil gate's Decide(%q) = %+v, want %+v", person, got, want)
+		}
+	}
+}
+
+func TestNewWithoutASourceReturnsNil(t *testing.T) {
+	if g := New(nil); g != nil {
+		t.Fatal("New(nil) returned a gate")
 	}
 }

@@ -8,38 +8,15 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/hold",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/clock",
-        "//packages/envoy/internal/cipher/dispatchread",
-        "//packages/envoy/internal/cipher/projectaccess",
-        "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/metrics",
-    ],
+    deps = ["//packages/envoy/internal/cipher/record"],
 )
 
 go_test(
     name = "hold_test",
     size = "small",
     srcs = [
-        "bounds_test.go",
-        "deadline_test.go",
-        "export_test.go",
         "hold_test.go",
         "verdict_internal_test.go",
     ],
     embed = [":hold"],
-    services = ["postgres"],
-    deps = [
-        "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/cipher/dispatchread",
-        "//packages/envoy/internal/cipher/projectaccess",
-        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-        "//packages/envoy/internal/cipher/store",
-        "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
-    ],
 )

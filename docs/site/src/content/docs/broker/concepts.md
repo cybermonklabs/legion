@@ -102,9 +102,10 @@ The opener, every single-flight waiter and every cached use share one deadline.
 A proof check or replay-storage wait does not restart it.
 An otherwise admissible answer with missing, invalid or exhausted validity admits nobody.
 Missing or invalid validity reports the broker unavailable. Zero is expired, without grace.
-A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
-The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
-NATS still uses those fields to bound its user's protocol expiry.
+Readers still decode `not_held_until` in answers from older brokers.
+A passed legacy deadline is treated as unavailable, and a live held token remains held.
+The absolute `exp` and legacy `not_held_until` set no local admission timer.
+NATS still uses them to bound its user's protocol expiry.
 `session_held_by_another` says that another person holds the token's session name now: a token keeps its person when the broker gives the name on.
 The person is the one that the holder acts for: for an account, the person that its exchange entry names, and for a pane, the person of its registration.
 The field is absent where the holder acts for no person, and where it is the token's own principal or the machine on which the token's person signed in.
@@ -117,7 +118,7 @@ With less than two minutes left it gets all that is left, without a draw, and th
 A request in which the hub names no time keeps a reserve of two minutes, so a token with no more than that left is refused there.
 `operator` and `topology`, sessions and ClickHouse get no draw.
 Every wait for an old login to end still counts from its maximum.
-An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+An earlier token expiry, a legacy `not_held_until` deadline or an operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
 The OAuth provider defaults to the library's wall-time access-token lifecycle.
 Tests can opt into `oauth.Config.AccessTokenNow` and use the same source for `IntrospectionNow`, `ExchangeConfig.Clock.Now`, a constructed hold gate's `Now` and its project client's `UseClock`.
@@ -131,12 +132,12 @@ The same listed resource servers can read many access tokens through `POST /v1/o
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
 One call spends the introspection address bucket once.
 One statement reads token state from the primary database, for ordinary and narrowed access tokens.
-The existing hold gate then decides once per distinct person, using the machine operator where scalar introspection does.
+With a hold source, the broker checks once per distinct person, using the machine operator where scalar introspection does.
 The ordered `results` array contains one `answer` or `error` per input position, duplicates included.
 A token that `BROKER_EXCHANGE_INTROSPECTORS` binds to other callers is `{"active":false}` at its position, as on the scalar route.
 An answer is the full scalar introspection body, including `valid_for`.
 An error contains the scalar refusal's `status`, `code` and safe `message`.
-An uncheckable hold stays `503 HOLD_UNCHECKABLE`, not inactive.
+A hold check that cannot decide returns `503 HOLD_UNCHECKABLE`.
 If the shared database statement fails, the whole call returns `503 DATABASE_UNAVAILABLE` with no partial results.
 The broker never echoes the tokens or tries refresh-token storage.
 This endpoint adds no NATS credential source and changes no consumer renewal path.
@@ -189,9 +190,8 @@ So renaming an issuer keeps the stored evidence's meaning, and a stored issuer t
 The ordinary session-name claim still belongs to the subject account, never the daemon account.
 The subject's current entry supplies its person or service identity; the daemon's person does not
 become the subject's owner.
-The broker checks the subject's person hold, project visibility and fixed session name as it
-checks them for the subject pod's own trade.
-The hold and visibility checks finish before issuance opens a transaction.
+As for the subject pod's own trade, the broker checks the subject's project visibility and fixed session name.
+It checks visibility and any hold on the subject's person before the token-storage transaction.
 The transaction locks the permanent registration and refuses issuance if its verified account no longer identifies the subject principal those checks admitted, or its verified issuer changed.
 
 The issued token has `sub` and `session` equal to the subject and
@@ -2272,24 +2272,23 @@ nothing but the grants it asks for.
 A session that traded as its machine before its person ran `agent-secrets login` there keeps
 writing under its name once it trades as the person.
 A person's sign-in is admitted under a live name the machine account its actor token proves holds,
-where that machine's own trade under the name would be granted now: its entry, the session its
-entry fixes, the hold of the person its entry names and that person's sight of its project
+where that machine's own trade under the name would be granted. The broker checks the entry, the
+session it fixes, the person's project access and any hold on that person
 (`packages/envoy/internal/cipher/oauth/exchange.go`, `actingMachine`).
 The admission takes nothing: the machine account keeps holding the name, each admitted token
 carries that hold forward as the machine's own token would, the machine's own trades under it go on
 passing, and no token minted under it before is revoked or narrowed.
-The machine's authorization is read at each trade and not again until the next, so what a trade
-admitted this way mints under the name, its token or its approve grant and the tokens minted for
-that grant, ends within five minutes of that read, and no later than the moment Dispatch serves the
-person the machine's entry names until: a hold of that person, or their loss of the project,
-reaches the session at its next trade.
+The broker checks the machine's authorization at each trade. The trade's token, its approve grant
+and any token minted from that grant end within five minutes of that check. At the next trade the
+broker checks the person's project access and any hold again.
 That bound is not on the person's own launcher credential, which every ordinary sign-in trade
 mints to the sign-in's expiry, admitted or not, and a read trade reads without minting: it is
 theirs, and it enrols nothing under the machine's name, since an enrollment's claim of a name
 carries no machine and is refused one another principal holds.
-Where that person's hold or project cannot be decided, as when Dispatch cannot be asked and the
-broker cannot read the standing it kept, the trade is refused `temporarily_unavailable`, and the
-client trades again; only a failed read of the name's holder is `server_error`.
+Where that person's project cannot be decided, for example while Dispatch cannot be asked and the
+broker cannot read the answer it kept, the trade is refused `temporarily_unavailable`, and the
+client trades again. A configured hold check can also refuse the trade. A failed read of the
+name's holder is `server_error`.
 It is account-wide, not one person's or one machine's: every person whose sign-in proves a machine
 of that account, at a trade where that machine's own trade would be granted, is admitted the same
 way, and none of them can exclude another or the machine.
@@ -2363,35 +2362,25 @@ Envoy hub: the hub and the Envoy listener take it as the session, and Dispatch r
 and refuses every write it makes (`SIGN_IN_REQUIRED`).
 The listener records such a session's principal as the fleet's service, which every box of that
 fleet shares, and its handover and successor-reply fences compare that principal.
-The holder's Dispatch hold is enforced at the trade, at the Envoy hub and at the broker's session
-routes, not at Dispatch.
-While Dispatch holds the name's holder, the trade is refused (the broker asks Dispatch about the
-holder only once the trade's key matches, so a trade without the key gets the plain refusal of a
-held name, whether or not Dispatch can be asked); every token the rule minted under that holder's
-name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
-they refuse the person's own tokens; and the enrollment's own session routes refuse the held
-person.
-Where a machine holds the name, the trade and those tokens are held to the Dispatch hold of the
-person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
-trade, the person of the pane's registration, whatever becomes of the entry.
-Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
-The person whose hold counts is also the one whose member kind the word `member` in the rights of
-such a token states, where the trade asks for that word.
+A broker with a hold source checks the session name's holder only after the trade proves the enrolled key.
+A trade without that key gets the ordinary refusal for a name another principal holds.
+A held person cannot make that trade or use the enrollment's own session routes.
+Introspection reports tokens minted under that holder's name as held, which the NATS auth service and the Envoy listener refuse as they refuse the person's own tokens.
+If a machine holds the name, the hold check uses the person that machine acts for: the one its
+exchange entry names or, for a name it took in a pane's trade, the person of the pane's registration.
+That same person supplies the token's `member` kind when the trade asks for it.
+A machine that acts for nobody has no person to check.
 All this keeps the name only for as long as its binding stands, which is until 90 days after the last
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
-Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
-Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
-person's own token minted before a hold can; it writes nothing there.
-The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
-alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
-instead, and each use refuses a held person, and one the hold cannot decide.
+The token can read Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), even if the broker reports it held.
+Its enrollment renews through a hold or a Dispatch outage. The broker checks the hold again
+when the enrollment is used and refuses use while the person is held or the check cannot decide.
+The broker ships without a hold source.
 The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
 and declared handovers keep the rules above.
-A name whose binding has run out while its holder's enrollment of it is still live is renewed for the
-holder by such a trade, not taken by the trader, unless Dispatch holds the person, until the sweep
-deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
-takes it.
+With a live enrollment, such a trade renews a lapsed binding for its holder unless a hold check refuses it.
+Once the sweep deletes the lapsed row (`oauthstore/store.go`), the next claim takes the name.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
 lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends

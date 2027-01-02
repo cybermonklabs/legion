@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -21,14 +20,8 @@ import (
 
 const servedBob = "bob@example.com"
 
-func heldWords(person string) string {
-	return person + "'s credentials are held by Dispatch; they work again when " + person +
-		" signs in to Dispatch, or when Dispatch can confirm " + person + " with Google again"
-}
-
-func unkeptWords(person string) string {
-	return "whether Dispatch holds " + person + " cannot be read: the broker could not keep Dispatch's answer that holds them"
-}
+const heldWords = "Sign in to Dispatch again to end the hold."
+const uncheckableWords = "sign-in service"
 
 const refusedAccount = "Dispatch refused the broker's own account token"
 
@@ -53,17 +46,6 @@ type holdDispatch struct {
 	ahead   atomic.Int64
 }
 
-// countingKeeper still reads the counts once its store is closed, as a broker does that can keep no
-// answer: without the counts, which are in the database of the tokens, it makes no trade at all.
-type countingKeeper struct {
-	*store.Store
-	counts *store.Store
-}
-
-func (k countingKeeper) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
-	return k.counts.AccessCounts(ctx, names)
-}
-
 func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people ...string) *holdDispatch {
 	t.Helper()
 	kinds := map[string]string{}
@@ -74,18 +56,9 @@ func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people
 	d.account = &brokerAccount{bearer: d.standIn.Token}
 	d.access = projectaccess.New(d.standIn.URL, d.account, nil)
 	d.access.UseClock(d.now)
-	databaseURL := storetest.URL(t)
-	open := func() *store.Store {
-		st, err := store.Open(context.Background(), databaseURL)
-		if err != nil {
-			t.Fatalf("open the gate's store: %v", err)
-		}
-		t.Cleanup(st.Close)
-		return st
-	}
-	d.store = open()
-	d.access.Keep(countingKeeper{Store: d.store, counts: open()}, nil, nil)
-	d.gate = hold.New(hold.Config{Access: d.access, Now: d.now})
+	d.store = storetest.Open(t)
+	d.access.Keep(d.store, nil, nil)
+	d.gate = hold.New(d.standIn.HoldSource)
 	return d
 }
 
@@ -98,15 +71,7 @@ func (d *holdDispatch) configure(c *oauth.Config) {
 
 func (d *holdDispatch) pastCache() { d.ahead.Add(int64(projectaccess.CacheTTL + time.Second)) }
 
-func (d *holdDispatch) hold(person string) {
-	d.standIn.SetHeld(person, true)
-	d.pastCache()
-}
-
-func (d *holdDispatch) loseStore() {
-	d.store.Close()
-	d.pastCache()
-}
+func (d *holdDispatch) hold(person string) { d.standIn.SetHeld(person, true) }
 
 func (d *holdDispatch) refuseAccount() {
 	d.account.refused.Store(true)
@@ -149,23 +114,25 @@ func TestHeldMachineLoginTokenExchangeIsRefused(t *testing.T) {
 
 	before := f.count(t, "oauth_access_tokens")
 	status, body := trade(adaToken, "ada-devbox", adaKey)
-	expectTrade(t, "ada's machine token trade while Dispatch holds her", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(person))
+	expectTrade(t, "ada's machine token trade while she is held", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords)
 	expectNothingMinted(t, f, "ada's refused trade", before)
 	if _, err := f.pool.Exec(context.Background(), `update launcher_credentials set revoked_at = now() where id = $1`, ended); err != nil {
 		t.Fatalf("revoke ada's second machine login: %v", err)
 	}
 	status, body = trade(endedToken, "ada-ended-devbox", endedKey)
-	expectTrade(t, "the trade of ada's ended machine login while Dispatch holds her", status, body, http.StatusBadRequest, "invalid_grant",
+	expectTrade(t, "the trade of ada's ended machine login while she is held", status, body, http.StatusBadRequest, "invalid_grant",
 		"The machine login the subject token belongs to has ended.")
 	status, body = trade(bobToken, "bob-devbox", bobKey)
 	expectTrade(t, "bob's machine token trade", status, body, http.StatusOK, "", "")
 
-	d.loseStore()
+	d.standIn.SetHoldUncheckable(true)
+	before = f.count(t, "oauth_access_tokens")
 	status, body = trade(adaToken, "ada-devbox", adaKey)
-	expectTrade(t, "ada's machine token trade while the broker can keep no answer", status, body, http.StatusInternalServerError, "server_error", unkeptWords(person))
-	status, body = trade(bobToken, "bob-devbox", bobKey)
-	expectTrade(t, "bob's machine token trade while the broker can keep no answer", status, body, http.StatusOK, "", "")
+	expectTrade(t, "ada's machine token trade when the hold cannot be checked", status, body, http.StatusInternalServerError, "server_error", uncheckableWords)
+	expectNothingMinted(t, f, "ada's uncheckable trade", before)
 
+	d.standIn.SetHoldUncheckable(false)
+	d.standIn.SetHeld(person, false)
 	d.refuseAccount()
 	status, body = trade(adaToken, "ada-devbox", adaKey)
 	expectTrade(t, "ada's machine token trade while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
@@ -178,37 +145,43 @@ func TestHeldPersonSignInTradeIsRefused(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)
 	f := newSignInFixtureWith(t, d.configure)
-	trade := func(login, session string, key *ecdsa.PrivateKey) (int, map[string]any) {
+	trade := func(login, session string, key *ecdsa.PrivateKey, member bool) (int, map[string]any) {
 		t.Helper()
-		return f.exchange(t, signInForm(
+		form := signInForm(
 			f.personToken(t, login, deviceAudience, true, signInDomain),
 			f.machineToken(t, signInMachine, machineAudience, true),
-			session), key)
+			session)
+		if member {
+			form.Set(oauthwire.FormMember, "true")
+		}
+		return f.exchange(t, form, key)
 	}
 	adaKey, bobKey, revokedKey := newKey(t), newKey(t), newKey(t)
 	f.revoke(t, revokedKey)
 	d.hold(person)
 
 	before := f.count(t, "oauth_access_tokens")
-	status, body := trade(person, "ada-box-1", adaKey)
-	expectTrade(t, "ada's sign-in trade while Dispatch holds her", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(person))
+	status, body := trade(person, "ada-box-1", adaKey, false)
+	expectTrade(t, "ada's sign-in trade while she is held", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords)
 	expectNothingMinted(t, f.exchangeFixture, "ada's refused sign-in trade", before)
-	status, body = trade(person, "ada-box-2", revokedKey)
-	expectTrade(t, "ada's sign-in trade of a box key she revoked, while Dispatch holds her", status, body, http.StatusBadRequest, "invalid_grant", "agent-secrets login")
-	status, body = trade(servedBob, "bob-box-1", bobKey)
+	status, body = trade(person, "ada-box-2", revokedKey, false)
+	expectTrade(t, "ada's sign-in trade of a revoked box key while she is held", status, body, http.StatusBadRequest, "invalid_grant", "agent-secrets login")
+	status, body = trade(servedBob, "bob-box-1", bobKey, false)
 	expectTrade(t, "bob's sign-in trade", status, body, http.StatusOK, "", "")
 
-	d.loseStore()
-	status, body = trade(person, "ada-box-1", adaKey)
-	expectTrade(t, "ada's sign-in trade while the broker can keep no answer", status, body, http.StatusInternalServerError, "server_error", unkeptWords(person))
-	status, body = trade(servedBob, "bob-box-1", bobKey)
-	expectTrade(t, "bob's sign-in trade while the broker can keep no answer", status, body, http.StatusOK, "", "")
+	d.standIn.SetHoldUncheckable(true)
+	before = f.count(t, "oauth_access_tokens")
+	status, body = trade(person, "ada-box-1", adaKey, false)
+	expectTrade(t, "ada's sign-in trade when the hold cannot be checked", status, body, http.StatusInternalServerError, "server_error", uncheckableWords)
+	expectNothingMinted(t, f.exchangeFixture, "ada's uncheckable sign-in trade", before)
 
+	d.standIn.SetHoldUncheckable(false)
+	d.standIn.SetHeld(person, false)
 	d.refuseAccount()
-	status, body = trade(person, "ada-box-1", adaKey)
-	expectTrade(t, "ada's sign-in trade while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
-	status, body = trade(servedBob, "bob-box-1", bobKey)
-	expectTrade(t, "bob's sign-in trade while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
+	status, body = trade(person, "ada-box-1", adaKey, true)
+	expectTrade(t, "ada's sign-in asking for her member kind while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
+	status, body = trade(servedBob, "bob-box-1", bobKey, true)
+	expectTrade(t, "bob's sign-in asking for his member kind while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -228,19 +201,23 @@ func TestHeldExchangeEntryIsRefused(t *testing.T) {
 
 	before := f.count(t, "oauth_access_tokens")
 	status, body := f.exchange(t, adaPod, adaKey)
-	expectTrade(t, "the trade of a pod whose entry names ada, while Dispatch holds her", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(person))
+	expectTrade(t, "the trade of a pod whose entry names ada while she is held", status, body, http.StatusBadRequest, oauthwire.MembershipHeld, heldWords)
 	expectNothingMinted(t, f, "the refused pod's trade", before)
 	status, body = f.exchange(t, otherPod, otherKey)
 	expectTrade(t, "the trade of a pod whose entry names "+otherPerson, status, body, http.StatusOK, "", "")
 	status, body = f.exchange(t, readPod, readKey)
 	expectTrade(t, "the trade of a pod whose entry names no person", status, body, http.StatusOK, "", "")
 
-	d.loseStore()
+	d.standIn.SetHoldUncheckable(true)
+	before = f.count(t, "oauth_access_tokens")
 	status, body = f.exchange(t, adaPod, adaKey)
-	expectTrade(t, "the trade of ada's pod while the broker can keep no answer", status, body, http.StatusInternalServerError, "server_error", unkeptWords(person))
-	status, body = f.exchange(t, otherPod, otherKey)
-	expectTrade(t, "the trade of "+otherPerson+"'s pod while the broker can keep no answer", status, body, http.StatusOK, "", "")
+	expectTrade(t, "the trade of ada's pod when the hold cannot be checked", status, body, http.StatusInternalServerError, "server_error", uncheckableWords)
+	expectNothingMinted(t, f, "the pod's uncheckable trade", before)
+	status, body = f.exchange(t, readPod, readKey)
+	expectTrade(t, "the trade of a personless pod when holds cannot be checked", status, body, http.StatusOK, "", "")
 
+	d.standIn.SetHoldUncheckable(false)
+	d.standIn.SetHeld(person, false)
 	d.refuseAccount()
 	status, body = f.exchange(t, adaPod, adaKey)
 	expectTrade(t, "the trade of ada's pod while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)

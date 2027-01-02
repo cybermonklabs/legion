@@ -2,8 +2,8 @@ kind: Changed
 body: |-
   At a sign-in at the hub, the auth service no longer asks what kind of member a person is whose token
   says `full`. It takes the word `member` as the token has it, so a sign-in waits no longer for that
-  answer, and the reason `member_limited` is gone from `broker_nats_callout_decisions_total`. Whether
-  Dispatch holds the person is still asked at each sign-in. When somebody becomes a restricted member,
+  answer, and the reason `member_limited` is gone from `broker_nats_callout_decisions_total`.
+  When somebody becomes a restricted member,
   Dispatch tells the broker, and that ends their tokens and, where `BROKER_NATS_SERVER_NAMES` is set,
   their connections within ten seconds.
 

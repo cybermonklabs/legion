@@ -351,33 +351,25 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	t.Parallel()
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull})
-	dispatch.SetNotHeldUntil(person, time.Now().Add(time.Hour))
-	settings := []string{offersNative, startsOnNative, "BROKER_HOLD_REQUIRES_DEADLINE=true", "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
+	settings := []string{offersNative, startsOnNative, "BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n"))}
 	s.start(t, settings)
 	p := s.session(t, "ses_on_native")
-	token, _, _ := p.token(t, s.brokers[0])
-	s.start(t, settings)
-	kept := connectTo(t, s.databaseURL)
-	for _, table := range []string{"person_standing", "person_member_kind"} {
-		testwait.Eventually(t, table+" to forget Dispatch's answer about the person, since a kept one lets the session in", func() bool {
-			forgotten, err := kept.Exec(t.Context(), `delete from `+table)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return forgotten.RowsAffected() > 0
-		})
+	token, path, problem := p.token(t, s.brokers[0])
+	if path != "native" || problem != "" {
+		t.Fatalf("the token names path %q and problem %q, want native with no problem", path, problem)
 	}
+	s.start(t, settings)
 	dispatch.SetStall(time.Minute)
 	asked, counted := dispatch.Calls(), s.reads(t)
-	p.refused(t, token, "while Dispatch does not say whether its person is held")
-	if dispatch.Calls() == asked {
-		t.Fatal("the sign-in asked Dispatch nothing, so it proves nothing")
+	p.admitted(t, token, "native").Close()
+	if calls := dispatch.Calls() - asked; calls != 0 {
+		t.Errorf("the NATS sign-in made %d Dispatch calls, want none", calls)
 	}
 	if ok := s.reads(t)["token ok"] - counted["token ok"]; ok != 1 {
-		t.Errorf("a sign-in that waits on Dispatch raised token's ok by %v, want 1", ok)
+		t.Errorf("the NATS sign-in raised token's ok count by %v, want 1", ok)
 	}
-	s.requireNoFailedRead(t, "after a sign-in that waited on Dispatch")
+	s.requireNoFailedRead(t, "after a sign-in with Dispatch stalled")
 }
 
 func TestOneSlowReadCountsBesideThoseThatAreAnswered(t *testing.T) {

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -372,9 +371,8 @@ func nextWatch(due, start time.Time, interval time.Duration) time.Time {
 // which watchReadBound ends, and the values are read on watch, the entry's own context, beside the
 // readings that follow.
 //
-// The hold is asked about the person the entry knows, operator, whatever becomes of the connection
-// read: a read that cannot ask Dispatch fails in the very outage in which the hold's kept answer
-// still says whether the person may be served. Where the connection read names another person, the
+// The hold is checked for the person the entry knows, operator, even if the connection read fails.
+// Where the connection read names another person, the
 // hold is asked about them too. Every grant of one enrollment acts for the enrollment's one person,
 // so a call depending on two grants is held to that person's hold by either reading.
 func (s *Server) readWatched(ctx, watch context.Context, g *grantWatch, read reading, operator string) {
@@ -615,7 +613,7 @@ func (s *Server) lastLook(ctx context.Context, call *carriedCall) *readRefusal {
 		}
 	}
 	if askHold {
-		if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), operator); status != 0 {
+		if status, code, why := s.holdRefusal(reads, operator); status != 0 {
 			return &readRefusal{cut: cutCall{status, code, why}}
 		}
 	}

@@ -78,7 +78,7 @@ func newWaitingRelease(t *testing.T) *waitingRelease {
 		d.Machine.Clock = r.clock
 		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: r.minter.mint}}
 		d.Machine.GiveBacks = map[string]requests.GiveBack{policy.TypeGitHubApp: r.minter.giveBack}
-		d.Hold = hold.New(hold.Config{Access: client, Now: r.clock.Now})
+		d.Hold = hold.New(r.dispatch.HoldSource)
 	})
 	r.session = r.sessionAs(t, "waits", testApprover, "PRIV")
 	r.grant = *r.askWith(t, r.session, privReason, "PRIV_TOKEN", "granted").GrantID

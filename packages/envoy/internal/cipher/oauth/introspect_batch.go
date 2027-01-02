@@ -166,7 +166,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 func (p *Provider) decideHold(ctx context.Context, person string) (verdict hold.Verdict) {
 	defer func() {
 		if r := recover(); r != nil {
-			err := fmt.Errorf("hold: checking whether Dispatch holds %s panicked: %v", person, r)
+			err := fmt.Errorf("hold: checking %s panicked: %v", person, r)
 			slog.Error("broker: a batch introspection's hold check panicked", "error", err, "stack", string(debug.Stack()))
 			verdict = hold.Verdict{Kind: hold.Uncheckable, Person: person, Err: err}
 		}

@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -41,6 +40,8 @@ import (
 )
 
 const introspectionBatchPath = "/v1/oauth/introspect/batch"
+
+const uncheckableBatchPerson = "dave@example.com"
 
 type batchStatementTracer struct {
 	armed atomic.Bool
@@ -84,39 +85,33 @@ func (tr *batchStatementTracer) take() []string {
 
 type batchBroker struct {
 	*holdBroker
-	traced *store.Store
-	trace  *batchStatementTracer
+	traced     *store.Store
+	trace      *batchStatementTracer
+	holdChecks atomic.Int32
 }
 
-func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
+func newBatchBroker(t *testing.T) *batchBroker {
 	t.Helper()
-	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
-		heldAda: projectaccess.MemberFull, servedBob: projectaccess.MemberFull,
-		"carol@example.com": projectaccess.MemberFull, "dave@example.com": projectaccess.MemberFull,
-	})
+	dispatch := projectaccesstest.NewServer(t, nil, nil)
 	dispatch.SetHeld(heldAda, true)
-	dispatch.SetNotHeldUntil(servedBob, time.Now().Add(time.Hour))
-	dispatch.SetNotHeldUntil("carol@example.com", time.Now().Add(-time.Hour))
-	account := &brokerAccount{bearer: dispatch.Token}
-	clock := &gateClock{}
-	access := projectaccess.New(dispatch.URL, account, nil)
-	access.UseClock(clock.now)
-	access.RequireDeadline = requireDeadline
-	tr := &batchStatementTracer{}
-	var traced *store.Store
-	var gate *hold.Gate
+	b := &batchBroker{trace: &batchStatementTracer{}}
+	gate := hold.New(func(ctx context.Context, person string) hold.Verdict {
+		b.holdChecks.Add(1)
+		if person == uncheckableBatchPerson {
+			return hold.Verdict{Kind: hold.Uncheckable, Person: person, Err: errors.New("batch hold source unavailable")}
+		}
+		return dispatch.HoldSource(ctx, person)
+	})
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		var err error
-		traced, err = store.Open(testwait.Context(t), d.MachineLogin.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) {
-			c.ConnConfig.Tracer = tr
+		b.traced, err = store.Open(testwait.Context(t), d.MachineLogin.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) {
+			c.ConnConfig.Tracer = b.trace
 		})
 		if err != nil {
 			t.Fatalf("open traced primary: %v", err)
 		}
-		t.Cleanup(traced.Close)
-		d.MachineLogin.Store = traced
-		access.Keep(traced, nil, nil)
-		gate = hold.New(hold.Config{Access: access, Now: clock.now})
+		t.Cleanup(b.traced.Close)
+		d.MachineLogin.Store = b.traced
 		d.Hold = gate
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Hold = gate })(d)
 		d.MachineLogin.OAuth = d.OAuth
@@ -125,10 +120,8 @@ func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	})
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
-	return &batchBroker{
-		holdBroker: &holdBroker{testServer: ts, access: access, dispatch: dispatch, account: account, clock: clock, gate: gate, client: client},
-		traced:     traced, trace: tr,
-	}
+	b.holdBroker = &holdBroker{testServer: ts, dispatch: dispatch, gate: gate, client: client}
+	return b
 }
 
 func (b *batchBroker) mint(t *testing.T, session, person string, change func(*oauthstore.MintedGrant)) string {
@@ -257,7 +250,7 @@ func (b *batchBroker) population(t *testing.T, count, revoked int) []string {
 
 func TestOneCallRenewsFiftyThousandTokensOneRevoked(t *testing.T) {
 	t.Parallel()
-	b := newBatchBroker(t, false)
+	b := newBatchBroker(t)
 	const revoked = 24_999
 	tokens := b.population(t, oauthwire.MaxIntrospectionBatchTokens, revoked)
 	var body strings.Builder
@@ -378,14 +371,17 @@ func TestABatchAnswerEchoesNoToken(t *testing.T) {
 	// Not parallel: this test captures the process-wide default logger.
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
-	b := newBatchBroker(t, true)
+	b := newBatchBroker(t)
 	live := b.mint(t, "no-echo-live", servedBob, nil)
-	uncheckable := b.mint(t, "no-echo-uncheckable", "dave@example.com", nil)
+	uncheckable := b.mint(t, "no-echo-uncheckable", uncheckableBatchPerson, nil)
 	malformed := b.mint(t, "no-echo-malformed", servedBob, nil)
 	b.rewrite(t, malformed, `request = jsonb_set(request, '{session,extra,projects}', '["ACME"]')`)
 	tokens := []string{live, uncheckable, malformed, "a-random-secret-token-that-must-not-be-echoed"}
 	got := batchCall(t, b.testServer, tokens)
-	batchResults(t, got, len(tokens))
+	results := batchResults(t, got, len(tokens))
+	if err := results[1].Error; err == nil || err.Status != http.StatusServiceUnavailable || err.Code != hold.CodeUncheckable {
+		t.Fatalf("uncheckable result = %+v, want 503 %s", results[1], hold.CodeUncheckable)
+	}
 	bodies := []string{string(got.body)}
 	for _, input := range []string{`{"` + live + `":[]}`, `{"tokens":"` + live + `"}`} {
 		bad := send(t, http.DefaultClient, request(t, http.MethodPost, b.URL+introspectionBatchPath, strings.NewReader(input),
@@ -418,32 +414,28 @@ func tokenStateStatements(statements []string) []string {
 
 func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 	t.Parallel()
-	b := newBatchBroker(t, false)
+	b := newBatchBroker(t)
 	plain := b.mint(t, "one-query-plain", servedBob, nil)
 	canonical := b.mint(t, "one-query-canonical", "BOB@EXAMPLE.COM", nil)
 	narrowed := b.mint(t, "one-query-narrowed", servedBob, nil)
 	b.narrow(t, narrowed, "", "")
-	b.dispatch.SetDown(true)
-	b.clock.pastCache()
+	before := b.holdChecks.Load()
 	b.trace.armed.Store(true)
 	results := batchResults(t, batchCall(t, b.testServer, []string{plain, canonical, narrowed, plain, canonical}), 5)
 	for i, item := range results {
-		if item.Answer == nil || !item.Answer.Active {
-			t.Fatalf("position %d was not served from primary standing", i)
+		if item.Answer == nil || !item.Answer.Active || item.Answer.Held {
+			t.Fatalf("position %d = %+v, want an active, not-held answer", i, item)
 		}
 	}
 	statements := b.trace.take()
-	standing, holders := 0, 0
+	holders := 0
 	for _, sql := range statements {
 		if strings.Contains(sql, "from oauth_session_bindings") {
 			holders++
 		}
-		if strings.Contains(sql, "from person_standing") {
-			standing++
-		}
 	}
-	if standing != 1 {
-		t.Fatalf("one canonical person caused %d standing reads, want one Gate.Decide", standing)
+	if checks := b.holdChecks.Load() - before; checks != 1 {
+		t.Fatalf("one canonical person caused %d hold checks, want one", checks)
 	}
 	if holders != 1 {
 		t.Fatalf("the holders of the batch's session names took %d statements, want one for all of them", holders)
@@ -467,15 +459,14 @@ func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 
 func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	t.Parallel()
-	b := newBatchBroker(t, true)
+	b := newBatchBroker(t)
 	served := b.mint(t, "mixed-served", servedBob, func(g *oauthstore.MintedGrant) {
 		g.Claims.AccountIssuer = "https://accounts.google.com"
 		g.Claims.AccountSubject = "account-1"
 		g.Claims.CredentialCreatedAt = 1_700_000_000
 	})
 	held := b.mint(t, "mixed-held", heldAda, nil)
-	passed := b.mint(t, "mixed-deadline", "carol@example.com", nil)
-	uncheckable := b.mint(t, "mixed-uncheckable", "dave@example.com", nil)
+	uncheckable := b.mint(t, "mixed-uncheckable", uncheckableBatchPerson, nil)
 	malformed := b.mint(t, "mixed-malformed", servedBob, nil)
 	b.rewrite(t, malformed, `request = jsonb_set(request, '{session,extra,projects}', '["ACME"]')`)
 	badProjects := b.mint(t, "mixed-invalid-projects", servedBob, nil)
@@ -523,7 +514,7 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 		t.Fatal("generate unknown signed token")
 	}
 	operatorHeld := b.mint(t, "mixed-held-operator", "", func(g *oauthstore.MintedGrant) { g.Claims.Operator = heldAda })
-	operatorUncheckable := b.mint(t, "mixed-uncheckable-operator", "", func(g *oauthstore.MintedGrant) { g.Claims.Operator = "dave@example.com" })
+	operatorUncheckable := b.mint(t, "mixed-uncheckable-operator", "", func(g *oauthstore.MintedGrant) { g.Claims.Operator = uncheckableBatchPerson })
 	rows := []struct {
 		name, token string
 		status      int
@@ -531,7 +522,7 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 		active      bool
 	}{
 		{"served", served, 200, "", true}, {"held", held, 200, "", true},
-		{"deadline", passed, 200, "", true}, {"uncheckable", uncheckable, 503, "HOLD_UNCHECKABLE", false},
+		{"uncheckable", uncheckable, 503, "HOLD_UNCHECKABLE", false},
 		{"malformed", malformed, 500, "STORED_CLAIM_MALFORMED", false}, {"revoked", revoked, 200, "", false},
 		{"held duplicate", held, 200, "", true}, {"served duplicate", served, 200, "", true},
 		{"uncheckable duplicate", uncheckable, 503, "HOLD_UNCHECKABLE", false},
@@ -582,18 +573,17 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 			if item.Answer == nil || item.Answer.Active != row.active {
 				t.Fatalf("batch position lost its expected active=%t answer", row.active)
 			}
+			if wantHeld := row.token == held || row.token == operatorHeld; item.Answer.Held != wantHeld {
+				t.Fatalf("batch position reported held=%t, want %t", item.Answer.Held, wantHeld)
+			}
+			if row.token == missingExpiry && (item.Answer.ValidFor == nil || *item.Answer.ValidFor != 0) {
+				t.Fatal("unknown expiry granted positive validity or omitted validity")
+			}
 			ciphertest.RequireValidFor(t, *item.Answer, sent, answeredAt)
 			if !reflect.DeepEqual(*item.Answer, single) {
 				t.Fatalf("batch answer = %+v, scalar = %+v", *item.Answer, single)
 			}
 		})
-	}
-	if !results[1].Answer.Held || results[2].Answer.NotHeldUntil != oauthwire.NotHeldUntilPassed ||
-		results[2].Answer.ValidFor == nil || *results[2].Answer.ValidFor != 0 {
-		t.Fatal("held or deadline-passed scalar fields were lost")
-	}
-	if *results[11].Answer.ValidFor != 0 {
-		t.Fatal("unknown expiry granted positive validity")
 	}
 	for _, row := range []struct {
 		bearer string
@@ -646,8 +636,8 @@ func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
 	// Not parallel: captures the process-wide default logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	b := newBatchBroker(t, true)
-	b.account.refused.Store(true)
+	b := newBatchBroker(t)
+	b.makeHoldUncheckable()
 	first := b.mint(t, "uncheckable-log-1", servedBob, nil)
 	second := b.mint(t, "uncheckable-log-2", heldAda, nil)
 	results := batchResults(t, batchCall(t, b.testServer, []string{first, second}), 2)
