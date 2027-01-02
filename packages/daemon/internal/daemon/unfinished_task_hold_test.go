@@ -243,6 +243,7 @@ func TestConvertedWorkerHoldsTheDuePodUntilItsOwnHoldEnds(t *testing.T) {
 			}
 			ends := &taskEnds{}
 			rig.s.plan.agentRuns, rig.s.plan.taskEnds = runs, ends
+			rig.rt.ScriptAgentAdmission(c.Token, shimwire.LauncherAdmissionStatus{})
 			host := agentChild(c.Generation, "")
 			host.Agent.Session = c.Session
 			host.Agent.EndsUnsent = tc.hold == "unsent turn end"
