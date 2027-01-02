@@ -819,7 +819,7 @@ func TestTheListOfAKindTakesTheStoredWordsOfItsNotedRows(t *testing.T) {
 	database := newKeywordListWorld(t, rows, "HOME")
 	apitest.SeedExec(t, database, "changed comments", `
 		update comments set body = body || ' aurora tidewater aurora' where id in (
-			select id from (select id, row_number() over (partition by length(body) > 4096 order by id) as at from comments where issue_key = 'HOME-1') c where at <= 20)`)
+			select id from (select id, row_number() over (partition by length(body) > 4096 order by body) as at from comments where issue_key = 'HOME-1') c where at <= 20)`)
 	apitest.SeedExec(t, database, "changed documents", `
 		update artifact_versions set markdown = markdown || ' aurora tidewater aurora' where artifact_id in (select id from artifacts where project_key = 'HOME' and slug like 'doc-%5')`)
 	apitest.DrainSearchItems(t, t.Context(), database)
