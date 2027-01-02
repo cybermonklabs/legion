@@ -17,11 +17,11 @@ import {
   TableRow,
   TableShell,
 } from "../../../components/TableShell";
+import { issueStatuses } from "../../../lib/issue-status";
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { remPixels } from "../../../lib/rem-pixels";
 import { answerChart, textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
-import { issueStatuses } from "../../project/board-model";
 import { type BlockOf, cellNumber, columnText, columnWords } from "./block-cells";
 
 export interface ChartPoint {

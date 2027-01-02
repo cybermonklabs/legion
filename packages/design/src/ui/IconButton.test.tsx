@@ -113,15 +113,20 @@ test("an icon button that fills its place takes the size of the place, not of a 
   expect(words.filter((word) => /^(?:md:)?(?:size|[hw])-/.test(word))).toEqual(["size-full"]);
 });
 
-test("an icon button fills its icon only while it is pressed", () => {
+test("an icon button fills its icon when it is told to, and a pressed mark alone fills nothing", () => {
   render(
     <>
-      <IconButton aria-pressed icon="pin" label="Unpin" />
-      <IconButton aria-pressed={false} icon="pin" label="Pin" />
+      <IconButton filled icon="pin" label="Unpin" />
+      <IconButton aria-pressed icon="pin" label="Pinned" />
       <IconButton icon="pin" label="Show pins" />
     </>
   );
   const fill = (name: string) =>
     screen.getByRole("button", { name }).querySelector("svg")?.getAttribute("fill");
-  expect([fill("Unpin"), fill("Pin"), fill("Show pins")]).toEqual(["currentColor", "none", "none"]);
+  expect([fill("Unpin"), fill("Pinned"), fill("Show pins")]).toEqual([
+    "currentColor",
+    "none",
+    "none",
+  ]);
+  expect(screen.getByRole("button", { name: "Unpin" }).getAttribute("aria-pressed")).toBeNull();
 });

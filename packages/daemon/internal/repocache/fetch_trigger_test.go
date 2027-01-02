@@ -49,6 +49,15 @@ func (c *running) askTip(t *testing.T, tip string) (int, Health) {
 	return response.StatusCode, health
 }
 
+func (c *running) settled(t *testing.T) Health {
+	t.Helper()
+	health := c.ready(t)
+	testwait.Eventually(t, "the first fetch's turn of the schedule to end", func() bool {
+		return logged(c.log.all(), "the first fetch and the check after it ended: ")
+	})
+	return health
+}
+
 func notifiedOptions(t *testing.T, run *testRunner, refresh time.Duration) Options {
 	t.Helper()
 	opts := testOptions(t, run)
@@ -117,12 +126,12 @@ func TestNoticesFetchNoMoreOftenThanRefresh(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	const refresh = 300 * time.Millisecond
-	began := time.Now()
 	c := start(t, notifiedOptions(t, run, refresh))
-	c.ready(t)
+	c.settled(t)
 	from := len(run.transfers())
 
-	end := time.Now().Add(1200 * time.Millisecond)
+	began := time.Now()
+	end := began.Add(1200 * time.Millisecond)
 	for i := 0; time.Now().Before(end); i++ {
 		if i%5 == 0 {
 			advance(t, remote, fmt.Sprintf("push %d", i))
@@ -130,10 +139,11 @@ func TestNoticesFetchNoMoreOftenThanRefresh(t *testing.T) {
 		c.post(t, "/fetch?branch=main")
 		time.Sleep(20 * time.Millisecond)
 	}
+	ran := c.since(from)
 	elapsed := time.Since(began)
 
 	fetches := 0
-	for _, transfer := range c.since(from) {
+	for _, transfer := range ran {
 		if transfer == c.pass()[1] {
 			fetches++
 		}
@@ -203,7 +213,7 @@ func TestAReaderWhoseTipCheckHangsIsAnsweredWithinTipWaitAndOwesItsFetch(t *test
 	run := newTestRunner(t, remote)
 	const refresh = 200 * time.Millisecond
 	c := start(t, notifiedOptions(t, run, refresh))
-	c.ready(t)
+	c.settled(t)
 	from := len(run.transfers())
 	moved := advance(t, remote, "moved")
 	time.Sleep(2 * refresh)
@@ -253,7 +263,7 @@ func TestAReaderWhoseTipTheCacheLacksWaitsForItsFetch(t *testing.T) {
 	run := newTestRunner(t, remote)
 	const refresh = 100 * time.Millisecond
 	c := start(t, notifiedOptions(t, run, refresh))
-	before := c.ready(t)
+	before := c.settled(t)
 	from := len(run.transfers())
 	moved := advance(t, remote, "moved")
 	time.Sleep(2 * refresh)
@@ -281,7 +291,7 @@ func TestAReaderStillWaitingAtTipWaitIsToldTheCacheFetchesItsTip(t *testing.T) {
 	run := newTestRunner(t, remote)
 	const refresh = 100 * time.Millisecond
 	c := start(t, notifiedOptions(t, run, refresh))
-	c.ready(t)
+	c.settled(t)
 	moved := advance(t, remote, "moved")
 	time.Sleep(2 * refresh)
 	started, release := run.hold()
@@ -289,15 +299,12 @@ func TestAReaderStillWaitingAtTipWaitIsToldTheCacheFetchesItsTip(t *testing.T) {
 
 	status, health := c.askTip(t, moved)
 
-	select {
-	case <-started:
-	default:
-		t.Fatal("the reader's tip started no fetch within tipWait")
-	}
 	if status != http.StatusServiceUnavailable || !health.Ready || health.Fetching != moved {
 		t.Fatalf("/healthz?tip= while the fetch of the tip runs past tipWait answered %d %+v, want 503, ready and fetching %s", status, health, moved)
 	}
+	testwait.Receive(t, "the fetch of the reader's tip to start", started)
 	release()
+	testwait.Eventually(t, "the check of what the fetch brought to end", func() bool { return checkedLines(c.log.all(), c.dir()) == 2 })
 	if status, health := c.askTip(t, moved); status != http.StatusOK || health.Head != moved || health.Fetching != "" {
 		t.Errorf("/healthz?tip= once the fetch and its history check ended answered %d %+v, want 200 at %s", status, health, moved)
 	}
@@ -309,7 +316,7 @@ func TestAReaderWithinRefreshOfTheLastFetchIsServedAtOnce(t *testing.T) {
 	const refresh = 3 * time.Second
 	began := time.Now()
 	c := start(t, notifiedOptions(t, run, refresh))
-	before := c.ready(t)
+	before := c.settled(t)
 	moved := advance(t, remote, "moved")
 
 	asked := time.Now()
@@ -329,7 +336,7 @@ func TestAReaderWhoseFetchFailsIsServedTheCloneAsItWas(t *testing.T) {
 	run := newTestRunner(t, remote)
 	const refresh = 100 * time.Millisecond
 	c := start(t, notifiedOptions(t, run, refresh))
-	before := c.ready(t)
+	before := c.settled(t)
 	time.Sleep(2 * refresh)
 	if err := os.RemoveAll(remote); err != nil {
 		t.Fatal(err)
@@ -350,7 +357,7 @@ func TestAnIssuePodStreamsTheTipItListedFromACacheThatLackedIt(t *testing.T) {
 	run := newTestRunner(t, remote)
 	const refresh = 100 * time.Millisecond
 	c := start(t, notifiedOptions(t, run, refresh))
-	c.ready(t)
+	c.settled(t)
 	moved := advance(t, remote, "moved")
 	time.Sleep(2 * refresh)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")

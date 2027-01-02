@@ -11,6 +11,7 @@ import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { ACT_AS_YOU, SET_P0 } from "../../lib/dispatch-scope-choices";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusWithinRing,
@@ -40,7 +41,6 @@ import {
   WRITING_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
 

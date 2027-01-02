@@ -70,7 +70,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		}},
 		{"a write's repeat of an operation from the stored history", false, func(ctx context.Context, service *Service, artifactID string) error {
 			return inWrite(ctx, service, func(joined context.Context) error {
-				_, err := service.rebuildFork(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true}, nil)
+				_, err := service.rebuildFork(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), cold: true})
 				return err
 			})
 		}},
