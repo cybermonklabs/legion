@@ -1,5 +1,5 @@
 // Package queries holds the measurement's DuckDB query files. A test runs each query file as it is
-// here (linequery).
+// here (internal/linequery).
 //
 // # Running a file
 //

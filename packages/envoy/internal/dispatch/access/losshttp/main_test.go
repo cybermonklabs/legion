@@ -5,8 +5,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Main(m))
+	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
 }

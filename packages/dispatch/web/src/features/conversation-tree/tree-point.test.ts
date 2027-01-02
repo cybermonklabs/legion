@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderHook } from "@testing-library/react";
 
-import { type AssembledTree, assembleTree, hereOf, visibleRows } from "./assemble";
-import { rowIdOf } from "./row-id";
+import { type AssembledTree, assembleTree, hereOf, rowIdOf, visibleRows } from "./assemble";
 import { IDS, READER, treeNode } from "./tree-fixtures";
 import { pointLook, useTreePoint } from "./tree-point";
 

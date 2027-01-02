@@ -94,7 +94,6 @@ export function IssueCollaboratorList({
   const retry = useRetryHandOff(() => owner.current);
   const failure = standsFailed(query) ? (
     <DetailsErrorLine
-      error={query.error}
       failure={query.errorUpdateCount}
       message={ANSWER_LINES.collaborators_unreadable}
       onRetry={retryRead(query)}

@@ -620,7 +620,9 @@ function ApprovalBody({
               ) : null}
               {!drawsDocument || shown === undefined ? (
                 pickFailed ? null : (
-                  <LoadingSkeleton label={`Opening ${pickedName}`} />
+                  <div className="min-h-[calc(24rem+3.5rem)]">
+                    <LoadingSkeleton label={`Opening ${pickedName}`} />
+                  </div>
                 )
               ) : (
                 <>

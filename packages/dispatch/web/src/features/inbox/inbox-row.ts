@@ -1,6 +1,6 @@
-import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../components/list-pane/list-types";
+export const ROW_ATTRIBUTE = "data-inbox-row";
 
-export { ROW_ATTRIBUTE, ROW_SELECTOR };
+export const ROW_SELECTOR = `[${ROW_ATTRIBUTE}]`;
 
 export const LIST_ATTRIBUTE = "data-inbox-list";
 export const INBOX_PANE_SELECTOR = '[data-testid="inbox-pane"]';

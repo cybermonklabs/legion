@@ -1,4 +1,4 @@
-import type { Actor } from "@legion/contracts";
+import type { Actor } from "../../../web/src/api/types";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { issueEndpoints } from "../endpoints/issues";
 import { searchResults } from "../endpoints/search";

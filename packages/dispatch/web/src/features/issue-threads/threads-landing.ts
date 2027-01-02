@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { threadPath } from "../issue/conversation-switch";
+import { keptThreadsSwitch } from "../issue/conversation-switch";
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
-import type { IssueRoute } from "../refs/page-routes";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 
 function itemRoute(route: IssueRoute): ItemRoute | undefined {
@@ -27,7 +27,8 @@ export function useThreadsLanding(
     ...messageQuery(route.key, item?.id),
     enabled: item?.kind === "message",
   }).data?.message;
-  const threadsAt = (record: string) => threadPath(route.key, record, search);
+  const threadsAt = (record: string) =>
+    `${buildIssuePath({ key: route.key, kind: "threads", record })}${keptThreadsSwitch(search)}`;
   if (threads && route.kind === "handoff") return threadsAt(route.handoffId);
   if (item === undefined || landing === undefined) return undefined;
   if (landing.kind === "redirect" && (landing.owner !== undefined || inDocument)) return undefined;

@@ -14,12 +14,6 @@
       ],
       "type": "string"
     },
-    "labels": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "priority_rank": {
       "$ref": "#/components/schemas/MeInboxPriorityRank"
     },
@@ -39,8 +33,7 @@
   "required": [
     "kind",
     "type",
-    "at",
-    "labels"
+    "at"
   ],
   "type": "object"
 }

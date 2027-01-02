@@ -1,5 +1,6 @@
 import type { AgentStreamSettingsReported } from "@legion/contracts";
 import {
+  Icon,
   Select,
   SelectGroup,
   SelectGroupLabel,
@@ -86,22 +87,26 @@ function Picker({
       readOnly={pending && open}
       value={value}
     >
-      <span className="flex max-w-56 shrink-0">
-        <SelectTrigger
-          aria-disabled={pending || undefined}
-          aria-label={label}
-          data-testid={testId}
-          onKeyDown={(event) => {
-            if (open || event.key.length !== 1 || event.key === " ") return;
-            if (event.ctrlKey || event.metaKey || event.altKey) return;
-            flushSync(() => setOpen(true));
-          }}
-          sizing="content"
-          wordsTitle={value ?? undefined}
-        >
-          <SelectValue data-testid={shownTestId} placeholder={placeholder} />
-        </SelectTrigger>
-      </span>
+      <SelectTrigger
+        aria-disabled={pending || undefined}
+        aria-label={label}
+        className="max-w-56 shrink-0"
+        data-testid={testId}
+        onKeyDown={(event) => {
+          if (open || event.key.length !== 1 || event.key === " ") return;
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          flushSync(() => setOpen(true));
+        }}
+        sizing="content"
+        title={value ?? undefined}
+      >
+        <SelectValue
+          className="min-w-0 truncate"
+          data-testid={shownTestId}
+          placeholder={placeholder}
+        />
+        <Icon name="chevron-down" />
+      </SelectTrigger>
       <SelectPopup align="start" aria-label={label}>
         {children}
       </SelectPopup>

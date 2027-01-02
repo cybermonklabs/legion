@@ -942,8 +942,7 @@ function issueWriteTargets(
       moved("closed_at") ||
       priorityMoved ||
       moved("assignee") ||
-      moved("parent") ||
-      moved("labels"))
+      moved("parent"))
   ) {
     targets.push(inboxThreadRowsOf(key));
   }
@@ -957,8 +956,7 @@ function issueWriteTargets(
       moved("status") ||
       priorityMoved ||
       moved("assignee") ||
-      moved("parent") ||
-      moved("labels")
+      moved("parent")
     ) {
       targets.push(inboxRowsOf(key));
     }

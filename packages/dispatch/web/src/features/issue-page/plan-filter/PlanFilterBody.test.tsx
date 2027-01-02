@@ -36,7 +36,6 @@ import { conversationPath } from "../decisions-filter/decisions-parts";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
-import { NoTooltips } from "../NoTooltips";
 import { FirstLine } from "../node-line";
 import {
   ANSWER_LINES,
@@ -362,7 +361,7 @@ function renderBody(
   };
   const view = render(
     drawn(root, reads, published ?? publishedFor(root), beside),
-    container === undefined ? { wrapper: NoTooltips } : { container, wrapper: NoTooltips }
+    container === undefined ? {} : { container }
   );
   return {
     ...view,

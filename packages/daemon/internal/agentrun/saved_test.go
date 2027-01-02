@@ -230,10 +230,10 @@ func TestCorrectionAndOriginalHaveSeparateAnswersForOneLaunch(t *testing.T) {
 func TestEndWaitsUntilItsReportIsTaken(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		saved     func() launcherwire.SavedRequest
-		laterTurn bool
+		saved    func() launcherwire.SavedRequest
+		restarts bool
 	}{
-		"a report": {saved: func() launcherwire.SavedRequest { return report() }, laterTurn: true},
+		"a report": {saved: func() launcherwire.SavedRequest { return report() }, restarts: true},
 		"a wait":   {saved: func() launcherwire.SavedRequest { return wait() }},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -255,10 +255,9 @@ func TestEndWaitsUntilItsReportIsTaken(t *testing.T) {
 				r.daemon.dispatchAway(true)
 				second := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted).Turn
 				pass(time.Hour)
-				want := []string{first, second}
-				if tc.laterTurn {
-					want = append(want, r.turn("m2", "And this.").next().(launcherwire.TurnStarted).Turn)
-					pass(time.Hour)
+				third := r.turn("m2", "And this.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Hour)
+				if tc.restarts {
 					if err := r.end(); err != nil {
 						t.Fatal(err)
 					}
@@ -274,7 +273,7 @@ func TestEndWaitsUntilItsReportIsTaken(t *testing.T) {
 				for _, end := range r.daemon.ends() {
 					got = append(got, end.Turn)
 				}
-				if !slices.Equal(got, want) {
+				if want := []string{first, second, third}; !slices.Equal(got, want) {
 					t.Fatalf("after Dispatch came back, the daemon has the ends of the turns %q, want each once and in order: %q", got, want)
 				}
 			})

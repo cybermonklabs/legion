@@ -14,7 +14,6 @@ import type { ConversationNode } from "./conversation-wire";
 import {
   askReadOf,
   conversationPage,
-  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   sampleNodes,
@@ -47,7 +46,6 @@ async function withLongTree(body: (user: UserEvent) => Promise<void>): Promise<v
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 0 } },
   });
   answerRequests(
-    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(nodes))),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
     http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),

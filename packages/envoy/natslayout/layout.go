@@ -38,7 +38,6 @@ const (
 	RedeliveryAccount     = "REDELIVERY"
 	StoreAccount          = "STORE"
 	SessionAccount        = "SESSION"
-	ProgramsAccount       = "PROGRAMS"
 	TopologyAccount       = "TOPOLOGY"
 	StepDownAccount       = "STEPDOWN"
 )
@@ -69,12 +68,10 @@ func ReaderAccount(storeAccount string) string { return readerAccountPrefix + st
 const CatchupSessionResponseThreshold = 30 * time.Minute
 
 // The occupant kinds a placement names beside natsgrant's: every static user of a hub's render,
-// every session, every program that follows topics under its own name (natsgrant.Program), and whoever
-// copies the stores of one account.
+// every session, and whoever copies the stores of one account.
 const (
 	KindStatic  = "static"
 	KindSession = "session"
-	KindProgram = "program"
 	KindBackup  = "backup"
 )
 
@@ -90,13 +87,10 @@ const LiveSubjects = native.SessionLivePrefix + "*.*"
 func SessionServices() []string {
 	return []string{
 		LiveSubjects,
-		ReadServiceAnswers,
+		native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>",
 		native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>",
 	}
 }
-
-// ReadServiceAnswers are the addresses on which the read service answers sessions and programs.
-const ReadServiceAnswers = native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"
 
 // SessionCallSubjects are the subjects on which a session asks the read service and the role service.
 func SessionCallSubjects() []string {

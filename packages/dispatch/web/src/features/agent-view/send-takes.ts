@@ -23,10 +23,7 @@ export type SendTake = Pick<StreamPosition, "at" | "id">;
 
 export interface SendTakes {
   readonly positions: ReadonlyMap<string, SendTake>;
-  readonly remember: (
-    observed: ReadonlyMap<string, SendTake>,
-    unread: ReadonlyMap<string, unknown>
-  ) => void;
+  readonly remember: (observed: ReadonlyMap<string, SendTake>) => void;
 }
 
 export function sendTakes(sessionId: string, login: string | undefined): SendTakes {
@@ -39,11 +36,9 @@ export function sendTakes(sessionId: string, login: string | undefined): SendTak
   }
   return {
     positions,
-    remember(observed, unread) {
+    remember(observed) {
       let changed = false;
-      for (const messageId of unread.keys()) changed = positions.delete(messageId) || changed;
       for (const [messageId, { at, id }] of observed) {
-        if (unread.has(messageId)) continue;
         const before = positions.get(messageId);
         if (before !== undefined && before.id === id && before.at === at) continue;
         positions.delete(messageId);

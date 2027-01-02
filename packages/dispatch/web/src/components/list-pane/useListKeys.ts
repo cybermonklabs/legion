@@ -39,8 +39,6 @@ export interface RowFacts {
 }
 
 export function useListKeys<Row extends ListRow>({
-  active,
-  answerKeysReach,
   BULK_PICKER_SELECTOR,
   bulkBarShown,
   composing,
@@ -56,7 +54,6 @@ export function useListKeys<Row extends ListRow>({
   keysOnShownRow,
   landOnRow,
   listRef,
-  listScroller,
   mode,
   move,
   openFocused,
@@ -74,15 +71,12 @@ export function useListKeys<Row extends ListRow>({
   rows,
   scroller,
   searchAvailable,
-  searchField,
-  searchLabel,
+  searchRef,
 }: {
-  active: boolean;
-  answerKeysReach: "page" | "list";
   BULK_PICKER_SELECTOR: string;
   bulkBarShown: boolean;
   composing: boolean;
-  documentAddress: (row: Row | undefined) => string | undefined;
+  documentAddress: (row: Row) => string | undefined;
   done: boolean;
   facts: (row: Row) => RowFacts;
   focusInList: () => boolean;
@@ -94,7 +88,6 @@ export function useListKeys<Row extends ListRow>({
   keysOnShownRow: boolean;
   landOnRow: (id: string, target?: ReadingViewTarget) => void;
   listRef: RefObject<HTMLElement | null>;
-  listScroller: RefObject<HTMLElement | null>;
   mode: InboxMode;
   move: (delta: 1 | -1, event: Event, onFocus?: (id: string) => void, deferPane?: boolean) => void;
   openFocused: (target?: ReadingViewTarget, event?: Event) => void;
@@ -112,8 +105,7 @@ export function useListKeys<Row extends ListRow>({
   rows: () => HTMLElement[];
   scroller: RefObject<HTMLElement | null> | undefined;
   searchAvailable: () => boolean;
-  searchField: () => HTMLElement | null;
-  searchLabel: string;
+  searchRef: RefObject<HTMLInputElement | null>;
 }) {
   const handFacts = (): RowFacts | undefined => {
     const row = handRow();
@@ -144,12 +136,12 @@ export function useListKeys<Row extends ListRow>({
     );
   };
   const inAnswerHand = (selector: string) => inOwnCard(answerHand(), selector);
-  useKeymapScope(active ? keymapScope : null);
+  useKeymapScope(keymapScope);
   // The selected question's card takes its keys first: the `ask` scope stands above the list's
   // own. The drawer is a dialog, which consults its own scope alone, so there the card's keys
   // go on the dialog's scope instead.
   const cardScope: KeymapScope = keymapScope === DIALOG_SCOPE ? keymapScope : "ask";
-  useKeymapScope(active && cardScope === "ask" ? "ask" : null);
+  useKeymapScope(cardScope === "ask" ? "ask" : null);
   const modalOverList = () => {
     const modal = innermostModal();
     return modal !== null && modal !== scroller?.current;
@@ -198,7 +190,7 @@ export function useListKeys<Row extends ListRow>({
    *  drawer this list's keys stand in the dialog scope beside the dialog's, where `j` or Escape
    *  would act on the list under it, so the list lets its keys go until the dialog closes. */
   const listKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
-    composing || !active
+    composing
       ? []
       : keymapScope === DIALOG_SCOPE
         ? bindings.map((binding) => ({
@@ -264,7 +256,7 @@ export function useListKeys<Row extends ListRow>({
     },
   ];
   // The lead goes in with the card's other keys, in the help's order.
-  useAskCardKeys(() => (active ? cardHand() : null), cardLead, cardScope);
+  useAskCardKeys(cardHand, cardLead, cardScope);
   // Quote reply and Define on words of a thread the list or the column shows
   // (`threads/quote-reply.ts`), the selection bar's two keys. The card in hand quotes and defines
   // its own question's words with its own `q` and `d`, and these stand down while the card's apply
@@ -322,10 +314,7 @@ export function useListKeys<Row extends ListRow>({
       },
       leaveSearch: {
         run: () => (paneSelection.selectedRow() ?? rows()[0])?.focus(),
-        when: () => {
-          const field = searchField();
-          return field !== null && document.activeElement === field;
-        },
+        when: () => searchRef.current !== null && document.activeElement === searchRef.current,
       },
       readPane: {
         run: () => {
@@ -341,20 +330,22 @@ export function useListKeys<Row extends ListRow>({
       },
       search: {
         run: () => {
-          const field = searchField();
-          if (field === null) openPhoneSearch();
-          else field.focus();
+          if (searchRef.current === null) openPhoneSearch();
+          else searchRef.current.focus();
         },
         when: () =>
           (!phonePage || !bulkBarShown) &&
-          (searchField() !== null || (phonePage && searchAvailable())) &&
+          (searchRef.current !== null || (phonePage && searchAvailable())) &&
           mode !== "reading",
       },
     },
     backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => mode === "list" && handFacts()?.copyOpens === true,
-    documentAddress: () => documentAddress(handRow()),
+    documentAddress: () => {
+      const row = handRow();
+      return row === undefined ? undefined : documentAddress(row);
+    },
     focusInList,
     focusedRow,
     hand,
@@ -374,7 +365,7 @@ export function useListKeys<Row extends ListRow>({
       takes: () => handFacts()?.replies === true,
     },
     scroller: paneScroller,
-    searchLabel,
+    searchLabel: "Search asks",
     showsRow: keysOnShownRow,
     step: (delta, event, letter) =>
       move(delta, event, undefined, letter && mode === "columns" && !done),
@@ -394,38 +385,5 @@ export function useListKeys<Row extends ListRow>({
     },
     when: () => mode === "list" && focusedOptionCount() > 0,
   };
-  const onTheList = () => {
-    const focused = document.activeElement;
-    return (
-      focused === null ||
-      focused === document.body ||
-      focusInList() ||
-      focusInPane() ||
-      listScroller.current?.contains(focused) === true
-    );
-  };
-  const answerReach: readonly KeyBinding[] =
-    answerKeysReach === "list"
-      ? [
-          {
-            effect: "moves nothing",
-            help: false,
-            id: "option-reach",
-            keys: ASK_OPTION_KEYS,
-            label: "Pick an option of the open question",
-            palette: false,
-            suppressRepeat: true,
-            run: (event) => askOptionForKey(cardHand(), event.key)?.click(),
-            when: onTheList,
-          },
-        ]
-      : [];
-  return {
-    answerReach,
-    backApplies,
-    cardHand,
-    cardScope,
-    keys: { ...keys, openOption },
-    listKeys,
-  };
+  return { backApplies, cardHand, cardScope, keys: { ...keys, openOption }, listKeys };
 }

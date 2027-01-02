@@ -16,7 +16,6 @@ import {
   treeLineStore,
 } from "./tree-line-store";
 import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
-import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
 
 const STORED = {
   check: "check",
@@ -434,10 +433,9 @@ for (const kind of KINDS) {
       await dispatch.settle("cut");
       a.hear();
       await a.read();
-      await pass(WATCHER_MARGIN_MS + WATCHER_SPREAD_MS + WATCHER_SETTLE_MS);
-      const sentAgain = dispatch.sent.length;
+      const sentByA = dispatch.sent.length;
       await dispatch.settleAll([a, b]);
-      expect(sentAgain).toBeGreaterThanOrEqual(3);
+      expect(sentByA).toBeGreaterThanOrEqual(3);
       expect(writtenOnce(dispatch.effects, dispatch.sent)).toEqual([]);
       expect(dispatch.effects.map(({ words }) => words)).toEqual([
         "Written in A.",

@@ -44,7 +44,6 @@ type controllerKeeper struct {
 	ticks                  <-chan time.Time
 	reads                  *appauth.LaunchReads
 	queued                 bool
-	byCommand              *controllerByCommand
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
@@ -84,28 +83,15 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 		if err := k.keep(); err != nil && ctx.Err() == nil {
 			k.log.Error("controller: keep the daemon's controller running", "claim", k.token(), "error", err)
 		}
-		var opened <-chan struct{}
-		var again <-chan time.Time
-		if k.byCommand != nil {
-			opened = k.byCommand.opened
-			if k.byCommand.again > 0 {
-				again = time.After(k.byCommand.again)
-			}
-		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
-		case <-opened:
-		case <-again:
 		}
 	}
 }
 
 func (k *controllerKeeper) keep() error {
-	if k.byCommand != nil {
-		k.byCommand.again = 0
-	}
 	if k.release.held() {
 		return nil
 	}
@@ -120,9 +106,6 @@ func (k *controllerKeeper) keep() error {
 	defer release()
 	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
-	}
-	if k.byCommand != nil {
-		k.byCommand.look(m.Claim())
 	}
 	var request supervise.Event
 	state := m.Claim().State
@@ -163,7 +146,7 @@ func (k *controllerKeeper) keep() error {
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
 		k.reads.Running()
-		return errors.Join(k.openByCommand(ctx, m), k.compareProfile(ctx, m))
+		return k.compareProfile(ctx, m)
 	default:
 		return nil
 	}
@@ -210,7 +193,7 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 func (k *controllerKeeper) ready(c supervise.Claim) {
 	m, ok := k.supervisor.Machine(c.Token)
-	if !ok || m.TakesTasksByCommand() {
+	if !ok {
 		return
 	}
 	k.confirmLaunch(c)

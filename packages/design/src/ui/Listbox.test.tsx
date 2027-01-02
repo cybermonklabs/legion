@@ -4,7 +4,6 @@ import { type KeyboardEvent, useState } from "react";
 import {
   Button,
   Listbox,
-  ListboxAction,
   ListboxFoot,
   ListboxGroup,
   ListboxHead,
@@ -258,11 +257,7 @@ test("a picker's head names no second box, its notes are no rows and its foot is
       <ListboxNote failed id="why">
         Labels did not load
       </ListboxNote>
-      <ListboxFoot>
-        <ListboxAction afterMark onClick={() => pressed.push("clear")}>
-          Clear labels
-        </ListboxAction>
-      </ListboxFoot>
+      <ListboxFoot onClick={() => pressed.push("clear")}>Clear labels</ListboxFoot>
     </>
   );
   try {

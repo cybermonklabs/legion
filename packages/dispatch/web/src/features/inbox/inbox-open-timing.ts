@@ -40,12 +40,15 @@ function select(
   if (previous !== next) previous?.endBound();
 }
 
-export function useInboxOpenTiming(selected: () => string | undefined) {
+export function useInboxOpenTiming(
+  selectedId: string | undefined,
+  paneRef: RefObject<HTMLElement | null>
+) {
   const client = useQueryClient();
   const slot = useRef<InboxOpenSelection | undefined>(undefined);
-  const settle = (selectedId: string | undefined, pane: HTMLElement | null) => {
-    if (slot.current?.id !== selectedId || pane === null) select(slot, undefined);
-  };
+  useLayoutEffect(() => {
+    if (slot.current?.id !== selectedId || paneRef.current === null) select(slot, undefined);
+  });
   useLayoutEffect(() => {
     const onVisibilityChange = () => {
       if (document.hidden) select(slot, undefined);
@@ -74,7 +77,7 @@ export function useInboxOpenTiming(selected: () => string | undefined) {
   );
 
   const start = (id: string, event: Event | undefined) => {
-    if (id === selected()) {
+    if (id === selectedId) {
       if (slot.current?.id !== id) select(slot, undefined);
       return;
     }
@@ -108,7 +111,7 @@ export function useInboxOpenTiming(selected: () => string | undefined) {
       timing,
     });
   };
-  return { settle, slot, start };
+  return { slot, start };
 }
 
 export const InboxOpenContext = createContext<InboxOpenTiming | undefined>(undefined);

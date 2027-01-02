@@ -4,7 +4,6 @@ parent: dispatch-server
 depends_on:
   contracts: build
   dispatch-agents: build
-  dispatch-agreements: build
   dispatch-architecture: build
   dispatch-asks: build
   dispatch-checks: build

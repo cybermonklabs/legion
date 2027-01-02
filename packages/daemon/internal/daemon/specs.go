@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -136,7 +137,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	if s.runsAgentProgram(c, spec.Backend) {
-		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
+		spec.AgentProgram = shimwire.AgentProgramClaudeCode
 	}
 	return spec, nil
 }
@@ -157,24 +158,23 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 }
 
 func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
-	programOf := agentPrograms(s.agentRole, s.backendFor)
 	var way agentWay
 	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
 		way = *task.Way
-	} else {
-		way = nextAgentWay(programOf, s.runtime, c.Token, c.ServedRole())
+	} else if c.Role != claim.RoleController {
+		way = nextAgentWay(s.agentRole, s.runtime, c.Token, c.ServedRole())
 	}
 	if way.oldPod != "" && s.oldPods != nil {
 		if told, _ := s.oldPods.Swap(c.Token, way.oldPod); told != way.oldPod {
 			s.log.Info("taskway: the launcher of this pod is too old to run the role's program; this start goes the old way, and the role moves with its next start in a new pod",
-				"claim", c.Token, "issue", c.Issue, "pod", way.oldPod, "program", programOf(c.ServedRole()))
+				"claim", c.Token, "issue", c.Issue, "pod", way.oldPod, "program", shimwire.AgentProgramClaudeCode)
 		}
 	}
 	return way
 }
 
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := s.way.program != "" && s.way.program == runtime.Backends[runtime.Of(backend)].AgentProgram
+	configured := s.way.program != "" && backend == runtime.BackendClaude
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
 	return supervise.TaskByCommand(c, configured, ordered)
 }
@@ -594,11 +594,10 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 }
 
 func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	resolved, err := s.resolveRole(ctx, c)
-	if err != nil {
-		return runtime.SpawnSpec{}, err
+	if s.prompts == nil {
+		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
+	resolved, err := s.resolveRole(ctx, c)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -606,7 +605,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	paths, err := ControllerPromptPaths(composer, true, repositoryRole.Mode)
+	paths, err := ControllerPromptPaths(s.prompts, true, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}

@@ -8,7 +8,7 @@ import type {
   IssueDecisions,
   MyRepliesResponse,
   MyReplyRow,
-} from "@legion/contracts";
+} from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open.json";

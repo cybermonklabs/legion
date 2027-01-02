@@ -31,18 +31,18 @@ var heartbeatPrefix = strings.TrimSuffix(natsgrant.CatchupHeartbeats, "*.*")
 func (s *Service) take(p *logins, msg *nats.Msg) {
 	s.inside <- struct{}{}
 	p.underWay.Go(func() {
-		outcome, answers := s.serve(p, msg)
-		if answers == nil {
+		outcome, withMail := s.serve(p, msg)
+		if withMail == nil {
 			s.series.heartbeats.Inc(outcome)
 		}
 		<-s.inside
-		if answers != nil {
-			s.series.heartbeats.Inc(answers())
+		if withMail != nil {
+			s.series.heartbeats.Inc(withMail())
 		}
 	})
 }
 
-func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, answers func() string) {
+func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, withMail func() string) {
 	sid, contextID, _ := strings.Cut(strings.TrimPrefix(msg.Subject, heartbeatPrefix), ".")
 	var request native.HeartbeatRequest
 	replies, err := native.SessionServiceReplyPrefix(sid, contextID)
@@ -79,17 +79,10 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, answers func(
 		s.failed(err)
 		return s.sendAway(p, msg, reply, request.RequestID), nil
 	}
-	hasMail := request.Mail != nil || request.MailFault != ""
-	if !hasMail && !asksForNewer(request) {
+	if request.Mail == nil && request.MailFault == "" {
 		return s.send(p, reply, answer), nil
 	}
-	return "", func() string {
-		newer := s.newerProcess(p, sid, request)
-		if !hasMail {
-			return s.send(p, reply, (<-newer).in(answer))
-		}
-		return s.sendWithMail(p, reply, sid, request, answer, newer)
-	}
+	return "", func() string { return s.sendWithMail(p, reply, sid, request, answer) }
 }
 
 func (s *Service) takePlace() bool {

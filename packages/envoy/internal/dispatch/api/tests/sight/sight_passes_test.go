@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -458,7 +457,7 @@ const (
 
 func sightJudgeWithoutServer(t *testing.T) *sightJudge {
 	t.Helper()
-	f := &routedrives.SightFixture{HiddenSession: apitest.SightHiddenSession, PlantedIDs: map[string][]string{"session": {testserver.SightHiddenAgentSession, sightUUIDSession}, "unmet": {sightUUIDSession}, "comment": {sightTestItem}}}
+	f := &testserver.SightFixture{HiddenSession: apitest.SightHiddenSession, PlantedIDs: map[string][]string{"session": {testserver.SightHiddenAgentSession, sightUUIDSession}, "unmet": {sightUUIDSession}, "comment": {sightTestItem}}}
 	for _, word := range []string{"planted58program", "planted58url", "planted59head", "planted59holder", "planted59source", "planted59queued", "planted59group"} {
 		f.PlantOf("repository", word, "", "")
 	}

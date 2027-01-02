@@ -1,4 +1,3 @@
-import type { HeldMessages } from "@legion/envoy-client/host/held-messages";
 import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import type { RecordView } from "@legion/envoy-client/host/records";
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
@@ -12,7 +11,6 @@ import {
 export interface SessionWaySetup
   extends Omit<SessionTransportSetup, "mail" | "save" | "startRelay" | "view"> {
   readonly records: RecordRuntime;
-  readonly held: HeldMessages;
   readonly openedView: RecordView;
   readonly startsFirst: boolean;
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
@@ -23,7 +21,6 @@ export interface SessionWaySetup
 export interface SessionWay {
   readonly sessionID: string;
   readonly records: RecordRuntime;
-  readonly held: HeldMessages;
   readonly transport: SessionTransport;
   readonly unnamedStops: Set<string>;
   readonly started: Promise<void>;
@@ -36,7 +33,6 @@ export interface SessionWay {
 
 export function openSessionWay({
   records,
-  held,
   openedView,
   startsFirst,
   recordOf,
@@ -60,8 +56,8 @@ export function openSessionWay({
       binding: records.binding,
       records: records.records,
       hold: records.hold,
-      held: { reporter: held, rowsInRecords: true },
       startsFirst,
+      record: "kept",
       recordOf,
     }),
     async startRelay(given) {
@@ -80,7 +76,6 @@ export function openSessionWay({
   return {
     sessionID: setup.sessionId,
     records,
-    held,
     transport,
     unnamedStops: new Set(),
     started: transport.start(),

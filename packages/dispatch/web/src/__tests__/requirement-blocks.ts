@@ -1,6 +1,7 @@
-import type { RequirementCoverage } from "@legion/contracts";
 import { type NodeView, type ProseMirrorNode, Schema } from "@legion/proof-editor/testing";
 import { act } from "@testing-library/react";
+
+import type { RequirementCoverage } from "../api/types";
 import type { FakeEditor } from "./document-runtime";
 
 export const requirementSchema = new Schema({

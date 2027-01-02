@@ -91,8 +91,8 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 			chooseThread(t, database, root, "follower", true)
 			reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 			broker := events.NewBroker()
-			if !test.recorded {
-				broker.LeaveRecipients()
+			if test.recorded {
+				broker.RecordRecipients()
 			}
 			event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
 			setStoredEvent(t, database, event.ID, test.keys)

@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -146,7 +145,7 @@ func TestALimitedMembersOpenSocketSaysThatPrioritiesChangedAndNamesNone(t *testi
 	testcleanup.Add(t, server.Close)
 	sockets := map[string]eventSocket{}
 	for _, login := range []string{apitest.BrokerTestPerson, becomesLimited} {
-		socket := openEventSocket(t, &routedrives.SightFixture{Rig: issues.BrokerTokenRig}, server, personReader(t, login))
+		socket := openEventSocket(t, &testserver.SightFixture{Rig: issues.BrokerTokenRig}, server, personReader(t, login))
 		testserver.SubscribeEvents(t, socket.SocketClient, "events", nil)
 		sockets[login] = socket
 	}

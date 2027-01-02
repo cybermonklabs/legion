@@ -97,42 +97,34 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
 		return
 	}
-	grant, ok := s.mintFor(w, r, machine, c)
-	if !ok {
-		return
-	}
-	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
-}
-
-func (s *server) mintFor(w http.ResponseWriter, r *http.Request, machine *supervise.Machine, c supervise.Claim) (credential.Grant, bool) {
 	if s.refuseIfStaleClaimFailure(w, r, c) {
-		return credential.Grant{}, false
+		return
 	}
 	now := machine.Claim()
 	if now.Generation != c.Generation {
 		s.refuseStaleGeneration(w, r, "grant", BootToken{Claim: c.Token, Generation: c.Generation}, now.Generation)
-		return credential.Grant{}, false
+		return
 	}
 	if s.refuseIfStaleClaimFailure(w, r, now) {
-		return credential.Grant{}, false
+		return
 	}
 	c, ended, err := s.workEnded(r.Context(), c)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the claim's issue and tree root to mint grant")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
-		return credential.Grant{}, false
+		return
 	}
 	if ended != "" {
 		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", ended)
-		return credential.Grant{}, false
+		return
 	}
 	grant, err := s.grants.Mint(c)
 	if err != nil {
 		s.log.Error("api: mint claim grant", "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
-		return credential.Grant{}, false
+		return
 	}
-	return grant, true
+	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }
 
 // workEnded names why a tree root's or member's claim may no longer work, or "" when it may. Its

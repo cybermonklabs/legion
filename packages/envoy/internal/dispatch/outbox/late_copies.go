@@ -22,9 +22,10 @@ type lateCopyKey struct {
 }
 
 type lateCopy struct {
-	subject   string
-	recipient *eventRecipient
-	delivered []graphstore.Tuple
+	subject    string
+	unrecorded bool
+	recipient  *eventRecipient
+	delivered  []graphstore.Tuple
 }
 
 type lateCopies struct {
@@ -55,6 +56,7 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 				continue
 			}
 			late := lateCopy{subject: subject}
+			late.unrecorded = slices.ContainsFunc(event.outcome.unrecorded, func(left unrecordedCopy) bool { return left.subject == subject })
 			for _, row := range event.outcome.recipients {
 				if row.Kind == model.RecipientKindSession && row.Addressee == session {
 					late.recipient = &row
@@ -156,14 +158,16 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 			if recorded.has(late.subject) {
 				continue
 			}
-			named, subjects = append(named, event), append(subjects, late.subject)
+			if !late.unrecorded {
+				named, subjects = append(named, event), append(subjects, late.subject)
+			}
 			delivered = append(delivered, late.delivered...)
 		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
-	if len(named)+len(listed) == 0 {
+	if len(named)+len(listed)+len(delivered) == 0 {
 		return settled, nil
 	}
 	if _, err := tx.Exec(ctx, `

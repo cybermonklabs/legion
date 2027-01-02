@@ -1,7 +1,5 @@
 import type {
   ArtifactWithTrees,
-  GraphReferences,
-  HandoffBodies,
   PlanRecordInput,
   PlanTaskInput,
   StepExperimentInput,
@@ -9,6 +7,7 @@ import type {
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
+import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";

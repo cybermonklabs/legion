@@ -22,7 +22,7 @@ type intakeTuning struct {
 	maxAckPending           int
 	ackLanding              time.Duration
 	stopBudget              time.Duration
-	clock                   clock.Clock
+	clock                   intakeClock
 	callClock               intakeClock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration

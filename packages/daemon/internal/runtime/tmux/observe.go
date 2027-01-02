@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -264,8 +263,6 @@ type ownedPane struct {
 	activity   time.Time
 }
 
-var panePrograms = []string{"worker-shim", "pane-host"}
-
 func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 	var out []ownedPane
 	for _, line := range strings.Split(stdout, "\n") {
@@ -273,8 +270,7 @@ func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 		if len(fields) < 5 || !paneID.MatchString(fields[0]) || fields[1] == "" || known[fields[0]] || fields[2] != owner {
 			continue
 		}
-		command := strings.Join(fields[3:len(fields)-1], "\t")
-		if !slices.ContainsFunc(panePrograms, func(program string) bool { return strings.Contains(command, program) }) {
+		if !strings.Contains(strings.Join(fields[3:len(fields)-1], "\t"), "worker-shim") {
 			continue
 		}
 		activity, ok := unixSeconds(fields[len(fields)-1])

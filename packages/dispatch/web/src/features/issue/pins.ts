@@ -1,4 +1,4 @@
-import type { DispatchEvent, UserIssueState, UserState } from "@legion/contracts";
+import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 
 const pinnedItemPrefix = "pinned_items:";
 

@@ -7,13 +7,13 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
-import { continuingRead, pageFailure } from "../api/continued-read";
+import { continuingRead } from "../api/continued-read";
 import { lastReadContext } from "../api/query-client";
 import { promote } from "../api/read-purpose";
 
 export type PagingQuery = "idle" | "fetching" | "paused";
 
-export type PagingOutcome = "landed" | "failed" | "refused" | "skipped";
+export type PagingOutcome = "landed" | "failed" | "skipped";
 
 export interface PagingState {
   readonly of: string | undefined;
@@ -26,7 +26,7 @@ export interface PagingState {
   readonly inFlight: string | undefined;
   readonly inFlightId: number | undefined;
   readonly inFlightByPress: boolean;
-  readonly refused: false | "failed" | "refused";
+  readonly refused: boolean;
   readonly pressed: string | undefined;
   readonly waiting: boolean;
 }
@@ -95,7 +95,6 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
         drawn: event.drawn,
         pressed: moved ? undefined : state.pressed,
         query: event.query,
-        refused: moved && state.refused ? "failed" : state.refused,
         waiting: false,
       };
     }
@@ -121,8 +120,7 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
         case "landed":
           return { ...done, pressed: undefined, refused: false };
         case "failed":
-        case "refused":
-          return { ...done, pressed: undefined, refused: event.outcome };
+          return { ...done, pressed: undefined, refused: true };
         case "skipped":
           return {
             ...done,
@@ -173,12 +171,12 @@ export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
   };
 }
 
-export type PagingShown = "more" | "loading" | "failed" | "refused" | "end";
+export type PagingShown = "more" | "loading" | "failed" | "end";
 
 export function pagingShown(state: PagingState): PagingShown {
   if (state.inFlight !== undefined) return "loading";
   if (state.cursor === undefined) return "end";
-  return state.refused || "more";
+  return state.refused ? "failed" : "more";
 }
 
 export interface InfinitePages<Page, Param> {
@@ -301,7 +299,7 @@ export function queryContinuation<Page, Param, Key extends QueryKey>(
         if (replaced) void query.cancel({ revert: true });
         const result = await pending;
         if (replaced) return "skipped";
-        if (result.isFetchNextPageError) return pageFailure(result.error);
+        if (result.isFetchNextPageError) return "failed";
         const held = query.state.data;
         const param = held?.pageParams[live.loaded];
         return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of

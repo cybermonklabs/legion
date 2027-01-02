@@ -1,12 +1,12 @@
 import {
   Listbox,
-  ListboxAction,
+  ListboxFoot,
   ListboxNote,
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
 } from "@legion/design/ui";
-import { type MouseEvent, type ReactNode, useState } from "react";
+import { type MouseEvent, type ReactNode, type Ref, useState } from "react";
 
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
@@ -143,12 +143,16 @@ export function ChoiceRows({
 
 export function FieldClear({
   disabled,
+  footRef,
+  inline = false,
   label,
   onClickCapture,
   onPress,
   picked,
 }: {
   disabled: boolean;
+  footRef?: Ref<HTMLDivElement>;
+  inline?: boolean;
   label: string;
   onClickCapture: ((event: { readonly currentTarget: EventTarget }) => void) | undefined;
   onPress: () => void;
@@ -156,14 +160,15 @@ export function FieldClear({
 }): ReactNode {
   const noun = label.toLocaleLowerCase();
   return (
-    <ListboxAction
-      afterMark
+    <ListboxFoot
       disabled={disabled}
       {...heldPress(picked === 0, onPress)}
+      footRef={footRef}
+      inline={inline}
       onClickCapture={onClickCapture}
       onMouseDown={(event: MouseEvent) => event.preventDefault()}
     >
       {picked === 0 ? `No ${noun} picked` : `Clear ${noun}`}
-    </ListboxAction>
+    </ListboxFoot>
   );
 }

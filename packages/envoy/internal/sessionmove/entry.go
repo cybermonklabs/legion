@@ -24,7 +24,10 @@ var (
 	stateField   = regexp.MustCompile(`(?i)"state"\s*:\s*("[^"]*"?|[^\s,}]*)`)
 )
 
-var errOtherSession = errors.New("the record names another session")
+var (
+	errOtherSession = errors.New("the record names another session")
+	errLaterVersion = errors.New("the record holds a part of a way back, which this command does not act on")
+)
 
 // ReadEntry is the entry of raw, which stands at revision under the key of sessionID.
 func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
@@ -33,15 +36,17 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 	if e.Damage == nil && e.Record.SessionID != sessionID {
 		e.Record, e.Damage = native.Transfer{}, errOtherSession
 	}
+	if e.Damage == nil && e.Record.Version() != native.TransferVersion {
+		e.Record, e.Damage = native.Transfer{}, errLaterVersion
+	}
 	if e.Damage == nil {
 		return e
 	}
-	for _, found := range versionField.FindAllSubmatch(raw, -1) {
+	e.later = errors.Is(e.Damage, errLaterVersion) || slices.ContainsFunc(versionField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
 		version, err := strconv.ParseUint(string(found[1]), 10, 64)
-		e.later = e.later || err != nil || version > native.TransferBackVersion
-		e.namesChange = e.namesChange || version == native.TransferBackVersion
-	}
-	e.namesChange = e.namesChange || changeField.Match(raw)
+		return err != nil || version > native.TransferVersion
+	})
+	e.namesChange = changeField.Match(raw)
 	e.noSide = slices.ContainsFunc(stateField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
 		state := string(found[1])
 		return state != strconv.Quote(string(native.TransferOpen)) && state != strconv.Quote(string(native.TransferClosed))
@@ -56,12 +61,9 @@ func (e Entry) unread() Reason {
 	return damagedRecord
 }
 
-func sideOf(record native.Transfer, path string) native.Side {
-	switch {
-	case record.Change != nil:
-		return record.Change.Side
-	case record.To == native.SideLegacy && path == string(native.SideNative):
-		return native.SideNative
+func (e Entry) side() native.Side {
+	if e.Record.Change == nil {
+		return native.SideLegacy
 	}
-	return native.SideLegacy
+	return e.Record.Change.Side
 }

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// CommittedCounts is the number of events of each type that registry's process counted, without the
-// types it counted none of, as the rows of the events table grouped by type name no such type.
 func CommittedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -39,9 +37,7 @@ func CommittedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 
 		if err != nil {
 			t.Fatalf("the sample %q: %v", line, err)
 		}
-		if count != 0 {
-			counts[eventType] = count
-		}
+		counts[eventType] = count
 	}
 	return counts
 }

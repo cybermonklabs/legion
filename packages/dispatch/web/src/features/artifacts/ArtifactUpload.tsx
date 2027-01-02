@@ -1,4 +1,3 @@
-import type { Artifact, Version } from "@legion/contracts";
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
 import { Button, Field, Input } from "@legion/design/ui";
@@ -13,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+
 import {
   ApiError,
   type ArtifactOwner,
@@ -22,6 +22,7 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
+import type { Artifact, Version } from "../../api/types";
 import {
   ARM_ON_PRESS,
   pressOfWrite,

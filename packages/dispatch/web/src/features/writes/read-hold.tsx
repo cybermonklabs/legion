@@ -1,5 +1,6 @@
-import type { AskRead } from "@legion/contracts";
 import { createContext, type ReactNode, useCallback, useContext } from "react";
+
+import type { AskRead } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";

@@ -1,2 +1,0 @@
-v2 problem v2 MILESTONE_NOT_FOUND 404, v1 none	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#milestone_not_found","title":"Not Found","status":404,"detail":"m","code":"MILESTONE_NOT_FOUND","error":"m"}
-v2 v2 MILESTONE_NOT_FOUND 404, v1 none	404	application/json	{}	{"code":"MILESTONE_NOT_FOUND","error":"m"}

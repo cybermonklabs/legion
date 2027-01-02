@@ -8,7 +8,6 @@ go_library(
     srcs = [
         "accepted.go",
         "check.go",
-        "functions.go",
         "main.go",
         "main_nocgo.go",
         "reads.go",

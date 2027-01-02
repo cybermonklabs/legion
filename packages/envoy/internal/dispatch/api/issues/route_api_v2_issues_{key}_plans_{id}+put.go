@@ -28,8 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"archive while the task's current producing attempt has no report and its latest launch is confirmed, bound to a worker " +
 			"session and a placement. An older launch of that attempt does not count. Whenever that attempt's latest launch is so " +
 			"confirmed, the archive must also be in that launch's repository. " +
-			"An undelivered bound pull also needs an archive. The tag must reach both the recorded and current heads of that pull. " +
-			"When there is no undelivered producing report, the archive must name an exact current bound head. " +
 			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
 			"To select new text for an imported positional plan, write under the selected plan's id. Send the selected previous_version, " +
 			"a higher version and an empty tasks list, with the selected plan's artifact_id, generation and plan_group, and source owner. " +
@@ -61,10 +59,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +
 			"Dispatch returns 400 PLAN_INPUT and names any work with no check. The architect-only experiment is exempt. " +
 			"An explicit cancellation of a running checker can remove the attestation for unchanged work. The merge still needs a qualifying pass. " +
-			"To cancel all remaining tasks in an authored plan, send an empty tasks list and a cancellation with a reason for " +
-			"each removed task. Use the selected plan's id and generation and a newer version of the same document. " +
-			"The new document contains no plan_task blocks. Dispatch returns 409 RUN_REPORT_CONFLICT if the selected plan changed " +
-			"while the cancellation was being written. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
 			DependencyConflictText +

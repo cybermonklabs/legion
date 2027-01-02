@@ -1,4 +1,4 @@
-import type { AskRead, Comment } from "@legion/contracts";
+import type { AskRead, Comment } from "../../api/types";
 import { parseDispatchReference } from "../refs/routes";
 import type { ConversationNode } from "./conversation-wire";
 

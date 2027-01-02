@@ -2,7 +2,6 @@ import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore }
 
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../../lib/own-words";
-import { valueStore } from "../../lib/value-store";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 
 export const EMPTY_DRAFT_REFUSAL = "Write something first.";
@@ -68,7 +67,8 @@ export type NotKeptReason = "too long" | "store full" | "refused" | "occupied";
 const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused", "occupied"];
 
 const notKept = new Map<string, NotKeptReason>();
-const notKeptReasons = valueStore<readonly NotKeptReason[]>([]);
+const notKeptListeners = new Set<() => void>();
+let notKeptReasons: readonly NotKeptReason[] = [];
 
 function confirmLeavingWithDraft(event: BeforeUnloadEvent): void {
   event.preventDefault();
@@ -88,11 +88,17 @@ function noteNotKept(entry: string, reason: NotKeptReason | undefined): void {
     }
   }
   const reasons = new Set(notKept.values());
-  notKeptReasons.set(REASONS.filter((each) => reasons.has(each)));
+  notKeptReasons = REASONS.filter((each) => reasons.has(each));
+  for (const listener of notKeptListeners) listener();
 }
 
+const subscribeNotKept = (listener: () => void): (() => void) => {
+  notKeptListeners.add(listener);
+  return () => notKeptListeners.delete(listener);
+};
+
 export function useDraftsNotKept(): readonly NotKeptReason[] {
-  return useSyncExternalStore(notKeptReasons.subscribe, notKeptReasons.get);
+  return useSyncExternalStore(subscribeNotKept, () => notKeptReasons);
 }
 
 function dropUnknownStores(storage: Storage): void {

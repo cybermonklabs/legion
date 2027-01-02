@@ -1,6 +1,7 @@
-import type { MessageDelivery, MyReplyRow } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
+
+import type { MessageDelivery, MyReplyRow } from "../../../web/src/api/types";
 import { answers, type Endpoint, getEndpoint } from "../endpoint";
 import { agentConversation, sessionMessage } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
@@ -83,9 +84,7 @@ export function agentSendScenario(): Scenario {
     answer: () => {
       const body: MeInbox = {
         counts: { asks_waiting: 0, by_type: { thread: 1 }, needs_you: 1, threads_unread: 1 },
-        items: [
-          { at: thread.reply.created_at, kind: "thread", labels: [], thread, type: "thread" },
-        ],
+        items: [{ at: thread.reply.created_at, kind: "thread", thread, type: "thread" }],
         total: 1,
       };
       return { ...answers(body), headers: { [DISPATCH_AS_OF_HEADER]: at(0) } };

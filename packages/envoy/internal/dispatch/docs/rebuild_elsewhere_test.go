@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -72,11 +70,7 @@ func TestAServerClosesABoundedNumberOfDocumentsForRebuildsAtOneTime(t *testing.T
 	t.Parallel()
 	database := storetest.Open(t)
 	ids := createDocuments(t, database, rebuildCloseLimit+1)
-	stopped := clocktest.New(time.Now())
-	deps := testServiceDeps(database)
-	deps.Clock, deps.RoomIdleClock = stopped, stopped
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
+	service, _ := newIdleClockService(t, database)
 	closing, letClose := holdCloses(t, service)
 	for _, id := range ids {
 		openByRead(t, service, id)

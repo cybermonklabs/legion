@@ -1,5 +1,6 @@
-import type { IssueSummary } from "@legion/contracts";
 import { useCallback } from "react";
+
+import type { IssueSummary } from "../../api/types";
 import {
   cappedTextParam,
   flagParam,

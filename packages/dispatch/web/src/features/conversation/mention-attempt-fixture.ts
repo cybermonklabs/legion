@@ -1,4 +1,4 @@
-import type { CommentDelivery, DispatchEvent } from "@legion/contracts";
+import type { CommentDelivery, DispatchEvent } from "../../api/types";
 
 export const MARLIN = { session: "marlin-session", title: "Marlin" } as const;
 

@@ -6,11 +6,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-func seedHiddenWorkflowChange(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
+func seedHiddenWorkflowChange(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "a plan of HIDDEN's issue",
 		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)

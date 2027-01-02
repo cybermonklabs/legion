@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -26,7 +25,7 @@ func TestAnAgentIsListedWithoutItsRoleForAHiddenProject(t *testing.T) {
 	every := slices.Concat(visible, hidden)
 	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","roles":["`+
 		strings.Join(every, `","`)+`"],"last_seen":200}]`)
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *testserver.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})
 	type agent struct {

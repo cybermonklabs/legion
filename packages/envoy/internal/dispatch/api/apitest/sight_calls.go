@@ -125,27 +125,6 @@ func SightNormalized(body string, call SightCall) string {
 }
 
 func HeldMarkers(markers []string, call SightCall, body string) []string {
-	var held []string
-	eachHeldMarker(markers, call, body, func(marker, _ string) { held = append(held, marker) })
-	return held
-}
-
-// CountMarkers is how often each marker that HeldMarkers finds stands in body, an issue's key where it stands whole.
-func CountMarkers(markers []string, call SightCall, body string) map[string]int {
-	counts := map[string]int{}
-	eachHeldMarker(markers, call, body, func(marker, rest string) {
-		count := strings.Count(rest, marker)
-		if strings.HasPrefix(marker, SightHidden+"-") {
-			count = (len(rest) - len(WithoutEcho(rest, marker))) / len(marker)
-		}
-		if count > 0 {
-			counts[marker] = count
-		}
-	})
-	return counts
-}
-
-func eachHeldMarker(markers []string, call SightCall, body string, held func(marker, rest string)) {
 	var present []string
 	for _, marker := range markers {
 		if marker != "" && strings.Contains(body, marker) {
@@ -153,7 +132,7 @@ func eachHeldMarker(markers []string, call SightCall, body string, held func(mar
 		}
 	}
 	if len(present) == 0 {
-		return
+		return nil
 	}
 	longest := func(a, b string) int { return len(b) - len(a) }
 	longestFirst := slices.Clone(call.Sent)
@@ -164,15 +143,17 @@ func eachHeldMarker(markers []string, call SightCall, body string, held func(mar
 		}
 	}
 	slices.SortStableFunc(present, longest)
+	var held []string
 	for _, marker := range present {
 		if !strings.Contains(body, marker) {
 			continue
 		}
-		held(marker, body)
+		held = append(held, marker)
 		if strings.HasPrefix(marker, "planted") {
 			body = strings.ReplaceAll(body, marker, "")
 		}
 	}
+	return held
 }
 
 // WithoutEcho takes sent out of body where it stands by itself: in HIDDEN-12 the sent HIDDEN-1 is no echo.

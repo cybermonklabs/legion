@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 )
 
 type OutageJoin struct {
@@ -35,7 +36,7 @@ func OutageKey(project string, item, effect int64) string {
 }
 
 func outagePath(project string) string {
-	return internalProjectPath(project) + "/outages"
+	return "/api/v2/projects/" + url.PathEscape(project) + "/legion-outages"
 }
 
 func (c *HTTPClient) OutageJoin(ctx context.Context, join OutageJoin) (string, error) {

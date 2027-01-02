@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { answerRowId, assembleTree } from "./assemble";
-import { rowIdOf } from "./row-id";
+import { answerRowId, assembleTree, rowIdOf } from "./assemble";
 import { answered, IDS, READER, treeNode } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 import { crumbLine, crumbTrail } from "./tree-zoom";

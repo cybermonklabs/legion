@@ -1,7 +1,8 @@
-import type { Artifact, Version } from "@legion/contracts";
-import { Button, FIELD_STACK } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
+
 import { versionsNewestFirst } from "../../api/artifact-version";
+import type { Artifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { linkText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -30,7 +31,7 @@ function CompareVersionSelect({
     versions.map((version) => [String(version.number), versionLabel(version)])
   );
   return (
-    <div className={`${FIELD_STACK} text-xs font-medium ${textSecondaryOnSurface}`}>
+    <div className={`flex min-w-0 flex-col gap-1 text-xs font-medium ${textSecondaryOnSurface}`}>
       <span aria-hidden="true">{label}</span>
       <MultiSelect
         emptyMessage="No version matches that."

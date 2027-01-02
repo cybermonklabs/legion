@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -135,10 +137,6 @@ func (t sendTarget) namesProjects() bool {
 	return t.hasEntry || t.onNewPath() && t.away.entry.SessionID != ""
 }
 
-func (t sendTarget) mayHaveAnotherReader() bool {
-	return t.away.end != t.sessionID && (t.away.end != "" || t.away.err != nil)
-}
-
 func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	if t.hasEntry {
 		return deliveryModeVerdict(address, t.entry, payload)
@@ -189,7 +187,7 @@ func sendAnswered(answered bool) error {
 type sendDuty struct {
 	address       string
 	subject       string
-	item          contracts.Envelope
+	payload       string
 	connectedOnly bool
 	probe         relayProber
 	handOff       func(context.Context) (handed bool, repeat *keyedRepeat, err error)
@@ -202,15 +200,6 @@ type sendDecision struct {
 }
 
 func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
-	if target.repeat == nil {
-		refuses, err := d.refusesPost(ctx, *target, duty.subject, duty.item)
-		if err != nil {
-			return sendDecision{}, err
-		}
-		if refuses {
-			return sendDecision{outcome: listenerwire.DispatchOutcomeRefused, refusal: listenerwire.NoLoginForPost}, nil
-		}
-	}
 	var decision sendDecision
 	if !target.hasEntry {
 		heard, probeErr := relayUnprobed, error(nil)
@@ -235,7 +224,7 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 			decision = stopped
 		}
 	}
-	if verdict := target.verdict(duty.address, duty.item.Payload); target.repeat == nil && verdict.refusal != "" {
+	if verdict := target.verdict(duty.address, duty.payload); target.repeat == nil && verdict.refusal != "" {
 		decision.outcome, decision.refusal = listenerwire.DispatchOutcomeRefused, verdict.refusal
 	}
 	return decision, nil
@@ -325,10 +314,11 @@ func answeredByRepeat(ctx context.Context, d *listenerDeps, item contracts.Envel
 
 func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, keyed string, read *legionEntryRead) func(context.Context) (bool, *keyedRepeat, error) {
 	return func(ctx context.Context) (bool, *keyedRepeat, error) {
-		frame, err := frameToStore(sessionID, subject, item)
+		data, err := json.Marshal(item)
 		if err != nil {
-			return false, nil, err
+			return false, nil, fmt.Errorf("encode the message to %s: %w", sessionID, err)
 		}
+		frame, _ := copyrules.ReadStoredFrame(subject, data)
 		switch d.privateProjects.handOffVerdict(checkedCopyScope(sessionID, subject, frame)).action {
 		case framePass:
 		case frameGiveBack:

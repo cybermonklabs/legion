@@ -1,15 +1,13 @@
-import type {
-  Actor,
-  ArtifactWithTrees,
-  CommentEventPayload,
-  CommentThreadPage,
-  CommentWithTrees,
-  IssueDetails,
-  IssueEventPayload,
-} from "@legion/contracts";
+import type { CommentEventPayload, CommentThreadPage, IssueEventPayload } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
 import type { Body, Result } from "../../../web/src/api/paths";
+import type {
+  Actor,
+  ArtifactWithTrees,
+  CommentWithTrees,
+  IssueDetails,
+} from "../../../web/src/api/types";
 import { keepTodaysConversation } from "../../conversation-option";
 import {
   type Ask,

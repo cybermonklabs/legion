@@ -1190,7 +1190,7 @@ test("register_plan forwards native disposition from the public tool schema to t
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
-  expect(tool.description).toContain("The new version can have no tasks.");
+  expect(tool.description).toContain("at least one authored task");
   const request = {
     issue: "LEGION-208",
     artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",

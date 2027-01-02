@@ -1,4 +1,3 @@
-import type { Actor, DisplayTree } from "@legion/contracts";
 import type {
   IssueTreeNode,
   IssueTreeRead,
@@ -8,7 +7,9 @@ import type {
   RequirementHasChecksBody,
   NodeOperation as WireOperation,
 } from "@legion/contracts/dispatch-api-v2";
+
 import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
+import type { Actor, DisplayTree } from "../../api/types";
 
 export { conversationTreeKey } from "./conversation-tree-key";
 
@@ -97,10 +98,9 @@ export function nodeChangedOf(
 ): Partial<Pick<NodeChangedBody, "node" | "current_revision">> | undefined {
   const body = refusalBody(error, NODE_CHANGED);
   if (body === undefined) return undefined;
-  const { current_revision, current_words_revision, node } = body;
-  const current = isString(current_revision) ? current_revision : current_words_revision;
+  const { current_revision, node } = body;
   return {
-    ...(isString(current) ? { current_revision: current } : {}),
+    ...(isString(current_revision) ? { current_revision } : {}),
     ...(isString(node) ? { node } : {}),
   };
 }

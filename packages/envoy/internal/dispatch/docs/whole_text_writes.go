@@ -26,11 +26,11 @@ func SeedRendering(markdown string) (string, error) {
 }
 
 func seedRendering(markdown string, working stillWorking) (seeded renderedTree, read pmdoc.WrittenReadBack, err error) {
-	written, _, read, err := parseWrittenReplacing(nil, markdown)
+	tree, _, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	seeded, err = seedOf(written.tree, func() (renderedTree, error) { return wholeDocumentRendering(written, working) })
+	seeded, err = seedOf(tree, func() (renderedTree, error) { return wholeDocumentRendering(tree, working) })
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -59,8 +59,12 @@ func seedOf(tree *pmdoc.Node, rendered func() (renderedTree, error)) (renderedTr
 	return seeded, nil
 }
 
-func wholeDocumentRendering(whole renderedTree, working stillWorking) (renderedTree, error) {
+func wholeDocumentRendering(tree *pmdoc.Node, working stillWorking) (whole renderedTree, err error) {
 	if err := working(); err != nil {
+		return renderedTree{}, err
+	}
+	whole.tree = tree
+	if whole.markdown, whole.offsets, whole.layout, err = renderTreeWithLayout(tree); err != nil {
 		return renderedTree{}, err
 	}
 	return fittedRendering(whole, renderingOf(whole.markdown), working)
@@ -166,17 +170,14 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var orphans int
 	var whole wholeText
 	var roomRemovals map[string]map[string]heldRemoval
-	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, stamp: &whole.stamp, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, before func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, stamp: &whole.stamp, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, _ func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		unchanged, roomRemovals, orphans = false, nil, 0
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
 		var currentMarkdown string
 		if err == nil {
-			var was *pmdoc.RenderedDocument
-			if was, err = before(); err == nil {
-				currentMarkdown = was.Markdown
-			}
+			currentMarkdown, err = documentMarkdownValid(valid)
 		}
 		repairing := errors.Is(err, ErrDocOutsideSchema)
 		if err != nil && !repairing {

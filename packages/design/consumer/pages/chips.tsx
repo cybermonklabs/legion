@@ -42,8 +42,8 @@ const STATES = [
 ] as const satisfies readonly (readonly [string, StatedTone])[];
 
 const KINDS = [
-  ["Question", "question", "question"],
-  ["Blocking", "danger", undefined],
+  ["Question", "question"],
+  ["Blocking", "danger"],
 ] as const;
 
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
@@ -66,14 +66,13 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         ))}
       </div>
       <div className={CONTROL_WRAP} data-row="kinds">
-        {KINDS.map(([label, tone, sign]) =>
+        {KINDS.map(([label, tone]) =>
           [false, true].map((selected) => (
             <Chip
               key={`${label} ${selected}`}
               label={label}
               onClick={onPress}
               selected={selected}
-              sign={sign}
               size="page"
               tone={tone}
             />

@@ -162,19 +162,16 @@ export function useDoneIssues(
   const isError = error !== null && !isInvalidQuery(error);
   const { refetch } = source;
   const recount = failedCount?.refetch;
-  const retrying = isError && (source.isFetching || failedCount?.isFetching === true);
   const issues = useMemo(
     (): ListingRead => ({
       allIn: settled && whole,
       data: settled ? rows : undefined,
-      error,
       isError,
       isPending: !settled && !isError,
       refetch: () => Promise.all([refetch(), recount?.()]),
-      retrying,
       total: answer?.total,
     }),
-    [answer, error, isError, recount, refetch, retrying, rows, settled, whole]
+    [answer, isError, recount, refetch, rows, settled, whole]
   );
   const rowCount = whole || !known ? undefined : answer.total;
   return {
@@ -193,13 +190,7 @@ export function usePlanFacts(
   { facts, factsServed }: Pick<DoneIssues, "facts" | "factsServed">,
   keys: readonly string[],
   onNotReadable: (() => void) | undefined
-): {
-  readonly error: Error | null;
-  readonly facts: FactsByKey;
-  readonly failed: boolean;
-  readonly refetch: () => unknown;
-  readonly retrying: boolean;
-} {
+): { readonly facts: FactsByKey; readonly failed: boolean; readonly refetch: () => unknown } {
   const asked = factsServed ? keys.filter((key) => facts[key] === undefined).sort() : [];
   const { read, shown } = useLastShown(
     { ...planFactsQuery(project, asked), enabled: asked.length > 0 },
@@ -208,10 +199,8 @@ export function usePlanFacts(
   useServedUntilRefused(read.error);
   useNotReadable(read.error, onNotReadable);
   return {
-    error: read.error,
     facts: useMemo(() => ({ ...shown, ...facts }), [facts, shown]),
     failed: read.isError && !isInvalidQuery(read.error),
     refetch: read.refetch,
-    retrying: read.isFetching,
   };
 }

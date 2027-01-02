@@ -16,11 +16,7 @@ function mark(name: Name, secret: string): string {
 }
 
 export function marksOf(identity: HandledIdentity, secret: string): readonly string[] {
-  const names = namesOf(identity);
-  const isOfPath = ({ rule }: Name): boolean => rule === "publication";
-  return [...names.filter((name) => !isOfPath(name)), ...names.filter(isOfPath)].map((name) =>
-    mark(name, secret)
-  );
+  return namesOf(identity).map((name) => mark(name, secret));
 }
 
 export function addCardMarks(content: string, identity: HandledIdentity, secret: string): string {

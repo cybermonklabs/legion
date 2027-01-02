@@ -65,11 +65,8 @@ func (p Page) Fetch() int {
 }
 
 // Cut answers the page's rows, and the address of the next page or nil on the last one. The rows are the
-// Fetch first behind After, in the order. A page with no rows is empty and never nil, which JSON writes as null.
+// Fetch first behind After, in the order.
 func Cut[T any](page Page, rows []T, place func(T) Place) ([]T, *string) {
-	if rows == nil {
-		rows = []T{}
-	}
 	if page.Limit == 0 || len(rows) <= page.Limit {
 		return rows, nil
 	}

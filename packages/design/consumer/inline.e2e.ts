@@ -4,6 +4,17 @@ import { expectedRoles, openPage, pointers, SCHEMES } from "./rows";
 const example = (page: Page, name: string): Locator =>
   page.locator(`[data-inline-example="${name}"]`).getByRole("button");
 
+async function colour(page: Page, value: string): Promise<string> {
+  return page.evaluate((value) => {
+    const probe = document.createElement("span");
+    probe.style.color = value;
+    document.body.append(probe);
+    const result = getComputedStyle(probe).color;
+    probe.remove();
+    return result;
+  }, value);
+}
+
 for (const scheme of SCHEMES) {
   test(`inline actions keep their colours and held focus without an application stylesheet in ${scheme}`, async ({
     page,
@@ -15,16 +26,31 @@ for (const scheme of SCHEMES) {
     if (muted === undefined || ink === undefined)
       throw new Error("The theme omits the page colours");
     const more = example(page, "show-more");
-    const retry = example(page, "retry");
+    const app = example(page, "retry-app");
+    const paper = example(page, "retry-page");
     await page.mouse.move(0, 0);
     await expect(more).toHaveCSS("color", muted);
-    await expect(retry).toHaveCSS("color", ink);
-    await retry.hover();
-    await expect(retry).toHaveCSS("color", ink);
+    await expect(paper).toHaveCSS("color", ink);
+    await expect(app).toHaveCSS(
+      "color",
+      await colour(
+        page,
+        scheme === "light" ? "oklch(50% .134 242.749)" : "oklch(74.6% .16 232.661)"
+      )
+    );
+    await app.hover();
+    await expect(app).toHaveCSS(
+      "color",
+      await colour(
+        page,
+        scheme === "light" ? "oklch(39.1% .09 240.876)" : "oklch(82.8% .111 230.318)"
+      )
+    );
     await more.locator("span").last().click();
-    await retry.click();
+    await app.click();
+    await paper.click();
     const presses = page.getByRole("status");
-    await expect(presses).toHaveText("Presses: 2");
+    await expect(presses).toHaveText("Presses: 3");
     for (const name of ["pending", "refused"]) {
       const held = example(page, name);
       await expect(held).toHaveCSS("opacity", "0.5");
@@ -33,7 +59,7 @@ for (const scheme of SCHEMES) {
       await page.keyboard.press("Enter");
       await page.keyboard.press("Space");
       await expect(held).toBeFocused();
-      await expect(presses).toHaveText("Presses: 2");
+      await expect(presses).toHaveText("Presses: 3");
     }
     await expect(example(page, "refused")).toHaveAccessibleDescription(
       "References are unavailable"
@@ -67,7 +93,7 @@ test.describe("inline actions with touch", () => {
     expect((await pointers(page)).anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(
       true
     );
-    for (const name of ["show-more", "retry", "pending", "refused"]) {
+    for (const name of ["show-more", "retry-app", "retry-page", "pending", "refused"]) {
       const button = example(page, name);
       const box = await button.boundingBox();
       expect(box?.width, `${name} touch width`).toBeGreaterThanOrEqual(44);

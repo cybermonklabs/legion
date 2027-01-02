@@ -1,13 +1,3 @@
-import type {
-  Actor,
-  AskRead,
-  CommentRead,
-  CommentWithTrees,
-  DisplayTree,
-  MessageRead,
-  MessageWithTrees,
-  MyReplyRow,
-} from "@legion/contracts";
 import {
   type MutationKey,
   type QueryKey,
@@ -17,8 +7,19 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useMemo } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link } from "react-router-dom";
+
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
+import type {
+  Actor,
+  AskRead,
+  CommentRead,
+  CommentWithTrees,
+  DisplayTree,
+  MessageRead,
+  MessageWithTrees,
+  MyReplyRow,
+} from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -29,8 +30,6 @@ import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskReplyComposer, takesReply } from "../inbox/AskThread";
-import { threadPath, useDrawsThreads } from "../issue/conversation-switch";
-import type { ItemRoute } from "../issue/useItemLanding";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
@@ -121,22 +120,21 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
   );
 }
 
-function ThreadLink({
-  id,
-  issueKey,
-  kind,
-}: {
-  readonly id: string;
-  readonly issueKey: string;
-  readonly kind: ItemRoute["kind"];
-}): ReactNode {
+function ThreadLink({ to }: { to: string }): ReactNode {
   const [page] = useIssuePageChoice();
-  const { pathname, search } = useLocation();
-  const threads = useDrawsThreads(pathname, search);
-  const to =
-    page === "outline" || threads
-      ? threadPath(issueKey, id, search)
-      : buildIssuePath({ id, key: issueKey, kind });
+  const own = /^\/issues\/([^/]+)\/(?:asks|comments|messages)\/([^/?#]+)$/.exec(to);
+  if (page === "outline" && own !== null) {
+    const record = buildIssuePath({ key: own[1] ?? "", kind: "threads", record: own[2] ?? "" });
+    return (
+      <Link
+        className={`text-xs font-medium underline ${pageMutedText}`}
+        to={record}
+        {...pageChrome}
+      >
+        {DASHBOARD_WORDS.thread_link}
+      </Link>
+    );
+  }
   return (
     <Link className={`text-xs font-medium underline ${pageMutedText}`} to={to} {...pageChrome}>
       {DASHBOARD_WORDS.thread_link}
@@ -237,7 +235,7 @@ function ReplyThread({
           />
         </ReplyBox>
       )}
-      <ThreadLink id={root.id} issueKey={issueKey} kind={parentKind} />
+      <ThreadLink to={buildIssuePath({ id: root.id, key: issueKey, kind: parentKind })} />
     </ReplyRowBody>
   );
 }
@@ -379,7 +377,7 @@ function AskThreadItem({
           />
         </ReplyBox>
       ) : null}
-      <ThreadLink id={ask.id} issueKey={issueKey} kind="ask" />
+      <ThreadLink to={buildIssuePath({ id: ask.id, key: issueKey, kind: "ask" })} />
     </ReplyRowBody>
   );
 }

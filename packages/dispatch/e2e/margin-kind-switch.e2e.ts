@@ -1,5 +1,5 @@
 /** @stack real two readers in one live document room */
-import type { Comment } from "@legion/contracts";
+import type { Comment } from "../web/src/api/types";
 
 import { createComment, createIssue, createProject, getAsk, listComments } from "./api";
 import {

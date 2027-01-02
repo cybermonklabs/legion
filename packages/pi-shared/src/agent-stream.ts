@@ -47,7 +47,6 @@ import {
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolChild,
-  readAgentStreamToolEnd,
 } from "@legion/contracts/agent-stream-tools";
 import { cutText } from "@legion/contracts/text-cut";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
@@ -97,22 +96,13 @@ import {
 } from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
 import {
-  type AgentStreamHostJob,
   type AgentStreamToolDescriber,
   type AgentStreamToolFrames,
-  type AgentStreamToolOutcome,
-  type AgentStreamWork,
-  type AgentStreamWorkCall,
-  type AgentStreamWorkEnd,
   describedCall,
   describedResult,
-  noteWork,
-  noteWorkEnd,
   resultChildren,
   TOOL_STARTS_KEPT,
   toolCallIds,
-  waitedWork,
-  workState,
 } from "./agent-stream-tools";
 import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
@@ -128,7 +118,6 @@ export interface AgentStreamEvent {
   readonly timestamp: number | undefined;
   readonly origin: string;
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
-  readonly readWorkEnds?: () => readonly AgentStreamWorkEnd[];
   readonly content?: unknown;
   readonly eventKind?: AgentStreamEventKind;
 }
@@ -159,7 +148,6 @@ interface HostMessage {
   readonly id?: unknown;
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
-  readonly readWorkEnds?: AgentStreamEvent["readWorkEnds"];
   readonly eventKind?: unknown;
   readonly delivered?: unknown;
 }
@@ -193,12 +181,6 @@ interface RingEntry extends OrderedHistoryEntry {
   readonly dispatchMessageId: string | undefined;
   readonly written: boolean;
   readonly supersedes?: readonly string[];
-}
-
-interface WaitingCall {
-  entry: RingEntry;
-  readonly work: AgentStreamWorkCall;
-  state: string;
 }
 
 export type AgentStreamFailureDescriber = (reply: unknown) => AgentStreamFailure | undefined;
@@ -433,7 +415,6 @@ function detachedEvent(host: HostMessage): HostMessage {
     origin: host.origin,
     timestamp: host.timestamp,
     readBackgroundJobs: host.readBackgroundJobs,
-    readWorkEnds: host.readWorkEnds,
     content: kept,
     ...(host.eventKind !== undefined && { eventKind: host.eventKind }),
   };
@@ -735,17 +716,6 @@ interface FramePresentation {
   readonly ended?: CallEnds | undefined;
 }
 
-function toolOutcome(message: ReadableMessage, toolCallId: string): AgentStreamToolOutcome {
-  return {
-    content: message.host.content,
-    details: message.host.details,
-    isError: message.isError,
-    timestamp: message.host.timestamp,
-    toolCallId,
-    toolName: message.toolName ?? "tool",
-  };
-}
-
 function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
@@ -773,7 +743,14 @@ function frameFor(
       kind: "tool-result",
       result: {
         at: entry.at,
-        ...describedResult(tools, message.host, () => toolOutcome(message, toolCallId)),
+        ...describedResult(tools, message.host, () => ({
+          content: message.host.content,
+          details: message.host.details,
+          isError: message.isError,
+          timestamp: message.host.timestamp,
+          toolCallId,
+          toolName: message.toolName ?? "tool",
+        })),
         ...(children !== undefined && { view: children }),
         isError: message.isError,
         output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
@@ -885,14 +862,7 @@ function frameFor(
           noticeBytes = TEXT_PART_BYTES + 1 + textBytes;
         }
         const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
-        const readJobsAndEnds = () => {
-          const work = tools?.work;
-          if (work !== undefined) {
-            for (const end of message.host.readWorkEnds?.() ?? []) noteWorkEnd(work, end);
-          }
-          return readJobs();
-        };
-        const jobs = preserveWhole ? readJobsAndEnds() : undefined;
+        const jobs = preserveWhole ? readJobs() : undefined;
         if (jobs !== undefined) {
           const standaloneRoom = historyLimit - frameBytes - listedBytes;
           const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
@@ -912,7 +882,7 @@ function frameFor(
         }
         const reserved = room - stampBytes - sourceBytes - noticeBytes;
         if (byteLimit !== undefined && reserved < BACKGROUND_JOBS_BYTES) return null;
-        const facts = fitBackgroundJobs(jobs ?? readJobsAndEnds(), reserved);
+        const facts = fitBackgroundJobs(jobs ?? readJobs(), reserved);
         const factsBytes = jsonBytes(facts) - 1;
         if (byteLimit !== undefined && factsBytes > reserved) return null;
         if (
@@ -1014,20 +984,12 @@ function toolChild(subagent: AgentStreamSubagent, seq: number): AgentStreamToolC
   };
 }
 
-export function activeSubagentsFirst(
-  subagents: readonly AgentStreamSubagent[]
-): AgentStreamSubagent[] {
+function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
   const active = subagents.filter((subagent) => !agentStreamSubagentEnded(subagent));
   const ended = subagents
     .filter(agentStreamSubagentEnded)
     .sort((left, right) => (right.endedAt ?? 0) - (left.endedAt ?? 0));
-  return [...active, ...ended];
-}
-
-function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
-  const kept = new Set(
-    activeSubagentsFirst(subagents).slice(0, AGENT_STREAM_WORK_LIMITS.subagents)
-  );
+  const kept = new Set([...active, ...ended].slice(0, AGENT_STREAM_WORK_LIMITS.subagents));
   return subagents.filter((subagent) => kept.has(subagent));
 }
 
@@ -1074,8 +1036,6 @@ export class AgentStreamPublisher {
   readonly #childrenDue = new Set<string>();
   readonly #tools: AgentStreamToolFrames;
   readonly #startsDue = new Map<string, string>();
-  readonly #work: AgentStreamWork = { calls: new WeakMap(), ends: new Map() };
-  readonly #waiting = new Map<string, WaitingCall>();
 
   constructor(deps: AgentStreamPublisherDeps) {
     this.#deps = deps;
@@ -1087,7 +1047,6 @@ export class AgentStreamPublisher {
       ended: this.#toolEnds,
       results: new WeakMap(),
       started: this.#toolStarts,
-      work: this.#work,
     };
   }
 
@@ -1281,7 +1240,6 @@ export class AgentStreamPublisher {
     this.#ordering = undefined;
     this.#pageIndex = undefined;
     this.#endedThrough = undefined;
-    this.#waiting.clear();
   }
 
   publishReplacement(subject: string): void {
@@ -1304,7 +1262,6 @@ export class AgentStreamPublisher {
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
     this.#publishHistory(subject, before);
-    this.#resend(subject);
   }
 
   #publishHistory(subject: string, after: number): void {
@@ -1478,15 +1435,6 @@ export class AgentStreamPublisher {
 
   setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
     this.noteSubagents(subagents);
-    this.workEnded(
-      subject,
-      subagents.flatMap(({ endedAt, id, state }) => {
-        const status = readAgentStreamToolEnd(state);
-        return status === undefined || endedAt === undefined
-          ? []
-          : [{ at: endedAt, endedAt, id, status }];
-      })
-    );
     const listed = keptSubagents(subagents).map(workSubagent);
     const omitted = subagents.length - listed.length;
     const json = JSON.stringify([listed, omitted]);
@@ -1591,9 +1539,6 @@ export class AgentStreamPublisher {
     for (const draft of moved) this.#show(subject, draft);
     if (entry === undefined) return false;
     this.#noteEnd(entry.message);
-    if (entry.message.role === "toolResult" || entry.message.host.readWorkEnds !== undefined) {
-      this.#resend(subject);
-    }
     this.#show(subject, entry, entry.streaming);
     return true;
   }
@@ -1661,59 +1606,6 @@ export class AgentStreamPublisher {
       const entry = { ...previous, seq: ++this.#seq };
       this.#history.set(previous.key, entry);
       this.#show(subject, entry);
-    }
-  }
-
-  workEnded(subject: string, ends: Iterable<AgentStreamWorkEnd>): void {
-    for (const end of ends) noteWorkEnd(this.#work, end);
-    this.#resend(subject);
-  }
-
-  hostJobs(subject: string, read: () => readonly AgentStreamHostJob[], restore = false): void {
-    const waited = new Set(
-      [...this.#waiting.values()].flatMap(({ work }) => waitedWork(this.#work, work))
-    );
-    if (!restore && waited.size === 0) return;
-    const at = this.#deps.now();
-    const jobs = read();
-    if (restore) {
-      this.#work.listed = { at, jobs };
-    }
-    this.workEnded(
-      subject,
-      jobs.flatMap(({ endedAt = at, id, startedAt, status }) =>
-        status === "in_progress" || !(restore || waited.has(id))
-          ? []
-          : [{ at, endedAt, id, startedAt, status }]
-      )
-    );
-  }
-
-  #noteFacts(entry: RingEntry): void {
-    const { message } = entry;
-    for (const end of message.host.readWorkEnds?.() ?? []) noteWorkEnd(this.#work, end);
-    const { toolCallId } = message;
-    const work =
-      message.role === "toolResult" && toolCallId !== undefined
-        ? noteWork(this.#tools, message.host, () => toolOutcome(message, toolCallId))
-        : undefined;
-    if (work === undefined) return;
-    this.#waiting.delete(entry.key);
-    this.#waiting.set(entry.key, { entry, state: workState(this.#work, work), work });
-    if (this.#waiting.size <= AGENT_STREAM_LIMITS.historyMessages) return;
-    const ended = [...this.#waiting].find(([, call]) => !call.state.startsWith("in_progress"));
-    this.#waiting.delete(ended?.[0] ?? this.#waiting.keys().next().value ?? entry.key);
-  }
-
-  #resend(subject?: string): void {
-    for (const [key, call] of this.#waiting) {
-      const state = workState(this.#work, call.work);
-      if (state === call.state) continue;
-      call.state = state;
-      if (subject === undefined) continue;
-      call.entry = { ...(this.#history.get(key) ?? call.entry), seq: ++this.#seq };
-      if (this.#history.has(key)) this.#history.set(key, call.entry);
-      this.#show(subject, call.entry);
     }
   }
 
@@ -2064,7 +1956,6 @@ export class AgentStreamPublisher {
     }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
-    this.#resend();
   }
 
   #kindOf(written: boolean, committed: boolean): ConversationRow {
@@ -2181,7 +2072,6 @@ export class AgentStreamPublisher {
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
     this.#evict();
-    this.#noteFacts(entry);
     return { entry, moved };
   }
 

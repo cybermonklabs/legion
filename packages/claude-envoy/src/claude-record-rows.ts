@@ -35,7 +35,6 @@ export interface ParsedClaudeRecordRow {
   readonly text: string
   readonly card?: { readonly identity: HandledIdentity }
   readonly marks?: readonly string[]
-  readonly isCopy?: true
   readonly at?: number
   readonly noteAt?: number
   readonly isPost?: true
@@ -95,7 +94,6 @@ export function parseClaudeRecordRow(
     text,
     ...(identity === undefined ? {} : { card: { identity } }),
     ...(marks === undefined ? {} : { marks }),
-    ...(object(value["forkedFrom"]) ? { isCopy: true } : {}),
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
     ...(isPost ? { isPost } : {}),

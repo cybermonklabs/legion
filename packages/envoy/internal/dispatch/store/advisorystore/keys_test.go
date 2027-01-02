@@ -333,10 +333,6 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	pool := testPool(t, true)
 	fixtures := readFixture(t)
 	for _, row := range Rows {
-		if row == &PullRequestHeadIdentity {
-			t.Run(row.Name, func(t *testing.T) { checkPullRequestHeadIdentity(t, pool) })
-			continue
-		}
 		seen := make(map[fixtureKey]bool)
 		statements := row.Statements
 		if row.ReachedBy != "" {
@@ -393,37 +389,6 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	}
 	for key := range fixtures {
 		t.Errorf("key fixture has no registry take: %+v", key)
-	}
-}
-
-func checkPullRequestHeadIdentity(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	ctx := t.Context()
-	holder, err := pool.Begin(ctx)
-	must(t, err)
-	defer holder.Rollback(ctx)
-	const repositoryID, pullID int64 = 4294967297, 8589934594
-	_, err = LockPullRequestHeadIdentities([]int64{repositoryID, repositoryID}, []int64{pullID, pullID + 1}).Exec(ctx, holder)
-	must(t, err)
-	probe, err := pool.Begin(ctx)
-	must(t, err)
-	defer probe.Rollback(ctx)
-	for _, sample := range []struct {
-		repositoryID, pullID int64
-		free                 bool
-	}{
-		{repositoryID, pullID, false},
-		{repositoryID, pullID + 1, false},
-		{repositoryID, pullID + 2, true},
-		{repositoryID + 1, pullID, true},
-	} {
-		var free bool
-		must(t, probe.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended(
-			'pull-request-head-identity:' || $1::bigint::text || ':' || $2::bigint::text, 0))`,
-			sample.repositoryID, sample.pullID).Scan(&free))
-		if free != sample.free {
-			t.Errorf("pull identity (%d, %d) free = %v, want %v", sample.repositoryID, sample.pullID, free, sample.free)
-		}
 	}
 }
 

@@ -405,7 +405,7 @@ function controls({
       ? { kind: gap.kind }
       : {
           disabled,
-          error: gap.error !== false,
+          error: gap.error,
           kind: gap.kind,
           read: { cursor: gap, kind: "gap" } satisfies HistoryPageRead,
         }),

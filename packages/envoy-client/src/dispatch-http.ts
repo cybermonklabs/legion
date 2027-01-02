@@ -46,6 +46,7 @@ import type {
   DispatchServiceErrorShape,
   DocumentAdvised,
   EditArtifactInput,
+  EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
   GraphEdge,
@@ -58,6 +59,7 @@ import type {
   IssueCheckResults,
   IssueCoverage,
   IssuePriority,
+  IssueReferencesAnswer,
   IssueRouteStatus,
   IssueSummary,
   IssueSummaryPage,
@@ -144,12 +146,10 @@ import {
   type CredentialPendingRow,
   type DeployInput,
   type DispatchLimitSet,
-  type EditArtifactResponseV2,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
-  type IssueRuns,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -175,6 +175,7 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
+  type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
   type WorkflowRunReportInput,
@@ -668,8 +669,6 @@ const PRIORITY_PAGE = 200;
 
 const LIST_PAGE = 200;
 
-const LINKS_PATH = ["api", "v2", "references"];
-
 const LIST_READINGS = 3;
 
 export function listMoved(path: readonly string[]): string {
@@ -870,6 +869,7 @@ export interface SearchOptions {
 export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: string }) & {
   readonly kind?: readonly GraphEdgeKind[];
   readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
+  readonly since?: number;
 };
 
 type IssueReadQuery = NonNullable<paths["/api/v2/issues/{key}"]["get"]["parameters"]["query"]>;
@@ -888,11 +888,6 @@ export type IssueWith<Part extends IssuePart = never> = Omit<
 
 export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
 
-interface NodeLinks {
-  readonly node: GraphNode;
-  readonly links: PlacedLink[];
-}
-
 interface LinkHolder {
   readonly node: GraphNode;
   readonly links:
@@ -900,19 +895,16 @@ interface LinkHolder {
     | null;
 }
 
-interface LinksPagedByOffset {
-  readonly node: GraphNode;
-  readonly items: readonly PlacedLink[] | null;
-  readonly total: number;
+interface LinksPage {
+  readonly items: readonly (PlacedLink | LinkHolder)[] | null;
+  readonly total?: number | null;
+  readonly next?: string | null;
 }
 
-type HoldersPagedByNext = {
-  readonly items: readonly LinkHolder[] | null;
-  readonly next: string | null;
-} & (
-  | { readonly to: GraphNode; readonly from: null }
-  | { readonly to: null; readonly from: GraphNode }
-);
+function linksOf(item: PlacedLink | LinkHolder): readonly PlacedLink[] {
+  if (!("links" in item)) return [item];
+  return (item.links ?? []).map((link) => ({ node: item.node, ...link, direction: "in" }));
+}
 
 export interface IssueMentionsQuery {
   readonly relation: "mentions_in" | "mentions_out";
@@ -1149,6 +1141,9 @@ interface WriteCall {
   readonly row: WriteRow;
   readonly request: string;
   readonly progress: WriteProgress;
+  /** The write commits steps on other issues before Dispatch decides the named issue's close (a
+   *  status change with include_children or unlink_children), so a refusal of that close can
+   *  follow writes that landed. */
   readonly commitsStepsFirst: boolean;
   readonly refusals: readonly RefusalWording[];
   readonly prefer: string | undefined;
@@ -1277,7 +1272,7 @@ interface RefusalWording {
   readonly answered: {
     readonly code: string;
     readonly error?: string;
-    readonly errorHolds?: string;
+    readonly errorStart?: string;
   };
   readonly printed: { readonly code: string; readonly error?: string };
 }
@@ -1291,16 +1286,11 @@ const ROUND_TRIP_REFUSALS: readonly RefusalWording[] = [
   { answered: { code: "REQUEST_TOO_LARGE" }, printed: { code: "CAP_EXCEEDED" } },
 ];
 
-const DOCUMENT_SIZE_REFUSALS: readonly RefusalWording[] = [
+const DOCUMENT_COMMENT_REFUSALS: readonly RefusalWording[] = [
   {
-    answered: { code: "REQUEST_TOO_LARGE", errorHolds: "document too large to store" },
+    answered: { code: "REQUEST_TOO_LARGE", errorStart: "document too large to store" },
     printed: { code: "CAP_EXCEEDED" },
   },
-];
-
-const EDIT_REFUSALS: readonly RefusalWording[] = [
-  ...PLAN_DOCUMENT_REFUSALS,
-  ...DOCUMENT_SIZE_REFUSALS,
 ];
 
 const UPLOAD_REFUSALS: readonly RefusalWording[] = [
@@ -1330,7 +1320,7 @@ function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): Di
     ({ answered }) =>
       answered.code === refusal.code &&
       (answered.error ?? refusal.error) === refusal.error &&
-      refusal.error.includes(answered.errorHolds ?? "")
+      refusal.error.startsWith(answered.errorStart ?? "")
   );
   return { ...refusal, ...wording?.printed };
 }
@@ -2787,7 +2777,7 @@ export class DispatchClient {
       ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactComment,
       input,
-      { refusals: DOCUMENT_SIZE_REFUSALS }
+      { refusals: DOCUMENT_COMMENT_REFUSALS }
     );
   }
 
@@ -2807,7 +2797,7 @@ export class DispatchClient {
         ...comment,
         suggestion: { replace_with },
       },
-      { refusals: DOCUMENT_SIZE_REFUSALS }
+      { refusals: DOCUMENT_COMMENT_REFUSALS }
     );
   }
 
@@ -3256,10 +3246,9 @@ export class DispatchClient {
     id: string,
     input: EditArtifactInput,
     key?: string
-  ): Promise<Advised<EditArtifactResponseV2>> {
-    return this.#write("POST", ["api", "v2", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input, {
+  ): Promise<Advised<EditArtifactResponse>> {
+    return this.#write("POST", ["api", "v1", "artifacts", id, "edits"], WRITE_ROWS.docEdit, input, {
       key,
-      refusals: EDIT_REFUSALS,
     });
   }
 
@@ -3680,8 +3669,15 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(issue: string): Promise<IssueRuns> {
-    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(issue), "runs"]);
+  async listSteps(
+    issue: string
+  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
+    const key = await this.#resolveIssue(issue);
+    const tasks = await this.#everyRow<StepTask>(
+      ["api", "v2", "issues", key, "step-tasks"],
+      ({ task }) => task
+    );
+    return { issue: key, tasks };
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
@@ -3705,15 +3701,23 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "projects", project, "plans"], undefined, query);
   }
 
+  async getIssueReferences(issue: string): Promise<IssueReferencesAnswer> {
+    return this.#json(
+      "GET",
+      ["api", "v1", "issues", await this.#resolveIssue(issue), "references"],
+      undefined,
+      { versions: "latest" }
+    );
+  }
+
   async getIssueReferenceSummary(
     issue: string,
     query?: { readonly mentions: false }
   ): Promise<ReferenceSummaryV2> {
-    return this.#json(
-      "GET",
+    return this.#read(
       ["api", "v2", "issues", await this.#resolveIssue(issue), "reference-summary"],
-      undefined,
-      query
+      query,
+      { noRouteStands: true }
     );
   }
 
@@ -3727,69 +3731,45 @@ export class DispatchClient {
   }
 
   async readLinksWithin(issueRef: string): Promise<PlacedLink[]> {
-    const asked = { to: issueRef, kind: "prevented_by,part_of", within: true };
-    return (await this.#everyLink(asked)).links;
+    const asked = { to: issueRef, kind: "prevented_by,part_of", within: true, limit: LIST_PAGE };
+    const links: PlacedLink[] = [];
+    let held = false;
+    let page: object | undefined = asked;
+    for (let items = 0; page !== undefined; ) {
+      const answer: LinksPage = await this.#json(
+        "GET",
+        ["api", "v2", "references"],
+        undefined,
+        page
+      );
+      const read = answer.items ?? [];
+      links.push(...read.flatMap(linksOf));
+      items += read.length;
+      if (answer.next !== undefined) {
+        held = true;
+        page =
+          answer.next === null
+            ? undefined
+            : Object.fromEntries(new URL(answer.next, this.#baseUrl).searchParams);
+      } else {
+        const rest = read.length > 0 && items < (answer.total ?? 0);
+        page = rest ? { ...asked, offset: items } : undefined;
+      }
+    }
+    return held
+      ? links.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+      : links;
   }
 
   async getReferences(query: GraphReferencesQuery): Promise<GraphReferences> {
-    const { kind = [], dependencyKind } = query;
-    const { node, links } = await this.#everyLink({
+    return this.#json("GET", ["api", "v1", "references"], undefined, {
       ...("to" in query ? { to: query.to } : { from: query.from }),
-      ...(kind.length === 0 ? {} : { kind: kind.join(",") }),
-      ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),
+      ...(query.kind === undefined || query.kind.length === 0
+        ? {}
+        : { kind: query.kind.join(",") }),
+      ...(query.dependencyKind === undefined ? {} : { dependency_kind: query.dependencyKind }),
+      ...(query.since === undefined ? {} : { since: query.since }),
     });
-    return {
-      node,
-      edges: links.map(({ at, ...link }) => (at === undefined ? link : { ...link, block: at })),
-    };
-  }
-
-  async #everyLink(asked: object): Promise<NodeLinks> {
-    const first = await this.#json<LinksPagedByOffset | HoldersPagedByNext>(
-      "GET",
-      LINKS_PATH,
-      undefined,
-      { ...asked, limit: LIST_PAGE }
-    );
-    if ("node" in first) return this.#everyLinkByOffset(asked, first);
-    const [end, direction] =
-      first.to === null ? ([first.from, "out"] as const) : ([first.to, "in"] as const);
-    const links = (await this.#everyHolderByNext(first)).flatMap(({ node, links: held }) =>
-      (held ?? []).map((link): PlacedLink => ({ node, ...link, direction }))
-    );
-    const newestFirst = (left: PlacedLink, right: PlacedLink) =>
-      Date.parse(right.created_at) - Date.parse(left.created_at);
-    return { node: end, links: links.sort(newestFirst) };
-  }
-
-  async #everyLinkByOffset(asked: object, first: LinksPagedByOffset): Promise<NodeLinks> {
-    let { node } = first;
-    let unread: LinksPagedByOffset | undefined = first;
-    const placed = await everyRow(
-      async ({ limit, offset }) => {
-        const query = { ...asked, limit, offset };
-        const page =
-          unread ?? (await this.#json<LinksPagedByOffset>("GET", LINKS_PATH, undefined, query));
-        unread = undefined;
-        ({ node } = page);
-        const items = (page.items ?? []).map((link, index) => ({ place: offset + index, link }));
-        return { items, total: page.total };
-      },
-      (row) => JSON.stringify(row),
-      listMoved(LINKS_PATH)
-    );
-    return { node, links: placed.map(({ link }) => link) };
-  }
-
-  async #everyHolderByNext(first: HoldersPagedByNext): Promise<LinkHolder[]> {
-    const holders = [...(first.items ?? [])];
-    for (let { next } = first; next; ) {
-      const query = Object.fromEntries(new URL(next, this.#baseUrl).searchParams);
-      const page = await this.#json<HoldersPagedByNext>("GET", LINKS_PATH, undefined, query);
-      holders.push(...(page.items ?? []));
-      next = page.next;
-    }
-    return holders;
   }
 
   #writePayload<T>(method: string, url: string, answer: WriteAnswer, write: WriteCall): T {

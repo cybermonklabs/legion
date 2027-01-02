@@ -399,10 +399,7 @@ export function carriesTaskNotification(text: string): boolean {
 
 const UNNAMED_ORIGINS = new Set<unknown>([undefined, "engine", "unclassified"])
 
-export function taskNotificationText(
-  row: Record<string, unknown>,
-  child: boolean,
-): string | undefined {
+function taskNotificationText(row: Record<string, unknown>, child: boolean): string | undefined {
   const attachment = row["type"] === "attachment" ? fields(row["attachment"]) : undefined
   if (attachment?.["type"] === "queued_command") {
     const prompt = attachment["prompt"]

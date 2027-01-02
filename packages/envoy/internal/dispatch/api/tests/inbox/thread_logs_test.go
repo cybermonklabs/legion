@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
@@ -225,7 +224,7 @@ func TestTheThreadLogsOfNoIssueAreNotFoundWhereNoProjectIsPrivate(t *testing.T) 
 
 func TestTheThreadLogsOfAHiddenIssueAnswerAsThoseOfNoIssue(t *testing.T) {
 	t.Parallel()
-	fixture := routedrives.NewSightFixture(t)
+	fixture := testserver.NewSightFixture(t)
 	for name, held := range map[string]string{"comment": fixture.Hidden.Comment, "message": fixture.Hidden.Message} {
 		t.Run(name, func(t *testing.T) {
 			read := func(issue, login string) *httptest.ResponseRecorder {

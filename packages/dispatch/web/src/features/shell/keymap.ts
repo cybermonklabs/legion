@@ -3,7 +3,6 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { MODIFIER_KEYS } from "../../lib/modifier-keys";
-import { valueStore } from "../../lib/value-store";
 
 export type KeymapScope =
   | "global"
@@ -320,21 +319,28 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   const byChord = new Map<string, Set<Registration>>();
   const byPrefix = new Map<string, Set<Registration>>();
   const scopes: KeymapScope[] = [];
+  const listeners = new Set<() => void>();
   let pending: KeyPress[] = [];
   let pendingTimer: number | undefined;
-  const pendingKeys = valueStore("");
+  let pendingKeys = "";
   let consumedKey: string | undefined;
 
-  const showSign = (presses: readonly KeyPress[]) =>
-    pendingKeys.set(presses.map((press) => press.key).join(" "));
+  const showSign = (presses: readonly KeyPress[]) => {
+    pendingKeys = presses.map((press) => press.key).join(" ");
+    for (const listener of listeners) {
+      listener();
+    }
+  };
 
   const clearPending = () => {
     if (pendingTimer !== undefined) {
       unschedule(pendingTimer);
       pendingTimer = undefined;
     }
-    pending = [];
-    showSign(pending);
+    if (pending.length > 0) {
+      pending = [];
+      showSign(pending);
+    }
   };
 
   const reportConflict = (message: string) => {
@@ -598,7 +604,9 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       }
       clearPending();
     },
-    pending: pendingKeys.get,
+    pending() {
+      return pendingKeys;
+    },
     pushScope(scope) {
       scopes.push(scope);
       return () => {
@@ -636,7 +644,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         }
       };
     },
-    subscribe: pendingKeys.subscribe,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
   };
 }
 

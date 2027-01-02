@@ -8,7 +8,6 @@ import {
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
-import { jobEndsAt, recordedJobs } from "./omp-job-ends";
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 
@@ -612,8 +611,12 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   };
 }
 
-const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] =>
-  (recordedJobs(stored) ?? []).flatMap((value) => {
+const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] => {
+  const entry = fields(stored);
+  const custom = entry?.type === "message" ? fields(entry.message) : entry;
+  const jobs = fields(custom?.details)?.jobs;
+  if (!Array.isArray(jobs)) return [];
+  return jobs.flatMap((value) => {
     const job = fields(value);
     if (job === undefined) return [];
     return (
@@ -624,8 +627,8 @@ const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] =>
         toolName: job.type,
       }) ?? []
     );
-  })
-);
+  });
+});
 
 const CARD_CUSTOM_TYPES = new Set([
   "advisor",
@@ -758,7 +761,6 @@ function transcriptEvent(
     ...event,
     ...(custom?.customType === "async-result" && {
       readBackgroundJobs: () => asyncResultJobs(entry) ?? [],
-      readWorkEnds: () => jobEndsAt(entry, timestamp),
     }),
     get content(): ConversationContent {
       return readContent();

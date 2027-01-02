@@ -43,10 +43,8 @@ export function gateLineState(state: ArtifactApproval["state"]): string {
 
 export function RowApprovalMark({
   gate,
-  tooltip,
 }: {
   gate: readonly ApprovalGateLine[] | undefined;
-  tooltip: boolean;
 }): ReactNode {
   if (gate === undefined) return null;
   const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
@@ -54,13 +52,11 @@ export function RowApprovalMark({
   const state = line.approval?.state ?? "draft";
   const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
   const words = gateLineWords(line.approval, false);
-  const label = step === undefined ? words : `${step} · ${words}`;
   return (
     <ApprovalText
       data-inbox-approval={gateLineState(state)}
-      label={label}
+      label={step === undefined ? words : `${step} · ${words}`}
       state={state}
-      title={tooltip ? label : undefined}
     />
   );
 }

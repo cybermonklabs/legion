@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
@@ -22,7 +21,7 @@ import (
 // and the person does not.
 func TestAProjectsDaemonReadsWhoOfItsHiddenProjectWroteAVersion(t *testing.T) {
 	t.Parallel()
-	sight := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Files: filestest.NewMemory()}), nil)
+	sight := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Files: filestest.NewMemory()}), nil)
 	picture := apitest.UploadImage(t, sight.Rig.Handler, sight.Seen.Issue, "map.png", "pixels").Artifact.ID
 	apitest.SeedExec(t, sight.Rig.Database, "the versions that an agent of the hidden project wrote",
 		`update artifact_versions set authors = jsonb_build_array($3::jsonb) where artifact_id in ($1::uuid, $2::uuid)`, sight.Seen.Document, picture,

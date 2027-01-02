@@ -35,11 +35,7 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session s
 	if at.StoreID != records {
 		return nil, k.failed(session, "the records have another identity", bus.ErrStreamIdentityChanged)
 	}
-	open, word := slices.Contains(duty.Open, session), duty.DoneFor
-	if open {
-		word = duty.OpenFrom
-	}
-	last, err := stores.DecodeCompared(word)
+	done, err := stores.DecodeCompared(duty.DoneFor)
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
@@ -52,13 +48,14 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session s
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
 	now := stores.Compared{LogID: log.Name, RecordsID: records}
+	open := slices.Contains(duty.Open, session)
 	facts := &dutyFacts{
-		done:         last.SameStores(now) && !open,
+		done:         done.SameStores(now) && !open,
 		uncopiedDone: uncopied.SameStores(now) && !open,
-		restored:     last == nil || mayHaveLost(log, last.LogID) && last.RecordsID != records,
+		restored:     done == nil || mayHaveLost(log, done.LogID) && done.RecordsID != records,
 	}
-	if last != nil {
-		facts.records = last.RecordsID
+	if done != nil && !open {
+		facts.records = done.RecordsID
 	}
 	if first.SameStores(now) {
 		facts.first = &first.LogLast

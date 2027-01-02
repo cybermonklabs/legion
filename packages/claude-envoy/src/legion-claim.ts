@@ -51,19 +51,6 @@ export function paneDaemonClient(daemonUrl: string): LegionDaemonClient {
   return createLegionDaemonClient(daemonUrl, { pluginContract: PLUGIN_CONTRACT })
 }
 
-function controllerDaemon(daemon: LegionDaemonClient): LegionDaemonClient {
-  return {
-    ...daemon,
-    register: async (input, signal) => ({
-      ...(await daemon.registerController(input, signal)),
-      role: "controller",
-      tree: "",
-      issue: "",
-      promptAgents: [],
-    }),
-  }
-}
-
 export function logLegion(line: string): void {
   process.stderr.write(`[legion] ${line}\n`)
 }
@@ -184,7 +171,7 @@ export function startLegionClaim(deps: {
       }
     }
     return await bootLegionClaim({
-      daemon: env["LEGION_CONTROLLER"] === "1" ? controllerDaemon(deps.daemon) : deps.daemon,
+      daemon: deps.daemon,
       registration: {
         bootToken: deps.pane.bootToken,
         sessionId: sessionID,

@@ -160,7 +160,10 @@ func (origins *StreamOrigins) ask(ctx context.Context, tx pgx.Tx, agents []contr
 	var seen map[string]bool
 	var unasked error
 	if len(asked) > 0 {
-		seen, unasked = askVisibleSessionsIn(ctx, tx, asked, origins.viewer)
+		unasked = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) (err error) {
+			seen, err = origins.server.ProjectVisibleSessions(ctx, savepoint, asked, origins.viewer)
+			return err
+		})
 	}
 	if err := ctx.Err(); err != nil {
 		return err

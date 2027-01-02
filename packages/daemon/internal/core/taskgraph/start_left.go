@@ -106,7 +106,7 @@ func nextSettle(f StartFacts) (StartStep, bool) {
 		return step, true
 	}
 	if l.Merges {
-		if l.Exists && f.Worker.State == WorkerInTurn && !f.RunsByCommand {
+		if l.Exists && f.Worker.State == WorkerInTurn {
 			return blocks(MissingTurnEnd)
 		}
 		if step, left := answers(l.MayMerge, ReadMergeGate, MissingMergeGate); left {

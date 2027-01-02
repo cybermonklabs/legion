@@ -4,11 +4,14 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
+
+var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
 func (s *Server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	viewer, err := s.CallerViewer(r)
@@ -16,12 +19,15 @@ func (s *Server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	missesProject, err := core.MissesProject(r.Context(), s.Deps.Store.Pool, viewer)
+	var everyProject bool
+	stop := core.AuthTimeOf(r.Context()).Span()
+	err = s.Deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if missesProject || !viewer.Open {
+	if !everyProject || !viewer.Open {
 		core.WriteError(w, r, apicode.NotFound,
 			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project or every item of one")
 		return

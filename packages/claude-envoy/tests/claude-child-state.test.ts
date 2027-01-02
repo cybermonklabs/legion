@@ -330,12 +330,7 @@ describe("a Claude Code subagent's own transcript", () => {
       timestamp: at(time),
       type: "user",
     })
-    work.row({
-      ...prompt(ended["content"], 3),
-      origin: { kind: "task-notification" },
-      promptSource: "system",
-      turnOrigin: "task_notification",
-    })
+    work.row(prompt(ended["content"], 3))
     expect(work.followed()).toEqual([AGENT])
     work.row(prompt("next", 4))
     expect(work.followed()).toEqual([])

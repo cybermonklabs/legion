@@ -9,11 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/addressedtest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
-	"github.com/sjawhar/envoy/topology"
 )
 
 type (
@@ -32,11 +29,6 @@ const (
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
 	return bustest.StartUnreadableReads(t, target)
-}
-
-func StartUnreadableKeys(t testing.TB, target, bucket string) *UnreadableReads {
-	t.Helper()
-	return bustest.StartUnreadableKeys(t, target, bucket)
 }
 
 func StartStreamInfoReplies(t testing.TB, target string) *StreamInfoReplies {
@@ -124,18 +116,6 @@ func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return bustest.ProvisionPrivateProjects(js, replicas)
-}
-
-type TopologyChange = reconcile.Change
-
-// ApplyTopology makes the server's streams and consumers as stores declares them, as the topology Job does, and returns what it changed.
-func ApplyTopology(t testing.TB, conn *natsgo.Conn, stores []topology.Store) []TopologyChange {
-	t.Helper()
-	changes, err := reconcile.Apply(testwait.Context(t), conn, stores)
-	if err != nil {
-		t.Fatalf("apply the topology: %v", err)
-	}
-	return changes
 }
 
 func FillStream(t *testing.T, client *Client) {

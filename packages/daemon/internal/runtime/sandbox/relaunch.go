@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -70,10 +69,6 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		state, connected := r.launchers.State(spec.Claim, prev.Sandbox.PodUID)
 		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
 			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
-			if runtime.Of(spec.Backend) == runtime.BackendOmp {
-				return runtime.Locator{}, fmt.Errorf("resume %s: the session database does not have its Oh My Pi conversation %s, and Legion opens no other one in its place; `legion claims retry --claim %s --fresh-session` starts a new one",
-					spec.Claim, cmp.Or(spec.ResumeSession, spec.ResumeSessionID, spec.ResumeSessionFile), spec.Claim)
-			}
 			return runtime.Locator{}, runtime.ErrSessionFileMissing
 		}
 	}
@@ -461,10 +456,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	trades := l.trades(r)
-	if r.captureSessionEvidence && !trades && l.runsOMPBridge() {
+	if r.captureSessionEvidence && !trades && l.runsOMP() {
 		return runtime.Locator{}, r.awaitingPodRound(&l, pod, "capture_session_evidence needs a named Oh My Pi session; release or replace the old staging pod")
 	}
-	if !trades && l.runsOMPBridge() {
+	if !trades {
 		l.omp = ompInputs{}
 	}
 	if err := l.ompResumeRefusal(); err != nil {
@@ -733,7 +728,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
-	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
+	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)
@@ -1110,7 +1105,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
-	if !l.resumesOMP() || l.spec.AgentProgram != "" {
+	if !l.resumesOMP() {
 		return nil
 	}
 	mismatch := r.workerImageDrift(pod)
@@ -2446,12 +2441,6 @@ func ownedBySandbox(refs []metav1.OwnerReference, uid types.UID) bool {
 
 func (r *Runtime) lockPod(ctx context.Context, sandbox string) (func(), error) {
 	return r.takeTurn(ctx, r.podTurns, sandbox)
-}
-
-func (r *Runtime) turnHeld(sandbox string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.podTurns[sandbox]) != 0
 }
 
 func (r *Runtime) tryLockPod(sandbox string) (func(), bool) {

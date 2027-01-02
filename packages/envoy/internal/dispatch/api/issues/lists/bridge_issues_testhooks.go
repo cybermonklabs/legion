@@ -49,7 +49,7 @@ const IssueFactResolvedForTest = issueFactResolved
 
 var IssueFactsQueryForTest = issueFactsQuery
 
-var IssueListFiltersForTest = issueListFilters
+const IssueListFiltersForTest = issueListFilters
 
 const IssueListFiltersParametersForTest = issueListFiltersParameters
 
@@ -222,6 +222,10 @@ func IssueSummaryRowIssueForTest(v *IssueSummaryRow) *displaymodel.IssueSummary 
 var IssueSummaryRowResolveWithForTest = (*IssueSummaryRow).ResolveWith
 
 var IssueSummaryRowTargetsForTest = (*IssueSummaryRow).Targets
+
+var LabelFilterLimitForTest = LabelFilterLimit
+
+var LabelFoldMapForTest = LabelFoldMap
 
 var ParseAdvancesFilterForTest = ParseAdvancesFilter
 

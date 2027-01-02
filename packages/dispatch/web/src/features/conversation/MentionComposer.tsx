@@ -1,10 +1,8 @@
-import type { AskUrgency } from "@legion/contracts";
 import {
   type DispatchWriting,
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import type { SignName } from "@legion/design/forms";
 import {
   Button,
   PaletteScope,
@@ -30,6 +28,7 @@ import {
   useRef,
   useState,
 } from "react";
+
 import {
   ApiError,
   apiErrorMessage,
@@ -38,6 +37,7 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
+import type { AskUrgency } from "../../api/types";
 import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { keepFocusOnPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
@@ -433,7 +433,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: { readonly sign: SignName; readonly words: string };
+  readonly label: { readonly mark: string; readonly words: string };
 }
 
 export interface OutlineLook {

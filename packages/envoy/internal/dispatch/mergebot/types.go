@@ -426,7 +426,6 @@ type StagingPush struct {
 	SentAt       time.Time
 	CompletedAt  time.Time
 	Run          int64
-	BuildReadAt  time.Time
 	HasRetry     bool
 	Retry        []RetryPair
 	BaseRuns     []BaseRun

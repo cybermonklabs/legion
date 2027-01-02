@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -26,7 +25,7 @@ func TestProjectLabelRouteRequiresSignIn(t *testing.T) {
 
 func TestProjectLabelsDoNotReadIssueRowsOrCrossProjectSight(t *testing.T) {
 	t.Parallel()
-	fixture := routedrives.NewSightFixture(t)
+	fixture := testserver.NewSightFixture(t)
 	handler := fixture.Rig.Handler
 	labelIssue := func(key, label string) {
 		t.Helper()
@@ -67,7 +66,7 @@ func TestProjectLabelsDoNotReadIssueRowsOrCrossProjectSight(t *testing.T) {
 
 func TestProjectLabelsKeepTheIssueListSpellingOrder(t *testing.T) {
 	t.Parallel()
-	fixture := routedrives.NewSightFixture(t)
+	fixture := testserver.NewSightFixture(t)
 	for _, row := range []struct {
 		key, status string
 		labels      []string

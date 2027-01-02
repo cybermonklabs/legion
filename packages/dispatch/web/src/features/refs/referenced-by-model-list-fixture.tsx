@@ -52,13 +52,14 @@ function rowsOf(list: HTMLElement): number[] {
   });
 }
 
-const retriesOf = (list: Element) =>
+const retriesOf = (list: HTMLElement) =>
   [...list.querySelectorAll("button")].filter((button) =>
     /^Retry(ing…)?$/u.test(button.textContent ?? "")
   );
 
 const footerRetryOf = (list: HTMLElement) =>
-  retriesOf(list).find((button) => button.closest("ul ~ *")?.parentElement === list);
+  list.querySelector<HTMLButtonElement>(':scope > ul ~ * button[data-design-inline="retry"]') ??
+  undefined;
 
 function showMoreOf(list: HTMLElement): HTMLButtonElement | undefined {
   const inline = list.querySelector<HTMLButtonElement>('button[data-design-inline="show-more"]');
@@ -77,7 +78,7 @@ const LINE = "Referenced by unavailable.";
 function partOf(child: Element): string {
   const text = child.textContent ?? "";
   if (child.tagName === "UL") return "the rows";
-  if (child.matches("ul ~ *") && retriesOf(child).length > 0) {
+  if (child.matches("ul ~ *") && child.querySelector('[data-design-inline="retry"]') !== null) {
     return `Retry in Show more's place: ${text}`;
   }
   if (text.startsWith(LINE)) return `the line: ${text}`;

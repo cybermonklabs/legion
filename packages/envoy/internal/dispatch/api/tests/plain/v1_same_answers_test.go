@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -137,7 +136,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	answers := 0
 	for _, route := range rows {
 		row := "GET " + route.Pattern
-		drive, ok := routedrives.ReadRowDrives[row]
+		drive, ok := testserver.ReadRowDrives[row]
 		if route.Read.Writes == core.ReadWritesStateForTest {
 			drive, ok = apitest.GetWriteDrives[row]
 		}
@@ -162,7 +161,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	t.Logf("wrote %d answers from %d GET rows", answers, len(rows))
 }
 
-func requireTheCutLeavesOutALaterReply(t *testing.T, world *routedrives.DriveWorld, state v1AnswerState) {
+func requireTheCutLeavesOutALaterReply(t *testing.T, world *testserver.DriveWorld, state v1AnswerState) {
 	t.Helper()
 	present := "/api/v1/asks/" + state.Largest["ask"]
 	past := present + "?as_of=" + url.QueryEscape(state.Cut.Format(time.RFC3339Nano))
@@ -193,7 +192,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	state := v1AnswerState{Keys: apitest.NewDriveKeys(t)}
 	database := openV1AnswersDB(t, dsn)
 	facts.LoadHandWrittenRows(t, database.Pool)
-	world := routedrives.NewDriveRigOn(t, database, state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
+	world := testserver.NewDriveRigOn(t, database, state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	apitest.SeedPeople(t, world.Raw, apitest.DrivePerson)
 	state.Machine = world.MintTokensUntil(t, time.Now().Add(30*24*time.Hour))
 	for i := range apitest.V1SampleSize {
@@ -264,9 +263,9 @@ func readV1AnswerState(t *testing.T, statePath string) v1AnswerState {
 	return state
 }
 
-func replayV1World(t *testing.T, dsn string, state v1AnswerState) *routedrives.DriveWorld {
+func replayV1World(t *testing.T, dsn string, state v1AnswerState) *testserver.DriveWorld {
 	t.Helper()
-	world := routedrives.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
+	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	world.StageMachineTokens(state.Machine)
 	world.PersonalReadOnly, world.PersonalWriter = state.PersonalReadOnly, state.PersonalWriter
 	world.Github.ServeDriveResults(state.ResultIssues)
@@ -274,7 +273,7 @@ func replayV1World(t *testing.T, dsn string, state v1AnswerState) *routedrives.D
 	return world
 }
 
-func seedV1DeploysAndResults(t *testing.T, w *routedrives.DriveWorld, i int) {
+func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
 	t.Helper()
 	project, session, _ := apitest.DriveSampleIdentity(i)
 	owner, repo := apitest.DriveRepository(i)
@@ -302,7 +301,7 @@ func seedV1DeploysAndResults(t *testing.T, w *routedrives.DriveWorld, i int) {
 	}
 }
 
-func seedV1LargeSample(t *testing.T, w *routedrives.DriveWorld) (string, map[string]string) {
+func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[string]string) {
 	t.Helper()
 	h, values := w.Rig.Handler, w.Values
 	issue, document := "/api/v1/issues/"+values["issue"], "/api/v1/artifacts/"+values["guide"]
@@ -431,7 +430,7 @@ type v1Target struct {
 	path, person, object string
 }
 
-func v1AnswerTargets(t *testing.T, world *routedrives.DriveWorld, state v1AnswerState, pattern, template string) []v1Target {
+func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, pattern, template string) []v1Target {
 	t.Helper()
 	u, err := url.Parse(template)
 	if err != nil {
@@ -526,7 +525,7 @@ func v1AnswerTargets(t *testing.T, world *routedrives.DriveWorld, state v1Answer
 	return result
 }
 
-func dumpV1Row(t *testing.T, world *routedrives.DriveWorld, state v1AnswerState, route core.ApiRouteForTest, drive apitest.RowDrive, encoder *json.Encoder) int {
+func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, route core.ApiRouteForTest, drive apitest.RowDrive, encoder *json.Encoder) int {
 	t.Helper()
 	row := "GET " + route.Pattern
 	cutVolatile := drive.Volatile

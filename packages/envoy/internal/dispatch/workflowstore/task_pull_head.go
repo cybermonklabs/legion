@@ -120,16 +120,6 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		strings.ToLower(repository), number))
 }
 
-// ReadTaskPullHeadByID finds the newest observation of the original pull across repository names.
-func ReadTaskPullHeadByID(ctx context.Context, q store.Queryer, repository string, number int, repositoryID, pullID int64) (TaskPullHead, error) {
-	if repositoryID <= 0 || pullID <= 0 {
-		return TaskPullHead{}, nil
-	}
-	return readIdentifiedTaskPullHead(ctx, q, report.ResultPullRequest{
-		Repository: repository, Number: number, RepositoryID: repositoryID, PullID: pullID,
-	}, true)
-}
-
 // ReadTaskPullHeadForPull uses immutable pull IDs when the binding records them.
 func ReadTaskPullHeadForPull(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
 	if pull.RepositoryID == 0 && pull.PullID == 0 {
@@ -138,18 +128,11 @@ func ReadTaskPullHeadForPull(ctx context.Context, q store.Queryer, pull report.R
 	if pull.RepositoryID <= 0 || pull.PullID <= 0 {
 		return TaskPullHead{}, nil
 	}
-	return readIdentifiedTaskPullHead(ctx, q, pull, false)
+	return readIdentifiedTaskPullHead(ctx, q, pull)
 }
 
-func readIdentifiedTaskPullHead(ctx context.Context, q store.Queryer, pull report.ResultPullRequest, checkAliases bool) (TaskPullHead, error) {
-	ambiguous := `false`
-	if checkAliases {
-		ambiguous = `exists (select from pull_request_heads other
-			where other.number = s.number and other.pull_repository_id = s.repository_id and other.pull_request_id = s.pull_id
-			  and other.repo <> h.repo and other.event_at is not distinct from h.event_at
-			  and (other.head_sha, other.state, other.base_ref) is distinct from (h.head_sha, h.state, h.base_ref))`
-	}
-	return scanTaskPullHead(q.QueryRow(ctx, taskPullHeadFields+`, `+ambiguous+taskPullHeadIdentityFields+`
+func readIdentifiedTaskPullHead(ctx context.Context, q store.Queryer, pull report.ResultPullRequest) (TaskPullHead, error) {
+	return scanTaskPullHead(q.QueryRow(ctx, taskPullHeadFields+`, false`+taskPullHeadIdentityFields+`
 		cross join (select $1::integer as number, $2::bigint as repository_id, $3::bigint as pull_id, $4::text as repo) s
 		where h.number = s.number and h.pull_repository_id = s.repository_id and h.pull_request_id = s.pull_id
 		  and not (`+taskPullSupersededByIncomplete+`)

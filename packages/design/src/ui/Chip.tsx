@@ -8,11 +8,9 @@ import {
   CONTROL_TARGET,
 } from "./control-size";
 import { Icon } from "./Icon";
-import type { SignName } from "./kind-signs";
 import type { MarkedValue } from "./marked-value";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
-import { Sign } from "./Sign";
 import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
@@ -161,7 +159,6 @@ export type ChipProps = Omit<
     | {
         readonly removable?: boolean;
         readonly selected?: boolean;
-        readonly sign?: never;
         readonly size?: BarSize;
         readonly smallOnPhone?: never;
         readonly tone?: ChipTone;
@@ -171,7 +168,6 @@ export type ChipProps = Omit<
     | {
         readonly removable?: never;
         readonly selected: boolean;
-        readonly sign?: SignName | undefined;
         readonly size: "page";
         readonly smallOnPhone?: boolean;
         readonly tone?: ChoiceTone | undefined;
@@ -180,7 +176,6 @@ export type ChipProps = Omit<
       }
     | ({
         readonly selected?: never;
-        readonly sign?: never;
         readonly size: "page";
         readonly smallOnPhone?: never;
         readonly tone?: StatedTone;
@@ -198,7 +193,6 @@ export function Chip({
   onKeyDown,
   removable = false,
   selected,
-  sign,
   size = "comfortable",
   smallOnPhone = false,
   title,
@@ -224,7 +218,6 @@ export function Chip({
       title={tooltips ? press : undefined}
       type="button"
     >
-      {sign === undefined ? null : <Sign className="size-4 shrink-0" sign={sign} />}
       <Words label={label} title={tooltips ? title : undefined} value={value} wrap={wrap} />
       {press !== undefined ? <Icon name="close" /> : null}
       {removable === true ? <span aria-hidden="true">×</span> : null}

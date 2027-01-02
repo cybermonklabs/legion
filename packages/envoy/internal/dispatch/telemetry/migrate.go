@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -51,7 +50,7 @@ func EmbeddedSchema() ([]pgmigrate.Migration, error) {
 	return migrations, nil
 }
 
-func Migrate(ctx context.Context, client *eventstoreaccess.Client, lock Lock) ([]int, error) {
+func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 	migrations, err := EmbeddedSchema()
 	if err != nil {
 		return nil, err
@@ -61,7 +60,7 @@ func Migrate(ctx context.Context, client *eventstoreaccess.Client, lock Lock) ([
 
 // MigrateWith applies those of migrations that the store does not record, in their order, while lock
 // holds the key.
-func MigrateWith(ctx context.Context, client *eventstoreaccess.Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
+func MigrateWith(ctx context.Context, client *Client, lock Lock, migrations []pgmigrate.Migration) ([]int, error) {
 	for _, migration := range migrations {
 		if migration.NonTransactional {
 			return nil, fmt.Errorf("clickhouse migration %s carries the Postgres runner's non-transactional marker, which this runner has no use for; none applied", migration.Name)
@@ -146,7 +145,7 @@ type recordedRow struct {
 	AppliedChecksum string `json:"applied_checksum"`
 }
 
-func readRecorded(ctx context.Context, client *eventstoreaccess.Client) ([]pgmigrate.Recorded, error) {
+func readRecorded(ctx context.Context, client *Client) ([]pgmigrate.Recorded, error) {
 	answer, err := client.Query(ctx, readRecordedStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", versionTable, err)

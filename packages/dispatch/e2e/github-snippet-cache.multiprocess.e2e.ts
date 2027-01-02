@@ -77,7 +77,6 @@ import {
   withReads,
 } from "./github-snippet-sources";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
-import { processRequest } from "./process-hooks";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
 import { stackBusConnection } from "./stack-bus";
@@ -467,10 +466,7 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
       version: 1,
     });
     await expect.poll(() => claimed.arrived(), "Dispatch A's claimed read at GitHub").toBe(1);
-    const ended = await processRequest("a", "POST", "/api/v1/github/_test/age", {
-      kind: "read_claim",
-    });
-    expect(ended.status, `ending Dispatch A's claim: ${ended.body}`).toBe(204);
+    await ageGithubState({ kind: "read_claim" });
     const moved = { ".dispatch/architecture/moved.md": "main moved on" };
     await patchFakeGithubRepo(source.repo, { files: moved });
     const head = branchHeadOf(moved);

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -174,7 +175,7 @@ func TestAResendAfterTheDuplicateWindowCarriesTheSameEventIDAndSequence(t *testi
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	envoybustest.SetStreamDuplicateWindow(t, js, window)
+	bustest.SetStreamDuplicateWindow(t, js, window)
 	scene.route(t, "session:"+session)
 	subjects := append(laneSubjects(), contracts.LegacyAgentSubject(session))
 	written := scene.appendHuman(t, 3)

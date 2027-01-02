@@ -34,8 +34,7 @@ func TestTheServedPoolWaitsReachTheReport(t *testing.T) {
 	}
 	waits.Observe(45)
 	waits.Observe(45)
-	scrapes := []sample{before, scrape(5)}
-	got := summarizeMetrics(scrapes, counterIncreases(scrapes), 50)
+	got := summarizeMetrics([]sample{before, scrape(5)}, 50)
 
 	read := func(value *float64) any {
 		if value == nil {

@@ -676,7 +676,6 @@ type filteredSearchOf struct {
 	exact   int64
 	rows    int64
 	reader  *model.Viewer
-	stored  bool
 }
 
 type filteredRan struct {
@@ -689,7 +688,6 @@ type filteredResult struct {
 	what   string
 	named  []string
 	record search.SearchRecordReadForTest
-	stored testserver.StoredSearchRecord
 	before map[string]int64
 	passes []core.MeaningFilteredEvent
 }
@@ -699,7 +697,6 @@ type filteredRunning struct {
 	parameters searchkit.SearchParameters
 	before     map[string]int64
 	answered   chan filteredRan
-	stored     bool
 }
 
 func (w *filteredWorld) search(t *testing.T, of filteredSearchOf) filteredResult {
@@ -745,7 +742,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	of.filter.set(&parameters)
 	return &filteredRunning{
 		what:       fmt.Sprintf("a %s search of %s with %s, T %d and R %d", of.kind, filteredScope(of.project), of.filter.name, of.exact, cmp.Or(of.rows, filteredAmpleRows)),
-		parameters: parameters, before: searchDegradedCounts(t, w.registry), answered: make(chan filteredRan, 1), stored: of.stored,
+		parameters: parameters, before: searchDegradedCounts(t, w.registry), answered: make(chan filteredRan, 1),
 	}
 }
 
@@ -772,10 +769,8 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 		got.named = append(got.named, w.label(result))
 	}
 	if got.err == nil {
-		got.stored = oneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&running.parameters)))
-		if !running.stored {
-			got.record = searchRecordThroughAPI(t, w.handler, got.stored.ID)
-		}
+		stored := oneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&running.parameters)))
+		got.record = searchRecordThroughAPI(t, w.handler, stored.ID)
 	}
 	return got
 }

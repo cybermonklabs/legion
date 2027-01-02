@@ -74,6 +74,7 @@ import {
   logSummary,
   olderServerWarnings,
   readIssueCheckIn,
+  readIssueReferences,
   routeOf,
   sessionsNamedBy,
   sessionsOf,
@@ -498,8 +499,7 @@ export async function readCommand(
     text: issueSummary(
       read.issue,
       read.events,
-      references,
-      setOnPurposeIn,
+      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
       inside,
       pictures.lines,
       outgoing,

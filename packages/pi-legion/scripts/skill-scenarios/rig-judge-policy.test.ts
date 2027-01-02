@@ -1,19 +1,17 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
-import { memoryThen, rigWorkRoot } from "./rig-work-root";
 import { JUDGE_OMP, JUDGE_OMP_ENVIRONMENT, rowLimit } from "./test-limit";
 
 rowWaits(fileLimit(rowLimit(JUDGE_OMP)));
 
 const scratch = temporaryDirectory("skill-scenarios-judge-policy", {
-  root: rigWorkRoot(import.meta.file, memoryThen(process.env.TEST_TMPDIR ?? tmpdir())),
+  root: process.env.TEST_TMPDIR,
   real: true,
 });
 const rig = path.join(import.meta.dir, "rig.sh");

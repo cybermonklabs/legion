@@ -170,7 +170,6 @@ type Options struct {
 	Tools                                    Tools
 	AgentSecrets                             *AgentSecrets
 	Pod                                      Pod
-	FreePlaces                               int
 	RoleApps                                 appauth.RoleApps
 	RoleConfigFiles                          map[claim.Role][]string
 	ExperimentVariants                       []runtime.Variant

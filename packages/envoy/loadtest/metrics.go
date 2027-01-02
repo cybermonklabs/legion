@@ -13,12 +13,9 @@ import (
 	"strings"
 )
 
-var metricsPrefixes = []string{"dispatch_", poolAcquireMetric, advisoryLockPrefix}
+var metricsPrefixes = []string{"dispatch_", poolAcquireMetric}
 
-const (
-	poolAcquireMetric  = "envoy_dispatch_db_pool_acquire_seconds"
-	advisoryLockPrefix = "envoy_dispatch_advisory_lock_"
-)
+const poolAcquireMetric = "envoy_dispatch_db_pool_acquire_seconds"
 
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
@@ -178,32 +175,13 @@ func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	if total <= 0 {
 		return 0, false
 	}
-	rank := max(math.Ceil(p/100*total), 1)
+	rank := math.Floor(p/100*(total-1)) + 1
 	for _, b := range bs {
 		if b.count >= rank {
 			return b.le, true
 		}
 	}
 	return math.Inf(1), true
-}
-
-func histogramMs(buckets []histBucket, p float64) (ms, aboveMs *float64) {
-	le, found := histogramPct(buckets, p)
-	if !found {
-		return nil, nil
-	}
-	if !math.IsInf(le, 1) {
-		v := le * 1000
-		return &v, nil
-	}
-	finite := 0.0
-	for _, b := range buckets {
-		if !math.IsInf(b.le, 1) {
-			finite = max(finite, b.le)
-		}
-	}
-	v := finite * 1000
-	return nil, &v
 }
 
 type metricsSummary struct {
@@ -228,84 +206,25 @@ type poolMetrics struct {
 	Checkouts         *float64 `json:"checkouts"`
 }
 
-func inWindowScrapes(ss []sample) (ok []sample, skipped int) {
+func summarizeMetrics(ss []sample, answered int) metricsSummary {
+	var out metricsSummary
+	var ok []sample
 	for _, s := range ss {
-		if !s.MetricsInWindow {
+		if !s.InWindow {
 			continue
 		}
 		if slices.Contains(s.FailedReads, readMetrics) || s.Metrics == nil {
-			skipped++
+			out.Skipped++
 			continue
 		}
+		out.Scraped++
 		ok = append(ok, s)
 	}
-	return ok, skipped
-}
-
-type counterScrapes struct {
-	latest, increase map[string]float64
-}
-
-func (c *counterScrapes) add(series map[string]float64, restarted bool) {
-	if c.latest == nil && !restarted {
-		c.latest, c.increase = series, map[string]float64{}
-		return
-	}
-	if c.increase == nil {
-		c.increase = map[string]float64{}
-	}
-	for key, before := range c.latest {
-		if v, ok := series[key]; !ok || v < before {
-			restarted = true
-			break
-		}
-	}
-	for key, v := range series {
-		if !restarted {
-			v -= c.latest[key]
-		}
-		c.increase[key] += v
-	}
-	c.latest = series
-}
-
-func isPoolCounter(name string) bool {
-	switch name {
-	case poolAcquireMetric + "_bucket", poolAcquireMetric + "_count", "dispatch_http_refused_total", "dispatch_log_dropped_total":
-		return true
-	}
-	return false
-}
-
-func counterIncreases(ss []sample) map[string]float64 {
-	var c counterScrapes
-	var newProcesses uint64
-	for _, s := range ss {
-		if !s.MetricsInWindow || s.Metrics == nil || s.restartScrape {
-			continue
-		}
-		series := maps.Clone(s.locks)
-		if series == nil {
-			series = map[string]float64{}
-		}
-		for key, v := range s.Metrics {
-			if name, _ := splitMetricKey(key); isPoolCounter(name) {
-				series[key] = v
-			}
-		}
-		c.add(series, s.newProcesses > newProcesses)
-		newProcesses = s.newProcesses
-	}
-	return c.increase
-}
-
-func summarizeMetrics(ss []sample, increase map[string]float64, answered int) metricsSummary {
-	var out metricsSummary
-	ok, skipped := inWindowScrapes(ss)
-	out.Scraped, out.Skipped = len(ok), skipped
 	if len(ok) == 0 {
 		return out
 	}
+	first, last := ok[0].Metrics, ok[len(ok)-1].Metrics
+	deltas := len(ok) >= 2
 	maxOf := func(keep func(name string, labels map[string]string) (string, bool)) map[string]float64 {
 		m := map[string]float64{}
 		for _, s := range ok {
@@ -322,10 +241,13 @@ func summarizeMetrics(ss []sample, increase map[string]float64, answered int) me
 	}
 	deltaOf := func(keep func(name string, labels map[string]string) (string, bool)) map[string]float64 {
 		m := map[string]float64{}
-		for key, v := range increase {
+		if !deltas {
+			return m
+		}
+		for key, v := range last {
 			name, labels := splitMetricKey(key)
 			if group, keepIt := keep(name, labels); keepIt {
-				m[group] += v
+				m[group] += v - first[key]
 			}
 		}
 		return m
@@ -349,16 +271,18 @@ func summarizeMetrics(ss []sample, increase map[string]float64, answered int) me
 	inUse := maxOf(by("dispatch_db_pool_in_use_conns", "pool"))
 	checkouts := deltaOf(by(poolAcquireMetric+"_count", "pool"))
 	buckets := map[string][]histBucket{}
-	for key, v := range increase {
-		name, labels := splitMetricKey(key)
-		if name != poolAcquireMetric+"_bucket" {
-			continue
+	if deltas {
+		for key, v := range last {
+			name, labels := splitMetricKey(key)
+			if name != poolAcquireMetric+"_bucket" {
+				continue
+			}
+			le, err := strconv.ParseFloat(labels["le"], 64)
+			if err != nil {
+				continue
+			}
+			buckets[labels["pool"]] = append(buckets[labels["pool"]], histBucket{le: le, count: v - first[key]})
 		}
-		le, err := strconv.ParseFloat(labels["le"], 64)
-		if err != nil {
-			continue
-		}
-		buckets[labels["pool"]] = append(buckets[labels["pool"]], histBucket{le: le, count: v})
 	}
 	pools := map[string]bool{}
 	for _, m := range []map[string]float64{waiting, inUse, checkouts} {
@@ -374,7 +298,21 @@ func summarizeMetrics(ss []sample, increase map[string]float64, answered int) me
 	}
 	for p := range pools {
 		pm := poolMetrics{WaitingMax: ptr(waiting, p), InUseMax: ptr(inUse, p), Checkouts: ptr(checkouts, p)}
-		pm.AcquireP99Ms, pm.AcquireP99AboveMs = histogramMs(buckets[p], 99)
+		if le, found := histogramPct(buckets[p], 99); found {
+			if math.IsInf(le, 1) {
+				finiteMax := 0.0
+				for _, b := range buckets[p] {
+					if !math.IsInf(b.le, 1) {
+						finiteMax = max(finiteMax, b.le)
+					}
+				}
+				above := finiteMax * 1000
+				pm.AcquireP99AboveMs = &above
+			} else {
+				ms := le * 1000
+				pm.AcquireP99Ms = &ms
+			}
+		}
 		out.Pools[p] = pm
 	}
 	if c, has := checkouts["requests"]; has && answered > 0 {

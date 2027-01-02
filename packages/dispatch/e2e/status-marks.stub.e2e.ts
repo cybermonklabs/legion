@@ -25,7 +25,12 @@ import {
   popoverWithMouse,
   seedCompactPopover,
 } from "./compact-popover";
-import { type DesignAudit, designFindings, expectDesignAudits } from "./design-audits";
+import {
+  CONTROL_HEIGHT,
+  type DesignAudit,
+  designFindings,
+  expectDesignAudits,
+} from "./design-audits";
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
 import { withIssuePage } from "./issue-page-option";
@@ -403,10 +408,9 @@ async function coreIssues(page: Page, project: string, where: string): Promise<v
 async function expectGhostPlus(
   page: Page,
   issue: string,
-  width: number,
-  pointer: "finger" | "mouse"
+  height: number,
+  where: string
 ): Promise<void> {
-  const where = `${width} px with a ${pointer}`;
   await page.goto(`/issues/${issue}`);
   const opener = page.getByRole("button", { exact: true, name: "Details" });
   await expect(opener).toBeVisible();
@@ -429,12 +433,12 @@ async function expectGhostPlus(
   });
   expect.soft(look, `${where}: the priority "+"`).toEqual({
     border: ["0px", "0px", "0px", "0px"],
-    height: width < 768 ? 36 : 28,
+    height,
     words: "+",
   });
   const ground = await drawnColour(plus, "backgroundColor");
   expect.soft(ground.a, `${where}: the priority "+" has no fill at rest (${said(ground)})`).toBe(0);
-  if (pointer === "finger") {
+  if (height === CONTROL_HEIGHT.coarse) {
     await plus.evaluate((button) => button.setAttribute("data-audit-root", ""));
     expect
       .soft(
@@ -448,14 +452,14 @@ async function expectGhostPlus(
 async function ghostWithMouse(page: Page, scene: Scene): Promise<void> {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ height: 900, width });
-    await expectGhostPlus(page, scene.source, width, "mouse");
+    await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.fine, `${width} px with a mouse`);
   }
 }
 
 async function ghostWithFinger(page: Page, scene: Scene): Promise<void> {
-  await expectGhostPlus(page, scene.source, 390, "finger");
+  await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "390 px with a finger");
   await page.setViewportSize({ height: 768, width: 1024 });
-  await expectGhostPlus(page, scene.source, 1024, "finger");
+  await expectGhostPlus(page, scene.source, CONTROL_HEIGHT.coarse, "1024 px with a finger");
 }
 
 async function expectAskCards(

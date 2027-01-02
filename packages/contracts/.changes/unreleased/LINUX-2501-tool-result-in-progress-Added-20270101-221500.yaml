@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The `status` of a tool result in an agent stream may be `in_progress`: the work that the call
-  started still runs. `readAgentStreamToolResultStatus` reads it.
-time: 2027-01-01T22:14:01Z
-custom:
-  Issue: LINUX-2501

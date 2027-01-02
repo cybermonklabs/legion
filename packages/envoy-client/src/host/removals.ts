@@ -550,18 +550,13 @@ function claimedBefore(records: RecordView, removal: Removal): Removal {
   return { ...saved, topics: noLongerFollowed(saved.topics, (topic) => followed.has(topic)) };
 }
 
-export interface FollowLine {
-  readonly change: FollowPayload;
-  readonly askedAt?: number | undefined;
-}
-
 export interface FollowRecords {
   readonly binding: Binding;
   readonly now: () => number;
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(known: LedgerState | undefined): Promise<LedgerState | undefined>;
   current(): Promise<SavedFollows>;
-  append(lines: readonly FollowLine[]): Promise<unknown>;
+  append(change: FollowPayload, askedAt?: number): Promise<unknown>;
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>;
 }
 
@@ -573,11 +568,7 @@ export interface SavedChanges {
   readonly dated: readonly string[];
 }
 
-export interface KeptFollows extends LedgerState {
-  readonly askedAt?: ReadonlyMap<string, number | undefined>;
-}
-
-export type TakeFollows = (changes: SavedChanges) => KeptFollows;
+export type TakeFollows = (changes: SavedChanges) => LedgerState;
 
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
@@ -666,7 +657,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
       added: { topics: [...topics], ...(names.length === 0 ? {} : { asked: names }) },
       removed: {},
     };
-    await records.append([{ change }]);
+    await records.append(change);
     follows = followsAfter(await records.saved(follows), change);
   };
   return {
@@ -678,7 +669,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         const next = withClaims(own);
         follows = await records.saved(follows);
         const change = followChange(follows, next);
-        if (change !== undefined) await records.append([{ change, askedAt }]);
+        if (change !== undefined) await records.append(change, askedAt);
         follows = next;
         if (asked === own) asked = undefined;
         return next === list ? undefined : next;
@@ -699,29 +690,20 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
           const at = addedAt.get(topic);
           if (at !== undefined && !since.has(topic)) undated.set(topic, at);
         }
-        const {
-          askedAt,
-          topics,
-          asked: names,
-        } = take({
+        const again = take({
           added,
           left: removed.topics ?? [],
           leftAt,
           since: new Map([...undated, ...since]),
           dated,
         });
-        const back = [...new Set(topics.map((topic) => askedAt?.get(topic)))].flatMap((at) => {
-          const isOfAsk = (topic: string) => askedAt?.get(topic) === at;
-          const kept = { topics: topics.filter(isOfAsk), asked: names?.filter(isOfAsk) };
-          const line = followChange(undefined, kept);
-          return line === undefined ? [] : [{ change: line, askedAt: at }];
-        });
-        for (const each of [change, ...back.map((line) => line.change)]) {
+        const back = followChange(undefined, again);
+        for (const each of [change, back]) {
           if (each === undefined) continue;
           unfollows.push(each);
           follows = followsAfter(follows, each);
         }
-        if (back.length > 0) await records.append(back);
+        if (back !== undefined) await records.append(back);
       }),
     ownTimes: (times) =>
       Object.fromEntries(

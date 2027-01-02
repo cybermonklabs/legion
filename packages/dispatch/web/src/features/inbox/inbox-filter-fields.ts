@@ -16,14 +16,13 @@ import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
 import {
   DIMENSION_LABELS,
+  dimensionValue,
   dimensionValueLabel,
-  fieldKey,
-  fieldValues,
   filterCounts,
   type InboxFilters,
   inFieldFilter,
 } from "./grouping";
-import { type InboxListRow, rowLabels } from "./list-row";
+import type { InboxListRow } from "./list-row";
 import { inAssigneeFilter } from "./sections";
 import type { RowsRead } from "./useInboxThreadRows";
 
@@ -33,11 +32,6 @@ const EVERY_ROW_READ: RowsRead = { failed: false, more: false, reading: false };
 
 const RESERVED_LOGINS: readonly string[] = [UNASSIGNED_FILTER_VALUE, EVERYONE_FILTER_VALUE];
 
-const SEARCH_LABELS: Partial<Record<InboxFilterField, string>> = {
-  label: "Search labels",
-  project: "Search project",
-};
-
 export function fieldOptions(
   field: InboxFilterField,
   rows: readonly InboxListRow[],
@@ -45,27 +39,12 @@ export function fieldOptions(
 ): readonly string[] {
   const vocabulary = INBOX_FILTER_VOCABULARY[field];
   if (vocabulary !== undefined) return vocabulary;
-  const spelled = new Map<string, string>();
+  const keys = new Set<string>();
   for (const row of rows) {
-    for (const value of fieldValues(row, field, viewer)) {
-      const key = fieldKey(field, value);
-      if ((field === "label" || value !== NO_FILTER_VALUE) && !spelled.has(key)) {
-        spelled.set(key, value);
-      }
-    }
+    const value = dimensionValue(row, field, viewer);
+    if (value !== NO_FILTER_VALUE) keys.add(value);
   }
-  const sorted = [...spelled.values()].sort((left, right) => left.localeCompare(right));
-  return field === "label" ? sorted : sorted.concat(NO_FILTER_VALUE);
-}
-
-function spelledAsListed(
-  field: InboxFilterField,
-  options: readonly string[],
-  chosen: readonly string[]
-): string[] {
-  return chosen.map(
-    (value) => options.find((option) => fieldKey(field, option) === fieldKey(field, value)) ?? value
-  );
+  return [...keys].sort((left, right) => left.localeCompare(right)).concat(NO_FILTER_VALUE);
 }
 
 function assigneeWords(selection: readonly string[], viewer: string): string {
@@ -95,21 +74,10 @@ export interface InboxFilterInputs {
   readonly counted: boolean;
   readonly done: boolean;
   readonly filters: InboxFilters;
-  readonly labels: boolean;
   readonly rowsRead: RowsRead;
   readonly selection: readonly string[];
   readonly viewer: string;
   readonly waitingOn: string;
-}
-
-export function labelsKnown(rows: readonly InboxListRow[], done: boolean): boolean {
-  return !done && (rows.length === 0 || rows.some((row) => rowLabels(row) !== undefined));
-}
-
-export function appliedFilters(filters: InboxFilters, labels: boolean): InboxFilters {
-  if (labels || filters.label === undefined) return filters;
-  const { label: _notRead, ...applied } = filters;
-  return applied;
 }
 
 export function inboxFilterCount({
@@ -139,7 +107,6 @@ export function inboxFilterFields({
   counted,
   done,
   filters,
-  labels,
   rowsRead,
   selection,
   viewer,
@@ -173,24 +140,15 @@ export function inboxFilterFields({
     );
   }
   for (const field of INBOX_FILTER_FIELDS) {
-    if (field === "label" && !labels) continue;
     const chosen = filters[field] ?? [];
-    const counts = filterCounts(
-      candidates,
-      field,
-      (row) => matchesOtherFields(row, field),
-      viewer,
-      chosen
-    );
-    const count = (value: string) => counts.get(fieldKey(field, value)) ?? 0;
+    const counts = filterCounts(candidates, field, (row) => matchesOtherFields(row, field), viewer);
     const countsOption = (value: string): boolean =>
       counted && (field !== "type" || value !== "check-in" || chosen.includes(value));
     const label = DIMENSION_LABELS[field];
-    const noun = field === "label" ? "label" : label.toLowerCase();
+    const noun = label.toLowerCase();
     const read = INBOX_FILTER_VOCABULARY[field] === undefined ? rowsRead : EVERY_ROW_READ;
-    const options = fieldOptions(field, candidates, viewer);
     fields.push({
-      emptyMessage: field === "label" ? "No labels yet." : `No matching ${noun}.`,
+      emptyMessage: `No matching ${noun}.`,
       error: read.failed ? `Could not load every row, so a ${noun} may be missing.` : null,
       id: field,
       kind: "many",
@@ -202,12 +160,13 @@ export function inboxFilterFields({
           : undefined,
       name: `Filter by ${noun}`,
       onChange: (next) => chooseField(field, next),
-      optionDetail: (value) => (countsOption(value) ? `${count(value)}` : undefined),
-      optionDetailLabel: (value) => (countsOption(value) ? `${count(value)} rows` : undefined),
+      optionDetail: (value) => (countsOption(value) ? `${counts.get(value) ?? 0}` : undefined),
+      optionDetailLabel: (value) =>
+        countsOption(value) ? `${counts.get(value) ?? 0} rows` : undefined,
       optionLabel: (value) => dimensionValueLabel(field, value),
-      options,
-      searchLabel: SEARCH_LABELS[field],
-      selected: spelledAsListed(field, options, chosen),
+      options: fieldOptions(field, candidates, viewer),
+      searchLabel: field === "project" ? `Search ${noun}` : undefined,
+      selected: chosen,
     });
   }
   const assigneeCounts = filterCounts(

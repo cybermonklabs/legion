@@ -1,7 +1,8 @@
-import type { Artifact } from "@legion/contracts";
 import { blockQuoteRange, documentQuoteRange } from "@legion/proof-editor/display";
 import { type RefObject, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+
+import type { Artifact } from "../../api/types";
 import {
   issueDocumentCommentKey,
   issueDocumentQuoteNavigation,

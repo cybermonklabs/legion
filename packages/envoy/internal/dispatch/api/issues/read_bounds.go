@@ -12,6 +12,8 @@ const (
 
 	IssueReadReadBound     = 90 * time.Second
 	IssueTimelineReadBound = 20 * time.Second
+
+	CheckResultsReadBound = 208 * time.Second
 )
 
 func (s *Server) IssueStreamReadBound() time.Duration {

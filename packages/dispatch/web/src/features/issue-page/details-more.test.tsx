@@ -366,8 +366,7 @@ function renderPeople() {
       <QueryClientProvider client={client}>
         <DetailsPeople issue={issue} state={undefined} />
       </QueryClientProvider>
-    </MemoryRouter>,
-    { wrapper: NoTooltips }
+    </MemoryRouter>
   );
   return { client, unmount: view.unmount };
 }
@@ -1424,8 +1423,7 @@ test("a failed read of the focused question says so in its facts, with Retry", a
           <DetailsFocusedNode issue={issue} state={undefined} />
         </FocusedNodeProvider>
       </QueryClientProvider>
-    </MemoryRouter>,
-    { wrapper: NoTooltips }
+    </MemoryRouter>
   );
   try {
     const facts = await screen.findByTestId("focused-node-facts");

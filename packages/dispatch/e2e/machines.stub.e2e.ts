@@ -4,9 +4,9 @@
  *  rows that test pane state, drawing age and the `iphone` project stay on the real stack in
  *  `machines.e2e.ts`.
  */
-
-import type { TmuxPlace } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
+
+import type { TmuxPlace } from "../web/src/api/types";
 import { agentFilter, openAgentFilters } from "./agents";
 import { agentEndpoints } from "./fake/endpoints/agents";
 import { shellEndpoints } from "./fake/endpoints/shell";

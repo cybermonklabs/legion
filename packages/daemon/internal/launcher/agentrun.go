@@ -297,17 +297,13 @@ func (h *agentHost) prepareVolume(ctx context.Context, program string, env []str
 	return nil
 }
 
-func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env []string) error {
-	return func(ctx context.Context, argv, env []string) error {
-		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: directory})
-	}
-}
-
 // modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
 // its settings lies in dir, the private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(
-		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(settings.Directory))
+	run := func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: settings.Directory})
+	}
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
 	if route.File != "" {
 		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
 	}
@@ -328,7 +324,7 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string)
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
 		err = h.m.Beside(ctx, roleCommand{
-			Argv: []string{self, paneHostArgument, shimwire.OpWarmCodegraphPodRun, dir},
+			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, dir},
 			Env:  env, Generation: h.generation, Directory: dir,
 		})
 	}
@@ -711,21 +707,15 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramCodex:
-		var gateway codex.Gateway
-		if order.ModelGateway != nil {
-			gateway = codex.Gateway(*order.ModelGateway)
-		}
 		program, err = codex.Prepare(codex.Settings{
 			Adapter:     command.Argv,
 			Codex:       order.Executable,
-			Environment: shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable),
+			Environment: env,
 			Directory:   order.Directory,
 			Home:        filepath.Join(state, codexHomeDir),
 			Socket:      roleSocket,
-			RoleText:    order.RoleTextFile,
+			RoleText:    onRealRoot(root, roleText),
 			Model:       order.Model,
-			Effort:      order.Effort,
-			Gateway:     gateway,
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramOhMyPi:
@@ -774,13 +764,10 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
 	}
-	for i, each := range argv {
-		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != "--extension") {
+	for _, each := range argv {
+		if filepath.IsAbs(each) {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
-	}
-	for _, command := range order.Beside {
-		named = append(named, struct{ what, path string }{"a program beside the agent", command[0]})
 	}
 	for _, each := range named {
 		if each.path == "" {
@@ -860,11 +847,6 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			return err
 		}
 		claude.UseModelRoute(route, env)
-	}
-	if gateway := command.Agent.ModelGateway; gateway != nil && gateway.CommandFile != "" {
-		if err := claudelaunch.CheckModelKeyCommandOfRole(life, gateway.CommandFile, settings.Environment, host.runIn(settings.Directory)); err != nil {
-			return err
-		}
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	if warm {

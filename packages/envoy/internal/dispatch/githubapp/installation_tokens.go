@@ -21,23 +21,12 @@ import (
 )
 
 type mintRefusedError struct {
-	status      int
-	text        string
-	statusError *StatusError
+	status int
+	text   string
 }
 
 func (err *mintRefusedError) Error() string {
 	return err.text
-}
-
-// As exposes the status of a failed mint without changing the error type in refusal logs.
-func (err *mintRefusedError) As(target any) bool {
-	status, ok := target.(**StatusError)
-	if !ok || err.statusError == nil {
-		return false
-	}
-	*status = err.statusError
-	return true
 }
 
 func (err *mintRefusedError) FailureKind() githubreads.Kind { return kindOfStatus(err.status) }
@@ -54,12 +43,11 @@ var readPermissions = map[string]string{
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
 }
 
-// Source is a successful access check: the installation, its App slug, and the
-// repository's default branch when GitHub named one.
+// Source is a successful access check: the installation that covers the
+// repository and the slug of the App it belongs to.
 type Source struct {
 	InstallationID int64
 	AppSlug        string
-	DefaultBranch  string
 }
 
 type cachedToken struct {
@@ -308,11 +296,7 @@ func (c *Client) mintToken(ctx context.Context, installationID int64, jwt string
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
-		refusal := &mintRefusedError{status: status, text: StatusText(status, body)}
-		if status >= http.StatusInternalServerError {
-			refusal.statusError = &StatusError{Status: status, Body: string(body)}
-		}
-		return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), refusal)
+		return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), &mintRefusedError{status: status, text: StatusText(status, body)})
 	}
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
@@ -403,15 +387,9 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, fmt.Errorf("%w: its token cannot read %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		err := fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
-		return Source{}, githubreads.OfKind(kindOfStatus(status), err)
+		return Source{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
-	source := Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}
-	var answer RepositoryAnswer
-	if json.Unmarshal(body, &answer) == nil {
-		source.DefaultBranch = answer.DefaultBranch
-	}
-	return source, nil
+	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
 
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when

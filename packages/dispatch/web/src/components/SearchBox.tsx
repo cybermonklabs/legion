@@ -1,11 +1,11 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { SearchField } from "@legion/design/ui";
+import { PaletteScope, SearchField } from "@legion/design/ui";
 import type { ChangeEvent, KeyboardEvent, ReactNode, Ref } from "react";
 
 import { bgTransparent, focusWithinBorder, hasFocusVisibleRing } from "../theme/classes";
 import { borderTransparent, inputClasses, kbdHint } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlSidePadding } from "./control-names";
-import { PagePalette, useTooltips } from "./tooltips";
+import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
   readonly beside?: boolean;
@@ -78,9 +78,9 @@ export function SearchBox({
   };
   if (!inBar) {
     return (
-      <PagePalette>
+      <PaletteScope name={tooltips ? null : "page"}>
         <SearchField {...field} beside={beside} hidden={hidden} label={label} size={size} />
-      </PagePalette>
+      </PaletteScope>
     );
   }
   return (

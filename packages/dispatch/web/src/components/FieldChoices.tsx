@@ -252,13 +252,7 @@ export function FieldChoices({
             {listed.error}
           </ListboxNote>
           {listed.retry === undefined ? null : (
-            <ListboxAction
-              afterMark
-              onClick={listed.retry}
-              onFocus={({ currentTarget }) => {
-                heldRow.current = currentTarget;
-              }}
-            >
+            <ListboxAction afterMark onClick={listed.retry}>
               Retry
             </ListboxAction>
           )}
@@ -267,6 +261,7 @@ export function FieldChoices({
       {field.kind !== "many" || !drawsFoot ? null : (
         <FieldClear
           disabled={false}
+          inline
           label={field.label}
           onClickCapture={undefined}
           onPress={field.onClear ?? (() => field.onChange([]))}

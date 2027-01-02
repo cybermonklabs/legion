@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -387,8 +386,15 @@ type planTextEditReceipt struct {
 	BaseVersion int `json:"base_version"`
 }
 
+// planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	graphstore.PlanAttributes
+	Issue           string               `json:"issue"`
+	Project         string               `json:"project"`
+	Generation      int64                `json:"generation"`
+	Source          string               `json:"source"`
+	Group           string               `json:"plan_group"`
+	ArtifactID      string               `json:"artifact_id"`
+	Version         int                  `json:"version"`
 	TextEditReceipt *planTextEditReceipt `json:"text_edit_receipt"`
 	Tasks           []storedPlanTask     `json:"tasks"`
 }

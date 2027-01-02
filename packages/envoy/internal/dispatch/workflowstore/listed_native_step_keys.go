@@ -36,6 +36,8 @@ func NewListedNativeStepRead(plans map[string]IssuePlans, visibleProjects []stri
 	return ListedNativeStepRead{plans: plans, generations: generations, visibleProjects: visibleProjects}
 }
 
+// A standing report selects its own launch. The latest launch is used only when
+// there is no standing report. Apply the session check to the selected launch.
 const listedNativeStepLaunch = `
 	left join lateral (
 		select r.launch from workflow_run_reports r
@@ -47,7 +49,7 @@ const listedNativeStepLaunch = `
 		where l.issue_key = k.issue_key and l.run_id = k.id and l.session <> ''
 			and l.launch = coalesce(standing.launch, (
 				select latest.launch from workflow_run_launches latest
-				where latest.issue_key = k.issue_key and latest.run_id = k.id and latest.session <> ''
+				where latest.issue_key = k.issue_key and latest.run_id = k.id
 				order by latest.launch desc limit 1
 			))
 		limit 1

@@ -36,7 +36,6 @@ import {
   type StopEnd,
   unsavedLines,
 } from "./session-mail-host";
-import { recordLost } from "./session-mail-news";
 import { createSessionOutage, type SessionOutage } from "./session-outage";
 
 const SETTLE_TURNS = 10_000;
@@ -389,7 +388,6 @@ export class World {
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
-  readonly rejects = new Set<string>();
   readonly rejectsOnce = new Set<string>();
   readonly drops = new Map<string, Promise<void>>();
   mayHaveSeen: boolean | Promise<boolean> = false;
@@ -513,14 +511,9 @@ export class World {
     return process;
   }
 
-  async startWithLostRecord(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
-    this.seed({ kind: "native-session", payload: recordLost(this.timeline.now()) });
-    return this.start(options);
-  }
-
-  async openBeside(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
+  async openBeside(): Promise<Process> {
     const process = this.#next();
-    await process.open(options);
+    await process.open({});
     return process;
   }
 
@@ -619,6 +612,7 @@ export class Process {
       log: (line) => logged.push(line),
       newId: this.#newId,
       startsFirst: false,
+      record: "kept",
       recordOf: async (session) => this.#world.earlier.get(session)?.openRecord(),
     };
   }
@@ -752,7 +746,7 @@ export class Process {
         effect.reject(new NeverShownError("the harness cannot show it"));
         return;
       }
-      if (world.rejects.has(text) || world.rejectsOnce.delete(text)) {
+      if (world.rejectsOnce.delete(text)) {
         const error = new Error("the harness takes nothing now");
         admitted.reject(error);
         effect.reject(error);

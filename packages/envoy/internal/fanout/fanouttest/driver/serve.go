@@ -15,13 +15,12 @@ import (
 
 // The commands that a driver takes over HTTP, each a POST with an Ask as its body, and State as its answer.
 const (
-	AskCome   = "come"
-	AskLeave  = "leave"
-	AskForget = "forget"
-	AskPlay   = "play"
-	AskSend   = "send"
-	AskState  = "state"
-	AskEnd    = "end"
+	AskCome  = "come"
+	AskLeave = "leave"
+	AskPlay  = "play"
+	AskSend  = "send"
+	AskState = "state"
+	AskEnd   = "end"
 )
 
 // Ask is what a command needs beside its name: Over of a come, Began of a play, and Each of a send.
@@ -51,8 +50,6 @@ func (d *Driver) Handler(ends func()) http.Handler {
 			err = d.Come(ask.Over)
 		case AskLeave:
 			err = d.Leave()
-		case AskForget:
-			err = d.Forget()
 		case AskPlay:
 			if ask.Began.IsZero() {
 				err = errors.New("a play needs the time at which it began")

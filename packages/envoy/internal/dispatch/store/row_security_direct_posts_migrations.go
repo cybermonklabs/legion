@@ -46,7 +46,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeDirectPosts() RowSecurityList {
-	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses)))))
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses))))
 }
 
 // stampsByWriterSQL renders two stamps for a table of which only some rows are placed by their writer: PostgreSQL then
@@ -359,7 +359,7 @@ func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 			columns[name] = "alter table " + relation + " " + strings.Join(added, ", ") + ";\n" +
 				readerColumnGrantsSQL("    grant select ("+strings.Join(readable, ", ")+") on "+relation+" to dispatch_reader;\n")
 		}
-		if later[name].ClosedLater != "" || later[name].Class == RowSecurityOpen {
+		if later[name].ClosedLater != "" {
 			continue
 		}
 		before, err := rowSecurityPolicies(earlier, name)

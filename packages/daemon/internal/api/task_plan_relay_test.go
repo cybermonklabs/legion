@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -458,111 +457,6 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 			requireNoTaskPlanWrite(t, writes)
 		}
 	})
-}
-
-func TestRegisterPlanRelaysCancellationOfItsLastTask(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
-	const key = "54471dd0-900d-47c9-8d1b-ce4b9233a9cc"
-	snapshot := dispatch.WorkflowSnapshot{
-		Issue: issue, Project: "LEGION", Open: true,
-		Plan: &dispatch.WorkflowPlan{
-			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(planDoc), Version: new(1),
-			Tasks: []dispatch.WorkflowTask{{ID: "obsolete", BlockID: key, Role: "implementer"}},
-		},
-	}
-	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{issue: snapshot}, "")
-	seedTree(t, h, issue)
-	documents.documents[planDoc] = issue
-	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 2}
-	documents.givePlan(planDoc, 1, dispatch.DocumentBlock{ID: "obsolete", BlockID: key, Type: plan.TaskBlockType,
-		Text: "Implement the obsolete guard.", Attributes: map[string]string{"role": "implementer"}})
-	documents.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "intro", Type: "paragraph", Text: "The original work is preserved."})
-	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
-	requireTaskPlanRefusal(t, registerPlan(h, grant, issue, planDoc, 2))
-	requireNoTaskPlanWrite(t, writes)
-
-	cancellations := []report.PlanTaskCancellation{{Task: "obsolete", Reason: "Keep the last task's original work."}}
-	reply := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
-		GrantID: grant, Issue: issue, ArtifactID: planDoc, Version: 2, Cancellations: cancellations,
-	}, nil)
-	if reply.Code != http.StatusOK {
-		t.Fatalf("register explicit cancellation of the only task: HTTP %d %s", reply.Code, reply.Body)
-	}
-	got := requireTaskPlanWrite(t, writes)
-	if got.path != "/api/v2/issues/"+issue+"/plans/"+selected || got.ArtifactID != planDoc || got.Version != 2 ||
-		got.Tasks == nil || len(got.Tasks) != 0 || !reflect.DeepEqual(got.Cancellations, cancellations) {
-		t.Fatalf("Dispatch received %s %s, want empty version 2 of the selected plan and its cancellation", got.path, got.body)
-	}
-}
-
-func TestRegisterPlanRelaysLastCancellationReplayAfterAnotherSelection(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
-	const otherDocument = "57c771fc-747c-4577-b83b-41c0c8def364"
-	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
-		issue: {Issue: issue, Project: "LEGION", Open: true, Plan: &dispatch.WorkflowPlan{
-			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(otherDocument), Version: new(3),
-			Tasks: []dispatch.WorkflowTask{{ID: "new-work", Role: "implementer"}},
-		}},
-	}, "")
-	seedTree(t, h, issue)
-	documents.documents[planDoc] = issue
-	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 2}
-	documents.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "intro", Type: "paragraph", Text: "The original work is preserved."})
-	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
-	cancellations := []report.PlanTaskCancellation{{Task: "obsolete", Reason: "Keep the last task's original work."}}
-	response := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
-		GrantID: grant, Issue: issue, ArtifactID: planDoc, Version: 2, Cancellations: cancellations,
-	}, nil)
-	if response.Code != http.StatusOK {
-		t.Fatalf("relay the earlier exact cancellation to the saved-answer reader: HTTP %d %s", response.Code, response.Body)
-	}
-	got := requireTaskPlanWrite(t, writes)
-	if got.path != "/api/v2/issues/"+issue+"/plans/"+selected || got.ArtifactID != planDoc || got.Version != 2 ||
-		got.Tasks == nil || len(got.Tasks) != 0 || !reflect.DeepEqual(got.Cancellations, cancellations) {
-		t.Fatalf("Dispatch received %s %s, want the original empty cancellation request", got.path, got.body)
-	}
-}
-
-func TestRegisterPlanRefusesCancellationWithoutASelectedAuthoredTask(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
-	cases := []struct {
-		name string
-		plan *dispatch.WorkflowPlan
-	}{
-		{name: "no selection"},
-		{name: "empty selection", plan: &dispatch.WorkflowPlan{
-			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(planDoc), Version: new(1),
-			Tasks: []dispatch.WorkflowTask{},
-		}},
-		{name: "positional selection", plan: &dispatch.WorkflowPlan{
-			ID: selected, Generation: 1, Group: "owner", Source: "owner", ArtifactID: new(planDoc), Version: new(1),
-			Tasks: []dispatch.WorkflowTask{{ID: "obsolete"}},
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
-				issue: {Issue: issue, Project: "LEGION", Open: true, Plan: tc.plan},
-			}, "")
-			seedTree(t, h, issue)
-			documents.documents[planDoc] = issue
-			documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 1}
-			documents.givePlan(planDoc, 1, dispatch.DocumentBlock{ID: "intro", Type: "paragraph", Text: "No authored work exists."})
-			grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
-			reply := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
-				GrantID: grant, Issue: issue, ArtifactID: planDoc, Version: 1,
-				Cancellations: []report.PlanTaskCancellation{{Task: "obsolete", Reason: "Retire the work."}},
-			}, nil)
-			requireTaskPlanRefusal(t, reply)
-			requireNoTaskPlanWrite(t, writes)
-		})
-	}
 }
 
 type taskPlanWireWrite struct {

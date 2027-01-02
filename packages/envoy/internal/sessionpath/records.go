@@ -32,10 +32,7 @@ const (
 // of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
-// GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
-// session had on the new side. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
-// Unanswered is of Ask alone: the store did not answer this read, so it says nothing of a session without a record
-// either.
+// Lack says what is missing where Side is NotKnown.
 type Answer struct {
 	Side       Side
 	Moved      bool
@@ -45,9 +42,7 @@ type Answer struct {
 	Delete     bool
 	HandedOver bool
 	Word       bool
-	GoesBack   bool
 	Lack       Lack
-	Unanswered bool
 }
 
 // Options are what New makes a Records with. API reads the bucket of the records (bus.TransferReads).
@@ -110,33 +105,21 @@ func New(o Options) *Records {
 // Ask reads the session's record at the leader of its stream. It waits for two seconds at most, so that an
 // act with a budget of five can go on by the rule for a record that cannot be read. Once a read got no
 // answer, it waits for 200 ms at most until the hub answers any read again, since restarts take turns and
-// each would hold its turn for the whole wait. Where a look that reads every record anew begins during the
-// read, it reads again within the same time, so that the answer and the memory name one stay.
+// each would hold its turn for the whole wait.
 func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer {
 	if _, err := native.TransferKey(sessionID); err != nil {
 		side, lack := Decide(Read{Found: NoRecord}, told, Seen{})
 		return Answer{Side: side, Lack: lack}
 	}
 	r.mu.Lock()
-	limit := askLimit
+	learned, pass, limit := r.learned, r.pass, askLimit
 	if r.silent {
 		limit = silentLimit
 	}
 	r.mu.Unlock()
+
 	read, cancel := clock.WithShownTimeout(r.clock, ctx, limit)
 	defer cancel()
-	for {
-		if answer, done := r.askOnce(ctx, read, sessionID, told); done {
-			return answer
-		}
-	}
-}
-
-func (r *Records) askOnce(ctx, read context.Context, sessionID string, told *Told) (answer Answer, done bool) {
-	r.mu.Lock()
-	learned, pass := r.learned, r.pass
-	r.mu.Unlock()
-
 	got, err := r.readOne(read, sessionID)
 
 	r.mu.Lock()
@@ -144,20 +127,16 @@ func (r *Records) askOnce(ctx, read context.Context, sessionID string, told *Tol
 	if err != nil {
 		found := failure(err)
 		r.silent = found == Unread && (r.silent || ctx.Err() == nil)
-		answer := r.answer(sessionID, told, Read{Found: found})
-		nobodys, _ := Decide(Read{Found: found}, nil, Seen{Answered: r.answered})
-		answer.Unanswered = nobodys == NotKnown
-		return answer, true
+		return r.answer(sessionID, told, Read{Found: found})
 	}
 	r.answered, r.silent = true, false
 	if held := r.sessions[sessionID]; held != nil && held.learned > learned && (pass != r.pass || held.seq > got.seq) {
-		return r.answer(sessionID, told, held.read), true
+		return r.answer(sessionID, told, held.read)
 	}
-	if pass != r.pass {
-		return Answer{}, false
+	if pass == r.pass {
+		r.take(sessionID, got)
 	}
-	r.take(sessionID, got)
-	return r.answer(sessionID, told, got.read), true
+	return r.answer(sessionID, told, got.read)
 }
 
 // Last answers from memory and never waits. The last read of the session's record stands while the scan
@@ -239,7 +218,6 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		Delete:     read.Delete,
 		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
 		Word:       side == NotOld && held.elsewhere,
-		GoesBack:   read.Found == Recorded && read.GoesBack,
 	}
 }
 
@@ -339,7 +317,6 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 		return got
 	}
 	got.read = Read{Found: Recorded, Open: record.State == native.TransferOpen, Delete: record.Delete, Kept: record.Kept}
-	got.read.GoesBack = got.read.Open && record.To == native.SideLegacy
 	unfinished := got.read.Open
 	if change := record.Change; change != nil {
 		got.read.Change, got.read.Place = change.Side, change.Place

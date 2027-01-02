@@ -65,20 +65,25 @@ export function createNativeRemovals(
       claim: (request, isKept = () => false) =>
         inOrder(async () => {
           const before = await view();
+          let made: readonly TopicChange[] = [];
           const removal = await claimIn(
             records,
             request,
             savedFollows(before).state,
             undefined,
             isKept,
-            (topics) =>
-              listedIn(before, topics).map((topic) => ({ id: newId(), topic, kind: "unfollow" }))
+            (topics) => {
+              made = listedIn(before, topics).map((topic) => ({
+                id: newId(),
+                topic,
+                kind: "unfollow",
+              }));
+              return made;
+            }
           );
           const { changes } = (await view()).native;
-          const newest = new Map([...changes.values()].map((change) => [change.topic, change]));
-          const waiting = removal.topics.flatMap((topic) => newest.get(topic) ?? []);
           for (const topic of removal.topics) asked.add(topic);
-          handOn(waiting.filter(({ kind }) => kind === "unfollow"));
+          handOn(made.filter(({ id }) => changes.has(id)));
           return removal;
         }),
       async unfollow(topics) {

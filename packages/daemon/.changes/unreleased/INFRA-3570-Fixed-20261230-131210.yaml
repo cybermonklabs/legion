@@ -1,5 +1,0 @@
-kind: Fixed
-body: '`register_plan` accepts cancellation of the last authored task, preserves its history and enforces the existing verification checks.'
-time: 2026-12-30T13:12:10.862033285Z
-custom:
-    Issue: INFRA-3570

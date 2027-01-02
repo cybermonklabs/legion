@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -159,7 +158,7 @@ func twoRepositoriesOfOneNameReadAsTwo(t *testing.T, store *telemetrytest.Store)
 		"SELECT arraySort(groupUniqArray(repository)) FROM events.github_deliveries WHERE delivery_id = ''"))
 
 	for _, read := range []struct {
-		login eventstoreaccess.Login
+		login telemetry.Login
 		table string
 	}{{telemetrytest.Admin, "github_deliveries"}, {telemetrytest.Reader, "github_deliveries_public"}} {
 		ids := store.Query(t, read.login, "SELECT arraySort(groupUniqArray(repository_id)) FROM events."+read.table+" WHERE repository = 'acme/widgets'")

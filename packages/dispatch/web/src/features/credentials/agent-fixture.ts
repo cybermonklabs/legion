@@ -1,4 +1,4 @@
-import type { Agent } from "@legion/contracts";
+import type { Agent } from "../../api/types";
 
 export function runningAgent(overrides: Partial<Agent> = {}): Agent {
   return {

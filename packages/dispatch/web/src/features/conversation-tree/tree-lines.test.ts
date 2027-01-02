@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { answerRowId, assembleTree } from "./assemble";
-import { rowIdOf } from "./row-id";
+import { answerRowId, assembleTree, rowIdOf } from "./assemble";
 import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
 import {
   afterAddress,

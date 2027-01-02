@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, onTestFinished, spyOn } from "bun:test";
-import type { Ask } from "@legion/contracts";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdModal } from "@legion/design/ui";
 import type { CursorReturn } from "@legion/proof-editor";
@@ -8,6 +7,7 @@ import type { RefusalOutcome } from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
@@ -20,6 +20,7 @@ import {
 } from "../../__tests__/proof-document";
 import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
+import type { Ask } from "../../api/types";
 import { anchoredAsk } from "../margin/margin-fixture";
 import { UNSAVED_HOLD_WORDS } from "../shell/save-before-reload";
 import { heldKeysNow, holdKeysOfALostText } from "../shell/typing-hold";

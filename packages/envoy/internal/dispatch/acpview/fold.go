@@ -14,29 +14,19 @@ import (
 )
 
 const (
-	rowBytes      = 64 << 10
-	rowFrameBytes = contracts.AgentStreamHistoryBytes / 2
-	partBytes     = 64
-	rowsInAReply  = 50
-	stoppedOutput = "Stopped before it ended."
-	eventPrefix   = "e:"
-	reasoningPart = "reasoning"
-	textPart      = "text"
-	notShown      = "… (the start of this output is not shown)\n"
-	forgottenText = contracts.AgentStreamHistoryBytes
-
-	claudeInterrupted = "[Request interrupted by user"
+	rowBytes       = 64 << 10
+	rowFrameBytes  = contracts.AgentStreamHistoryBytes / 2
+	partBytes      = 64
+	rowsInAReply   = 50
+	stoppedOutput  = "Stopped before it ended."
+	compacting     = "The earlier conversation is being shortened."
+	eventPrefix    = "e:"
+	reasoningPart  = "reasoning"
+	textPart       = "text"
+	cannotStopText = "Dispatch cannot stop this agent yet."
+	notShown       = "… (the start of this output is not shown)\n"
+	forgottenText  = contracts.AgentStreamHistoryBytes
 )
-
-var failures = map[string]string{
-	"_failed":           "The agent's model gave an error.",
-	"_interrupted":      "The agent's program ended during this turn.",
-	"refusal":           "The model refused to answer.",
-	"model_refused":     "The model refused to answer.",
-	"context_overflow":  "The conversation is too long for the model.",
-	"max_tokens":        "The reply reached the longest length that the model allows.",
-	"max_turn_requests": "The turn reached the most steps that the agent may take.",
-}
 
 type fold struct {
 	log     logID
@@ -45,7 +35,6 @@ type fold struct {
 	whole   bool
 
 	last      int64
-	came      int64
 	at        int64
 	rows      []*row
 	open      *row
@@ -62,7 +51,6 @@ type fold struct {
 	keptFrom  int64
 	rest      int
 	turnID    string
-	silent    bool
 	model     string
 	planned   []planEntry
 	todo      *call
@@ -91,8 +79,6 @@ type row struct {
 	size       int
 	before     int
 	user       bool
-	event      string
-	said       string
 	message    string
 	deliveryID string
 	author     *shownAuthor
@@ -164,7 +150,7 @@ type subagent struct {
 
 func newFold(log logID, session string, from int64, whole bool) *fold {
 	f := &fold{
-		log: log, session: session, from: from, whole: whole, began: from, came: 1,
+		log: log, session: session, from: from, whole: whole, began: from,
 		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
 	}
 	f.turn(0, "")
@@ -178,8 +164,6 @@ func (f *fold) add(l line) {
 	f.last = max(f.last, l.number)
 	l.at = cmp.Or(l.at, f.at, f.log.start)
 	f.at = l.at
-	before := f.came
-	f.came = l.came
 	if l.session != f.session {
 		f.childLine(l)
 		return
@@ -187,7 +171,7 @@ func (f *fold) add(l line) {
 	u := l.update
 	switch u.Kind {
 	case "user_message_chunk":
-		f.userMessage(l, l.savedAfter(before))
+		f.userMessage(l)
 	case "agent_message_chunk":
 		f.replyChunk(l, textPart)
 	case "agent_thought_chunk":
@@ -196,11 +180,11 @@ func (f *fold) add(l line) {
 		f.toolCall(l, u.Kind == "tool_call")
 	case "session_message":
 		f.sessionMessage(l)
-	case "compaction_update", "compaction_summary_chunk":
+	case "compaction_update":
 		f.compaction(l)
 	case "notice":
 		heading := map[string]string{"warning": "Warning:", "error": "Error:"}[u.Severity]
-		f.event(l, "", "notice", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
+		f.event(l, "", cmp.Or(heading, "Notice:"), strings.TrimSpace(u.Title+"\n"+u.Description))
 	case "_message_state":
 		f.messageState(l)
 	case legionacp.UpdateTurnStarted:
@@ -228,11 +212,6 @@ func (f *fold) setState(l line) {
 		if entries, ok := u.plan(); ok {
 			f.state["plan"] = stateFrame{l.number, planFrame{f.head("plan", l.number), *shownPlan(entries)}}
 		}
-	case "_program_state":
-		var state string
-		_ = json.Unmarshal(u.State, &state)
-		f.silent = state == "silent"
-		f.turn(l.number, f.turnID)
 	case "usage_update":
 		f.learnModel(u.Meta.Model)
 		if u.Size > 0 {
@@ -303,16 +282,10 @@ func (f *fold) closeReply(l line) {
 	f.open, f.writing = nil, nil
 }
 
-func (f *fold) userMessage(l line, saved bool) {
+func (f *fold) userMessage(l line) {
 	u := l.update
-	if u.Meta.DeliveryID+u.Meta.ActingFor == "" && strings.HasPrefix(wordsOf(readBlocks(u.Content)), claudeInterrupted) {
-		return
-	}
 	r := f.writing
 	if r == nil || u.MessageID == "" || r.message != u.MessageID {
-		if saved {
-			f.endPart(l.number - 1)
-		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {
 			id = cmp.Or(id, u.MessageID)
@@ -375,7 +348,7 @@ func (f *fold) messageState(l line) {
 	r.touch(l)
 }
 
-func (f *fold) event(l line, key, kind, heading, body string) *row {
+func (f *fold) event(l line, key, heading, body string) *row {
 	if body == "" {
 		return nil
 	}
@@ -383,7 +356,7 @@ func (f *fold) event(l line, key, kind, heading, body string) *row {
 	if r == nil {
 		f.closeReply(l)
 		r = f.newRow(l, eventPrefix)
-		r.user, r.event = true, kind
+		r.user = true
 		if key != "" {
 			f.events[key] = r
 		}
@@ -395,40 +368,21 @@ func (f *fold) event(l line, key, kind, heading, body string) *row {
 	return r
 }
 
-var compactionSaid = map[string]string{
-	"in_progress": "The earlier conversation is being shortened.",
-	"completed":   "The earlier conversation was shortened.",
-	"failed":      "The earlier conversation could not be shortened.",
-	"cancelled":   "The earlier conversation was not shortened.",
-}
-
 func (f *fold) compaction(l line) {
 	u := l.update
 	key := "compaction:" + u.CompactionID
-	known, body, said := f.events[key], wordsOf(u.Summary), ""
+	known := f.events[key]
+	body := wordsOf(u.Summary)
 	switch {
-	case u.Kind == "compaction_summary_chunk":
-		body = wordsOf(readBlocks(u.Content))
-		if known == nil {
-			break
-		}
-		switch known.said {
-		case "failed", "cancelled":
-			return
-		case "":
-			known.parts[1].text.add(body, contracts.AgentStreamPartChars)
-			known.size += len(body)
-			known.touch(l)
-			return
-		}
-	case u.Status == "failed" || u.Status == "cancelled",
-		body == "" && (u.Status == "in_progress" || known == nil || known.said == "in_progress"):
-		said = u.Status
-		body = compactionSaid[said]
+	case u.Status == "failed":
+		body = "The earlier conversation could not be shortened."
+	case body != "":
+	case u.Status == "in_progress":
+		body = compacting
+	case known == nil || known.parts[1].text.String() == compacting:
+		body = "The earlier conversation was shortened."
 	}
-	if r := f.event(l, key, "compaction", "Compaction:", body); r != nil {
-		r.said = said
-	}
+	f.event(l, key, "Compaction:", body)
 }
 
 func (f *fold) sessionMessage(l line) {
@@ -443,7 +397,7 @@ func (f *fold) sessionMessage(l line) {
 	} else if kid := f.kid(other); kid != nil && kid.title != "" {
 		name = kid.title
 	}
-	f.event(l, "message:"+u.MessageID, "", heading+name+":", wordsOf(readBlocks(u.Content)))
+	f.event(l, "message:"+u.MessageID, heading+name+":", wordsOf(readBlocks(u.Content)))
 }
 
 func (f *fold) replyChunk(l line, kind string) {
@@ -600,38 +554,30 @@ func (c *call) result() string {
 
 func (f *fold) turn(number int64, turn string) {
 	f.turnID = turn
-	number = max(number, f.state["turn"].shown)
-	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, true, f.silent}}
+	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, false, cannotStopText}}
 }
 
 func (f *fold) endTurn(l line, stopped bool) {
 	f.closeReply(l)
+	clear(f.replies)
+	clear(f.events)
 	f.turn(l.number, "")
-	if reason, failed := failures[l.update.StopReason]; failed {
-		f.event(l, "", "notice", "The reply failed:", reason)
-	}
-	for _, c := range f.calls {
-		if stopped && c.ended == 0 && c.row != nil && c.first >= f.began {
+	began := f.began
+	f.began, f.planned, f.todo = l.number+1, nil, nil
+	f.turnEnds = append(f.turnEnds, l.number)
+	for id, c := range f.calls {
+		if stopped && c.ended == 0 && c.row != nil && c.first >= began {
 			c.failed, c.stopped = true, true
 			if c.streamed.units == 0 {
 				c.output = stoppedOutput
 			}
 			f.end(c, l)
 		}
-	}
-	f.endPart(l.number)
-}
-
-func (f *fold) endPart(end int64) {
-	clear(f.replies)
-	clear(f.events)
-	f.began, f.planned, f.todo = end+1, nil, nil
-	f.turnEnds = append(f.turnEnds, end)
-	for id, c := range f.calls {
-		if c.ended != 0 {
-			delete(f.calls, id)
-			f.done = append(f.done, c)
+		if c.ended == 0 {
+			continue
 		}
+		delete(f.calls, id)
+		f.done = append(f.done, c)
 	}
 }
 

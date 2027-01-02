@@ -1,5 +1,5 @@
 /** @stack real the read-only admission is decided at socket open */
-import type { Actor } from "@legion/contracts";
+import type { Actor } from "../web/src/api/types";
 import { createIssue, createProject, patchIssue } from "./api";
 import { connectedDot, countDocumentSockets, documentEditor, reconnectedSockets } from "./editor";
 import { expect, test } from "./test";

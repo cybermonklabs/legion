@@ -30,21 +30,12 @@ type recordedPush struct {
 	repo, branch string
 }
 
-type recordedReach struct {
-	installationID int64
-	account, repo  string
-}
-
 // recordingPushes stands for the architecture importer: it records each push the intake hands it
-// (Pushed), each import the intake starts for one (the start Pushed answers), and each source a
-// grant reaches (MarkGranted), whose mark fails with markError when that is set.
+// (Pushed) and each import the intake starts for one (the start Pushed answers).
 type recordingPushes struct {
-	mu        sync.Mutex
-	pushes    []recordedPush
-	started   []recordedPush
-	reaches   []recordedReach
-	attempts  int
-	markError error
+	mu      sync.Mutex
+	pushes  []recordedPush
+	started []recordedPush
 }
 
 func (r *recordingPushes) Pushed(_ context.Context, _ pgx.Tx, repo, branch string) (func(), error) {
@@ -59,22 +50,6 @@ func (r *recordingPushes) Pushed(_ context.Context, _ pgx.Tx, repo, branch strin
 	}, nil
 }
 
-func (r *recordingPushes) MarkGranted(_ context.Context, _ pgx.Tx, installationID int64, account string, repositories []string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.attempts++
-	if r.markError != nil {
-		return r.markError
-	}
-	if repositories == nil {
-		repositories = []string{""}
-	}
-	for _, repo := range repositories {
-		r.reaches = append(r.reaches, recordedReach{installationID: installationID, account: account, repo: repo})
-	}
-	return nil
-}
-
 func (r *recordingPushes) recorded() []recordedPush {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -85,18 +60,6 @@ func (r *recordingPushes) imports() []recordedPush {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.started)
-}
-
-func (r *recordingPushes) markAttempts() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.attempts
-}
-
-func (r *recordingPushes) recordedReaches() []recordedReach {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.reaches)
 }
 
 type failingPushes struct {

@@ -1,5 +1,6 @@
-import type { Ask } from "@legion/contracts";
 import { type ReactNode, useContext, useState } from "react";
+
+import type { Ask } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PeoplePicker } from "../../components/PeoplePicker";
@@ -17,6 +18,7 @@ import {
 import {
   badgeReachHandlers,
   badgeSelectPageBadge,
+  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "../issue/badge-select";
@@ -125,6 +127,7 @@ function HandOnControl({
         <PeoplePicker
           {...people}
           ariaDisabled={held}
+          chevron={false}
           disabledOption={NOBODY}
           onOpenChange={(next) => setOpen(next && !held)}
           onPick={(login: string) => {
@@ -132,7 +135,7 @@ function HandOnControl({
             if (login !== waitingOn) write.submit(login);
           }}
           open={open}
-          triggerLook="bare"
+          triggerClassName={badgeSelectPageTrigger}
           wanted={wanted}
         >
           <span className={`${badgeSelectPageBadge} ${badgeTone}`} {...marks?.pageChrome}>

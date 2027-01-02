@@ -174,7 +174,6 @@ const UploadRead = z.union([
 ]);
 const Read = z.strictObject({});
 const CheckRule = z.strictObject({ checkRule: z.literal(true).optional() });
-const RemovalRule = z.strictObject({ removalRule: z.literal(true).optional() });
 const DocumentRole = z.strictObject({ role: z.string().optional() });
 const AskState = z.strictObject({ state: z.string() });
 const Edited = z.strictObject({
@@ -506,7 +505,6 @@ export class DispatchParser {
   readonly #askStates = new Map<string, string | ParserRefusal>();
   #refusesBlankUploads: boolean | undefined;
   #holdsCheckBlockRule: boolean | undefined;
-  #holdsRemovalRule: boolean | undefined;
 
   constructor(
     readonly build: DispatchBlocks,
@@ -559,18 +557,8 @@ export class DispatchParser {
     return { ops: refusal ?? ops, untyped: untyped === true };
   }
 
-  edit(
-    document: ParsedText,
-    body: string,
-    tokens: HeldTokens,
-    removalNeedsToken: boolean
-  ): ParsedEdit | ParserRefusal {
-    const answer = this.#call("edit", {
-      document: held(document),
-      body,
-      tokens,
-      removalNeedsToken,
-    });
+  edit(document: ParsedText, body: string, tokens: HeldTokens): ParsedEdit | ParserRefusal {
+    const answer = this.#call("edit", { document: held(document), body, tokens });
     const refused = Refused.safeParse(answer);
     return refused.success ? refused.data.refusal : Edited.parse(answer);
   }
@@ -610,12 +598,6 @@ export class DispatchParser {
   holdsCheckBlockRule(): boolean {
     this.#holdsCheckBlockRule ??= CheckRule.parse(this.#call("check-rule", {})).checkRule === true;
     return this.#holdsCheckBlockRule;
-  }
-
-  holdsRemovalRule(): boolean {
-    this.#holdsRemovalRule ??=
-      RemovalRule.parse(this.#call("removal-rule", {})).removalRule === true;
-    return this.#holdsRemovalRule;
   }
 
   documentRole(key: string, kind: string, slug: string): string | undefined {

@@ -1,4 +1,4 @@
-import type { Agent, TmuxPlace } from "@legion/contracts";
+import type { Agent, TmuxPlace } from "../../api/types";
 import { sessionMachine } from "../refs/session-machine";
 
 export const DRAWING_STALE_AFTER_MS = 3 * 60_000;

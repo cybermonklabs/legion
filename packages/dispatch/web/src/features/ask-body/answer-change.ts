@@ -1,4 +1,4 @@
-import type { Ask } from "@legion/contracts";
+import type { Ask } from "../../api/types";
 import { isViewer } from "../refs/actor";
 
 export function mayChangeAnswer(

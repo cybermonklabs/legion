@@ -4,9 +4,39 @@
  *  read of the tree or of the issue that fails leaves the person's field, its words and the focus
  *  as they were */
 
-import { baseUrl, createIssue, createProject, patchIssue, userHeaders } from "./api";
+import { baseUrl, createIssue, createProject, e2eAgentToken, patchIssue, userHeaders } from "./api";
+import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
-import { arrivalsAboveMoveNothing, comment, requirement } from "./tree-arrivals";
+import { arrivalsAboveMoveNothing } from "./tree-arrivals";
+
+const SESSION = { id: sessionIds.planner, kind: "session" as const };
+
+async function comment(key: string, under: string, body: string, agent: boolean): Promise<string> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
+    body: JSON.stringify(agent ? { actor: SESSION, body, under } : { body, under }),
+    headers: agent
+      ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
+      : { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.ok, `a comment under ${under}: ${await response.clone().text()}`).toBe(true);
+  const written: { readonly id: string } = await response.json();
+  return written.id;
+}
+
+async function requirement(key: string, under: string, text: string): Promise<string> {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
+    body: JSON.stringify({
+      actor: SESSION,
+      ops: [{ kind: "requirement", op: "create", text, under }],
+    }),
+    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `a requirement: ${await response.clone().text()}`).toBe(200);
+  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
+  return (answer.nodes[0]?.address ?? "").replace(/^dispatch:\/\//u, "");
+}
 
 async function storedTexts(key: string): Promise<readonly string[]> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/tree?view=conversation`, baseUrl), {

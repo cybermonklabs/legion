@@ -62,7 +62,7 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v2/artifacts/{id}/asks: dry run":                                        recordsAComparison,
 	"POST /api/v2/issues/{key}/asks: dry run":                                          recordsAComparison,
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
-		Tables: []string{"message_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: stopsAnAgent,
+		Tables: []string{"message_deliveries", "events", "event_delivery_state"}, Reason: stopsAnAgent,
 	},
 	"PUT /api/v2/going-runs/{id}/reversal": {
 		Reason: "The reversal writes through a PATCH of the issue, which has attempts of its own.",
@@ -243,81 +243,17 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 	return refused
 }
 
-const firstV2CommitParts = 12
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused1(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 0)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused2(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 1)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused3(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 2)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused4(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 3)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused5(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 4)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused6(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 5)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused7(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 6)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused8(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 7)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused9(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 8)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused10(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 9)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused11(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 10)
-}
-
-func TestAV2WriteLeavesNothingWhenItsFirstCommitIsRefused12(t *testing.T) {
-	requireFirstV2CommitsRefused(t, 11)
-}
-
-// requireFirstV2CommitsRefused fails the first writing transaction of each attempt of a write step at
-// its commit. The step is answered 503 WRITE_CONFLICT and no table changes, but where
-// firstCommitDifferences says why; sent again, under its key where it takes one, it answers its
-// expected status, and its key is marked committed or holds its recovery point (R8). One part takes
-// every step of a route, since a step can need what an earlier one wrote ("the narrowing put back"
-// restores what the steps of its route before it dismissed) and a route is judged by all its steps.
-func requireFirstV2CommitsRefused(t *testing.T, part int) {
-	t.Helper()
-	t.Parallel()
+func testFirstCommitRefused(t *testing.T) {
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	named, dealt := map[string]bool{}, map[string]bool{}
+	named := map[string]bool{}
 	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
-	takes := func(route string) bool {
-		steps[route]++
-		if steps[route] == 1 {
-			dealt[route] = len(steps)%firstV2CommitParts == part
-		}
-		return dealt[route]
-	}
 	for _, step := range testserver.TourSteps() {
 		named[step.NameMethod()] = true
 		route := tour.StepRoute(t, step)
-		if route.Method == http.MethodGet || !takes(step.Route()) {
+		if route.Method == http.MethodGet {
 			continue
 		}
+		steps[step.Route()]++
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if requireFirstCommitRefused(t, tour, firstCommitWrite{name: step.NameMethod(), as: request.As, status: step.Status, unkeyed: !usecases.KeyedMethodForTest(route),
@@ -335,9 +271,7 @@ func requireFirstV2CommitsRefused(t *testing.T, part int) {
 			continue
 		}
 		named[name] = true
-		if !takes(name) {
-			continue
-		}
+		steps[name]++
 		t.Run(name, func(t *testing.T) {
 			tour, write, known := knownFirstCommitWrite(t, tour, name, prepared, sends)
 			if !known {
@@ -412,13 +346,6 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 			return tour, firstCommitSend(sends[name](t, tour), agent)
 		}
 	}
-	byItsDaemon := func(name string) prepare {
-		return func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
-			send := sends[name](t, tour)
-			project, _, _ := strings.Cut(strings.Split(send.Target, "/")[4], "-")
-			return tour, firstCommitSend(send, testserver.OutageByItsDaemon(t, tour, project, nil).As)
-		}
-	}
 	onAnAnsweredComment := func(target string, body func(project, now string) map[string]any) prepare {
 		return func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, firstCommitWrite) {
 			made := tour.Issue(t)
@@ -486,9 +413,8 @@ func preparedFirstCommitWrites() map[string]prepareFirstCommit {
 					return sending
 				}}
 		},
-		"PUT /api/v1/issues/{key}/design-gates": byItsDaemon("PUT /api/v1/issues/{key}/design-gates"),
-		"PUT /api/v1/settings/delivery":         onDeliverySettings("/api/v1/settings/delivery"),
-		"PUT /api/v2/settings/delivery":         onDeliverySettings("/api/v2/settings/delivery"),
+		"PUT /api/v1/settings/delivery": onDeliverySettings("/api/v1/settings/delivery"),
+		"PUT /api/v2/settings/delivery": onDeliverySettings("/api/v2/settings/delivery"),
 	}
 	maps.Copy(writes, firstCommitsBesideTheTour())
 	return writes

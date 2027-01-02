@@ -1,11 +1,3 @@
-import type {
-  Actor,
-  Artifact,
-  CommentWithTrees,
-  MessageDelivery,
-  MessageDeliveryMode,
-  MessageWithTrees,
-} from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
@@ -14,6 +6,14 @@ import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import type {
+  Actor,
+  Artifact,
+  CommentWithTrees,
+  MessageDelivery,
+  MessageDeliveryMode,
+  MessageWithTrees,
+} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";

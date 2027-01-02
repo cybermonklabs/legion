@@ -6,14 +6,10 @@
         "$ref": "#/components/schemas/MergeWindowDecisionEventV2"
       },
       "type": "array"
-    },
-    "repository_reads": {
-      "$ref": "#/components/schemas/MergeWindowRepositoryReadsV2"
     }
   },
   "required": [
-    "events",
-    "repository_reads"
+    "events"
   ],
   "type": "object"
 }

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 //carry:part maintenance.go
@@ -99,7 +98,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 }
 
 func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository, error) {
-	repo, err := dispatchsettings.ParseRepo(repo)
+	repo, err := ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}

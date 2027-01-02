@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "ending_logins.go",
         "role_stores.go",
-        "service_grants.go",
         "testnatscallout.go",
     ],
     importpath = "github.com/sjawhar/envoy/testnatscallout",

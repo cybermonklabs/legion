@@ -272,6 +272,8 @@ export default {
     },
     CONTROL_LABELS: {
       edit_title: "Edit title",
+      composer_comment_mark: "“",
+      composer_question_mark: "?",
       composer_form: "Draft",
       composer_edit: "Edit comment",
       composer_mentioned: "Mentioned",

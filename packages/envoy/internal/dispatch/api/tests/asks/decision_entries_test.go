@@ -774,20 +774,24 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	if changed := readD1("the agent's decision after its words changed"); !changed.WaitingReview || changed.TextSHA256 == first.sum {
 		t.Errorf("the decision reads %s after its words changed, want a new sum and waiting for review again", apitest.AsJSON(t, changed))
 	}
-	agreed := func() (stored string) {
+	keptHistory := func() (int, int) {
 		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(login || ' ' || text_sha256 || ' ' || agreed_at, '; ' order by id), 'none')
-			from agreements where artifact_id = $1::uuid and block_id = 'd1'`, choices.Id).Scan(&stored); err != nil {
-			t.Fatalf("read the agreements with d1: %v", err)
+		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, graphstore.TupleKeptBy)
+		if err != nil {
+			t.Fatalf("read d1's kept_by history: %v", err)
 		}
-		return stored
+		sums, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.ValueKeptTextSum)
+		if err != nil {
+			t.Fatalf("read d1's kept_text_sum history: %v", err)
+		}
+		return len(by), len(sums)
 	}
-	agreedBefore := agreed()
+	byBefore, sumsBefore := keptHistory()
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": first.sum}, "alice"),
 		http.StatusConflict, "DECISION_CHANGED")
-	if after := agreed(); agreedBefore == "none" || after != agreedBefore {
-		t.Errorf("the refused Keep wrote: d1 has the agreements %s, and had %s", after, agreedBefore)
+	if byAfter, sumsAfter := keptHistory(); byAfter != byBefore || sumsAfter != sumsBefore {
+		t.Errorf("the refused Keep wrote: d1 holds %d kept_by and %d kept_text_sum tuples, and held %d and %d", byAfter, sumsAfter, byBefore, sumsBefore)
 	}
 
 	replaced := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the replaced decision", refs.BlockNodeKind+":"+choices.Address("d2"))

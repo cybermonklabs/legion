@@ -453,7 +453,7 @@ function toolSchema(pi: PiApi): unknown {
     cancellations: z
       .array(z.object({ task: z.string(), reason: z.string() }))
       .describe(
-        "Give the ID and reason for each task removed from the selected task-form plan. The new version can have no tasks."
+        "Give the ID and reason for each task removed from this task-form plan. The new version must contain at least one authored task."
       )
       .optional(),
     transfers: z
@@ -465,7 +465,7 @@ function toolSchema(pi: PiApi): unknown {
         z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
       )
       .describe(
-        "Use the workflow task key in task. Dispatch verifies that the remote tag reaches the retained commit."
+        "The remote tags Dispatch verifies reach the retained commits in this task-form plan."
       )
       .optional(),
     issues: z.array(z.string()).optional(),
@@ -691,11 +691,11 @@ export function createLegionTool(deps: {
         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
         "  - Give every unfinished local implementation or joining task another task whose `attests` names it, including work without a separate merge. " +
         "When you hold the plan task, Dispatch refuses a new version if no task checks that work. `register_plan` names the task to fix.\n" +
-        "  - In a task-form plan, record what happens to removed work. To cancel a task in the selected plan, remove it from the next version. The new version can have no tasks. " +
-        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. Use the authored task ID in `task`. " +
+        "  - In a task-form plan, record what happens to removed work. To cancel a task, remove it from the next version while keeping at least one authored task in that version. " +
+        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. " +
         "You can cancel a running check of unchanged work. Dispatch still needs a qualifying pass at merge. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
-        "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task` so Dispatch can verify the tag reaches the retained commit.\n" +
+        "When cancelling unmerged implementation, include `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
         "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +

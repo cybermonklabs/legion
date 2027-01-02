@@ -58,6 +58,10 @@ type roleSession struct {
 	role, session string
 }
 
+func provesIssueDaemon(credential *model.Credential, key string) bool {
+	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == core.LegionDaemonSessionOf(key)
+}
+
 func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key string) {
 	core.WriteError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", key))
 }

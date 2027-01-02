@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -428,7 +429,7 @@ func TestATakeOverOfADurableACutLeftPastTheEndOfItsOneReadOfTheStreamStartsAtThe
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 63)
 	srv, uri := testnats.Start(t)
-	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	connect := func(server string, options ...bus.ConnectOption) *bus.Client {
 		client, err := bus.Connect([]string{server}, options...)
 		if err != nil {

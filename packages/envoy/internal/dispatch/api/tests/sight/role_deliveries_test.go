@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -30,7 +29,7 @@ import (
 // session its delivery reached; it tells that session.
 func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 	t.Parallel()
-	f := routedrives.NewSightFixture(t)
+	f := testserver.NewSightFixture(t)
 	const reached = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, reached, f.Seen.Key)
 	const everyone, members, nobody = 0, 1, 2

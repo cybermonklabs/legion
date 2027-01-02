@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/natsurl"
 )
 
+const nativePath = "native"
+
 const (
 	codeConnection = "connection"
 	codeHubRefuses = "authorization_violation"
@@ -59,15 +61,9 @@ type nativeSession struct {
 	keeper       natscred.Keeper
 	dials        []nativeclient.Dial
 	server       int
-	receives     func(frame)
-	listens      func(ctx context.Context)
-	topic        string
-	turn         chan struct{}
-	ended        chan struct{}
 
 	mu          sync.Mutex
 	over        bool
-	topicsSaid  string
 	session     *nativeclient.Session
 	rights      nativeclient.Rights
 	open        *nativeConnection
@@ -77,14 +73,10 @@ type nativeSession struct {
 	state, code string
 }
 
-func (p *Probe) newNativeSession(client *cipherclient.Client, presence native.Presence) *nativeSession {
-	id := p.settings.NativeSessionID
-	n := &nativeSession{
-		id: id, instance: p.instance, presence: presence, clock: p.clock, log: p.log, out: p.out, client: client,
-		receives: p.handleFrame, listens: p.receiveFromListener, topic: topicPrefix + id, turn: make(chan struct{}, 1), ended: make(chan struct{}),
-	}
+func newNativeSession(id, instance string, client *cipherclient.Client, presence native.Presence, clk clock.Clock, log *slog.Logger, out *output, registry *metrics.Registry) *nativeSession {
+	n := &nativeSession{id: id, instance: instance, presence: presence, clock: clk, log: log, out: out, client: client}
 	n.option, n.keeper = natscred.Session(client)
-	n.series = newNativeSeries(p.registry, n.missingSince)
+	n.series = newNativeSeries(registry, n.missingSince)
 	return n
 }
 
@@ -148,7 +140,6 @@ func (n *nativeSession) run(ctx context.Context, dials []nativeclient.Dial) {
 	n.mu.Lock()
 	n.missing = n.clock.Now()
 	n.mu.Unlock()
-	go n.handlesPaths(ctx)
 	for ctx.Err() == nil {
 		err := n.signIn(ctx)
 		if ctx.Err() != nil {
@@ -178,18 +169,12 @@ func (n *nativeSession) signedIn(_ context.Context, token *cipherclient.Token) e
 	if n.over {
 		return nil
 	}
-	defer func() {
-		select {
-		case n.turn <- struct{}{}:
-		default:
-		}
-	}()
 	problem := printed(token.PathProblem)
 	news := problem != n.problem
 	n.problem = problem
 	detail := "the broker names the native path, and a problem that keeps the hub from admitting this session now"
 	switch {
-	case token.Path == MailPathNative:
+	case token.Path == nativePath:
 		if n.offer == offerWithheld {
 			n.missing, n.state = n.clock.Now(), ""
 		}
@@ -197,8 +182,7 @@ func (n *nativeSession) signedIn(_ context.Context, token *cipherclient.Token) e
 	case token.Path != "" || problem == "":
 		n.offer = offerWithheld
 		n.say(NativeNotOffered, cmp.Or(problem, printed(token.Path)), "the broker's answer does not name the native path for this session")
-		n.rights, n.open = nativeclient.Rights{}, nil
-		return nil
+		return n.give(nativeclient.Rights{})
 	default:
 		detail = "the broker cannot tell this session's path now"
 	}
@@ -219,17 +203,7 @@ func (n *nativeSession) signedIn(_ context.Context, token *cipherclient.Token) e
 	if err != nil {
 		return redact.Masked(err, redact.Description(err.Error()))
 	}
-	if place := token.PathPlace; place != nil {
-		rights.PathChange = new(uint64(*place))
-	}
-	if !n.has(rights) {
-		n.open = nil
-	}
-	n.rights = rights
-	if n.session != nil {
-		n.session.SetRights(rights)
-	}
-	return nil
+	return n.give(rights)
 }
 
 func printed(word string) string {
@@ -239,9 +213,48 @@ func printed(word string) string {
 	return cmp.Or(redact.Code(word), codeNotPrinted)
 }
 
+func (n *nativeSession) give(rights nativeclient.Rights) (err error) {
+	if !n.has(rights) {
+		n.open = nil
+	}
+	n.rights = rights
+	switch {
+	case n.session != nil:
+		n.session.SetRights(rights)
+	case rights.Context != "":
+		n.session, err = nativeclient.Start(nativeclient.Config{
+			Session: n.id, ClientInstanceID: n.instance, Host: noMail{}, Rights: rights, Dial: n.dial,
+			Presence: func() native.Presence { return n.presence }, Clock: n.clock, Log: slog.New(slog.DiscardHandler),
+		})
+	}
+	return err
+}
+
 func (n *nativeSession) has(rights nativeclient.Rights) bool {
 	return rights.Context == n.rights.Context && rights.Authority == n.rights.Authority
 }
+
+func (n *nativeSession) end() {
+	n.mu.Lock()
+	n.over = true
+	session := n.session
+	n.mu.Unlock()
+	if session == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	defer time.AfterFunc(requestTimeout, cancel).Stop()
+	session.End(ctx)
+}
+
+type noMail struct{}
+
+func (noMail) Give(context.Context, nativeclient.Item, func(nativeclient.Answer) uint64) error {
+	return errors.New("the probe's session on the native path holds no role, so it takes no mail")
+}
+
+func (noMail) Tell(nativeclient.Word) {}
 
 func (n *nativeSession) dial(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 	n.disconnected()
@@ -253,11 +266,8 @@ func (n *nativeSession) dial(ctx context.Context, rights nativeclient.Rights, ev
 		n.dialFailed(codeSignIn, err)
 		return nil, err
 	}
-	if err := n.dialsFor(rights); err != nil {
-		return nil, err
-	}
-	if token.Path == "" {
-		return nil, &nativeclient.PathUnknownError{Reason: printed(token.PathProblem)}
+	if !n.dialsFor(rights) {
+		return nil, errRightsChanged
 	}
 	c := &nativeConnection{n: n}
 	lost := events.Lost
@@ -270,9 +280,6 @@ func (n *nativeSession) dial(ctx context.Context, rights nativeclient.Rights, ev
 		n.server = (n.server + 1) % len(n.dials)
 		n.keeper.Failed(err)
 		n.dialFailed(codeConnection, err)
-		if token.PathProblem == cipherclient.PathAnotherList && errors.Is(err, nats.ErrAuthorization) {
-			return nil, &nativeclient.ListHeldError{Differs: token.ListDiffers}
-		}
 		return nil, err
 	}
 	n.opened(c, rights)
@@ -286,16 +293,10 @@ func (n *nativeSession) disconnected() {
 	n.missingFrom(n.clock.Now())
 }
 
-func (n *nativeSession) dialsFor(rights nativeclient.Rights) error {
+func (n *nativeSession) dialsFor(rights nativeclient.Rights) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	switch {
-	case n.offer == offerWithheld:
-		return nativeclient.ErrOldPath
-	case !n.has(rights):
-		return errRightsChanged
-	}
-	return nil
+	return n.has(rights)
 }
 
 func (n *nativeSession) opened(c *nativeConnection, rights nativeclient.Rights) {
@@ -317,9 +318,6 @@ func (c *nativeConnection) Send(subject string, header nats.Header, body []byte,
 	pending, err := c.Connection.Send(subject, header, body, id)
 	if err != nil {
 		return nil, err
-	}
-	if !strings.HasPrefix(subject, native.CatchupPrefix+native.HeartbeatVerb+".") {
-		return pending, nil
 	}
 	if request, err := native.DecodeHeartbeatRequest(body, c.n.id); err != nil || request.End != "" {
 		return pending, nil

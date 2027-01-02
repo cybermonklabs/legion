@@ -7,14 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI, FullMembersOnly: true,
-		OwnerRules:          []store.OwnerRule{store.OwnerMaintainsRequestKeys},
+		Sight:               core.SightOwnForAPI,
 		Read:                core.ReadNoHistory,
 		CallerIntrospection: true,
 		Description: "The caller's own named invocation {id}, scoped to its key owner (requestKeyLogin): " +

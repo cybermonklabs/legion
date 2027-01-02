@@ -17,9 +17,6 @@ func TestTheRefusalOfARoleClaudeCodeDoesNotRunNamesThePhaseWorkers(t *testing.T)
 		if got := claude.Runs(role); got != want {
 			t.Errorf("Claude Code Runs(%q) = %v, want %v", role, got, want)
 		}
-		if got, want := claude.RunsOrdered(role), claim.ByCommand(role); got != want {
-			t.Errorf("Claude Code RunsOrdered(%q) = %v, want %v", role, got, want)
-		}
 		if !Backends[BackendOmp].Runs(role) {
 			t.Errorf("Oh My Pi Runs(%q) = false, want true", role)
 		}

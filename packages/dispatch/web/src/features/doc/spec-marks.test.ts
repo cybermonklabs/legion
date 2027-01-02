@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
+import { graphNode } from "../../__tests__/graph-fixture";
 import type {
   ArtifactBlock,
   DecisionEntry,
   DecisionLink,
   GraphReferences,
   IssueDecisions,
-} from "@legion/contracts";
-import { graphNode } from "../../__tests__/graph-fixture";
+} from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import {
   changedSinceRead,

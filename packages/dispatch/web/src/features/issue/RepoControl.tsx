@@ -2,7 +2,7 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
-import { CONTROL_GAP, IconButton, PaletteScope, PickerFace } from "@legion/design/ui";
+import { CONTROL_GAP, IconButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
@@ -19,7 +19,12 @@ import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/
 import { PageField } from "../issue-page/PageField";
 import type { EVENT_FRESH } from "../refs/reference-queries";
 import { focusOnDocument } from "../shell/roving";
-import { badgeReachHandlers, badgeSelectCutBadge, badgeSelectPageWrapper } from "./badge-select";
+import {
+  badgeReachHandlers,
+  badgeSelectPageTrigger,
+  badgeSelectPageWrapper,
+  badgeSelectTruncatedBadge,
+} from "./badge-select";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
@@ -144,6 +149,8 @@ function RepositoryList({
   const shown = resolvedRepo ?? "No repository";
   const description =
     resolvedRepo !== null && repo === null ? `${shown}, inherited or the project's default` : shown;
+  const title =
+    repo !== null ? repo : resolvedRepo !== null ? "Inherited or the project's default" : "";
   const give = (typed: string): boolean => {
     if (parseGitHubRepository(typed) === undefined) {
       setRefused(true);
@@ -156,7 +163,10 @@ function RepositoryList({
     <div
       className={`flex w-full min-w-0 flex-wrap items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
-      <span className={badgeSelectPageWrapper} {...badgeReachHandlers(() => setWanted(true))}>
+      <span
+        className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        {...badgeReachHandlers(() => setWanted(true))}
+      >
         <MultiSelect
           createLabel={(typed) => `Use "${typed}"`}
           disabled={disabled}
@@ -180,17 +190,16 @@ function RepositoryList({
           searchInvalid={refused}
           searchLabel="Search repositories"
           searchPlaceholder="owner/name"
+          triggerClassName={badgeSelectPageTrigger}
           triggerDescribedBy={descriptionId}
-          triggerLook="bare"
+          triggerTitle={title}
           value={value}
         >
-          <span className="flex min-w-0 items-center gap-1">
-            <PickerFace
-              wordsLook={`${badgeSelectCutBadge} font-mono ${tone.bg} ${tone.text}`}
-              wordsTitle={resolvedRepo === null ? undefined : description}
-            >
-              {shown}
-            </PickerFace>
+          <span
+            className={`${badgeSelectTruncatedBadge} font-mono ${tone.bg} ${tone.text}`}
+            title={resolvedRepo === null ? undefined : description}
+          >
+            {shown}
           </span>
         </MultiSelect>
         <span className="sr-only" id={descriptionId}>

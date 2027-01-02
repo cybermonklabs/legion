@@ -16,8 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,8 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/testnatsstream"
-	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
@@ -425,7 +426,7 @@ func startSameUpdateSignedIntake(t *testing.T, rig testserver.TaskWorkflowRig, a
 	t.Helper()
 	const secret = "signed-same-provider-update-fixture"
 	urls := []string{testnats.URL(t)}
-	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
 	connect := func(name string) (*bus.Client, error) { return bus.Connect(urls, bus.WithName(name)) }
 	publisher, err := connect("same-update-signed-pull")
 	if err != nil {
@@ -459,7 +460,8 @@ func startSameUpdateSignedIntake(t *testing.T, rig testserver.TaskWorkflowRig, a
 	return func(raw []byte) string {
 		t.Helper()
 		var captured testserver.CapturedEnvelopes
-		handler := webhooktest.GitHubHandler(secret, "@legion", "", &captured, nil, webhooktest.WithBodies(true))
+		handler := webhook.GitHubHandler(secret, "@legion", "", &captured, nil,
+			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithBodies(true))
 		id := uuid.NewString()
 		apitest.PostSignedDelivery(t, handler, secret, "pull_request", id, raw, nil)
 		if len(captured.Published) != 2 || captured.Published[0].GithubBody == "" ||

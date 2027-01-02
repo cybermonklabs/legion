@@ -202,7 +202,7 @@ export function AskShortRow({
           case "end":
             return inIssue ? (
               <>
-                {shortRowMark(row, "approval", withinIssue)}
+                {shortRowMark(row, "approval")}
                 <UrgencyBadge urgency={shortRowMarks(row).urgency} />
               </>
             ) : null;
@@ -226,7 +226,7 @@ export function AskShortRow({
               </>
             );
           default:
-            return shortRowMark(row, part, withinIssue);
+            return shortRowMark(row, part);
         }
       }}
     </ShortRowFrame>

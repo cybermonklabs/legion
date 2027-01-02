@@ -5,14 +5,12 @@ package catchup_test
 import (
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
-	"github.com/sjawhar/envoy/internal/sessionmove/live"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -48,22 +46,25 @@ func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 	require.Equal(t, ended.End, standsLast(), "a repeat writes nothing")
 }
 
-func moveToolUser() string {
-	return userEntry(natscred.ServiceUser, "tool", natsgrant.SessionMove())
-}
+func moveToolUser() string { return userEntry("tool", "tool", natsgrant.SessionMove()) }
 
 func (h *mailHub) moveTool(session string) (asks func(native.MoveEndRequest) native.MoveEndResult) {
 	t := h.t
 	t.Helper()
-	hub, err := live.Open([]string{h.url}, natscred.ServiceFile(tokenFile(t, "tool"), "--token-file"), clock.Real())
+	tool := connectAs(t, h.url, natsgo.UserInfo("tool", "tool"), natsgo.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
+	subject, err := native.CatchupMoveEndSubject(session)
 	require.NoError(t, err)
-	t.Cleanup(hub.Close)
-	tool := hub.NewSide(hub)
 	return func(request native.MoveEndRequest) native.MoveEndResult {
 		t.Helper()
 		request.RequestID = newRequestID()
-		result, err := tool.MoveEnd(testwait.Context(t), session, request)
+		body, err := native.EncodeMoveEndRequest(request)
 		require.NoError(t, err)
-		return result
+		msg, err := tool.RequestWithContext(testwait.Context(t), subject, body)
+		require.NoError(t, err)
+		answer, err := native.DecodeMoveEndAnswer(msg.Data)
+		require.NoError(t, err)
+		require.Equal(t, request.RequestID, answer.RequestID)
+		require.Nil(t, answer.Refusal)
+		return *answer.Result
 	}
 }

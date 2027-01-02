@@ -71,14 +71,8 @@ export const followChangesIn = (entries: readonly unknown[]): readonly unknown[]
 export const removalsIn = (entries: readonly unknown[]): readonly HostRecordPayloads["removal"][] =>
   payloadsIn(entries, "removal");
 
-const savedIn = (entries: readonly unknown[]) =>
-  savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) });
-
 export const followsIn = (entries: readonly unknown[]): LedgerState | undefined =>
-  savedIn(entries).state;
-
-export const lastAskIn = (entries: readonly unknown[], topic: string): number | undefined =>
-  savedIn(entries).lastAskAt.get(topic);
+  savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) }).state;
 
 export function recordEntry<Kind extends HostRecordKind>(
   session: string,

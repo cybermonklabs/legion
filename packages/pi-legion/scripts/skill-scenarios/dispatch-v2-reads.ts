@@ -61,7 +61,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/issues/{key}/checks": { v1: "/issues/{key}/results", under: "checks" },
   "/issues/{key}/decisions": { under: "decisions" },
   "/issues/{key}/role-holder-set": { v1: "/issues/{key}/role-holders" },
-  "/issues/{key}/runs": { v1: "/issues/{key}/steps" },
   "/issues/{key}/step-tasks": { v1: "/issues/{key}/steps", under: "tasks" },
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
@@ -884,22 +883,6 @@ function relatedCheckStats(read: Read, template: string): Json {
   return { ...stats, project: typeof stats.project === "string" ? [stats.project] : null };
 }
 
-function issueRuns(read: Read): Json {
-  const { tasks, ...answer } = read.object(read.at("/issues/{key}/steps"));
-  const listed = rows(tasks);
-  return {
-    ...picked(answer, ["issue", ...read.include]),
-    tasks: listed
-      .filter(
-        ({ needs, planned, steps }) =>
-          Array.isArray(needs) || Array.isArray(planned) || rows(steps).length === 0
-      )
-      .map((task) => ({ planned: [], ...without(task, ["steps"]) })),
-    runs: listed.flatMap(({ steps }) => rows(steps)),
-    next: null,
-  };
-}
-
 function movedRead(read: Read, template: string): Json {
   const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
@@ -936,7 +919,6 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/events": eventList,
   "/issues/{key}/handoffs": handoffList,
   "/issues/{key}/messages": threads,
-  "/issues/{key}/runs": issueRuns,
   "/limit-set": limitSet,
   "/me": me,
   "/me/answers": personHistory,

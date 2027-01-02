@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
@@ -18,7 +17,7 @@ import (
 func TestAnIssuesRoleHoldersLeaveOutAnAgentThatTheReaderDoesNotSee(t *testing.T) {
 	t.Parallel()
 	const first, tester = "session-in-seen-0008", "session-in-seen-0009"
-	f := routedrives.NewSightFixture(t)
+	f := testserver.NewSightFixture(t)
 	for _, session := range []string{first, tester} {
 		apitest.SeedSession(t, f.Rig.Database, session, f.Seen.Key)
 	}

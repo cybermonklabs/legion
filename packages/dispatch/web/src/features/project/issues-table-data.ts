@@ -1,7 +1,7 @@
-import type { IssueSummary } from "@legion/contracts";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
+import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
 import { openIssueStatuses } from "../../lib/issue-status";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
@@ -50,8 +50,6 @@ export interface ListingRead {
   readonly total: number | undefined;
   readonly isPending: boolean;
   readonly isError: boolean;
-  readonly error: Error | null;
-  readonly retrying: boolean;
   readonly refetch: () => Promise<unknown>;
 }
 
@@ -66,8 +64,7 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const rows = whole.data ?? page?.issues ?? undefined;
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
-  const { error, isError, refetch } = whole;
-  const retrying = isError && whole.isFetching;
+  const { isError, refetch } = whole;
   return useMemo(
     () => ({
       data: rows,
@@ -75,11 +72,9 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
       total,
       isPending: rows === undefined && !isError,
       isError,
-      error,
-      retrying,
       refetch: () => refetch(),
     }),
-    [rows, allIn, total, isError, error, retrying, refetch]
+    [rows, allIn, total, isError, refetch]
   );
 }
 

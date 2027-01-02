@@ -3,9 +3,10 @@ import { type ReactNode, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { useReadFailure } from "../refs/reference-target";
+import { standsFailed } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, useContentsPaneWidth } from "./contents-frame";
@@ -70,7 +71,7 @@ export function IssueOutlinePage(): ReactNode {
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const read = issueQuery(route.key, true);
   const issue = useQuery(read);
-  const failure = useReadFailure(read.queryKey, issue);
+  const failed = useFailedRead(read.queryKey);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
   const contentsWidth = useContentsPaneWidth(body);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
@@ -85,11 +86,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (failure !== undefined) {
+  if (issue.isError || standsFailed(issue)) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}
-        error={failure.error}
+        error={failed?.error ?? issue.error}
         issueKey={route.key}
         onRetry={() => issue.refetch()}
         retrying={issue.isFetching}

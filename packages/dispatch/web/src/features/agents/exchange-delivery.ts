@@ -5,7 +5,7 @@ import type {
   MessageRead,
   MessageWithTrees,
   MyReplyRow,
-} from "@legion/contracts";
+} from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
 import {

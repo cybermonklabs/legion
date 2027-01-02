@@ -2,7 +2,7 @@ diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/in
 --- a/packages/envoy/internal/fanout/slice/recover.go
 +++ b/packages/envoy/internal/fanout/slice/recover.go
 @@ -46,8 +46,6 @@
- 	start := look.StartOf(s.Place)
+ 	start := lookStart(s.Place)
  	from := min(start.Seq, seq)
  	switch {
 -	case from == through:

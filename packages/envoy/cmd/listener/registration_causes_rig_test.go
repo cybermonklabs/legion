@@ -145,7 +145,6 @@ type causeRigConfig struct {
 	deliveryOptions []bus.ConnectOption
 	relayClock      *clocktest.Fake
 	grantNow        func() time.Time
-	prepare         func(*sessionConsumerRig)
 }
 
 const causePullExpires = time.Hour
@@ -268,9 +267,6 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.relayClock != nil {
 		relay.relays.clock = cfg.relayClock
 	}
-	if cfg.prepare != nil {
-		cfg.prepare(consumers)
-	}
 	if owns {
 		relay.relays.setOwned(endlessTerm())
 	}
@@ -334,13 +330,6 @@ type causeCase struct {
 func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	t.Helper()
 	return newCauseCaseOn(t, testnats.URL(t), cfg)
-}
-
-func newMovesCase(t *testing.T) (*causeCase, *moveRecords) {
-	t.Helper()
-	var records *moveRecords
-	c := newCauseCase(t, causeRigConfig{prepare: func(rig *sessionConsumerRig) { records = followMoves(t, rig) }})
-	return c, records
 }
 
 func newCauseCaseOn(t *testing.T, url string, cfg causeRigConfig, wireSubjects ...string) *causeCase {

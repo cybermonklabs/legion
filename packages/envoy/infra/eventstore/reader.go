@@ -5,13 +5,13 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/reader"
 )
 
 func ReaderConfig() string {
-	return string(eventstoreaccess.ReaderNkeyConfig)
+	return string(reader.NkeyConfig)
 }
 
 func ReaderArgs() []string {

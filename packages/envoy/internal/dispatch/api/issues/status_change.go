@@ -412,7 +412,7 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 		return nil
 	}
 	if body == "" {
-		tx, err := s.Begin(store.WithSystemWork(ctx))
+		tx, err := s.Begin(ctx)
 		if err != nil {
 			return err
 		}

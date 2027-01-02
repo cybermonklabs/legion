@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A session of Claude Code or Codex whose record file is gone tells its agent so on Envoy's native
-  path, also where Envoy can name no message that the session handled. A message that comes again then
-  says that it may be a repeat, and no command from before runs.
-time: 2027-01-01T21:10:00Z
-custom:
-  Issue: INFRA-8612

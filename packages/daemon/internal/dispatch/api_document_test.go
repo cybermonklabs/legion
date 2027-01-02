@@ -18,10 +18,7 @@ import (
 	"time"
 )
 
-var apiDocumentDirs = []string{
-	"../../../contracts/schemas/dispatch-openapi-v2",
-	"../../../contracts/schemas/dispatch-openapi-internal",
-}
+const apiDocumentDir = "../../../contracts/schemas/dispatch-openapi-v2"
 
 type apiDocument struct {
 	paths   map[string]map[string]*apiOperation
@@ -104,26 +101,12 @@ func (t *apiTypes) UnmarshalJSON(raw []byte) error {
 func readAPIDocument(t *testing.T) *apiDocument {
 	t.Helper()
 	document := &apiDocument{paths: map[string]map[string]*apiOperation{}, schemas: map[string]*apiSchema{}}
-	for _, dir := range apiDocumentDirs {
-		readEach(t, filepath.Join(dir, "paths"), document.paths, reflect.DeepEqual)
-		readEach(t, filepath.Join(dir, "components", "schemas"), document.schemas, sameButForRecipients)
-	}
+	readEach(t, filepath.Join(apiDocumentDir, "paths"), document.paths)
+	readEach(t, filepath.Join(apiDocumentDir, "components", "schemas"), document.schemas)
 	return document
 }
 
-// sameButForRecipients compares what the two documents state of one answer. Only the public document has
-// write_recipients, for the calls that may write into a conversation.
-func sameButForRecipients(known, stated any) bool {
-	without := func(schema any) apiSchema {
-		bare := *schema.(*apiSchema)
-		bare.Properties = maps.Clone(bare.Properties)
-		delete(bare.Properties, "write_recipients")
-		return bare
-	}
-	return reflect.DeepEqual(without(known), without(stated))
-}
-
-func readEach[T any](t *testing.T, dir string, into map[string]T, same func(known, stated any) bool) {
+func readEach[T any](t *testing.T, dir string, into map[string]T) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil || len(files) == 0 {
@@ -142,12 +125,7 @@ func readEach[T any](t *testing.T, dir string, into map[string]T, same func(know
 		if err := json.Unmarshal(raw, &value); err != nil {
 			t.Fatalf("read %s of Dispatch's document: %v", name, err)
 		}
-		known, twice := into[name]
-		if !twice {
-			into[name] = value
-		} else if !same(known, value) {
-			t.Fatalf("Dispatch's two documents each state another %s", name)
-		}
+		into[name] = value
 	}
 }
 
@@ -291,9 +269,6 @@ func (d *apiDocument) sample(schema *apiSchema, inside ...string) (value any, ok
 		return "2026-12-31T00:00:00Z", true
 	case "uuid":
 		return callUUID, true
-	}
-	if s.Pattern == "^[A-Za-z0-9_-]{43}$" {
-		return strings.Repeat("A", 43), true
 	}
 	return "sample", true
 }

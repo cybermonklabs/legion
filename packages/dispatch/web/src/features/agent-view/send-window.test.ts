@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import type { Message, MessageDelivery } from "@legion/contracts";
 import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+
+import type { Message, MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { acceptWindowEnd } from "./send-window";
 

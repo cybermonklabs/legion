@@ -1,4 +1,3 @@
-import type { Ask, AskOption, TextRewrite, TextWording } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   createContext,
@@ -10,6 +9,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
+
+import type { Ask, AskOption, TextRewrite, TextWording } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { DocumentWitness } from "../doc/typed-block-drawing";
 import { renderWithEngine } from "../refs/markdown-engine";

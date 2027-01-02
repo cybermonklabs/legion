@@ -2,7 +2,22 @@
 
 package architecture
 
-import "github.com/jackc/pgx/v5"
+import (
+	"cmp"
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+)
+
+// RunFirstPass runs one leased pass at once, for a test that must see a pass inside its window.
+func RunFirstPass(ctx context.Context, importer *Importer, leases duty.Leases, interval time.Duration) {
+	if importer.HasApp() {
+		syncAllLeased(ctx, importer, leases, time.Now(), cmp.Or(interval, SyncInterval))
+	}
+}
 
 // AfterFlightTakenForTest has the importer call taken each time a sync holds a run, its own or one
 // that another caller started, and waits for its answer.
@@ -13,11 +28,12 @@ func (i *Importer) AfterFlightTakenForTest(taken func()) { i.afterFlightTaken = 
 func (i *Importer) AfterCalledAtForTest(stamped func()) { i.afterCalledAt = stamped }
 
 type importerHooks struct {
-	afterCalledAt      func()
-	afterFlightTaken   func()
-	afterSyncRefusal   func()
-	afterRead          func(*readClaim, error)
-	afterSourcesLocked func(tx pgx.Tx)
+	afterCalledAt          func()
+	afterFlightTaken       func()
+	afterSyncRefusal       func()
+	afterFailureSuperseded func()
+	afterPushSync          func()
+	afterSourcesLocked     func(tx pgx.Tx)
 }
 
 func (h *importerHooks) runAfterCalledAt() {
@@ -38,9 +54,15 @@ func (h *importerHooks) runAfterSyncRefusal() {
 	}
 }
 
-func (h *importerHooks) runAfterRead(claim *readClaim, err error) {
-	if h.afterRead != nil {
-		h.afterRead(claim, err)
+func (h *importerHooks) runAfterFailureSuperseded() {
+	if h.afterFailureSuperseded != nil {
+		h.afterFailureSuperseded()
+	}
+}
+
+func (h *importerHooks) runAfterPushSync() {
+	if h.afterPushSync != nil {
+		h.afterPushSync()
 	}
 }
 

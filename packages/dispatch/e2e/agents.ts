@@ -1,12 +1,4 @@
-import {
-  DELIVERY_CAPABILITIES,
-  type IssueCollaborators,
-  type LegionRole,
-  type Message,
-  roleToken,
-  type TmuxPlace,
-} from "@legion/contracts";
-import type { BroadcastCreated, CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
+import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
 import {
   type BrowserContext,
   expect,
@@ -14,6 +6,14 @@ import {
   type Page,
   type Response as PlaywrightResponse,
 } from "@playwright/test";
+
+import type {
+  BroadcastCreated,
+  CreateBroadcastV2Input,
+  IssueCollaborators,
+  Message,
+  TmuxPlace,
+} from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
 import { issueProject } from "../web/src/lib/issue-key";

@@ -1,8 +1,8 @@
 import type { Ask, AskRead } from "@legion/contracts";
 import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { createContext, useMemo, useState } from "react";
+import { askRefusals } from "../../api/ask-refusals";
 import { isMissingOrForbidden } from "../../api/client";
-import { keepItemRefusals } from "../../api/item-refusals";
 import type { ReadHold } from "../writes/read-hold";
 
 export interface ListedRead {
@@ -34,7 +34,7 @@ export function useListedRead(
   read: UseQueryResult<AskRead, Error>,
   listed: AskRead | undefined
 ): ListedRead {
-  const refusals = keepItemRefusals(useQueryClient());
+  const refusedIds = askRefusals(useQueryClient());
   const [pressed, setPressed] = useState(false);
   const [landing, setLanding] = useState<{ count: number; from: string | undefined }>({
     count: 0,
@@ -43,7 +43,7 @@ export function useListedRead(
   const refused =
     isMissingOrForbidden(read.failureReason) ||
     isMissingOrForbidden(read.error) ||
-    (listed !== undefined && refusals.askRefused(listed.ask.id));
+    (listed !== undefined && refusedIds.has(listed.ask.id));
   const copy = read.data === undefined && !refused ? listed : undefined;
   const provisional = copy !== undefined;
   const from = copy === undefined ? undefined : askVersion(copy.ask);

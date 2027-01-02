@@ -446,7 +446,7 @@ func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWrite
 		return ctx, recorded.rooted, nil
 	}
 
-	roster := s.RouteRosterOrUnknown(ctx, nil)
+	roster := s.RouteRosterOrUnknown(ctx)
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {
@@ -666,7 +666,6 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
-	steps, _ = workflowstore.WithNativeEnds(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {
 		facts.passes = make(map[string]workflowstore.RecordedStepPass)
@@ -765,9 +764,6 @@ func FirstStepRecordsOf(ctx context.Context, q store.Queryer, keys []string, pla
 	}
 	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts, visibleProjects)
 	if err != nil {
-		return nil, err
-	}
-	if err := nativeReader.WithEnds(ctx, q, runs); err != nil {
 		return nil, err
 	}
 	tasksByIssue := make(map[string][]model.StepTask, len(keys))

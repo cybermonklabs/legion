@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // InterruptRecovery is a stop that its session answered: what it withdrew, and whose press it was.
@@ -30,20 +29,15 @@ func (point InterruptPoint) Keep(ctx context.Context, s *Server, stop InterruptR
 	if err != nil || !keyed {
 		return err
 	}
-	var kept int64
-	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, requestKeyRecoveryUpdate+`(`+RecoveryPointAbsent+` or recovery ? '`+PointOutside+`')`, args...)
-		if err != nil {
-			return err
-		}
-		rows.Close()
-		kept = rows.CommandTag().RowsAffected()
-		return rows.Err()
-	})
+	tag, err := s.Deps.Store.Pool.Exec(ctx, `
+		update request_keys set recovery = $4
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null
+		  and (recovery is null or recovery ? '`+PointOutside+`')
+	`, args...)
 	if err != nil {
 		return fmt.Errorf("keep the withdrawals of a stop: %w", err)
 	}
-	if kept == 0 {
+	if tag.RowsAffected() == 0 {
 		return ErrRequestKeyTakenOver
 	}
 	return nil

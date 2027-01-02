@@ -1,4 +1,4 @@
-import type { AskApproval, AskApprovalDocument } from "@legion/contracts";
+import type { AskApproval, AskApprovalDocument } from "../../api/types";
 
 export function approvalDocuments(
   approval: AskApproval | undefined

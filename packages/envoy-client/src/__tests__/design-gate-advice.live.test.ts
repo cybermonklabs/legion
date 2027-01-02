@@ -6,7 +6,6 @@ import {
   dispatchStackEnabled,
   startDispatchStack,
 } from "../../test/dispatch-stack";
-import { type ProjectDaemons, projectDaemons } from "../../test/project-daemons";
 
 const PERSON = "alice";
 const SESSION = "session-design-gate-live";
@@ -47,7 +46,6 @@ describe.skipIf(!dispatchStackEnabled)(
   "the design-gate clause the real CLI prints against a real Dispatch",
   () => {
     let stack: DispatchStack | undefined;
-    let daemons: ProjectDaemons | undefined;
 
     const { asPerson, asMachine, createIssue, upload, docEdit, read } = dispatchCliLive({
       stack: () => stack,
@@ -66,17 +64,15 @@ describe.skipIf(!dispatchStackEnabled)(
       return review.version;
     }
 
-    const publishGates = async (issue: string, gates: readonly PublishedGate[]): Promise<void> => {
-      if (stack === undefined || daemons === undefined) throw new Error("no stack is running");
-      const project = issue.slice(0, issue.indexOf("-"));
-      const route = `/api/v1/issues/${issue}/design-gates`;
-      await daemons.request(stack.url, project, "PUT", route, { gates });
-    };
+    const publishGates = (issue: string, gates: readonly PublishedGate[]): Promise<unknown> =>
+      asMachine("PUT", `/api/v1/issues/${issue}/design-gates`, {
+        gates,
+        actor: { kind: "session", id: SESSION },
+      });
 
     beforeAll(async () => {
       useRowGuard(600_000);
-      daemons = await projectDaemons(directories.stack);
-      stack = await startDispatchStack({ work: directories.stack, env: daemons.env });
+      stack = await startDispatchStack({ work: directories.stack });
       for (const key of [PROJECT, FIRST_TREE, SECOND_TREE]) {
         await asPerson("POST", "/api/v2/projects", { key, name: `${key} project` });
         await asMachine("PUT", `/api/v1/projects/${key}/gated-steps`, {
@@ -87,7 +83,6 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
-      await daemons?.stop();
     }, 60_000);
 
     test("a plan a plan review approved names no gate", async () => {

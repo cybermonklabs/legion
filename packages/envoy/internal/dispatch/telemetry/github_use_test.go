@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -955,7 +954,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	raw := "SELECT * FROM (" + fixedHourly + ")" + panel
 	reads := []struct {
 		label, statement string
-		login            eventstoreaccess.Login
+		login            telemetry.Login
 		settings         string
 		code             int
 	}{
@@ -971,7 +970,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
 		_, err := store.Client(read.login).Query(ctx, read.statement+" SETTINGS log_comment = '"+comment+"'"+read.settings)
 		switch {
-		case read.code != 0 && !eventstoreaccess.IsCode(err, read.code):
+		case read.code != 0 && !telemetry.IsCode(err, read.code):
 			t.Errorf("the panel's read, %s: %v, want exception %d", read.label, err, read.code)
 		case read.code == 0 && err != nil:
 			t.Errorf("the panel's read, %s: %v, want an answer", read.label, err)

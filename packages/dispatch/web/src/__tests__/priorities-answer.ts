@@ -1,4 +1,4 @@
-import type { PrioritiesV2, PriorityRow } from "@legion/contracts/dispatch-api-v2";
+import type { PrioritiesV2, PriorityRow } from "../api/types";
 
 export function prioritiesAnswer(
   items: readonly PriorityRow[] = [],

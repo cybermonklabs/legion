@@ -69,7 +69,6 @@ type Config struct {
 	SessionDatabase                                   ompsessions.Database
 	SessionDialer                                     func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)
 	LeakCheckDir                                      string
-	EnvoyProgram                                      string
 	ProbeAddress                                      string
 	Workspace                                         string
 	StateHome                                         string
@@ -475,7 +474,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(),
+		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -835,7 +834,6 @@ type child struct {
 	pid          int
 	agent        string
 	agentRun     *shimwire.LauncherAgent
-	lastUnasked  string
 	orders       agentrun.Orders
 	agentSecrets *shimwire.AgentSecretsHello
 	login        *AgentLogin
@@ -1050,20 +1048,15 @@ func (m *manager) state() error {
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	var login *AgentLogin
-	active := m.child
-	if active != nil {
-		state.Child = &shimwire.LauncherChild{Generation: active.generation, PID: active.pid, AgentSecrets: active.agentSecrets}
-		if active.agentRun != nil {
-			agent := *active.agentRun
-			agent.LastUnasked = active.lastUnasked
-			state.Child.Agent = &agent
-		}
-		login = active.login
+	if m.child != nil {
+		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid,
+			Agent: m.child.agentRun, AgentSecrets: m.child.agentSecrets}
+		login = m.child.login
 	}
 	writer := m.writer
 	m.mu.Unlock()
 	if login != nil {
-		state.Child.AgentSecrets, state.Child.ProcessKey = login.Identity(), login.ProcessKey()
+		state.Child.AgentSecrets = login.Identity()
 	}
 	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {
@@ -1075,11 +1068,6 @@ func (m *manager) state() error {
 	}
 	if err := writer.WriteFrame(state); err != nil {
 		return fmt.Errorf("launcher state: %w", err)
-	}
-	if state.Child != nil && state.Child.Agent != nil && (state.Child.Agent.Unasked || state.Child.Agent.Compacting) {
-		m.mu.Lock()
-		active.lastUnasked = state.Child.Agent.Turn
-		m.mu.Unlock()
 	}
 	return nil
 }

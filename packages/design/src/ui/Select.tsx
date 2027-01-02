@@ -9,9 +9,15 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
+import {
+  CHECK_PATH,
+  LIST_MARK,
+  LIST_ROW,
+  PICKER_TRIGGER,
+  POPUP_SURFACE,
+  SCROLL_LIST,
+} from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
-import { PickerFace, type PickerSizing, usePickerLook } from "./PickerFace";
 
 const SelectFocus = createContext<BaseSelect.Popup.Props["finalFocus"]>(undefined);
 
@@ -51,20 +57,16 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
 
 export type SelectTriggerProps = Omit<BaseSelect.Trigger.Props, "className"> & {
   className?: string;
-  sizing?: PickerSizing;
-  wordsTitle?: string | undefined;
+  sizing?: "fill" | "content";
 };
 export function SelectTrigger({
-  children,
   className,
   onKeyDown,
   sizing = "fill",
   render,
-  wordsTitle,
   ...props
 }: SelectTriggerProps) {
   const palette = usePaletteMark();
-  const look = usePickerLook(sizing);
   return (
     <BaseSelect.Trigger
       {...props}
@@ -79,10 +81,12 @@ export function SelectTrigger({
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={render ? className : `${look} ${className ?? ""}`}
-    >
-      {render ? children : <PickerFace wordsTitle={wordsTitle}>{children}</PickerFace>}
-    </BaseSelect.Trigger>
+      className={
+        render
+          ? className
+          : `${PICKER_TRIGGER} ${sizing === "fill" ? "w-full" : ""} whitespace-nowrap ${className ?? ""}`
+      }
+    />
   );
 }
 

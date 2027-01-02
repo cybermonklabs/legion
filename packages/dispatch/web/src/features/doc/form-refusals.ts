@@ -1,7 +1,8 @@
-import type { Artifact, ArtifactApproval } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+
 import { type ApiError, isSpecFormRefusal } from "../../api/client";
+import type { Artifact, ArtifactApproval } from "../../api/types";
 import {
   focusOnHeldControlLanding,
   pressOfWrite,

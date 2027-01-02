@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -21,7 +20,7 @@ const wordsOfAnyKeptRefusal = "this request was refused when it was first sent: 
 func TestAKeptRefusalKeepsItsCodeAloneForWhoMissesAProject(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *routedrives.SightFixture) {
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
 		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
 		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
 		testserver.SeedProject(t, f.Rig, "THIRD", "Third")
@@ -94,7 +93,7 @@ func TestAKeptRefusalKeepsItsCodeAloneForWhoMissesAProject(t *testing.T) {
 func TestAKeptApprovalRequestNamesNoRootThatItsReaderDoesNotSee(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"
-	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), nil)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), nil)
 	under := apitest.CreatedIssue(t, "file SEEN's issue under the root", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.SightSeen, "title": "Breaks no rule", "parent": root, "force": true,
 			"spec": "# The Spec\n\nThe design of the written account.\n"}, "alice"))

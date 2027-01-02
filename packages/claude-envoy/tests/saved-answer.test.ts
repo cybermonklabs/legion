@@ -398,6 +398,7 @@ test.each(["the relay", "the native path"] as const)(
       const message = {
         delivery,
         identity: f.identity,
+        isDaemonInstruction: false,
         lines: [],
         rendered,
         startsTurn: true,

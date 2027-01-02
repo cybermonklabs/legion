@@ -22,7 +22,6 @@ type NatsAuthorization struct {
 	HeldRender                bool                    `json:"heldRender"`
 	StaticPublishDeny         []string                `json:"staticPublishDeny"`
 	LoginLevel                *int                    `json:"loginLevel"`
-	LoginJudge                bool                    `json:"loginJudge"`
 }
 
 // NatsUser is one user of NatsAuthorization, keyed as the schema's aws:User type: a topology grant
@@ -86,7 +85,6 @@ func (a *NatsAuthorization) Core() (*core.Authorization, error) {
 	auth.EdgeMachines = a.AccountLayoutEdgeMachines
 	auth.Held = a.HeldRender
 	auth.LoginLevel = a.LoginLevel
-	auth.LoginJudge = a.LoginJudge
 	auth.PrivateProjectsDaemon = a.PrivateProjectsDaemon
 	auth.StreamsOperatorMade = a.StreamsOperatorMade
 	return &auth, nil

@@ -1335,7 +1335,7 @@ for (const state of ["open", "answered"] as const) {
 }
 
 for (const state of ["open", "answered"] as const) {
-  test(`an ${state} ask's thread card keeps ${state === "open" ? "the ask's urgency" : "no end word, since its band shows the answer,"} and its session in its one head`, async () => {
+  test(`an ${state} ask's thread card keeps the ask's ${state === "open" ? "urgency" : "state"} and its session in its one head`, async () => {
     const author = { id: "planner", kind: "session" } as const;
     const ask =
       state === "open"
@@ -1351,9 +1351,6 @@ for (const state of ["open", "answered"] as const) {
       if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
         throw new Error("the card drew no ask");
       }
-      if (state === "answered" && card.querySelector("[data-ask-result-headline]") === null) {
-        throw new Error("the card drew no answer yet");
-      }
       const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
       if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
       return heads[0] as HTMLElement;
@@ -1361,8 +1358,8 @@ for (const state of ["open", "answered"] as const) {
     expect(
       state === "open"
         ? head.querySelector("[data-ask-head-urgency]")?.textContent
-        : (head.querySelector("[data-ask-state]")?.textContent ?? null)
-    ).toBe(state === "open" ? "High" : null);
+        : head.querySelector("[data-ask-state]")?.textContent
+    ).toBe(state === "open" ? "High" : "Answered");
     expect(head.querySelector('[aria-label="Copy session ID planner"]')).not.toBeNull();
   });
 }
@@ -1385,12 +1382,8 @@ for (const [state, chevron] of [
         throw new Error("the card drew no ask");
       }
       const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
-      if (
-        state !== "open" &&
-        card.querySelector("[data-ask-result-headline], [data-ask-card-head] [data-ask-state]") ===
-          null
-      ) {
-        throw new Error("the card drew no settled record yet");
+      if (state !== "open" && head?.querySelector("[data-ask-state]") == null) {
+        throw new Error("the head drew no settled state yet");
       }
       const control = head?.querySelector<HTMLElement>("[data-ask-head-priority]");
       if (control == null) throw new Error("the head drew no priority");
@@ -1690,12 +1683,8 @@ for (const state of SETTLED) {
           if (drawn?.querySelector(`[data-ask-record="${ask.id}"]`) == null) {
             throw new Error(`the ${surface} drew no record`);
           }
-          if (
-            drawn.querySelector(
-              "[data-ask-result-headline], [data-ask-card-head] [data-ask-state]"
-            ) === null
-          ) {
-            throw new Error(`the ${surface} drew no settled record yet`);
+          if (drawn.querySelector("[data-ask-card-head] [data-ask-state]") === null) {
+            throw new Error(`the ${surface} drew no state in its head`);
           }
           return drawn;
         });

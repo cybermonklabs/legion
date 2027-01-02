@@ -926,6 +926,7 @@ test("a single pick's trigger is named for its list and then for what it shows",
         Issue: CORE-1
       </MultiSelect>
       <MultiSelect
+        chevron={false}
         emptyMessage="Nothing here."
         label="Repository"
         mode="single"
@@ -934,7 +935,7 @@ test("a single pick's trigger is named for its list and then for what it shows",
         open={false}
         options={["acme/widgets"]}
         searchLabel="Search repositories"
-        triggerLook="bare"
+        triggerClassName="flex"
         value="acme/widgets"
       >
         <span aria-hidden="true">acme/widgets</span>

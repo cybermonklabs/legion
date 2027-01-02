@@ -1,7 +1,6 @@
 import { parseDispatchReference } from "../../refs/routes";
-import { type AssembledTree, answerRowId, type TreeRow } from "../assemble";
+import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
 import { type NodeState, nodeAddress } from "../conversation-wire";
-import { rowIdOf } from "../row-id";
 
 const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]);
 

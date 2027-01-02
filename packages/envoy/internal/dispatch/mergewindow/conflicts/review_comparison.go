@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 // ReviewSubject is the exact authorized repository and graph inputs to a review.
@@ -60,7 +59,7 @@ func (h *handler) reviewComparison(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	if dispatchsettings.CheckRepo(req.Repo) != nil || req.RepositoryID <= 0 || !reviewCommit(req.Head, req.Head) ||
+	if CheckRepo(req.Repo) != nil || req.RepositoryID <= 0 || !reviewCommit(req.Head, req.Head) ||
 		!reviewCommit(req.Base, req.Head) || req.Previous != "" && !reviewCommit(req.Previous, req.Head) {
 		http.Error(w, "the review requires an exact repository and full commit IDs of one format", http.StatusBadRequest)
 		return

@@ -336,7 +336,7 @@ func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last la
 	if err != nil {
 		return SessionFloor{}, err
 	}
-	record, known, err := reader.resumeRecordBy(ctx, sessionID, state.id, last, back)
+	record, known, err := reader.resumeRecordBy(ctx, sessionID, state.id, last)
 	return SessionFloor{Floor: record.Floor, Known: known || err == nil && back.Stay != 0}, err
 }
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import type { Ask } from "@legion/contracts";
 import { renderHook } from "@testing-library/react";
+
+import type { Ask } from "../../api/types";
 import { useKeptServedAsks } from "./kept-served-asks";
 import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
 

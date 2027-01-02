@@ -480,15 +480,7 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & {
       readonly type: "milestone.recorded";
-      readonly payload: {
-        readonly issue: string;
-        readonly id: string;
-        readonly removed: boolean;
-        readonly expected_change?: {
-          readonly before: string | null;
-          readonly after: string | null;
-        };
-      };
+      readonly payload: { readonly issue: string; readonly id: string; readonly removed: boolean };
     })
   | (DispatchEventBase & {
       readonly type: "workflow.report.accepted";

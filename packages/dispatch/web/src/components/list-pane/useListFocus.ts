@@ -1,3 +1,5 @@
+import type { AskRead } from "@legion/contracts";
+import type { QueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type RefObject,
@@ -7,6 +9,9 @@ import {
   useRef,
 } from "react";
 import { flushSync } from "react-dom";
+import { askThreadQuery } from "../../api/queries";
+import type { DismissedWindowHandle } from "../../features/inbox/dismissed-window";
+import { ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import {
   focusEmptyList,
   landWhereRowStood,
@@ -20,7 +25,6 @@ import {
   roveIndex,
 } from "../../features/shell/roving";
 import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
-import { ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";
 import type { InboxMode } from "./useInboxLayout";
@@ -48,7 +52,6 @@ export interface PhoneBarFocus {
 export function useListFocus<Row extends ListRow>({
   bulkBarRef,
   byId,
-  openItem,
   columns,
   composing,
   dismissedRowIndex,
@@ -65,7 +68,7 @@ export function useListFocus<Row extends ListRow>({
   paneSelection,
   phoneBarFocus,
   presented,
-  openItemClosed,
+  queryClient,
   readerTook,
   regionRef,
   rows,
@@ -74,11 +77,10 @@ export function useListFocus<Row extends ListRow>({
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
   byId: ReadonlyMap<string, Row>;
-  openItem: () => Row | undefined;
   columns: boolean;
   composing: boolean;
   dismissedRowIndex: (id: string) => number;
-  dismissedWindow: RefObject<RowWindow | null>;
+  dismissedWindow: RefObject<DismissedWindowHandle | null>;
   done: boolean;
   idOf: (row: Row) => string;
   keysOnShownRow: boolean;
@@ -91,7 +93,7 @@ export function useListFocus<Row extends ListRow>({
   paneSelection: PaneSelection<Row>;
   phoneBarFocus: RefObject<PhoneBarFocus | null>;
   presented: RefObject<readonly PlacedRow<Row>[]>;
-  openItemClosed: (id: string) => boolean;
+  queryClient: QueryClient;
   readerTook: (id: string) => boolean;
   regionRef: RefObject<HTMLElement | null>;
   rows: () => HTMLElement[];
@@ -365,7 +367,8 @@ export function useListFocus<Row extends ListRow>({
   const shownQuestionClosed = (): boolean => {
     const id = paneSelection.paneId;
     if (id === undefined || byId.get(id)?.kind !== "ask") return false;
-    return openItemClosed(id);
+    const state = queryClient.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
+    return state !== undefined && state !== "open";
   };
   /** Arms the column's own hand-off (below `paneScroller`) for a key of the reader's that acts
    *  with the focus in the column - `j`, `k` and `e` - as a press in the column arms it
@@ -452,8 +455,7 @@ export function useListFocus<Row extends ListRow>({
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
   const handRow = (): Row | undefined => {
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
-    if (id === undefined) return undefined;
-    return byId.get(id) ?? (keysOnShownRow ? openItem() : undefined);
+    return id === undefined ? undefined : byId.get(id);
   };
   /** Where the Inbox's keys act: the reading column while it is on - the Snooze in its card's
    *  head band, and Open page and Copy reference in that head's More, and the answer form of whatever it is showing - else the row holding

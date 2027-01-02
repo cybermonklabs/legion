@@ -1,13 +1,14 @@
-import type { Artifact, IDCandidate } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import type { ComponentProps, ComponentType, ReactNode } from "react";
+import type { ReactNode } from "react";
+
 import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
 import { DocumentParagraphsActive } from "../doc/document-paragraphs";
 import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
-import type { ItemMatchList } from "../issue/ItemMatchList";
+import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { useWholeRouteRead } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
@@ -60,7 +61,6 @@ export function ArtifactDocument({
   onEditorHandle,
   onFirstText,
   highlightTerm,
-  ItemMatches,
   isClosed,
   paragraphsActive = true,
   owner,
@@ -79,7 +79,6 @@ export function ArtifactDocument({
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
-  ItemMatches?: ComponentType<ComponentProps<typeof ItemMatchList>>;
   isClosed: boolean;
   paragraphsActive?: boolean;
   owner: MarginOwner;
@@ -144,14 +143,9 @@ export function ArtifactDocument({
     return <p>Loading document…</p>;
   }
 
-  if (
-    ItemMatches !== undefined &&
-    landing.candidates !== undefined &&
-    selected !== undefined &&
-    owner.kind === "issue"
-  ) {
+  if (landing.candidates !== undefined && selected !== undefined && owner.kind === "issue") {
     return (
-      <ItemMatches
+      <ItemMatchList
         candidates={landing.candidates}
         route={{ id: selected.id, key: owner.key, kind: selected.kind }}
       />

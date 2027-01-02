@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,35 +42,34 @@ var (
 )
 
 func TestEachCallerThatNamesAnUndeclaredKindIsListed(t *testing.T) {
+	root := filepath.Join("..", "..")
 	makers := map[string]int{}
-	for root, below := range map[string]string{"../..": "", "../../../../dispatch/internal": "internal/dispatch"} {
-		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			name, err := filepath.Rel(root, file)
-			if err != nil {
-				return err
-			}
-			name = path.Join(below, filepath.ToSlash(name))
-			if entry.IsDir() && (name == graphstoreDir+"graphseedtest" || entry.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				return nil
-			}
-			source, err := os.ReadFile(file)
-			if err != nil {
-				return err
-			}
-			for _, maker := range kindMakers(t, name, source) {
-				makers[maker]++
-			}
-			return nil
-		})
+	err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatalf("read the Go files of %s: %v", root, err)
+			return err
 		}
+		name, err := filepath.Rel(root, file)
+		if err != nil {
+			return err
+		}
+		name = filepath.ToSlash(name)
+		if entry.IsDir() && (name == graphstoreDir+"graphseedtest" || entry.Name() == "node_modules") {
+			return filepath.SkipDir
+		}
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		source, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		for _, maker := range kindMakers(t, name, source) {
+			makers[maker]++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the Go files of packages/envoy: %v", err)
 	}
 	for _, maker := range slices.Sorted(maps.Keys(makers)) {
 		if listedKindMakers[maker] == "" {

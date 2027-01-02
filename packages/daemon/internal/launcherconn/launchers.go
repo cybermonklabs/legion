@@ -53,7 +53,6 @@ type Session struct {
 	resumesBySession bool
 	ReadsWorkspace   bool
 	TaskWorktrees    bool
-	EnvoyProgram     bool
 	CredentialWait   bool
 	NestedFiles      bool
 	agentPrograms    []string
@@ -91,8 +90,8 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
 		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
-		taskStart: hello.DispatchTaskStart, EnvoyProgram: hello.EnvoyProgram,
-		orders: hello.Orders}
+		taskStart: hello.DispatchTaskStart,
+		orders:    hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
 	d.opened++

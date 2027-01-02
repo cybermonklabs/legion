@@ -1,5 +1,10 @@
 import {
   Button,
+  Combobox,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
   Dialog,
   DialogClose,
   DialogPopup,
@@ -12,6 +17,8 @@ import {
 import { useState } from "react";
 
 export const title = "Dialog keys";
+
+const OWNERS = ["Ada", "Grace"];
 
 export function Page() {
   const [notice, setNotice] = useState("A write was refused.");
@@ -26,6 +33,18 @@ export function Page() {
           <Field label="Name">
             <Input />
           </Field>
+          <Combobox inline items={OWNERS}>
+            <ComboboxInput aria-label="Owner" />
+            <ComboboxPopup>
+              <ComboboxList aria-label="Owners">
+                {(owner: string) => (
+                  <ComboboxItem key={owner} value={owner}>
+                    {owner}
+                  </ComboboxItem>
+                )}
+              </ComboboxList>
+            </ComboboxPopup>
+          </Combobox>
           <DialogClose>Close</DialogClose>
         </DialogPopup>
       </Dialog>

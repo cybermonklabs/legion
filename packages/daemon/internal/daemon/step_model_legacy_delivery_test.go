@@ -67,7 +67,7 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 		issues = 2
 	}
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, issues, config.Project{}, func(r *ownerStepsRig) {
-		stepPath = "/api/v2/issues/" + r.issues[0].key + "/runs"
+		stepPath = "/api/v1/issues/" + r.issues[0].key + "/steps"
 		r.cfg.DispatchURL = proxy.URL
 		r.tune = func(o *overrides) {
 			o.outboxSweep = 20 * time.Millisecond

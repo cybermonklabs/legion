@@ -1,4 +1,3 @@
-import type { Subscriber } from "@legion/contracts";
 import {
   api,
   unsubscribeArtifactRequest,
@@ -6,6 +5,7 @@ import {
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
+import type { Subscriber } from "../../api/types";
 import { useCachedAgentText } from "../refs/AgentName";
 import {
   type ListedWrite,

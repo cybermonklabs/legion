@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { DisplayTree } from "@legion/contracts";
 import { type ProseMirrorNode, Y } from "@legion/proof-editor/testing";
+
+import type { DisplayTree } from "../../api/types";
 import {
   loadedEngine,
   type MarkdownEngine,

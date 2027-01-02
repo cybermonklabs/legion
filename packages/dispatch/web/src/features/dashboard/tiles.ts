@@ -1,3 +1,4 @@
+import { primarySpec } from "../../api/issue-cache";
 import type {
   CheckBlock,
   IssueAskRow,
@@ -6,8 +7,7 @@ import type {
   IssueCoverage,
   IssueDetails,
   RequirementCoverage,
-} from "@legion/contracts";
-import { primarySpec } from "../../api/issue-cache";
+} from "../../api/types";
 import { issueStatuses } from "../../lib/issue-status";
 import {
   blockNodeId,

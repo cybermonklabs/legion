@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestSettlementVersionsADocumentPastTheSearchVectorLimit(t *testing.T) {
@@ -19,7 +18,6 @@ func TestSettlementVersionsADocumentPastTheSearchVectorLimit(t *testing.T) {
 	editLiveTree(t, service, artifactID, appendBlocks(t, searchtest.DistinctWords(100_000, "\n\n")))
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, service.store, artifactID, before+1)
-	storetest.MakeVersionWords(t, service.store)
 
 	var opening bool
 	if err := service.store.Pool.QueryRow(context.Background(), `

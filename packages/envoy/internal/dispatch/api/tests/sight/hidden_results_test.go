@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +30,7 @@ const (
 )
 
 type hiddenResults struct {
-	*routedrives.SightFixture
+	*testserver.SightFixture
 	parent, child string
 	agent         *testserver.BrokerCaller
 }
@@ -41,7 +40,7 @@ func newHiddenResults(t *testing.T, options testserver.TestServerOptions) *hidde
 	results := &hiddenResults{agent: testserver.NewBrokerCaller(t)}
 	options.TestHooks = true
 	rig := testserver.NewBrokerTokenRigOn(t, options)
-	results.SightFixture = routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
+	results.SightFixture = testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
 		file := func(project, title, parent string) string {
 			body := map[string]any{"project": project, "title": title, "spec": "The spec of " + title + ".\n", "force": true}
 			if parent != "" {

@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -118,7 +119,7 @@ func costCheckBlock(id, name string) string {
 
 const (
 	costStepFixture         = "the fixture"
-	costStepImport          = "the architecture source save and first sync"
+	costStepImport          = "the first dispatch architecture-sync"
 	costStepSettle          = "the listener's webhooks and the settles they cause"
 	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNone            = "the marked read of the issue whose check CI proves nothing"
@@ -286,10 +287,7 @@ func (b *costBuild) run(t *testing.T) {
 	b.reads = map[string]costRead{}
 	b.steps.during(costStepFixture, func() { b.fixture(t) })
 	b.restart(t)
-	b.steps.during(costStepImport, func() {
-		b.server.importFrom(t, costProject)
-		b.server.sync(t, costProject, costCommitBefore)
-	})
+	b.steps.during(costStepImport, func() { b.server.sync(t, costProject, costCommitBefore) })
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
 	b.loadDocuments(t)
 	b.read(t, costStepProved, b.proved, "")
@@ -334,6 +332,7 @@ func (b *costBuild) fixture(t *testing.T) {
 		s.github.setWorkflowRuns(rulesRepo, head.commit(), head.workflowRuns()...)
 	}
 	s.project(t, costProject, "")
+	s.importFrom(t, costProject)
 	b.proved = s.issue(t, costProject, "Checks CI proves at four heads", rulesRepo,
 		costCheckBlock("c-build", costBuildJob)+costCheckBlock("c-lint", costLintJob))
 	b.fifth = s.issue(t, costProject, "A check whose record lacks a suite", rulesRepo, costCheckBlock("c-build", costBuildJob))
@@ -400,22 +399,27 @@ func (b *costBuild) restart(t *testing.T) {
 	s.process.Terminate(t)
 	s.process.WaitExit(t, "SIGTERM")
 
+	if _, err := s.database.Pool.Exec(testwait.Context(t), `delete from duty_passes where lease = $1 or lease like $1 || '/%'`, "architecture-import"); err != nil {
+		t.Fatalf("clear the import's served periods: %v", err)
+	}
 	since := len(s.github.served())
+	env := maps.Clone(s.env)
+	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	s.process = startDispatchProcessWith(t, s.database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: s.natsURL, SkipProvision: true, Env: s.env, SigningKey: rulesSigningKey,
+		NATSURL: s.natsURL, SkipProvision: true, Env: env, SigningKey: rulesSigningKey,
 	})
 	logOutputOnFailure(t, "the second envoy-dispatch", s.process)
 	s.process.waitHealthy(t)
 	testwait.Until(t, "the rate reading to ask for "+strings.Join(costRateReading, " and ")+
-		" and the architecture import's mark at its start", func() (string, bool) {
+		" and the architecture import's pass at its start to be skipped", func() (string, bool) {
 		var calls []string
 		for _, served := range s.github.served()[since:] {
 			calls = append(calls, costRequestOf("", served).call())
 		}
 		read := slices.Contains(calls, costRateReading[0]) && slices.Contains(calls, costRateReading[1])
 		imported := slices.ContainsFunc(calls, func(call string) bool { return !slices.Contains(costRateReading, call) })
-		marked := s.process.loggedLine(logLine("dispatch architecture: marked each source no answer of GitHub reached for a day"))
-		return strings.Join(calls, ", "), read && (marked || imported)
+		skipped := s.process.loggedLine(logLine("dispatch duty: leased pass skipped", "lease", "architecture-import"))
+		return strings.Join(calls, ", "), read && (skipped || imported)
 	})
 }
 
@@ -605,7 +609,7 @@ func costReads(requests []costRequest) []string {
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
 	head := &costBuild{}
-	t.Run("the server runs on a database of its own with the fixture, behind the leases "+strings.Join(rulesBackgroundLeases, ", "), head.run)
+	t.Run("the server runs on a database of its own with the fixture, behind the six leases", head.run)
 
 	t.Run("no marked read makes more database operations than its limit", func(t *testing.T) {
 		head.requireRan(t)
@@ -773,12 +777,8 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Run("the first import reads the repository once for its default branch and the map file's blob once, and the import of the moved head lists .dispatch once, with no read of the repository and no blob read", func(t *testing.T) {
 		head.requireRan(t)
 		first := head.steps.of(costStepImport)
-		repoPath := "/repos/" + rulesRepo
-		if read := costCount(first, repoPath); read != 2 {
-			t.Errorf("%s: read the repository %d times, want one access check and one default-branch lookup", costStepImport, read)
-		}
-		if read := costCount(first, repoPath+"/git/ref/heads/main"); read != 1 {
-			t.Errorf("%s: validated the saved branch %d times, want once", costStepImport, read)
+		if read := costCount(first, "/repos/"+rulesRepo); read != 1 {
+			t.Errorf("%s: read the repository %d times, want once for its default branch", costStepImport, read)
 		}
 		if read := costPrefixed(first, "/repos/"+rulesRepo+"/git/blobs/"); read != 1 {
 			t.Errorf("%s: read %d blobs, want the map file's once", costStepImport, read)

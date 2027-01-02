@@ -13,6 +13,10 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type CheckBlockRefForTest = CheckBlockRef
+
+type CheckResultRecordedForTest = checkResultRecorded
+
 var ClosureBoundHitForTest = closureBoundHit
 
 type ConstraintReadForTest = constraintRead
@@ -32,6 +36,8 @@ var EveryIssueReadPartForTest = everyIssueReadPart
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
 const HandoffRequestLimitForTest = handoffRequestLimit
+
+var IndexedCheckBlockForTest = indexedCheckBlock
 
 type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
 

@@ -58,7 +58,7 @@ type Reconcile struct {
 	appCoverage     ProjectAppCoverage
 	interval        time.Duration
 	gitHubReads     githubreads.Recorder
-	pushes          ArchitectureImports
+	pushes          PushImports
 	outcomes        *EventOutcomes
 	clock           reconcileClock
 	parentReadEvery time.Duration
@@ -95,7 +95,7 @@ func (r *Reconcile) ReplayPullRequestsWithoutReader(enabled bool) *Reconcile {
 }
 
 // ImportPushes supplies the architecture importer for replaying a kept push.
-func (r *Reconcile) ImportPushes(p ArchitectureImports) *Reconcile {
+func (r *Reconcile) ImportPushes(p PushImports) *Reconcile {
 	r.pushes = p
 	return r
 }

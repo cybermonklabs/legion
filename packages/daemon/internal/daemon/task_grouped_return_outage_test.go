@@ -911,9 +911,9 @@ func TestAReturnedTaskBriefNamesEachFindingOnceInTheSourceIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, once := range []string{
-		"Report t-report from task t.", "Report receipt t-report (attempt " + heldReturnTester + ", launch 1).",
+		"Report t-report from task t.", "/api/v2/issues/" + heldReturnSource + "/runs/" + heldReturnTester + "/reports/t-report",
 		"Test found that A fails the joined-input check.",
-		"Report r-report from task r.", "Report receipt r-report (attempt " + heldReturnReviewer + ", launch 1).",
+		"Report r-report from task r.", "/api/v2/issues/" + heldReturnSource + "/runs/" + heldReturnReviewer + "/reports/r-report",
 		"Review found that A omits the required input validation.",
 	} {
 		if n := strings.Count(brief, once); n != 1 {
@@ -923,7 +923,7 @@ func TestAReturnedTaskBriefNamesEachFindingOnceInTheSourceIssue(t *testing.T) {
 	_, encoded, _ := strings.Cut(brief, "\n\nTask report identity: ")
 	var identity reportTaskIdentity
 	if err := json.Unmarshal([]byte(encoded), &identity); err != nil || identity.Issue != heldReturnSource ||
-		identity.Run != heldReturnRepaired || strings.Contains(brief, holder.issue) {
+		identity.Run != heldReturnRepaired || strings.Contains(brief, "/issues/"+holder.issue+"/") {
 		t.Fatalf("the outside team's brief must name the returned attempt and reports in %s: %v\n%s", heldReturnSource, err, brief)
 	}
 }

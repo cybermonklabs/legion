@@ -34,7 +34,6 @@ type shownMessage struct {
 	HistoryTie      string         `json:"historyTie"`
 	Parts           []any          `json:"parts"`
 	Streaming       bool           `json:"streaming"`
-	EventKind       string         `json:"eventKind,omitempty"`
 	DeliveryID      string         `json:"dispatchMessageId,omitempty"`
 	Author          *shownAuthor   `json:"author,omitempty"`
 	State           *sendState     `json:"state,omitempty"`
@@ -101,7 +100,7 @@ type turnFrame struct {
 	Running   bool   `json:"running"`
 	TurnID    string `json:"turnId,omitempty"`
 	Stoppable bool   `json:"stoppable"`
-	Silent    bool   `json:"silent,omitempty"`
+	Reason    string `json:"reason"`
 }
 
 type planFrame struct {
@@ -240,7 +239,7 @@ func (f *fold) rowFrame(r *row) json.RawMessage {
 func (f *fold) shownRow(r *row, limit int) messageFrame {
 	message := shownMessage{
 		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
-		Streaming: r.streaming, EventKind: r.event, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
+		Streaming: r.streaming, DeliveryID: r.deliveryID, Author: r.author, State: r.state, Model: r.model,
 	}
 	if r.user {
 		message.Role = "user"

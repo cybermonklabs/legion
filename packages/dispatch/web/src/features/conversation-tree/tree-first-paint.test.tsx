@@ -20,7 +20,6 @@ import {
   IDS,
   KEY,
   onShortWait,
-  READ_MARK_ANSWERS,
   sampleAsks,
   sampleNodes,
   treeNode,
@@ -101,7 +100,6 @@ afterEach(async () => {
 
 function openTab(given: Reads, client: QueryClient, target: string | null = null): Tab {
   answerRequests(
-    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", async () => {
       given.asks += 1;
       await given.asksHeld;

@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,12 +42,6 @@ func Generation(t testing.TB, pool *store.Pool, repository string) int64 {
 func CountGrants(t testing.TB, pool *store.Pool) int {
 	t.Helper()
 	return read[int](t, pool, `select (select count(*) from github_repository_visibility) + (select count(*) from github_reader_proofs)`)
-}
-
-// CountReadClaims is how many claims on reads of GitHub stand, those that have lapsed included.
-func CountReadClaims(t testing.TB, pool *store.Pool) int {
-	t.Helper()
-	return read[int](t, pool, `select count(*) from duty_holds where name like $1`, github.SnippetClaimPrefix+"%")
 }
 
 // StoredAuthority is repository's stored visibility and then, in the order of the subjects, each

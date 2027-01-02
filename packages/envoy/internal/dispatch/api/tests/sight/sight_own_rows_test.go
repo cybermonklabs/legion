@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -51,7 +50,7 @@ func writtenID(t *testing.T, written map[string]any) string {
 	return value
 }
 
-func seedConversation(t *testing.T, f *routedrives.SightFixture, login string) string {
+func seedConversation(t *testing.T, f *testserver.SightFixture, login string) string {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "tie HIDDEN's session to a person who reads HIDDEN",
 		`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`, f.HiddenSession, apitest.SightControl)
@@ -69,7 +68,7 @@ func seedConversation(t *testing.T, f *routedrives.SightFixture, login string) s
 	return root
 }
 
-func seedOwnRows(t *testing.T, f *routedrives.SightFixture, login string) ownRows {
+func seedOwnRows(t *testing.T, f *testserver.SightFixture, login string) ownRows {
 	t.Helper()
 	handler, database := f.Rig.Handler, f.Rig.Database
 	testserver.SeedMember(t, database, f.Rig.Deps, login, "full", "")
@@ -141,7 +140,7 @@ type sightReader struct {
 	send        func(method, path string, body any) *httptest.ResponseRecorder
 }
 
-func sightReaders(t *testing.T, f *routedrives.SightFixture) []sightReader {
+func sightReaders(t *testing.T, f *testserver.SightFixture) []sightReader {
 	t.Helper()
 	var readers []sightReader
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
@@ -152,7 +151,7 @@ func sightReaders(t *testing.T, f *routedrives.SightFixture) []sightReader {
 	return append(readers, sightAgents(t, f, apitest.SightControl)...)
 }
 
-func sightAgents(t *testing.T, f *routedrives.SightFixture, login string) []sightReader {
+func sightAgents(t *testing.T, f *testserver.SightFixture, login string) []sightReader {
 	t.Helper()
 	var readers []sightReader
 	for name, projects := range map[string][]string{"that names SEEN": {apitest.SightSeen}, "that names no project": nil} {
@@ -188,7 +187,7 @@ func (list ownList) all() []map[string]any { return append(list.Rows, list.Items
 func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 	t.Parallel()
 	written := map[string]ownRows{}
-	f := routedrives.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *routedrives.SightFixture) {
+	f := testserver.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *testserver.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			written[login] = seedOwnRows(t, f, login)
 		}

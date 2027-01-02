@@ -4,7 +4,7 @@ import { type ReactNode, useContext } from "react";
 import { issueQuery } from "../../api/queries";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";
-import { type AskCardHead, askEndWord, askHeadActs } from "../inbox/AskFrameHead";
+import { type AskCardHead, askHeadActs, askSettledState } from "../inbox/AskFrameHead";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { CardHead } from "../inbox/card-head";
 import type { InboxListRow } from "../inbox/list-row";
@@ -67,7 +67,7 @@ export function ThreadHead({
   const showOwner = !inReadingView && owner !== null && !within;
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
-  const endWord = ask === undefined ? undefined : askEndWord(ask);
+  const settled = ask === undefined ? undefined : askSettledState(ask);
   const { name, reads } = useControlName(ask, undefined);
   const snoozeState = useAskSnoozeState(
     ask?.id ?? "",
@@ -140,14 +140,14 @@ export function ThreadHead({
                 },
           mark: showOwner && mark !== undefined ? { kind: "thread", ...mark } : undefined,
           status:
-            opening || (status === undefined && endWord === undefined)
+            opening || (status === undefined && settled?.word === undefined)
               ? undefined
               : {
                   issue: status,
                   record:
-                    endWord === undefined || ask === undefined
+                    settled?.word === undefined || ask === undefined
                       ? undefined
-                      : { state: ask.state, word: endWord },
+                      : { state: ask.state, version: settled.version, word: settled.word },
                 },
           urgency: {
             priority:
