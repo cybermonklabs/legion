@@ -32,6 +32,12 @@ var errMaybeStored = errors.New("the message can be stored")
 // Send stores one message for a role and answers what became of it. It is ErrListenerServes if a
 // listener has to do it, and ErrInvalidSend if nobody can. A send that is unavailable for the reason
 // native.RoleUnavailableMaybeStored can have stored its message, and one without that reason has not.
+//
+// Where the store does not confirm the message, Send looks for it at the leader and then tries again under the same id,
+// as long as its caller waits. The first put can still land after that look, so a refusal by a later try is no answer.
+// Nor is ErrListenerServes, since the listener can refuse what is stored here: the caller's next try goes to the listener.
+// The id decides the pause before the next try, one to five milliseconds: many senders do not come back at one moment,
+// and a test can play an order of calls again.
 func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest) (rolelease.SendAnswer, error) {
 	charge := sync.OnceValue(func() time.Duration {
 		if by.Kind != rolelease.CallerSession || e.charge == nil {
@@ -39,22 +45,32 @@ func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 		}
 		return e.charge(by.Session)
 	})
-	answer, err := afterStop(ctx, e, func() (rolelease.SendAnswer, error) { return e.send(ctx, by, ask, charge) })
+	waits, end := context.WithTimeout(ctx, StopWait)
+	defer end()
+	lost := lostPut{waits: waits}
+	answer, err := afterStop(ctx, e, func() (rolelease.SendAnswer, error) { return e.send(ctx, by, ask, charge, &lost) })
+	maybeStored := lost.met || errors.Is(err, errMaybeStored)
 	switch {
-	case errors.Is(err, ErrListenerServes), errors.Is(err, ErrInvalidSend):
+	case errors.Is(err, ErrListenerServes) && !maybeStored, errors.Is(err, ErrInvalidSend):
 		return rolelease.SendAnswer{}, err
 	case err != nil:
 		e.later(ctx, "send", ask.Role, err)
 		answer = rolelease.SendAnswer{Result: rolelease.SendUnavailable, RetryAfterMs: native.RoleUnavailableRetryMS}
-		if errors.Is(err, errMaybeStored) {
+		if maybeStored {
 			answer.Reason = native.RoleUnavailableMaybeStored
+			passedOn(ctx).maybeDone()
 		}
 		return answer, nil
 	}
 	return answer, nil
 }
 
-func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest, charge func() time.Duration) (rolelease.SendAnswer, error) {
+type lostPut struct {
+	waits context.Context
+	met   bool
+}
+
+func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest, charge func() time.Duration, lost *lostPut) (rolelease.SendAnswer, error) {
 	role, err := rolelease.NewRole(ask.Project, ask.Role)
 	if err != nil {
 		return rolelease.SendAnswer{}, fmt.Errorf("%w: %w", ErrInvalidSend, err)
@@ -82,7 +98,14 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest,
 	}
 	for range writeTries {
 		answer, landed, err := e.try(ctx, group, role, m, &in)
+		if errors.Is(err, errMaybeStored) {
+			if lost.met = true; e.looksForIt(lost.waits, role, m) {
+				continue
+			}
+		}
 		switch {
+		case lost.met && !in.Found && err == nil && (answer.Result == rolelease.SendRefused || answer.Result == rolelease.SendUnavailable):
+			err = fmt.Errorf("%w: one try got no answer, and the next one was %s", errMaybeStored, answer.Result)
 		case in.Found && err != nil:
 			err = fmt.Errorf("%w: %w", errMaybeStored, err)
 		case in.Found && answer.Result == rolelease.SendUnavailable:
@@ -96,6 +119,20 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest,
 		return rolelease.SendAnswer{}, fmt.Errorf("%w: %w", errMaybeStored, errContended)
 	}
 	return rolelease.SendAnswer{}, errContended
+}
+
+func (e *Engine) looksForIt(ctx context.Context, role rolelease.Role, m message) (answered bool) {
+	box := rolemailbox.Name(role.Mailbox())
+	if _, err := e.mail.Find(ctx, box, rolemailbox.ID(m.id)); err != nil && !errors.Is(err, rolemailbox.ErrGone) {
+		return false
+	}
+	e.mailCutoffs.Delete(box)
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Duration(1+m.id[0]%5) * time.Millisecond):
+		return true
+	}
 }
 
 func (e *Engine) try(ctx context.Context, group Group, role rolelease.Role, m message, in *rolelease.SendInput) (answer rolelease.SendAnswer, landed bool, err error) {
