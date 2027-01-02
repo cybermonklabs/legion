@@ -468,7 +468,8 @@ async function paneSendHarness(
         if (request.method === "GET" && readId !== undefined) {
           const accepted_at = "2026-12-28T00:00:00Z"
           const delivery = { attempt: 1, session_id: "ses_claude", state: "sent", accepted_at }
-          return Response.json({ message: { id: readId, body: "", deliveries: [delivery] } })
+          const body = options.acceptedBody === undefined ? `stored ${readId}` : ""
+          return Response.json({ message: { id: readId, body, deliveries: [delivery] } })
         }
         const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
         if (request.method !== "POST" || messageId === undefined) {
@@ -1373,8 +1374,12 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
       "evt-prepared",
       "evt-accepting",
     ])
-    expect(writes[2]?.content).toContain("Run the migration")
-    expect(writes[3]?.content).toContain("Run the migration")
+    expect(writes[2]?.content).toContain(
+      optionsOn === optionsWithRecords ? `stored ${FIRST_SEND}` : "Run the migration",
+    )
+    expect(writes[3]?.content).toContain(
+      optionsOn === optionsWithRecords ? `stored ${SECOND_SEND}` : "Run the migration",
+    )
     expect(replies).toEqual(expectedReplies)
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, SECOND_SEND, newSend])
   } finally {
@@ -1427,10 +1432,14 @@ test("a returned Send's card names its Dispatch message, and no other card names
       ]),
     ).toEqual([
       ["evt-42", undefined, undefined],
-      ["evt-returned", FIRST_SEND, optionsOn === optionsWithRecords ? FIRST_SEND : undefined],
+      optionsOn === optionsWithRecords
+        ? ["evt-returned", undefined, FIRST_SEND]
+        : ["evt-returned", FIRST_SEND, undefined],
       ["evt-copy", undefined, undefined],
     ])
-    expect(writes[1]?.content).toContain("Run the migration")
+    expect(writes[1]?.content).toContain(
+      optionsOn === optionsWithRecords ? `stored ${FIRST_SEND}` : "Run the migration",
+    )
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
   } finally {
