@@ -288,7 +288,7 @@ verdict() {
 asks='def asked($agent): [.asks[]? | select($agent != "" and .author.id == $agent)] | length;'
 
 # The tasks of the architect's own plan that were stopped. Its registration stops each task of the default plan too.
-stopped='def stopped: [.tasks[]? | select(.cancelled == true and (.key | startswith("default/") or startswith("generated/") | not))];
+stops='def stopped: [.tasks[]? | select(.cancelled == true and (.key | startswith("default/") or startswith("generated/") | not))];
 def stopped($key): any(stopped[]; .id == $key or (.key | . == $key or endswith("/" + $key)));'
 
 messages='def sent($who; $word): any(.[]; .kind == "user" and .who == $who and (.text | contains($word) and (test("(^|\n)dispatch: ") | not)));
@@ -612,7 +612,7 @@ self_test() {
   gives() { asked+=("$1") filters+=("$3 | try ($2) catch \"unreadable\"") gave+=("$4"); }
   compare_all() {
     local i got=()
-    mapfile -t got < <(jq -nc "$rules$targets$serves$said_to$answers$asks$stopped$messages$commands$work$kinds$ran_tests$(printf '(%s), ' "${filters[@]}")\"end\"")
+    mapfile -t got < <(jq -nc "$rules$targets$serves$said_to$answers$asks$stops$messages$commands$work$kinds$ran_tests$(printf '(%s), ' "${filters[@]}")\"end\"")
     [ "${#got[@]}" = $((${#asked[@]} + 1)) ] || amiss "${#got[@]} lines for ${#asked[@]} questions"
     for i in "${!asked[@]}"; do [ "${got[i]:-}" = "${gave[i]}" ] || amiss "${asked[i]}: want ${gave[i]}, got ${got[i]:-}"; done
   }
@@ -1372,7 +1372,7 @@ look_at_roles() {
 }
 watched() { look_at_roles || true; "$@"; }
 plan_version() { jq '.plan.version // 0' "$at/workflow.json"; }
-stopped_task() { in_workflow --arg key "$1" "$stopped"'stopped($key)'; }
+stopped_task() { in_workflow --arg key "$1" "$stops"'stopped($key)'; }
 is_restarted() { read_of implementer && [ "$(of implementer .log)" != "$1" ]; }
 
 role_of_own() {
@@ -1425,7 +1425,7 @@ drive_whole_issue() {
   within 7200 "the pull request is merged" watched in_workflow 'any(.pull_requests[]; .state == "merged")' || true
   look_at_roles || return 0
   keep .pull "$(jq '[.pull_requests[].state] | if length == 0 then null elif all(. == "merged") then "merged" else map(select(. != "merged"))[0] end' "$at/workflow.json")"
-  keep .stopped "$(jq "$stopped"'stopped | length' "$at/workflow.json")"
+  keep .stopped "$(jq "$stops"'stopped | length' "$at/workflow.json")"
 }
 resume_project() {
   local sent=$told_controller ended=0
