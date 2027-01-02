@@ -148,6 +148,7 @@ test("the header's holder chip has the full radius on one line and 8 px corners 
   const view = header({ ...base, claim });
   try {
     const chip = await screen.findByTestId("issue-claim");
+    chip.style.lineHeight = "16px";
     expect(chip.className).toContain("rounded-full");
     height = 44;
     sizes.resize(chip);
