@@ -110,6 +110,9 @@ var writtenAgain = map[string]string{
 	"function session_content_visible":                               "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
 	"function workflow_sync_step":                                    "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
+	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",
+	"view workflow_review_checks_owed":                               "a view holds no row, so nothing keeps what the first one answered",
+	"view workflow_task_issue_lifecycle":                             "a launch keeps whether the last row of the first one stops its work, and the launch gate asks the later one again. Only a launch made while a person's move through a session had parked the issue may then go on once the issue is todo again",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 }
@@ -241,8 +244,8 @@ var writesOverOlderForms = []string{
 }
 
 // TestNoMigrationWritesAgainWhatAnotherWrote: a server of the release before writes rows between two files of a release,
-// and the key fill passes over a row that got its keys by the first form of a stamp. A view keeps no row, so files may
-// write it again.
+// and the key fill passes over a row that got its keys by the first form of a stamp. graph_edges and its parts
+// are left out: no function of the database reads them, and two branches that change two parts would meet in a list here.
 func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 	t.Parallel()
 	paths, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
@@ -267,7 +270,7 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 	again, reasons := writtenByMore(files), writtenForDirectPosts()
 	unexplained := func(object string, names []string) bool {
 		inBaseline := slices.ContainsFunc(names, func(file string) bool { return strings.HasSuffix(file, "_baseline.up.sql") })
-		return !strings.HasPrefix(object, "view ") && reasons[object] == "" && len(slices.DeleteFunc(slices.Clone(names), func(file string) bool {
+		return object != "view graph_edges" && !strings.HasPrefix(object, "view graph_edges_") && reasons[object] == "" && len(slices.DeleteFunc(slices.Clone(names), func(file string) bool {
 			return writtenAgainBy[file] != "" || inBaseline && slices.Contains(writesOverOlderForms, file)
 		})) > 1
 	}

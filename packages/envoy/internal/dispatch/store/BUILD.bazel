@@ -47,7 +47,7 @@ _TABLE_CLASSES = [
     "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
-    "TestGraphEdgesReadsWhatTheFilesOfItsPartsState",
+    "TestGraphEdgesReadsWhatItsFilesState",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
     "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
@@ -173,6 +173,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob([
+        "graph_edges.sql",  # keep
         "graph_edges/**",  # keep
         "testdata/**",
     ]) + [

@@ -1,6 +1,6 @@
 -- graph_edges becomes a list of small views, its parts, so that two changes of two parts do not write one text.
--- Each part has a file graph_edges/<part>.sql beside this directory, and
--- TestGraphEdgesReadsWhatTheFilesOfItsPartsState compares them.
+-- Beside this directory, graph_edges.sql holds the list and graph_edges/<part>.sql each part, and
+-- TestGraphEdgesReadsWhatItsFilesState compares them with the database.
 --
 -- Every arm, filter and column is as 20261231202300_graph_edges_block_membership.up.sql states it. A view on its own
 -- makes an untyped null a text, so each null names its type.
@@ -254,13 +254,20 @@ create or replace view graph_edges_tuples
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
-      on
-        graph_edges_refs, graph_edges_block_refs, graph_edges_comment_block_refs,
-        graph_edges_message_block_refs, graph_edges_ask_block_refs, graph_edges_parents,
-        graph_edges_issue_links, graph_edges_issue_components, graph_edges_components, graph_edges_asks,
-        graph_edges_comments, graph_edges_messages, graph_edges_blocks, graph_edges_tuples
-      to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_refs to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_block_refs to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_comment_block_refs to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_message_block_refs to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_ask_block_refs to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_parents to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_issue_links to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_issue_components to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_components to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_asks to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_comments to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_messages to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_blocks to dispatch_reader;
+    grant select (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) on graph_edges_tuples to dispatch_reader;
   end if;
 end
 $$;

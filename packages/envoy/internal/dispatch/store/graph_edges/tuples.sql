@@ -1,4 +1,4 @@
--- Last written by 20270102035200_graph_edges_parts.
+-- Written by 20270102035200_graph_edges_parts.
 -- kept for one release: asks-arms
 create or replace view graph_edges_tuples
   (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
