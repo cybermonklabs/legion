@@ -698,9 +698,6 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 	return false, nil
 }
 
-// architectTakesNotice reports whether the architect that a notice of key goes to can take it now,
-// as deliverNotice judges it: the notice is neither parked with a stopped tree nor finished
-// undelivered because its architect will not hold its role again.
 func (r *outbox) architectTakesNotice(ctx context.Context, key string, notice record.Notice) (bool, error) {
 	if r.supervisor == nil {
 		return false, nil
