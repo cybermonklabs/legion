@@ -764,8 +764,8 @@ func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv [
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
 	}
-	for _, each := range argv {
-		if filepath.IsAbs(each) {
+	for i, each := range argv {
+		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != "--extension") {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
 	}
