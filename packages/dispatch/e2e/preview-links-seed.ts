@@ -304,7 +304,7 @@ async function main(argv: readonly string[]): Promise<number> {
     );
     await ensureProjects(preview, standInsOfProjects);
 
-    const privateAnswer = await preview.send("POST", "issues", {
+    const privateAnswer = await preview.createIssue({
       force: true,
       project: PRIVATE_STAND_IN,
       title: "The first issue of the private stand-in project",
@@ -324,7 +324,7 @@ async function main(argv: readonly string[]): Promise<number> {
       const held = sourceIssues.get(project);
       if (held !== undefined) return held;
       const made = createdKey(
-        await preview.send("POST", "issues", {
+        await preview.createIssue({
           force: true,
           project,
           title: `Sources the seeder wrote in ${project}`,
@@ -334,7 +334,7 @@ async function main(argv: readonly string[]): Promise<number> {
       return made;
     };
     const decoy = createdKey(
-      await preview.send("POST", "issues", {
+      await preview.createIssue({
         force: true,
         project: FIRST_STAND_IN,
         title: "The issue the seeder retargets block links to",
