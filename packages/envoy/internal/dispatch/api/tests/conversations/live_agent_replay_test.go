@@ -372,7 +372,7 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 }
 
 func paddedFrame(seq, size int) agentstream.Frame {
-	head := fmt.Sprintf(`{"seq":%d,"pad":"`, seq)
+	head := fmt.Sprintf(`{"v":1,"seq":%d,"pad":"`, seq)
 	return agentstream.Frame(head + strings.Repeat("x", size-len(head)-len(`"}`)) + `"}`)
 }
 

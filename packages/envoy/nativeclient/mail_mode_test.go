@@ -25,7 +25,7 @@ func TestAModeIsAllowedOnlyIfTheSessionShowsIt(t *testing.T) {
 func TestAMessageThatASessionMaySendIsGivenToItsReader(t *testing.T) {
 	t.Parallel()
 	const session, id = "01a2679b-a305-7a62-8f59-b85a66b41e18", "0123456789abcdef0123456789abcdef"
-	sender := native.SessionSender{Session: session, Rights: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}}}
+	sender := native.SessionSender{Session: session, Rights: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:ada@example.com", Member: native.TokenMemberFull}}
 	for text, want := range map[string]bool{
 		"Please read it.":                                               true,
 		"{\n \"item\": \"report\"\n}":                                   true,
