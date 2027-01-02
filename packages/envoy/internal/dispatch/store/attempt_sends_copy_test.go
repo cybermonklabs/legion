@@ -118,6 +118,7 @@ func (w oneRowWorld) beforeTheColumns(t *testing.T, write func(tx pgx.Tx)) {
 	for _, act := range []string{"disable", "enable"} {
 		oneRowExec(t, tx, act+" the trigger of the queue", `alter table delivery_intents `+act+` trigger delivery_intents_to_attempt`)
 		oneRowExec(t, tx, act+" the trigger of the notices", `alter table kept_delivery_expiries `+act+` trigger kept_delivery_expiry_to_attempts`)
+		oneRowExec(t, tx, act+" the trigger of the forwards", `alter table kept_delivery_forwards `+act+` trigger kept_delivery_forward_to_attempts`)
 		if act == "disable" {
 			write(tx)
 		}

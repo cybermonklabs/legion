@@ -1,8 +1,8 @@
 -- 20270102081010_attempt_in_one_row.down.sql
 --
 -- Rolling back past this release is an image rollback alone: the triggers keep the tables that the build before reads.
--- Run this only to take the schema back. delivery_intents and kept_delivery_expiries hold everything that goes with the columns,
--- except which session a kept copy was forwarded to. The indexes of 20270102081020 to 20270102081100 go with the columns, so
+-- Run this only to take the schema back, after 20270102081400_attempt_kept_copies.down.sql. delivery_intents, kept_delivery_expiries
+-- and kept_delivery_forwards hold everything that goes with the columns. The indexes of 20270102081020 to 20270102081100 go with the columns, so
 -- their versions go too, and the next upgrade builds them again. The receipt of the release pass attempt-sends-copy goes as well,
 -- or the next upgrade would leave the new columns of the stored attempts empty and send none of the posts that wait. Then run
 -- 20270102081000_attempt_in_one_row_functions.down.sql.

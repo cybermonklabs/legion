@@ -23,7 +23,7 @@
 --
 -- The end of a kept copy goes both ways (kept_delivery_expiry_to_attempts, attempt_to_kept_delivery_expiries). An entry of
 -- send_ended_envelopes has the envelope's id as its name. It holds forward_unconfirmed for a copy that ended with nobody
--- taking it, and session_id for one that the listener forwarded to a session. That one arrived, so the build before gets no notice of it.
+-- taking it. 20270102081400 writes both functions again, for the rest that an entry holds.
 --
 -- dispatch.attempt_followed, local to the transaction, is on while one of them writes the other table, so that the other
 -- table's trigger writes nothing back. PostgreSQL takes the setting back where a savepoint is rolled back, so a write that

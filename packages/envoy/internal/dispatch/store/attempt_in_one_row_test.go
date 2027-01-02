@@ -588,5 +588,10 @@ func TestAttemptInOneRow(t *testing.T) {
 		if got := mark(); got == before {
 			t.Error("control: the attempt's state left the mark of the list as it was")
 		}
+		ended := mark()
+		oneRowExec(t, pool, "say who keeps the post", `update comment_deliveries set deferred_by = 'listener' where `+oneRowAttempt, comment, session)
+		if got := mark(); got == ended {
+			t.Error("the list shows who keeps the post of an attempt, and its mark stayed")
+		}
 	})
 }

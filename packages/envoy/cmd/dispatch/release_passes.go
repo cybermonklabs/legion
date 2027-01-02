@@ -92,7 +92,8 @@ var releasePasses = [...]releasePass{
 				return err
 			}
 			slog.Info("dispatch: every attempt has its place in the queue and the ends of its kept copies, and the pass has its receipt",
-				"pass", readiness.PassAttemptSendsCopy, "attempts", copied.Queued, "attempts_with_ended_copies", copied.Ended, "duration", time.Since(started))
+				"pass", readiness.PassAttemptSendsCopy, "attempts", copied.Queued, "attempts_with_ended_copies", copied.Ended,
+				"attempts_with_forwarded_copies", copied.Forwarded, "duration", time.Since(started))
 			return nil
 		},
 	},
