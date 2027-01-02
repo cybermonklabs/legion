@@ -1195,9 +1195,15 @@ func (r *intakeRig) publishIn(project, run, stateID string, at time.Time, more b
 }
 
 // publishMessage publishes message, a state message's payload as given, on project's state lane
-// through the listener's publish route, each with an id and a dedupe key of its own
-// (publishEnvelope).
+// (publishOnLane).
 func (r *intakeRig) publishMessage(project string, message map[string]any) {
+	r.t.Helper()
+	r.publishOnLane(strings.ToLower(project), message)
+}
+
+// publishOnLane publishes message on the state lane of token through the listener's publish route,
+// each with an id and a dedupe key of its own (publishEnvelope).
+func (r *intakeRig) publishOnLane(token string, message map[string]any) {
 	r.t.Helper()
 	payload, err := json.Marshal(message)
 	if err != nil {
@@ -1207,10 +1213,10 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 	id := fmt.Sprintf("%s-%d-%d", r.t.Name(), r.published, time.Now().UnixNano())
 	if err := r.publishEnvelope(contracts.Envelope{
 		EventID: id, Source: "agent", SourceEventID: id,
-		Topic:          contracts.LegionStateSubject(strings.ToLower(project)),
+		Topic:          contracts.LegionStateSubject(token),
 		DedupeKey:      "legion-outbox:" + id,
 		IssuedAt:       time.Now().UnixMilli(),
-		PayloadSummary: fmt.Sprintf("%s state %v-%v", project, message["firstSeq"], message["seq"]),
+		PayloadSummary: fmt.Sprintf("%s state %v-%v", token, message["firstSeq"], message["seq"]),
 		Payload:        string(payload),
 		TraceID:        id,
 	}); err != nil {
@@ -2989,6 +2995,60 @@ func TestAMessageOfAnotherStoreWritesNothingAndMakesOneRead(t *testing.T) {
 	}
 	if drops := rig.logRecords(otherStoreLine); len(drops) != 1 {
 		t.Errorf("logged %d drops of the other store %v, want one per dropLogEvery", len(drops), drops)
+	}
+}
+
+// TestAStateMessageCountsForTheProjectOfItsLane: a message on LINUX's lane that names INFRA is
+// acknowledged, writes nothing, moves no cursor and reads no daemon, both where it follows INFRA's
+// cursor and where it names another store, which on INFRA's own lane makes a whole read. Each
+// project's own message on its own lane is applied, a project whose key holds a digit included.
+func TestAStateMessageCountsForTheProjectOfItsLane(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	daemons := map[string]*fakeDaemon{}
+	for _, project := range []string{"INFRA", "V2X"} {
+		daemons[project] = newFakeDaemon(t, daemonState(project, 10, planning(project)))
+		seedLegionProject(t, rig.database, project, daemons[project].URL)
+	}
+	seedProject(t, rig.database, "LINUX")
+	rig.start()
+	rig.awaitWholeReads(len(daemons))
+	rig.clock.advance(ReadRetryAfter + time.Second)
+	rows := observations(t, rig.database, "INFRA")
+
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, stateID := range []string{rigStateID, otherStateID} {
+		rig.publishOnLane("linux", map[string]any{
+			"project": "INFRA", "run": rig.run, "stateId": stateID, "firstSeq": 11, "seq": 11,
+			"at":     at.Format("2006-01-02T15:04:05.000000Z"),
+			"events": []map[string]any{change(11, "INFRA-1", moved("phase", "merging"))},
+		})
+	}
+	rig.settled()
+
+	if after := observations(t, rig.database, "INFRA"); !slices.Equal(after, rows) {
+		t.Errorf("INFRA's observations = %v, want the starting read's %v alone: LINUX's lane says nothing of INFRA", after, rows)
+	}
+	if current := cursorOf(t, rig.database, "INFRA"); current.readOwed || len(current.foreignStateIDs) != 0 || current.lastSeq == nil || *current.lastSeq != 10 {
+		t.Errorf("INFRA's cursor is %+v, want it at the starting read's 10 with no read owed and no store marked", current)
+	}
+	drops := rig.awaitLogRecords(otherLaneLine, 1)
+	if len(drops) != 1 || drops[0]["project"] != "INFRA" || drops[0]["subject"] != contracts.LegionStateSubject("linux") {
+		t.Errorf("logged the drops %v, want one that names INFRA and LINUX's lane", drops)
+	}
+
+	for project := range daemons {
+		rig.publish(project, change(11, project+"-1", moved("phase", "implementing")))
+	}
+	rig.settled()
+	for project, daemon := range daemons {
+		if got := history(t, rig.database, project, project+"-1", FieldPhase); !slices.Equal(got, []string{`"planning"`, `"implementing"`}) {
+			t.Errorf("the phase's history of %s-1 is %v, want the starting read's planning, then its own lane's implementing", project, got)
+		}
+		requireLastSeq(t, rig.database, project, 11)
+		if served := daemon.served(); served != 1 {
+			t.Errorf("the daemon of %s served %d reads, want the starting one alone", project, served)
+		}
 	}
 }
 
