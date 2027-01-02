@@ -196,6 +196,7 @@ func TestMeasureTheSearchRoutesInEachCell(t *testing.T) {
 		fmt.Printf("MEASURE-STATEMENTS\t%d/%d\t%s\n", part+1, parts, encoded[part*chunk:min(len(encoded), (part+1)*chunk)])
 	}
 	fmt.Printf("MEASURE-DONE\tstatements=%d\tbytes=%d\n", len(statements), lines.Len())
+	t.Errorf("measure done: this scratch test fails on purpose, so that its log comes back")
 }
 
 func measureAnswer(t *testing.T, read measureRead, response *httptest.ResponseRecorder) string {
