@@ -49,11 +49,9 @@ func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 			}
 		}
 		published.Mu.Unlock()
-		f.Listener.Lock()
-		defer f.Listener.Unlock()
-		for _, sent := range f.Listener.Sends {
-			if strings.Contains(sent.Body, words) {
-				found = append(found, contracts.LegacyAgentSubject(sent.Target))
+		for _, sent := range f.Listener.Sends() {
+			if strings.Contains(sent.Payload, words) {
+				found = append(found, contracts.LegacyAgentSubject(sent.Session))
 			}
 		}
 		return found

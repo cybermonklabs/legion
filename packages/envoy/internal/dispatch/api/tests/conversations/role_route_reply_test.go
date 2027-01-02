@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -745,12 +746,8 @@ func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, rep
 // the first session's stored title, never by the title of the session that replied.
 func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAnswersFixtureWith(t, nil, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions/"+apitest.AnswersSession+"/successors" {
-			return false
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": apitest.AnswersSession, "successors": []string{apitest.AnswersOther}})
-		return true
+	f := testserver.NewAnswersFixtureWith(t, nil, nil, func(listener *envoytest.Envoy) {
+		listener.Replace(apitest.AnswersSession, "", apitest.AnswersOther)
 	})
 	const failedTitle, successorTitle = "Migration runner", "Migration runner's successor"
 	for session, title := range map[string]string{apitest.AnswersSession: failedTitle, apitest.AnswersOther: successorTitle} {

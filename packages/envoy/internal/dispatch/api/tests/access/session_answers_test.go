@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,9 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) *testserver.AnswersFixture {
+func newAnswersFixtureOn(t *testing.T, c clock.Clock, prepare ...func(*envoytest.Envoy)) *testserver.AnswersFixture {
 	t.Helper()
-	return testserver.NewAnswersFixtureWith(t, c, nil, intercepts...)
+	return testserver.NewAnswersFixtureWith(t, c, nil, prepare...)
 }
 
 // inBothRecordings runs test on a server whose writes record their recipients at the commit, and on
@@ -393,25 +393,22 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
 	var storeOnly, unavailable atomic.Bool
 	const role = "reviewer"
-	f := newAnswersFixtureOn(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			return false
-		}
-		switch {
-		case unavailable.Load():
-			http.Error(w, `{"error":"the listener is restarting"}`, http.StatusServiceUnavailable)
-		case storeOnly.Load():
-			_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + apitest.AnswersSession + `","state":"stopped","last_seen":1700000000000}`))
-		default:
-			return false
-		}
-		return true
-	}, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/roles/"+role {
-			return false
-		}
-		_, _ = w.Write([]byte(`{"role":"` + role + `","holder":"` + apitest.AnswersSession + `","title":"Answers","capabilities":["aside","btw","steer"]}`))
-		return true
+	f := newAnswersFixtureOn(t, nil, func(listener *envoytest.Envoy) {
+		listener.Before(func(_ context.Context, call envoytest.Call) error {
+			if !call.Sends() {
+				return nil
+			}
+			if unavailable.Load() {
+				return envoytest.Unavailable("no responders")
+			}
+			if storeOnly.Load() {
+				listener.Set(envoytest.Stopped(apitest.AnswersSession, "Answers", time.Now().Add(-time.Minute), "aside", "btw", "steer"))
+			} else {
+				listener.Set(envoytest.Live(apitest.AnswersSession, "Answers", "aside", "btw", "steer"))
+			}
+			return nil
+		})
+		listener.Hold(role, apitest.AnswersSession)
 	})
 	f.Route(t, "session:"+apitest.AnswersSession)
 	type targetedCase struct {

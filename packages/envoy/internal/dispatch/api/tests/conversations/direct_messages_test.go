@@ -15,22 +15,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func directConversation(t *testing.T) (http.Handler, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
+func directConversation(t *testing.T) (http.Handler, model.Message, func(body string) *httptest.ResponseRecorder, *envoytest.Envoy) {
 	t.Helper()
-	handler, _, root, reply, sent := testserver.DirectConversationFrom(t, "alice")
-	return handler, root, reply, sent
+	handler, _, root, reply, listener := testserver.DirectConversationFrom(t, "alice")
+	return handler, root, reply, listener
 }
 
 // A session that answers a human's direct message and then has more to say posts that follow-up
@@ -38,8 +38,8 @@ func directConversation(t *testing.T) (http.Handler, model.Message, func(body st
 // of either reply with the same text still posts nothing.
 func TestSessionFollowUpToADirectMessageThreadsUnderItsFirstReply(t *testing.T) {
 	t.Parallel()
-	handler, root, reply, sent := directConversation(t)
-	sendsAfterRoot := len(*sent)
+	handler, root, reply, listener := directConversation(t)
+	sendsAfterRoot := len(listener.Sends())
 
 	firstResponse := reply("On it.")
 	if firstResponse.Code != http.StatusCreated {
@@ -65,8 +65,8 @@ func TestSessionFollowUpToADirectMessageThreadsUnderItsFirstReply(t *testing.T) 
 	if retried := reply("On it."); retried.Code != http.StatusOK || apitest.DecodeBody[model.Message](t, retried).ID != first.ID {
 		t.Fatalf("retried first reply: status=%d body=%s, want 200 with %s", retried.Code, retried.Body.String(), first.ID)
 	}
-	if len(*sent) != sendsAfterRoot {
-		t.Fatalf("a session's own replies were delivered: %#v", (*sent)[sendsAfterRoot:])
+	if sent := listener.Sends(); len(sent) != sendsAfterRoot {
+		t.Fatalf("a session's own replies were delivered: %#v", sent[sendsAfterRoot:])
 	}
 
 	conversation := testserver.AgentConversations(t, handler, "s1", "alice")

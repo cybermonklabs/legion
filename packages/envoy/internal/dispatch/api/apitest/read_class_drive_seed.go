@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -30,9 +31,14 @@ const (
 	DriveSpecRepo       = "legion/arch"
 	DriveWindowRepo     = "acme/gadgets"
 	DriveWindowCap      = 2
-	DriveSessionsJSON   = `[{"session_id":"` + DriveSession + `","title":"The drive's session","roles":["implementer"],` +
-		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 )
+
+// DriveSessionNamed is the drive's session as the session id.
+func DriveSessionNamed(id string) envoytest.Session {
+	session := envoytest.Live(id, "The drive's session", "aside", "btw", "steer")
+	session.Roles = []string{"implementer"}
+	return session
+}
 
 const V1SampleSize = 30
 

@@ -11,16 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func DirectConversationFrom(t *testing.T, login string) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
+func DirectConversationFrom(t *testing.T, login string) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *envoytest.Envoy) {
 	t.Helper()
 	return DirectConversationOn(t, login, TestServerOptions{})
 }
 
-func DirectConversationOn(t *testing.T, login string, options TestServerOptions) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
+func DirectConversationOn(t *testing.T, login string, options TestServerOptions) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *envoytest.Envoy) {
 	t.Helper()
 	listener := apitest.SessionListener(t)
 	options.EnvoyURL = listener.URL
@@ -29,7 +30,7 @@ func DirectConversationOn(t *testing.T, login string, options TestServerOptions)
 	reply := func(body string) *httptest.ResponseRecorder {
 		return apitest.ReplyTo(t, handler, root.ID, body)
 	}
-	return handler, database, root, reply, &sent
+	return handler, database, root, reply, listener
 }
 
 func SettledDirectMessage(t *testing.T, handler http.Handler, database *store.Store, login string) model.Message {

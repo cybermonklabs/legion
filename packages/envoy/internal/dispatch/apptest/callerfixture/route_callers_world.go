@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -296,12 +297,10 @@ const callerRosterService = "roster-reader"
 
 var CallerExclusionRosterReaders = map[string]string{apitest.DriveProject: callerRosterService}
 
-var callerReadsSessions = strings.TrimSuffix(apitest.DriveSessionsJSON, "]") + `,{"session_id":"` + callerSentSession +
-	`","title":"The session of the broadcast","roles":[],"capabilities":["btw"],"state":"live","last_seen":1763600000000}]`
-
 func CallerReadsListener(t *testing.T) string {
 	t.Helper()
-	return testserver.DriveListener(t, callerReadsSessions, map[string][]string{apitest.DriveSession: {
+	sessions := []envoytest.Session{apitest.DriveSessionNamed(apitest.DriveSession), envoytest.Live(callerSentSession, "The session of the broadcast", "btw")}
+	return testserver.DriveListener(t, sessions, map[string][]string{apitest.DriveSession: {
 		"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}})
 }
 

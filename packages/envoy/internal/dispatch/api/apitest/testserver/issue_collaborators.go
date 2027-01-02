@@ -3,52 +3,36 @@
 package testserver
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"sync"
+	"context"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 )
 
 type CollaboratorsListener struct {
-	Kind     apitest.CollaboratorsListenerKind
-	mu       sync.Mutex
-	requests int
+	Kind  apitest.CollaboratorsListenerKind
+	envoy *envoytest.Envoy
 }
 
 func (l *CollaboratorsListener) Serve(t *testing.T) TestServerOptions {
 	t.Helper()
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		l.mu.Lock()
-		l.requests++
-		l.mu.Unlock()
-		session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+	l.envoy = envoytest.New(t)
+	l.envoy.Before(func(ctx context.Context, call envoytest.Call) error {
 		switch {
 		case l.Kind == apitest.ListenerHolding:
-			select {
-			case <-release:
-			case <-r.Context().Done():
-			}
-		case lookup:
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + session})
+			<-ctx.Done()
+			return ctx.Err()
+		case call.LooksUp(""):
+			return nil
 		case l.Kind == apitest.ListenerFailing:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "nats: no responders available for request"})
-		default:
-			t.Errorf("the listener was asked %s %s", r.Method, r.URL.String())
-			http.NotFound(w, r)
+			return envoytest.Unavailable("no responders")
 		}
-	}))
-	testcleanup.Add(t, server.Close)
-	testcleanup.Add(t, func() { close(release) })
-	options := TestServerOptions{EnvoyURL: server.URL}
+		t.Errorf("Envoy was asked %s", call)
+		return nil
+	})
+	options := TestServerOptions{EnvoyURL: l.envoy.URL}
 	if l.Kind == apitest.ListenerHolding {
 		options.EnvoyTimeout = 100 * time.Millisecond
 	}
@@ -59,7 +43,5 @@ func (l *CollaboratorsListener) RequestCount() int {
 	if l == nil {
 		return 0
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.requests
+	return len(l.envoy.Asked())
 }

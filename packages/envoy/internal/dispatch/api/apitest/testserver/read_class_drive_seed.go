@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -96,13 +97,13 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 	if trace {
 		tracer = world.Tracer
 	}
-	sessions := make([]string, 0, samples)
+	sessions := make([]envoytest.Session, 0, samples)
 	interests := make(map[string][]string, samples)
 	windowRepos := make([]string, 0, samples)
 	windowCaps := make(mergewindow.QueueCaps, samples)
 	for i := range samples {
 		project, session, _ := apitest.DriveSampleIdentity(i)
-		sessions = append(sessions, strings.ReplaceAll(apitest.DriveSessionsJSON[1:len(apitest.DriveSessionsJSON)-1], apitest.DriveSession, session))
+		sessions = append(sessions, apitest.DriveSessionNamed(session))
 		interests[session] = []string{"notifications.dispatch.issue." + project + "-1.>", "notifications.dispatch.document." + project + ".>"}
 		owner, repo := apitest.DriveWindowRepository(i)
 		windowRepos = append(windowRepos, owner+"/"+repo)
@@ -120,7 +121,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		GithubAPIBase:         githubBase,
 		Identity:              &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(raw), LoginField: apitest.DrivePerson, PrincipalField: apitest.DrivePrincipal},
 		GithubOAuth:           githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, githubBase, githubBase),
-		EnvoyURL:              DriveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
+		EnvoyURL:              DriveListener(t, sessions, interests),
 		MergeWindowRepos:      windowRepos,
 		MergeWindowQueueCaps:  windowCaps,
 		CiStamps:              StampedCIStamps{},
