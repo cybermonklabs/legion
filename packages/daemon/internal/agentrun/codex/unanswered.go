@@ -18,7 +18,7 @@ const (
 
 // Unanswered reads the newest file of the conversation. Codex answers a shell command that takes long while the command
 // still runs, and asks for the rest with write_stdin or with a script. So a command has its answer when its end is in
-// the file, and a question about it is no call of its own.
+// the file after the call, and a question about it is no call of its own. Codex gives the number of an ended process again.
 func (c *Codex) Unanswered(id string) ([]journal.Call, error) {
 	type line struct {
 		Payload struct {
@@ -36,6 +36,7 @@ func (c *Codex) Unanswered(id string) ([]journal.Call, error) {
 	}
 	type made struct {
 		journal.Call
+		row      int
 		script   bool
 		answered bool
 		runs     []string
@@ -45,20 +46,22 @@ func (c *Codex) Unanswered(id string) ([]journal.Call, error) {
 		return nil, err
 	}
 	var calls []*made
-	ended, cells, asks := make(map[string]bool), make(map[string]string), make(map[string]string)
+	read, ended := 0, make(map[string]int)
+	cells, asks := make(map[string]string), make(map[string]string)
 	_, err = rows.Read(files[len(files)-1], 0, turn, func(line line) bool {
+		read++
 		switch row := line.Payload; row.Type {
 		case "task_started":
 			calls = nil
 		case "item_completed":
 			if row.Item.Process != "" && (row.Item.Code == nil || *row.Item.Code != endedByCodex) {
-				ended[row.Item.Process] = true
+				ended[row.Item.Process] = read
 			}
 		case "function_call", "custom_tool_call":
 			if cell := waits.FindStringSubmatch(row.Arguments); cell != nil {
 				asks[row.Call] = cells[cell[1]]
 			} else if row.Name != "write_stdin" {
-				calls = append(calls, &made{Call: journal.Call{ID: row.Call, Title: title(row.Name, row.Arguments, row.Script)}, script: row.Script != ""})
+				calls = append(calls, &made{row: read, Call: journal.Call{ID: row.Call, Title: title(row.Name, row.Arguments, row.Script)}, script: row.Script != ""})
 			}
 		case "function_call_output", "custom_tool_call_output":
 			said, id := string(row.Output), cmp.Or(asks[row.Call], row.Call)
@@ -82,7 +85,7 @@ func (c *Codex) Unanswered(id string) ([]journal.Call, error) {
 	})
 	var open []journal.Call
 	for _, call := range calls {
-		if !call.answered || slices.ContainsFunc(call.runs, func(process string) bool { return !ended[process] }) {
+		if !call.answered || slices.ContainsFunc(call.runs, func(process string) bool { return ended[process] < call.row }) {
 			open = append(open, call.Call)
 		}
 	}
