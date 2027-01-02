@@ -457,6 +457,8 @@ func TestAHolderThatHasComeBackIsNotNamedByItsOldList(t *testing.T) {
 		{name: "the new path serves it", session: "ses_back_not", named: true},
 		{name: "the move back has ended its list", session: "ses_back_ended", list: func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) }},
 		{name: "the move back is over, and the end of its list is owed", session: "ses_back_owed", later: func(session string) { moves.put(t, session, moveEnded(native.SideLegacy, true)) }},
+		{name: "the record of its move is damaged", session: "ses_back_damaged", later: func(session string) { moves.damage(t, session) }},
+		{name: "the record of its move does not know the side", session: "ses_back_unknown", later: func(session string) { moves.sayUnknown(t, session) }},
 		{name: "the record of its move cannot be read", session: "ses_back_unread", later: func(string) { reads.fail.Store(true) }},
 	}
 	for _, row := range rows {
