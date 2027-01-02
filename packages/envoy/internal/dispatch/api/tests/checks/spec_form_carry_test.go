@@ -34,14 +34,13 @@ func answeredUnderTheRoot(t *testing.T, statement string) (testserver.SpecFormTr
 	t.Helper()
 	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
 	document := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Keep each message", apitest.CarrySpec("Dispatch keeps each message."))
+	apitest.ApproveVersion(t, tree.Handler, document.PrimaryArtifactID, "alice", 1)
 	apitest.InsertDecisionMarkdown(t, tree.Handler, document.PrimaryArtifactID, apitest.CarryBlock(statement), 2)
 	testserver.AwaitSettled(t, tree.Database, document.PrimaryArtifactID)
 	asks := apitest.IndexedDecisionBlocks(t, tree.Handler, document.Key, document.PrimaryArtifactID, map[string]string{"which": "Which statement does this spec keep?"})
-	apitest.ApproveVersion(t, tree.Handler, document.PrimaryArtifactID, "alice", 2)
 	apitest.ReparentFormIssue(t, tree.Handler, document.Key, tree.Root)
 	apitest.AnswerDecisionBlock(t, tree.Handler, asks["which"], "alice", []string{"Keep it"}, "", nil)
 	testserver.AwaitSettled(t, tree.Database, document.PrimaryArtifactID)
-	apitest.WaitForArtifactVersion(t, tree.Handler, document.PrimaryArtifactID, 3)
 	return tree, document.PrimaryArtifactID
 }
 
@@ -110,22 +109,22 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 	}
 }
 
-func requireNoCarryOver(t *testing.T, tree testserver.SpecFormTree, artifactID string, fault testserver.FormFault, approved int) {
+func requireNoCarryOver(t *testing.T, tree testserver.SpecFormTree, artifactID string, fault testserver.FormFault, latest int) {
 	t.Helper()
-	findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings
+	findings := specFormReadAtVersion(t, tree, artifactID, latest).Findings
 	if !slices.ContainsFunc(findings, func(finding core.SpecFormFindingForTest) bool { return string(finding.Rule) == fault.Rule }) {
-		t.Errorf("the read of version 3 has findings %+v; want one of rule %q", findings, fault.Rule)
+		t.Errorf("the read of version %d has findings %+v; want one of rule %q", latest, findings, fault.Rule)
 	}
-	if got := approvedVersions(t, tree, artifactID); !slices.Equal(got, []int{approved}) {
-		t.Errorf("the approved versions are %v; want only version %d, which the person approved: the carry approved a version that breaks the form", got, approved)
+	if got := approvedVersions(t, tree, artifactID); !slices.Equal(got, []int{1}) {
+		t.Errorf("the approved versions are %v; want only version 1, which the person approved: the carry approved a version that breaks the form", got)
 	}
 }
 
 // One fixture of v-form (testserver.FormFaults) goes through the answer carry, since the carry asks
 // the judgment of the approval routes, to which TestEveryApprovalRouteRefusesABreakOfTheForm gives
-// all seven: the person approves, outside every root, a spec that holds a decision block whose
+// all seven: the person approves a spec outside every root, an agent adds a decision block whose
 // option holds the fixture's broken text, the issue moves under a root, and the person answers the
-// block. The version the answer writes breaks the form, so it stays unapproved. The control: a
+// block. The version that holds the block breaks the form, so it stays unapproved. The control: a
 // statement of two sentences of 25 words each, which no rule refuses, is carried, so the carry runs
 // in this tree and the fixture does not pass for want of it.
 // If this test fails because it is brittle, delete it.
@@ -140,10 +139,10 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 	t.Run("the control: two sentences of 25 words each", func(t *testing.T) {
 		t.Parallel()
 		tree, artifactID := answeredUnderTheRoot(t, twentyFiveWords)
-		if findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings; len(findings) != 0 {
-			t.Fatalf("the read of version 3 has findings %+v; want none", findings)
+		if findings := specFormReadAtVersion(t, tree, artifactID, 2).Findings; len(findings) != 0 {
+			t.Fatalf("the read of version 2 has findings %+v; want none", findings)
 		}
-		apitest.RequireReviewCarriedWith(t, tree.Handler, artifactID, 3, 2, apitest.AttributeRemovalSentence(2), nil)
+		apitest.RequireReviewCarriedWith(t, tree.Handler, artifactID, 2, 1, apitest.AnswerSentence(1), nil)
 	})
 }
 
@@ -172,7 +171,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 	t.Run(fault.Name, func(t *testing.T) {
 		t.Parallel()
 		tree, artifactID := restored(t, fault, fault.Broken)
-		requireNoCarryOver(t, tree, artifactID, fault, 1)
+		requireNoCarryOver(t, tree, artifactID, fault, 3)
 	})
 	t.Run("the control: two sentences of 25 words each", func(t *testing.T) {
 		t.Parallel()

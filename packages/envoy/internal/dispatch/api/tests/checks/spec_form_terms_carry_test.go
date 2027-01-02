@@ -35,10 +35,10 @@ func approvedWithABlock(t *testing.T, tree testserver.SpecFormTree, spec string,
 	t.Helper()
 	const question = "Which wind does this spec use?"
 	issue := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Approved first", spec)
+	apitest.ApproveVersion(t, tree.Handler, issue.PrimaryArtifactID, "alice", 1)
 	apitest.InsertDecisionMarkdown(t, tree.Handler, issue.PrimaryArtifactID, carriedTermsBlock(question, options...), 2)
 	testserver.AwaitSettled(t, tree.Database, issue.PrimaryArtifactID)
 	asks := apitest.IndexedDecisionBlocks(t, tree.Handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wind": question})
-	apitest.ApproveVersion(t, tree.Handler, issue.PrimaryArtifactID, "alice", 2)
 	return issue, asks["wind"]
 }
 
@@ -46,20 +46,19 @@ func answerTheBlock(t *testing.T, tree testserver.SpecFormTree, issue apitest.Fo
 	t.Helper()
 	apitest.AnswerDecisionBlock(t, tree.Handler, askID, "alice", []string{chosen}, "", nil)
 	testserver.AwaitSettled(t, tree.Database, issue.PrimaryArtifactID)
-	apitest.WaitForArtifactVersion(t, tree.Handler, issue.PrimaryArtifactID, 3)
 }
 
 func requireNoCarryOverATerm(t *testing.T, tree testserver.SpecFormTree, issue apitest.FormIssue, why string) {
 	t.Helper()
-	if got := approvedVersions(t, tree, issue.PrimaryArtifactID); len(got) != 1 || got[0] != 2 {
-		t.Errorf("%s: the approved versions of %s are %v; want only version 2", why, issue.Key, got)
+	if got := approvedVersions(t, tree, issue.PrimaryArtifactID); len(got) != 1 || got[0] != 1 {
+		t.Errorf("%s: the approved versions of %s are %v; want only version 1", why, issue.Key, got)
 	}
-	for _, finding := range specFormReadAtVersion(t, tree, issue.PrimaryArtifactID, 3).Findings {
+	for _, finding := range specFormReadAtVersion(t, tree, issue.PrimaryArtifactID, 2).Findings {
 		if finding.Rule == "term-second-definition" {
 			return
 		}
 	}
-	t.Errorf("%s: the read of version 3 of %s names no second definition", why, issue.Key)
+	t.Errorf("%s: the read of version 2 of %s names no second definition", why, issue.Key)
 }
 
 func TestTheAnswerCarryLetsNoSecondDefinitionOfAListedTermThrough(t *testing.T) {
@@ -93,7 +92,7 @@ func TestTheAnswerCarryLetsNoSecondDefinitionOfAListedTermThrough(t *testing.T) 
 				t.Errorf("%s: the read of %s, whose zephyr the list holds, has findings %+v; want none", c.why, y.Key, read.Findings)
 			}
 			if c.carries {
-				apitest.RequireReviewCarriedWith(t, tree.Handler, x.PrimaryArtifactID, 3, 2, apitest.AttributeRemovalSentence(2), nil)
+				apitest.RequireReviewCarriedWith(t, tree.Handler, x.PrimaryArtifactID, 2, 1, apitest.AnswerSentence(1), nil)
 				return
 			}
 			requireNoCarryOverATerm(t, tree, x, c.why)
@@ -121,7 +120,7 @@ func TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice(t *testing.T) {
 			apitest.ReparentFormIssue(t, tree.Handler, x.Key, tree.Root)
 			answerTheBlock(t, tree, x, ask, "bora")
 			if c.carries {
-				apitest.RequireReviewCarriedWith(t, tree.Handler, x.PrimaryArtifactID, 3, 2, apitest.AttributeRemovalSentence(2), nil)
+				apitest.RequireReviewCarriedWith(t, tree.Handler, x.PrimaryArtifactID, 2, 1, apitest.AnswerSentence(1), nil)
 				return
 			}
 			requireNoCarryOverATerm(t, tree, x, c.why)
