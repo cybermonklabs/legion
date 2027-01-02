@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `GET /api/v2/asks` answers a member of some projects with the asks of these projects. `total`, `count`,
+  `waiting_on_human` and `waiting_on_agent` count those asks alone, at the present and at a past time, and
+  `project=` of any other project answers as for a project that does not exist. For such a member,
+  `waiting_on=<email>` of an address that nobody has signed in with is an empty page; a full member still
+  reads `400 ASSIGNEE_NOT_ALLOWED`.
+time: 2027-01-02T07:45:00Z
+custom:
+  Issue: INFRA-10469
