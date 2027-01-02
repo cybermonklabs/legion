@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `GET /api/v2/artifacts/{id}/spec-form` answers a `version=` that is no version number with
+  `400 INVALID_INPUT`. It was `400 INVALID_QUERY`. A request with two faults, such as an id that no
+  document has and a wrong query, can get the refusal of the other one. `GET /api/v2/openapi.json` now says
+  what `version` names. The address at `/api/v1` answers as before.
+time: 2027-01-02T05:15:00Z
+custom:
+  Issue: INFRA-10583

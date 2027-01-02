@@ -18,6 +18,7 @@ go_library(
     ],
     deps = [
         "//packages/envoy/dispatchops/credentialrequests",
+        "//packages/envoy/dispatchops/documents",
         "//packages/envoy/dispatchops/priorities",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
