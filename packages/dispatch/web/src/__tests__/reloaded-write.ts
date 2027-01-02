@@ -33,7 +33,7 @@ export async function keptBeforeReload({
   readonly about?: string;
   readonly label: string;
   readonly request: WriteRequest;
-  readonly subject: string;
+  readonly subject?: string;
 }): Promise<{ readonly key: string; readonly kept: Record<string, unknown> }> {
   const writes = writesOf(signedInClient());
   try {
