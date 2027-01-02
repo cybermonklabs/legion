@@ -625,6 +625,18 @@ The six share one module, which pins their dependency versions, and one image; t
   Where the upload writes what the server owns, such as a question's state or the span of a comment, the document is written again without it.
   Where the document is too large with its image links, it is written again without them.
 
+- An upload over a stored document is read by the parts of its text that changed (`pmdoc.RenderedDocument.ParseWrittenParts`).
+  `textparts` finds the changed blocks by their lines, without a Markdown reader, and answers that the whole text must be read wherever a changed line could make other lines read differently.
+  Each part is read together with the unchanged block on both sides of it and a short definition of each footnote that it names and the document defines elsewhere.
+  Of a table whose first two lines stay, it is those lines and the changed rows that are read, each group of rows with the unchanged row on both sides.
+  Of a typed block whose first and closing lines stay, such as a plan task, it is those lines and the changed blocks between them.
+  A block beside a part that does not read as it is stored joins the part, and the part is read again.
+  Every other block is the stored one, in the form that a read of its Markdown would give it.
+- The whole text of an upload is read where the stored text has no counts (`document_version_totals`) under the served block schema, since the limits of a document are checked against those counts and the counts of the parts.
+  It is also read where its parts hold half of the text or more, and where a part is refused, so that every refusal and its line number come from the whole text.
+  A refused upload therefore costs up to half more reading than one without parts.
+  In a test build the seam `readsUploadWhole` turns the parts off, and the tests compare what both ways answer and store.
+
 - A peer can write a copy of marked text with its mark, so one mark can cover several places.
   `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote, the block that the row names and the row's record of torn words.
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.

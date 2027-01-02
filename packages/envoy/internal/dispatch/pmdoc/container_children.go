@@ -94,20 +94,32 @@ func (r *NodeReads) fence(container *Node) int {
 }
 
 func (d laidOut) childEnds(from, to int, children []*Node) []int {
-	ends := make([]int, 0, len(children))
-	for at := 1 + sort.Search(len(d.offsets), func(index int) bool { return d.offsets[index].From >= from }); at < len(d.offsets) && d.offsets[at].From < to; at++ {
-		offset := d.offsets[at]
-		if last := len(ends) - 1; last >= 0 && offset.From <= ends[last] {
-			continue
-		}
-		if len(ends) == len(children) || offset.ID != children[len(ends)].ID() {
-			return nil
-		}
-		ends = append(ends, offset.To)
-	}
-	if len(ends) == 0 || len(ends) != len(children) {
+	offsets := d.childOffsets(from, to, children)
+	if offsets == nil {
 		return nil
+	}
+	ends := make([]int, len(offsets))
+	for index, offset := range offsets {
+		ends[index] = offset.To
 	}
 	ends[len(ends)-1] = to
 	return ends
+}
+
+func (d laidOut) childOffsets(from, to int, children []*Node) []BlockOffset {
+	offsets := make([]BlockOffset, 0, len(children))
+	for at := 1 + sort.Search(len(d.offsets), func(index int) bool { return d.offsets[index].From >= from }); at < len(d.offsets) && d.offsets[at].From < to; at++ {
+		offset := d.offsets[at]
+		if last := len(offsets) - 1; last >= 0 && offset.From <= offsets[last].To {
+			continue
+		}
+		if len(offsets) == len(children) || offset.ID != children[len(offsets)].ID() {
+			return nil
+		}
+		offsets = append(offsets, offset)
+	}
+	if len(offsets) == 0 || len(offsets) != len(children) {
+		return nil
+	}
+	return offsets
 }
