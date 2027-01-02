@@ -1,0 +1,105 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "logmove",
+    srcs = [
+        "api.go",
+        "command.go",
+        "compare.go",
+        "doc.go",
+        "hold.go",
+        "move.go",
+        "readers.go",
+        "stores.go",
+        "world.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/logmove",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/internal/kubeclient",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_client_go//kubernetes",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "logmove_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "command_live_test.go",
+        "command_test.go",
+        "move_live_test.go",
+        "rig_live_test.go",
+        "world_live_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":logmove"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/runtime",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//kubernetes/fake",
+        "@io_k8s_client_go//testing",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+_EACH_DEATH = [
+    "TestASwitchEndsAWayBackThatDied",
+    "TestASwitchGoesOnAfterADeathAtAnEvenChange",
+    "TestASwitchGoesOnAfterADeathAtAnOddChange",
+    "TestTheWayBackGoesOnAfterADeathAtAnEvenChange",
+    "TestTheWayBackGoesOnAfterADeathAtAnOddChange",
+]
+
+# keep
+go_tagged_test(
+    name = "logmove_natslive_test",
+    size = "medium",
+    of = "logmove_test",
+    args = [
+        "-test.skip",
+        anchored(_EACH_DEATH),
+    ],
+    deadline = 240,
+    tag = "natslive",
+)
+
+# keep
+go_tagged_test(
+    name = "logmove_deaths_test",
+    size = "large",
+    of = "logmove_test",
+    args = [
+        "-test.run",
+        anchored(_EACH_DEATH),
+    ],
+    deadline = 420,
+    tag = "natslive",
+)

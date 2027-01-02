@@ -3861,6 +3861,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
 
+- The log and the stores beside it leave one set of NATS servers for another by `envoy-infra log-move` (`infra/logmove`), as mirrors that become the stores, so each message keeps its number and each store its identity and its metadata.
+  Two open copies of a store would each take messages that the other lacks, so a new store opens only while the old one takes nothing, and the old one opens again only while no new one has taken a message.
+  How far the move came stands in the stores' metadata alone (`topology.LogMoveMetadataKey`), so another process can end what one began.
+  The topology step leaves a store with that key as it is: the declared settings would open a held store, or make a filling mirror a store of its own.
+
 - The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
   It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
   Where two steps make the store at the same time, the identity of the first stands.

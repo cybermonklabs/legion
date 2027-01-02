@@ -176,6 +176,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
 		"usage: envoy-infra accounts-compare --namespace <ns> --statefulset <name> --service <name>",
 		"usage: NATS_URLS=<urls> [NATIVE_NATS_URLS=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>)",
+		"usage: envoy-infra log-move copy    <servers>",
 		"usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]",
 		"       envoy-infra aws-role-token --check --file <absolute path>",
 	} {
