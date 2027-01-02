@@ -744,15 +744,18 @@ fn a_file_that_changed_while_the_unit_ran() {
 /// the time of a change of the input, which is no change of it. A file that has a new write time, or that is another one, has
 /// changed: its content can have been another one while the unit ran. So has one that has no more names than before: whoever
 /// puts another file at the path for a while and then the first one back leaves as many, and who removes a name leaves fewer.
+/// A file that somebody may write holds with one name more only for a question about that file: its bytes are read once more
+/// and compared with the answer. For a question about its directory it has changed.
 #[test]
 fn a_file_that_got_or_lost_a_link_while_the_unit_ran() {
     let later = || std::thread::sleep(Duration::from_millis(60));
+    let mut wrong = Vec::new();
     for question in [file("dir/in"), Question::Tree("dir".to_owned())] {
         for (what, mode, is_kept) in [
             ("one link more", 0o444, true),
             ("one link less", 0o444, false),
             ("one link less and one more", 0o444, false),
-            ("one link more, and somebody may write it", 0o644, true),
+            ("one link more, and somebody may write it", 0o644, matches!(question, Question::File(_))),
             ("one link less, and somebody may write it", 0o644, false),
             ("another write time", 0o444, false),
             ("another file", 0o444, false),
@@ -801,13 +804,12 @@ fn a_file_that_got_or_lost_a_link_while_the_unit_ran() {
             scratch.drive(&mut plugin);
             let complete = scratch.store().records("u")[0].complete.clone();
             let has_changed = matches!(&complete, Complete::No(one) if one.why.contains("changed while it ran"));
-            assert_eq!(
-                (complete == Complete::Yes, has_changed),
-                (is_kept, !is_kept),
-                "{question:?} {what}: {complete:?}"
-            );
+            if (complete == Complete::Yes, has_changed) != (is_kept, !is_kept) {
+                wrong.push(format!("{question:?} {what}: {complete:?}"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
