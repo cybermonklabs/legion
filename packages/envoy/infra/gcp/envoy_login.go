@@ -140,9 +140,6 @@ func envoyLoginSeededInput(args *EnvoyLoginArgs) (string, bool) {
 	if r := args.ProgramRecords; r != nil {
 		fields = append(fields, field{"programRecords.configMapName", r.ConfigMapName}, field{"programRecords.key", r.Key})
 	}
-	for i, namespace := range args.RoutesNamespaces {
-		fields = append(fields, field{fmt.Sprintf("routesNamespaces[%d]", i), namespace})
-	}
 	for i, namespace := range args.MetricsNamespaces {
 		fields = append(fields, field{fmt.Sprintf("metricsNamespaces[%d]", i), namespace})
 	}
@@ -200,9 +197,6 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 		memoryExamples: "1Gi or 1024Mi",
 	}); err != nil {
 		return envoyLoginSettings{}, err
-	}
-	if args.Cipher != nil && len(args.RoutesNamespaces) == 0 {
-		return envoyLoginSettings{}, core.InputErrorf("routesNamespaces", "routesNamespaces is required with cipher: without its namespace Cipher cannot ask for the path of a session")
 	}
 	if err := checkNamespaces("routesNamespaces", args.RoutesNamespaces); err != nil {
 		return envoyLoginSettings{}, err

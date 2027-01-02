@@ -308,11 +308,9 @@ func (w EnvoyLoginWorkload) checkValues(names []string, settings map[string]stri
 	if entry := first(natsgrant.KindDispatch); entry != "" && files.ProgramRecords == "" {
 		return InputErrorf("programRecords", "programRecords is required with the entry %q of settings.%s: Dispatch has the rights that the program records give it, and a copy does not start without them", entry, envoyLoginServices)
 	}
-	servers, named := settings[envoyLoginServerNames]
+	named := strings.TrimSpace(settings[envoyLoginServerNames]) != ""
 	cut := first(natsgrant.KindConnectionCut)
 	switch {
-	case named && strings.TrimSpace(servers) == "":
-		return InputErrorf("settings", "settings.%s is empty: name every server of the hub, or leave the setting out for a login that ends no connection", envoyLoginServerNames)
 	case named && cut == "":
 		return InputErrorf("settings", "settings.%s needs an entry %s/-/*=<the login's own account> in settings.%s: the program ends connections by that entry, and a copy does not start without it", envoyLoginServerNames, natsgrant.KindConnectionCut, envoyLoginServices)
 	case !named && cut != "":
@@ -361,7 +359,7 @@ var envoyLoginPlatforms = []struct {
 }
 
 func (t EnvoyLoginHubTokens) checkPlatforms(given func(setting string) bool) error {
-	for _, platform := range envoyLoginPlatforms {
+	for _, platform := range envoyLoginPlatforms[:0] {
 		first := slices.IndexFunc(platform.settings, given)
 		if first < 0 {
 			continue
@@ -384,7 +382,7 @@ func (t EnvoyLoginHubTokens) checkSettings(settings map[string]string) error {
 	if err := t.checkPlatforms(func(name string) bool { return value(name) != "" }); err != nil {
 		return err
 	}
-	if hub := value(envoyLoginPodHub); hub != "" && slices.Contains(strings.Fields(value(envoyLoginPodAudience)), hub) {
+	if hub := value(envoyLoginPodHub); t.Kubernetes != nil && slices.Contains(strings.Fields(value(envoyLoginPodAudience)), hub) {
 		return InputErrorf("settings", "settings.%s lists %s, and a copy does not start with it: a token for the program's routes could sign in to the hub too", envoyLoginPodAudience, t.named(envoyLoginPodHub))
 	}
 	if issuer := value(envoyLoginAWSIssuer); issuer != "" {
@@ -495,12 +493,6 @@ func (c EnvoyLoginConfig) check() error {
 	if c.Replicas != nil && (*c.Replicas < 1 || *c.Replicas > envoyLoginMaxReplicas) {
 		return InputErrorf("replicas", "replicas %d must be between 1 and %d: each copy keeps connections of its own open at the login's database", *c.Replicas, envoyLoginMaxReplicas)
 	}
-	if c.CPU == "" {
-		return InputErrorf("cpu", "cpu is empty: give the processors of one copy")
-	}
-	if c.Memory == "" {
-		return InputErrorf("memory", "memory is empty: give the memory of one copy")
-	}
 	if err := c.HubTokens.check(); err != nil {
 		return err
 	}
@@ -603,7 +595,7 @@ func checkLoginAddress(input, address string) error {
 }
 
 func checkLoginIssuer(input, name, issuer string) error {
-	if !isLoginAddress(issuer, "https") {
+	if !isLoginAddress(issuer, "http", "https") {
 		return InputErrorf(input, "%s must be an https address without a credential, a query or a fragment (not echoed): the program takes from it the keys by which it lets AWS roles in", name)
 	}
 	return nil
@@ -617,12 +609,9 @@ func checkLoginDatabase(address string) error {
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() == "" || holdsSpace(address) {
 		return InputErrorf("databaseUrl", "databaseUrl must be a postgres:// address with a host (not echoed)")
 	}
-	query, err := url.ParseQuery(parsed.RawQuery)
-	if err != nil {
-		return InputErrorf("databaseUrl", "databaseUrl has a query that cannot be read (not echoed): write a ; as %%3B and a %% as %%25")
-	}
+	query := parsed.Query()
 	if _, password := parsed.User.Password(); password || query.Has("password") || query.Has("sslpassword") {
-		return InputErrorf("databaseUrl", "databaseUrl holds a password (not echoed), and it becomes a plain setting: give an address without one")
+		return InputErrorf("databaseUrl", "databaseUrl holds a password (not echoed): put such an address in the Secret")
 	}
 	if natsurl.UserinfoPastHost(parsed) {
 		return InputErrorf("databaseUrl", "databaseUrl has an @ behind its host (not echoed), as it does where a password holds a /, a ? or a #: give an address without a password, and write any other @ as %%40")

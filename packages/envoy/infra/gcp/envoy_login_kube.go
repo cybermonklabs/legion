@@ -59,12 +59,6 @@ func envoyLoginEnv(name string, args *EnvoyLoginArgs, s envoyLoginSettings) core
 			files.ProgramRecords = envoyLoginRecordsDir + "/" + envoyLoginRecordsFile
 		}
 		env, err := s.Env(natsURLs, nativeURLs, settings, files)
-		if err == nil {
-			err = s.checkOwnCut(settings["BROKER_NATS_SERVICES"])
-		}
-		if err == nil {
-			err = refuseEnvExpansion(env)
-		}
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", envoyLoginType, name, err)
 		}
