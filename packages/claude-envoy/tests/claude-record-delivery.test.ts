@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { renderInbound } from "@legion/envoy-client/delivery"
+import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
@@ -674,41 +674,61 @@ test.each([
   },
 )
 
-test("a Stop does not name a message whose next sending may still run on the native path, and tells its person of this one", async () => {
-  const f = await fixture()
-  const preparing = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const told: (string | undefined)[] = []
-  const delivery = createClaudeRecordDelivery({
-    identity: new SessionIdentity(sessionId, "/tmp"),
-    runtime: () => f.runtime,
-    notifier: { notification: async () => undefined },
-    router: () => ({
-      async prepareRecorded() {
-        preparing.resolve()
-        await release.promise
-        return undefined
+test.each([
+  {
+    native: "may still run its next sending",
+    ends: async (next: DispatchDelivery) => [{ delivery: next, end: "not-known" as const }],
+    isTold: true,
+  },
+  {
+    native: "does not know whether this sending ran",
+    ends: async (next: DispatchDelivery) => [
+      { delivery: { ...next, attempt: 1 }, end: "not-known" as const },
+    ],
+    isTold: false,
+  },
+  {
+    native: "closes before it answers",
+    ends: () => Promise.reject(new Error("the session's mail is closed")),
+    isTold: true,
+  },
+])(
+  "a Stop names no message where the native path $native, and tells its person of this sending: $isTold",
+  async ({ ends, isTold }) => {
+    const f = await fixture()
+    const preparing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const told: (string | undefined)[] = []
+    const delivery = createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => f.runtime,
+      notifier: { notification: async () => undefined },
+      router: () => ({
+        async prepareRecorded() {
+          preparing.resolve()
+          await release.promise
+          return undefined
+        },
+        observe: () => undefined,
+        idle: async () => undefined,
+      }),
+      reply: async (_, { error }) => {
+        told.push(error)
       },
-      observe: () => undefined,
-      idle: async () => undefined,
-    }),
-    reply: async (_, { error }) => {
-      told.push(error)
-    },
-    stderr: () => undefined,
-  })
-  const question = renderInbound(attemptOfPost(2).raw, sessionId, subject).delivery
-  if (question === undefined) throw new Error("the next sending is no person's message")
-  const first = delivery.enqueue(attemptOfPost(1), openDelivery)
-  await preparing.promise
-  const withdrawn = delivery.markWaitingPersonMessages().finish([question.id])
-  release.resolve()
-  const onNative = Promise.resolve([{ delivery: question, end: "not-known" as const }])
-  expect(await delivery.savedWithdrawals(withdrawn, onNative)).toEqual([])
-  expect(await first).toBe(true)
-  await until("the person to hear", () => told.length > 0)
-  expect(told).toEqual([STOP_WITHDREW])
-})
+      stderr: () => undefined,
+    })
+    const question = renderInbound(attemptOfPost(2).raw, sessionId, subject).delivery
+    if (question === undefined) throw new Error("the next sending is no person's message")
+    const first = delivery.enqueue(attemptOfPost(1), openDelivery)
+    await preparing.promise
+    const withdrawn = delivery.markWaitingPersonMessages().finish([question.id])
+    release.resolve()
+    expect(await delivery.savedWithdrawals(withdrawn, ends(question))).toEqual([])
+    expect(await first).toBe(true)
+    await settled()
+    expect(told).toEqual(isTold ? [STOP_WITHDREW] : [])
+  },
+)
 
 test.each([
   ["before the Stop", -3_000, false],
