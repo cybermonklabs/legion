@@ -528,10 +528,10 @@ func suggestionKind(attrs pmdoc.MarkAttrs, id string) (string, error) {
 	kind, held := suggestion.Kind.Get()
 	if !held {
 		if value, malformed := attrs.MalformedSuggestionKind(); malformed {
-			return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
+			return "", storedMarkFault(fmt.Sprintf("suggestion mark %q kind is %T", id, value))
 		}
 		if suggestion.Kind.Present() {
-			return "", fmt.Errorf("%w: suggestion mark %q kind is <nil>", ErrDocSchema, id)
+			return "", storedMarkFault(fmt.Sprintf("suggestion mark %q kind is <nil>", id))
 		}
 		return "replace", nil
 	}
@@ -539,8 +539,12 @@ func suggestionKind(attrs pmdoc.MarkAttrs, id string) (string, error) {
 	case "replace", "delete", "insert":
 		return kind, nil
 	default:
-		return "", fmt.Errorf("%w: suggestion mark %q has kind %q", ErrDocSchema, id, kind)
+		return "", storedMarkFault(fmt.Sprintf("suggestion mark %q has kind %q", id, kind))
 	}
+}
+
+func storedMarkFault(words string) error {
+	return &storedFault{answer: fmt.Errorf("%w: %s", ErrDocSchema, words), cause: fmt.Errorf("%w: %s", pmdoc.ErrSchema, words)}
 }
 
 func (s *Service) ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error {
