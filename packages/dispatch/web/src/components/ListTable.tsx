@@ -329,7 +329,7 @@ export function NameCell({
       <div className="flex min-w-0 items-start gap-2">
         {first}
         {compact && acts.length > 0 ? (
-          <div className="-mt-2 -mr-2 -mb-1 flex shrink-0 any-pointer-coarse:min-h-11 any-pointer-coarse:items-center">
+          <div className="-mt-2 -mr-2 -mb-1 flex shrink-0 not-any-pointer-coarse:md:-mt-1 any-pointer-coarse:min-h-11 any-pointer-coarse:items-center">
             <RowActs acts={acts} />
           </div>
         ) : null}
@@ -483,7 +483,7 @@ export function ListTable<Row>({
                 }}
               >
                 {drawnActs === undefined ? undefined : (
-                  <div className="flex justify-end not-any-pointer-coarse:-my-1">
+                  <div className="flex justify-end not-any-pointer-coarse:-my-1 not-any-pointer-coarse:max-md:-my-2">
                     <RowActs acts={rowActs} />
                   </div>
                 )}

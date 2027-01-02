@@ -14,6 +14,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { badgeReachHandlers } from "../issue/badge-select";
 
 export const SHORT_PAGES = { pageSize: 5, pageSizes: [5, 25, 50] } as const;
 
@@ -79,14 +80,10 @@ export function PersonSetting({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [wanted, setWanted] = useState(false);
-  const onReach = () => setWanted(true);
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only start the people list's read when a reader reaches for the list's trigger, which is the button inside, so the wrapper needs no role of its own.
     <div
       className="-ml-2 grid grid-cols-[minmax(0,max-content)] not-any-pointer-coarse:-my-1 any-pointer-coarse:min-h-11 any-pointer-coarse:items-center"
-      onFocus={onReach}
-      onPointerEnter={onReach}
-      onTouchStart={onReach}
+      {...badgeReachHandlers(() => setWanted(true))}
     >
       <PeoplePicker
         ariaDisabled={held}
