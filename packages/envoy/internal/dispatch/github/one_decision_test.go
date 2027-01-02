@@ -14,8 +14,6 @@ import (
 
 const decisionInTheRepositoryRow = 20270102033000
 
-// Each release before this one stores a decision by one of two statements. The later form stores each
-// answer, moves its time on, and keeps the repository id where GitHub names no repository.
 const (
 	olderFormDecides = `insert into github_repository_visibility as v
 		(repository, repository_id, visibility, generation, validated_at) values ($1, $2, $3, $4, $5)
