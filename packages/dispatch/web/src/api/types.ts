@@ -20,7 +20,6 @@ export type {
   ArtifactReview,
   ArtifactReviewEventPayload,
   ArtifactText,
-  ArtifactUploadResponse,
   ArtifactVersionContent,
   ArtifactVersionText,
   ArtifactWithTrees,

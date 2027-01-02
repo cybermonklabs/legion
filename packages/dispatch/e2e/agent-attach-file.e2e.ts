@@ -77,7 +77,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
   await setLiveSessions([listedSession(sessionId, "Designer")]);
   const sends = watchWrites(page, "POST", `/api/v2/agents/${sessionId}/comments`);
   const held = Promise.withResolvers<void>();
-  await page.route(`**/api/v1/agents/${sessionId}/artifacts`, (route) => {
+  await page.route(`**/api/v2/agents/${sessionId}/artifacts`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     held.resolve();
   });

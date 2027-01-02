@@ -874,7 +874,7 @@ test("an agent's file that is opened again after two uploads of it lists each of
     spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
     spyOn(api, "uploadArtifact").mockImplementation(async () => {
       saved += 1;
-      return { artifact: file(), version: savedVersion(saved) };
+      return { artifact: documentRow(file()), version: savedVersion(saved) };
     }),
   ];
   const queryClient = pageClient();

@@ -94,8 +94,8 @@ function uploadRoute() {
     return promise;
   }
   answerRequests(
-    http.post("/api/v1/issues/CORE-1/artifacts", ({ request }) => record(request)),
-    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request)),
+    http.post("/api/v2/issues/CORE-1/artifacts", ({ request }) => record(request)),
+    http.post("/api/v2/projects/CORE/artifacts", ({ request }) => record(request)),
     http.get("/api/v2/request-keys/:key/received", () =>
       HttpResponse.json({ length: 0, received: 0 })
     )
@@ -289,7 +289,7 @@ test("P1: a paste inserts the pending picture before the request and shows its u
       expect(request).toMatchObject({
         bytes: "png",
         name: "shot.png",
-        path: "/api/v1/issues/CORE-1/artifacts",
+        path: "/api/v2/issues/CORE-1/artifacts",
       });
       await respond(request, artifactAnswer());
       await view.settled();
@@ -549,7 +549,7 @@ test.each([
     const picture = pending(file);
     fake.receive([{ file, picture }]);
     const request = await route.at(0);
-    expect(request).toMatchObject({ name, path: "/api/v1/projects/CORE/artifacts" });
+    expect(request).toMatchObject({ name, path: "/api/v2/projects/CORE/artifacts" });
     await respond(request, artifactAnswer("file"));
     await view.settled();
     expect(fake.editor.resolvedPictures).toEqual([

@@ -42,13 +42,17 @@ test("confirming the staged file uploads it with the typed summary", async () =>
       id: "artifact-1",
       issue_key: "CORE-1",
       kind: "doc",
+      latest_version: 1,
+      latest_version_at: "2026-09-11T00:00:00Z",
+      latest_version_size: null,
       name: "notes.md",
       primary: false,
       project: "CORE",
       ref_key: "CORE-1/notes-md",
       session_id: null,
       slug: "notes-md",
-      versions: [],
+      unsettled: null,
+      version_count: 1,
     },
     version: {
       authors: [{ id: "alice", kind: "user" }],
@@ -213,11 +217,11 @@ test.each([
     const last = Promise.withResolvers<never>();
     const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
       (_owner, _input, bounds) => {
-        bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+        bounds?.sent?.({ method: "POST", path: "/api/v2/issues/CORE-1/artifacts" });
         return uploadArtifact.mock.calls.length > lost
           ? last.promise
           : Promise.reject(
-              new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+              new NetworkError("/api/v2/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
             );
       }
     );
@@ -676,7 +680,7 @@ test("an upload Dispatch required a version of is told it named none, not that t
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new ApiError(400, {
+    new ApiError(428, {
       code: "PRECONDITION_REQUIRED",
       error:
         'an upload replacing document "notes.md" must name the token of the version it ' +

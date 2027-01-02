@@ -1689,7 +1689,7 @@ test("API client uploads inline artifact content as JSON and files as multipart"
   );
 
   const [inline, multipart] = stub.requests;
-  expect(inline?.path).toBe("/api/v1/issues/CORE-1/artifacts");
+  expect(inline?.path).toBe("/api/v2/issues/CORE-1/artifacts");
   expect(inline?.init?.method).toBe("POST");
   expect(JSON.parse(String(inline?.init?.body))).toEqual({
     content: "# Spec\n",
@@ -2152,7 +2152,7 @@ test("API client sends inline artifacts as JSON", async () => {
   );
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v1/issues/CORE-1/artifacts"],
+    ["POST", "/api/v2/issues/CORE-1/artifacts"],
   ]);
   expect(headersBesideThePages(stub.requests[0]?.init)).toEqual([
     ["Idempotency-Key", "upload-1"],
@@ -2459,7 +2459,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getIssueReferences("CORE-1");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["POST", "/api/v1/projects/CORE/artifacts"],
+    ["POST", "/api/v2/projects/CORE/artifacts"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
@@ -2564,7 +2564,7 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   expect(await api.getAgentArtifact("ses/1", "shot-png")).toMatchObject(shot);
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["POST", "/api/v1/agents/ses%2F1/artifacts"],
+    ["POST", "/api/v2/agents/ses%2F1/artifacts"],
     ["GET", "/api/v2/agents/ses%2F1/artifacts?slug=shot-png"],
   ]);
 });
@@ -3021,7 +3021,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v2/agents/pods?id=planner-session&id=reviewer-session"],
     ["GET", "/api/v2/known-sessions?id=planner-session&id=reviewer-session"],
     ["POST", "/api/v2/agents/planner-session/interrupts"],
-    ["POST", "/api/v1/issues/CORE-1/artifacts"],
+    ["POST", "/api/v2/issues/CORE-1/artifacts"],
     ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],

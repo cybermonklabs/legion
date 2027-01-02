@@ -934,7 +934,7 @@ test("an upload throttled to take 30 s is one attempt and lands once", async ({
   test.skip(browserName !== "chromium", "only Chromium's DevTools protocol paces a page's upload");
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A slow upload" });
-  const path = `/api/v1/issues/${issue.key}/artifacts`;
+  const path = `/api/v2/issues/${issue.key}/artifacts`;
   const bytes = 1024 * 1024;
   const alice = await asUser(browser, "alice");
   try {
@@ -1001,7 +1001,7 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
   test.setTimeout(60_000);
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A repeated upload" });
-  const path = `/api/v1/issues/${issue.key}/artifacts`;
+  const path = `/api/v2/issues/${issue.key}/artifacts`;
   const bytes = 20 * 1024 * 1024;
   const upload = test.info().outputPath("in-flight.bin");
   const alice = await asUser(browser, "alice");
@@ -1067,7 +1067,7 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
 test("a retried upload survives a reload with its file @webkit @firefox", async ({ browser }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
   const issue = await createIssue({ project: "KW", title: "A retried upload" });
-  const path = `/api/v1/issues/${issue.key}/artifacts`;
+  const path = `/api/v2/issues/${issue.key}/artifacts`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
