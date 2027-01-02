@@ -11,4 +11,4 @@
 -			passes[name] = pass{twice: true}
  			continue
  		}
- 		accounts, malformed := decodeAccountList(a)
+ 		accounts, malformed := r.accountsOf(a)

@@ -7,7 +7,7 @@
 @@ -209,13 +209,16 @@
  
  func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
- 	answers, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
+ 	answers, err := r.ask(ctx, "", r.firstQuestion(), struct{}{})
 +	if len(answers) != len(r.o.Servers) {
 +		return nil, fmt.Errorf("%w: %d answers to the account list for %d declared servers", ErrPartial, len(answers), len(r.o.Servers))
 +	}

@@ -68,6 +68,11 @@ The four share one module, which pins their dependency versions, and one image; 
   - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
     While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
 
+  - `internal/movecheck` says what keeps a group of roles from going to the role service, by what the NATS servers show beside the stores of both sides: their builds, the connections of the listeners, and stores that are on the wrong servers.
+    An answer that is missing, refused or unreadable is a reason against the move, and never counts as "there is none".
+    `envoy-role-service move` asks it before it starts a move, and again right before it stops the group.
+    `cmd/role-service/MOVE.md` is the operator's page for that command.
+
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
   A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.
   Its answer goes out only under `_INBOX_envoy.<kind>.<identity>[.<context>].roles.`, for a listener `_INBOX_envoy.listener.<identity>.roles.<context>.`, which nothing else uses: Dispatch's outbox counts any message elsewhere in its inbox as the stream's confirmation of a write.

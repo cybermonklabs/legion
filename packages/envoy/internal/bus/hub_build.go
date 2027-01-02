@@ -138,6 +138,7 @@ func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBui
 // nats.go reports for the connection, and its build.
 type serverINFO struct {
 	ID        string `json:"server_id"`
+	Name      string `json:"server_name"`
 	Version   string `json:"version"`
 	GitCommit string `json:"git_commit"`
 }
