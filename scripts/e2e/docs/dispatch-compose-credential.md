@@ -15,6 +15,7 @@ This small, short test uses declared binaries and one loaded image; it builds or
 It loads its one image inside its own time: Dispatch, the identity issuer, the callout hub and the staging helper all run from `//packages/envoy:dispatch_proof_image`.
 That image has the smoke image's account, user, environment and CA certificates, `envoy-dispatch`, and from the smoke image's Debian base only the shell and the few commands that the proof starts.
 It is small because the load takes its time from the proof's.
+A runner that builds beside the load can take most of a minute for it, so the target carries `exclusive`: Bazel runs it alone, after the builds and the other tests.
 `dispatch_proof_shell` in `packages/envoy/image_targets.bzl` lists what it takes from that base: the shell, `cat`, `mkdir`, `rm`, `sleep`, `stat` and `true`, the libraries that they load, and the directory `/tmp`, into which the driver copies the issuer and the hub.
 `envoy-dispatch`, the issuer and the hub are built without cgo, so they load no library of the base.
 A listed path that the base does not hold fails the image's build, which names the path.
