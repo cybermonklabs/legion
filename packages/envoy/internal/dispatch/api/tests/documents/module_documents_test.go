@@ -11,6 +11,7 @@ import (
 )
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
+	"GET /api/v2/artifacts":                                  answerListed,
 	"GET /api/v2/artifacts/{id}":                             answer410,
 	"PATCH /api/v2/artifacts/{id}":                           answer410,
 	"GET /api/v2/artifacts/{id}/events":                      answerLive,
@@ -35,6 +36,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 })
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
+	"GET /api/v2/artifacts":                                  sentAt(bothDocuments, artifactsOfItsOwner, nil),
 	"GET /api/v2/artifacts/{id}":                             byID("v2", "", nil),
 	"PATCH /api/v2/artifacts/{id}":                           byID("v2", "", rename),
 	"GET /api/v2/artifacts/{id}/events":                      byID("v2", "/events", nil),
@@ -61,6 +63,7 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 })
 
 var _ = apitest.AddRows(deletedListings, "deletedListings", map[string]deletedListing{
+	"GET /api/v2/artifacts":                {listedIn("items"), true},
 	"GET /api/v2/issues/{key}/artifacts":   {listedIn("items"), true},
 	"GET /api/v2/projects/{key}/artifacts": {listedIn("items"), true},
 })
@@ -106,3 +109,10 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 		}
 	},
 })
+
+func artifactsOfItsOwner(f *deletedFixture, s deletedSubject) string {
+	if s.artifact.IssueKey != nil {
+		return "/api/v2/artifacts?issue=" + f.issue
+	}
+	return "/api/v2/artifacts?project=" + f.project
+}
