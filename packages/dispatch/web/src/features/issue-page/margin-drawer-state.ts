@@ -10,8 +10,8 @@ import {
 import { useFollowing } from "./slots/following";
 
 interface HeldOpen {
+  readonly arrival: number;
   readonly open: boolean;
-  readonly owner: string | undefined;
 }
 
 const SHUT = "shut";
@@ -25,20 +25,27 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
     (shut) => (shut ? SHUT : "open")
   );
   const [held, setHeld] = useState<HeldOpen | undefined>(undefined);
-  const current = held !== undefined && held.owner === owner ? held : undefined;
   const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
   const readerClose = useRef<{
+    arrival: number;
     closed: boolean;
     following: string;
     owner: string | undefined;
   } | null>(null);
-  if (readerClose.current === null) readerClose.current = { closed: false, following, owner };
+  if (readerClose.current === null) {
+    readerClose.current = { arrival: 0, closed: false, following, owner };
+  }
   const visit = readerClose.current;
   if (visit.following !== following) {
     visit.following = following;
     visit.closed = false;
   }
-  visit.owner = owner;
+  if (visit.owner !== owner) {
+    visit.owner = owner;
+    visit.arrival += 1;
+  }
+  const arrival = visit.arrival;
+  const current = held?.arrival === arrival ? held : undefined;
   const open =
     owner !== undefined &&
     (current?.open ?? (wide && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
@@ -49,14 +56,14 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
       openedByCall: current?.open === true,
       page,
       setOpen: (next: boolean, cause: MarginDrawerCause) => {
-        if (visit.following !== following || visit.owner !== owner) return;
+        if (visit.following !== following || visit.arrival !== arrival) return;
         if (cause === "automatic" && next && visit.closed) return;
         if (cause === "reader") visit.closed = !next;
         if (cause === "reader" && wide) setShutWhenWide(!next);
-        setHeld({ open: next, owner });
+        setHeld({ arrival, open: next });
       },
       setPage,
     }),
-    [current, following, open, owner, page, setShutWhenWide, visit, wide]
+    [arrival, current, following, open, page, setShutWhenWide, visit, wide]
   );
 }
