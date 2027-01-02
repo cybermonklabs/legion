@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,6 +18,16 @@ import (
 func chooseThread(t *testing.T, database *store.Store, root, session string, follows bool) {
 	t.Helper()
 	storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: session, Follows: follows})
+}
+
+func linkFollow(t *testing.T, database *store.Store, ask, session string, follows bool) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('ask', $1, 'followed_by', 'session', $2, clock_timestamp(), '{"kind":"session","id":"x"}', 0, $3)
+	`, ask, session, follows); err != nil {
+		t.Fatalf("link %s's follow of ask %s: %v", session, ask, err)
+	}
 }
 
 func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
@@ -178,6 +190,45 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
 			checkSessionRecipients(t, database, tc.arrange(t, database, broker))
+		})
+	}
+}
+
+// A writer of the issue's spec hears of a question while its newest link does not leave it, whether the recipients
+// are chosen at the publish or were recorded at the commit. The same holds for the resolution of its own comment there.
+func TestASessionThatLeftAQuestionIsLeftOutOfItsComments(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	writer := model.Actor{Kind: "session", ID: "session-writer"}
+	stayer := model.Actor{Kind: "session", ID: "session-stayer"}
+	for name, recorded := range map[string]bool{"chosen at the publish": false, "recorded at the commit": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			if !recorded {
+				broker.LeaveRecipients()
+			}
+			seedIssue(t, database, "T-1", nil)
+			makePrimary(t, database, seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, stayer}))
+			left, again, other := seedAsk(t, database, "T-1", alice, "Ship it?"), seedAsk(t, database, "T-1", alice, "Ship it when?"), seedAsk(t, database, "T-1", alice, "Ship it where?")
+			for _, link := range []struct {
+				ask     string
+				follows bool
+			}{{left, true}, {left, false}, {again, false}, {again, true}} {
+				linkFollow(t, database, link.ask, writer.ID, link.follows)
+			}
+			var checks []recipientCheck
+			for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+				for ask, want := range map[string][]string{left: {stayer.ID}, again: {writer.ID, stayer.ID}, other: {writer.ID, stayer.ID}} {
+					checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: uuid.NewString(), AskID: &ask}), want: want})
+				}
+			}
+			for ask, want := range map[string][]string{left: nil, again: {writer.ID}, other: {writer.ID}} {
+				own := seedAskComment(t, database, "T-1", ask, writer)
+				checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, "comment.resolved", alice, model.Comment{ID: own, AskID: &ask}), want: want})
+			}
+			checkSessionRecipients(t, database, checks)
 		})
 	}
 }
