@@ -228,9 +228,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			if err := a.judgeGeneral(ctx, final); err != nil {
 				return Outcome{}, err
 			}
-			if refusal = a.check(final); refusal == "" && try == 0 {
-				refusal = a.leftOut(final)
-			}
+			refusal = a.check(final)
 			if refusal == "" {
 				if refused, err = a.unsupported(ctx, final); err != nil {
 					return Outcome{}, err
@@ -244,7 +242,17 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			if err := stream.flush(true); err != nil {
 				return Outcome{}, err
 			}
-			return a.finish(ctx, a.shown(final))
+			added, err := a.added(ctx, link, draft, final)
+			if err != nil {
+				return Outcome{}, err
+			}
+			if added != "" {
+				if err := a.run.Show(ctx, FrameText, TextData{Text: "\n\n" + added}); err != nil {
+					return Outcome{}, err
+				}
+				added = "\n\n" + added
+			}
+			return a.finish(ctx, a.shown(final)+added)
 		}
 		if stream.sent {
 			if err := a.run.Show(ctx, FrameReplace, ReplaceData{}); err != nil {
@@ -578,7 +586,40 @@ func (a *answer) leftOut(text string) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "it leaves out " + strings.Join(parts, "; and ") + ": add them, and keep every other sentence."
+	return strings.Join(parts, "; and ")
+}
+
+func (a *answer) added(ctx context.Context, link *linker, draft, final string) (string, error) {
+	missing := a.leftOut(final)
+	if missing == "" || !a.spare(0) {
+		return "", nil
+	}
+	input := a.input("", "") + fmt.Sprintf("\nYour answer, which the person already reads, is:\n\n%s\n\nIt leaves out %s. Write one short paragraph that comes after that answer "+
+		"and says only what it leaves out, as part of the answer: do not repeat or change what the answer says, and do not say that something was left out or added.\n", draft, missing)
+	written, err := a.run.Write(ctx, a.writerRules(), input, func(string) error { return nil })
+	var cutOff going.ProseFault
+	switch {
+	case errors.As(err, &cutOff):
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	added, safe := link.all(strings.TrimSpace(zoneTimes(written, a.given())))
+	whole := final + "\n\n" + added
+	if !safe || added == "" || a.leftOut(whole) == missing {
+		return "", nil
+	}
+	if err := a.judgeGeneral(ctx, whole); err != nil {
+		return "", err
+	}
+	if a.check(whole) != "" {
+		return "", nil
+	}
+	refused, err := a.unsupported(ctx, added)
+	if err != nil || len(refused) > 0 {
+		return "", err
+	}
+	return a.shown(added), nil
 }
 
 func (a *answer) aboutIssues() []string {

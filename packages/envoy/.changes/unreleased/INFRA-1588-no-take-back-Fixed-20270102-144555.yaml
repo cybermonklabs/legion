@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The command bar's side panel shows an answer one whole sentence or line at a time, with its
+  time links, time zones and titles already as the ended answer has them, so a passing answer
+  no longer changes words it showed. An answer that leaves out what the facts name (the issues
+  beside a count, who an issue is with, where its updates go) keeps its words and gets one added
+  paragraph with what it left out, in place of a second answer.
+time: 2027-01-02T14:45:55Z
+custom:
+  Issue: INFRA-1588

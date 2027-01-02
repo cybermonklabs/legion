@@ -282,8 +282,8 @@ func TestTheWordsOfASessionAreGivenWithTheTitleOfTheSessionThatWroteThem(t *test
 	}
 }
 
-func TestACountWhoseFewOthersTheDraftLeavesOutIsWrittenAgainOnce(t *testing.T) {
-	const first, second = "ben@example.com has 2 of all 3 issues.", "ben@example.com has 2 of all 3 issues; the other is OPS-1."
+func TestACountWhoseFewOthersTheDraftLeavesOutAreAddedAfterIt(t *testing.T) {
+	const first, second = "ben@example.com has 2 of all 3 issues.", "The other is OPS-1."
 	run := assignedRun(3)
 	const read = "/api/v2/issues?limit=200&offset=0"
 	run.reads[read] = strings.Replace(run.reads[read], "ben@example.com", "ana@example.com", 1)
@@ -293,15 +293,15 @@ func TestACountWhoseFewOthersTheDraftLeavesOutIsWrittenAgainOnce(t *testing.T) {
 	if !strings.Contains(factsOf(run), "Number of issues assigned to ben@example.com: 2. Of all 3 ") || !strings.Contains(factsOf(run), ", the other is OPS-1 (todo): give both numbers, and name it.") {
 		t.Errorf("the count and the issue it leaves out are not one fact:\n%.900s", factsOf(run))
 	}
-	if outcome.Answer != second || len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "OPS-1") {
-		t.Errorf("the answer is %q after %d drafts, want %q after the draft that left out OPS-1 is written again", outcome.Answer, len(run.inputs), second)
+	if want := first + "\n\n" + second; outcome.Answer != want || len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "It leaves out OPS-1") {
+		t.Errorf("the answer is %q after %d drafts, want %q: the draft that left out OPS-1, then a paragraph that adds it", outcome.Answer, len(run.inputs), want)
 	}
 	again := assignedRun(3)
 	again.reads[read] = strings.Replace(again.reads[read], "ben@example.com", "ana@example.com", 1)
 	again.picks = map[string]string{pickAssignee: "ben@example.com"}
 	again.written = []string{first, first}
 	if outcome := ask(t, again, "How many issues are assigned to ben@example.com?"); outcome.Answer != first || len(again.inputs) != 2 {
-		t.Errorf("a second draft that still leaves the issue out is %q after %d drafts, want it kept after two", outcome.Answer, len(again.inputs))
+		t.Errorf("a paragraph that adds nothing of what the answer leaves out gives %q after %d drafts, want the answer alone after two", outcome.Answer, len(again.inputs))
 	}
 }
 
@@ -317,19 +317,20 @@ func TestTheSubIssuesFactNamesTheFewOfEachKind(t *testing.T) {
 	}
 }
 
-func TestADraftThatLeavesOutWhoAnIssueIsWithOrWhereItsUpdatesGoIsWrittenAgainOnce(t *testing.T) {
-	const bare, whole = "[FERRY-7](1) is in progress.", "[FERRY-7](1) is in progress, with ana@example.com, and its updates go to the Planner of FERRY-7."
+func TestADraftThatLeavesOutWhoAnIssueIsWithOrWhereItsUpdatesGoGetsThemAddedAfterIt(t *testing.T) {
+	const bare, whole = "[FERRY-7](1) is in progress.", "It is with ana@example.com, and its updates go to the Planner of FERRY-7."
 	run := ferryRun(bare, whole)
 	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"key":"FERRY-7"`, `"key":"FERRY-7","assignee":"ana@example.com","route":"session:s-1"`, 1)
 	run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
 	outcome := ask(t, run, "tldr FERRY-7")
-	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "ana@example.com") || !strings.Contains(run.inputs[1], "Planner of FERRY-7") || !strings.HasPrefix(outcome.Answer, "[FERRY-7](dispatch://FERRY-7) is in progress, with ana@example.com") {
-		t.Errorf("the answer is %q after %d drafts, want the draft without who FERRY-7 is with and where its updates go written again:\n%s", outcome.Answer, len(run.inputs), run.inputs[len(run.inputs)-1])
+	want := "[FERRY-7](dispatch://FERRY-7) is in progress.\n\nIt is with ana@example.com, and its updates go to the [Planner of FERRY-7](/agents/s-1/live)."
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "ana@example.com") || !strings.Contains(run.inputs[1], "Planner of FERRY-7") || outcome.Answer != want {
+		t.Errorf("the answer is %q after %d drafts, want %q: the draft, then a paragraph with who FERRY-7 is with and where its updates go:\n%s", outcome.Answer, len(run.inputs), want, run.inputs[len(run.inputs)-1])
 	}
 	kept := ferryRun(bare, bare)
 	kept.reads["/api/v2/issues/FERRY-7"] = run.reads["/api/v2/issues/FERRY-7"]
 	kept.reads["/api/v2/agents?limit=200&sort=session_id"] = run.reads["/api/v2/agents?limit=200&sort=session_id"]
 	if outcome := ask(t, kept, "tldr FERRY-7"); outcome.Answer != "[FERRY-7](dispatch://FERRY-7) is in progress." || len(kept.inputs) != 2 {
-		t.Errorf("a second draft that still leaves them out is %q after %d drafts, want it kept after two", outcome.Answer, len(kept.inputs))
+		t.Errorf("a paragraph that adds nothing of what the answer leaves out gives %q after %d drafts, want the answer alone after two", outcome.Answer, len(kept.inputs))
 	}
 }
