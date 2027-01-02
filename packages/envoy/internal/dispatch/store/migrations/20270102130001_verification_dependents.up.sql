@@ -31,9 +31,6 @@ create function verification_pull_owners(p_repo text, p_number integer) returns 
   select h.issue_key from pull_request_heads h
   where lower(h.repo) = lower(p_repo) and h.number = p_number and h.issue_key is not null
   union
-  select b.issue_key from workflow_task_pull_requests b
-  where b.repo = lower(p_repo) and b.number = p_number
-  union
   select l.issue_key from issue_external_links l
   where lower(l.url) = 'https://github.com/' || lower(p_repo) || '/pull/' || p_number
   union
