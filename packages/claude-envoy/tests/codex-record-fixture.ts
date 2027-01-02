@@ -410,6 +410,7 @@ export function codexConversations() {
     options: {
       readonly follows?: readonly string[]
       readonly listener?: FollowListener
+      readonly registrationReply?: Promise<void>
       readonly managed?: boolean
       readonly podSession?: string
       readonly signsIn?: boolean
@@ -551,6 +552,7 @@ export function codexConversations() {
           if (failure !== undefined) return failure
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
+          if (options.registrationReply !== undefined) await options.registrationReply
           for (const topic of topics) listedFor(asking).add(topic)
           const confirmed = delivery.confirmed_gap
           if (
@@ -730,6 +732,7 @@ exit "$(cat "$call/exit")"
       transcript: Rollout,
       isFork = false,
       source: "fork" | "resume" | "startup" = "startup",
+      cwd = root,
     ): Promise<void> => {
       const started = processStarted(codexPid)
       if (started === undefined) throw new Error("this process's start cannot be read")
@@ -738,7 +741,7 @@ exit "$(cat "$call/exit")"
         codex_executable: codex,
         codex_home: home,
         codex_started: started,
-        cwd: root,
+        cwd,
         session_id: transcript.thread,
         source,
         transcript_path: transcript.path,
@@ -1235,7 +1238,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
     const runHook = async (
       argv: readonly string[],
       input: Readonly<Record<string, unknown>>,
-    ): Promise<void> => {
+    ): Promise<string> => {
       const hook = Bun.spawn([process.execPath, ...argv], {
         env: {
           HOME: root,
@@ -1244,22 +1247,36 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
           ...NO_TRANSPILER_CACHE,
         },
         stdin: new TextEncoder().encode(JSON.stringify(input)),
-        stdout: "ignore",
+        stdout: "pipe",
         stderr: "inherit",
       })
+      const printed = await new Response(hook.stdout).text()
       if ((await hook.exited) !== 0) throw new Error(`the hook ${argv.join(" ")} failed`)
+      return printed
     }
 
-    const unload = (unloaded: string): Promise<void> =>
-      runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+    const unload = async (unloaded: string): Promise<void> => {
+      await runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+    }
 
-    const sessionStart = (transcript: Rollout): Promise<void> =>
-      runHook([sessionHookEntry, "session-start"], {
+    const sessionStart = async (transcript: Rollout): Promise<void> => {
+      await runHook([sessionHookEntry, "session-start"], {
         cwd: root,
         session_id: transcript.thread,
         source: "resume",
         transcript_path: transcript.path,
       })
+    }
+
+    const promptContext = async (transcript: Rollout): Promise<string> => {
+      const printed = await runHook([promptHookEntry], {
+        session_id: transcript.thread,
+        turn_id: TURN,
+        cwd: root,
+        transcript_path: transcript.path,
+      })
+      return printed === "" ? "" : JSON.parse(printed).hookSpecificOutput.additionalContext
+    }
 
     const prompt = async (
       transcript: Rollout,
@@ -1267,12 +1284,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
     ): Promise<string | undefined> => {
       const words = "Go on in this thread."
       transcript.append(turnStartedBy(trigger))
-      await runHook([promptHookEntry], {
-        session_id: transcript.thread,
-        turn_id: TURN,
-        cwd: root,
-        transcript_path: transcript.path,
-      })
+      await promptContext(transcript)
       transcript.append(...(trigger === "queue" ? inputRows(words) : typedRows(words)), turnEnded)
       const served = await readCodexSessionRecord(codexSessionRecordFile(state, codexPid))
       if (served?.session_id === transcript.thread) running = transcript
@@ -1383,6 +1395,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       send,
       nextRun,
       nextNativeRun,
+      firstNativeInput: () => nativeRuns[0],
       cutNextAdd,
       handOver,
       nativeQueue,
@@ -1396,6 +1409,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       waitingEntries,
       postToolUse,
       prompt,
+      promptContext,
       askServer,
       callTool,
       startBeside,
