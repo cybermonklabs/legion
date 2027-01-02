@@ -196,7 +196,7 @@ func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervis
 	r.t.Helper()
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
 		Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
-		GivenEntry: given})
+		Locator: workingPane(mustClaimToken(r.t, issue, role)), GivenEntry: given})
 	if err != nil {
 		r.t.Fatalf("create the %s claim of %s: %v", role, issue, err)
 	}
@@ -344,6 +344,14 @@ func startsTo(starts []entryStartRow) []string {
 		to[i] = fmt.Sprintf("%s/%s@%s", start.row.Issue, start.request.Role, start.request.Phase)
 	}
 	return to
+}
+
+func (r *newsReconcileRig) says(start record.OutboxRow) (string, record.DeliveryNews) {
+	r.t.Helper()
+	if start.ID == 0 {
+		start.ID = enqueueID(r.t, r.pool, r.records, start)
+	}
+	return saysAtStart(r.t, r.runner, start.ID)
 }
 
 func heldItem(issue string, from int) record.DeliveryNewsItem {
@@ -557,11 +565,15 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 		t.Fatalf("the news-only starts = %v, want the one to the holder owed the opening", got)
 	}
 
-	_ = r.machine(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the news-only start: %v", err)
-	}
+	r.machine(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
+	text, news := r.says(starts[0].row)
 	for _, want := range []string{"The design gate of LEGION-600 opened", "Nothing your issue holds changed since version 4, which your phase took."} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the holder is told %q, want it to say %q", text, want)
+		}
+	}
+	if strings.Contains(text, "Sections:") || len(news.Openings) != 1 || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
+		t.Fatalf("the holder is told %q carrying %+v, want no change list, the opening and the one item", text, news)
 	}
 }
 
@@ -727,15 +739,22 @@ func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) 
 			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 				Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: own}, time.Now())
 
-			if err := r.runner.execute(r.ctx, row); err != nil {
-				t.Fatalf("run the reviewer's start: %v", err)
-			}
-			_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleReviewer))
-			if !found {
+			text, news := r.says(row)
+			if _, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleReviewer)); !found {
 				t.Fatal("the reviewer's start created no claim")
 			}
 			if !tc.recorded {
+				if text != own || len(news.Items) != 0 {
+					t.Fatalf("the reviewer is told %q carrying %+v, want its own text alone: an unrecorded pair stays owed", text, news)
+				}
 				return
+			}
+			if !strings.HasPrefix(text, own+"\n\nThe approved design of LEGION-600 changed for LEGION-600, which you hold in reviewing:") ||
+				!strings.Contains(text, "version 5, since version 4, which your phase last took") {
+				t.Fatalf("the reviewer is told %q, want its own text, a blank line, then the news the tester never took", text)
+			}
+			if news.Task != own || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
+				t.Fatalf("the reviewer's text carries %+v, want its own text and the spec from 4 to 5", news)
 			}
 		})
 	}
@@ -748,13 +767,17 @@ func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.record(reconcilePair, "")
-	_ = r.machine(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, 1)
+	r.machine(reconcileRoot, claim.RoleImplementer, supervise.StateIdle, 1)
 	const retry = "Retry the phase. Reason: the operator retried it."
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
 		Generation: 1, Phase: phase.Implementing, Entry: 1, ResendEntry: true, Task: retry}, time.Now())
 
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("run the held restart: %v", err)
+	text, news := r.says(row)
+	if !strings.HasPrefix(text, retry+"\n\n") || !strings.Contains(text, "version 5, since version 4, which your phase last took") {
+		t.Fatalf("the restart says %q, want its own text and the news after it", text)
+	}
+	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
+		t.Fatalf("the restart's text carries %+v, want the spec from 4 to 5", news)
 	}
 }
 
@@ -769,16 +792,18 @@ func TestANewsOnlyStartForAMemberWhosePhaseMovedFinishesWithoutActing(t *testing
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 		Generation: 1, Phase: phase.Reviewing, News: true}, time.Now())
 
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("run the news-only start of a phase the member left: %v", err)
-	}
+	text, _ := r.says(row)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	if text != "" || len(r.rt.Calls()) != 0 {
+		t.Fatalf("the reviewer is told %q and the runtime saw %d calls, want nothing: the start finishes without acting",
+			text, len(r.rt.Calls()))
+	}
 
 	root.Phase = phase.Reviewing
 	putOutboxIssue(t, r.pool, r.records, root)
 	seedEntryRun(t, r.pool, reconcileRoot, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("run the news-only start once the member stands in reviewing: %v", err)
+	if _, news := r.says(row); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
+		t.Fatalf("the news-only start of a member that stands in reviewing tells %+v, want the spec from 4 to 5", news)
 	}
 }
 
@@ -799,11 +824,18 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 		t.Fatalf("the news-only starts = %v, want the owning root architect's alone", got)
 	}
 
-	_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the architect's news-only start: %v", err)
-	}
+	r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+	text, news := r.says(starts[0].row)
 	for _, want := range []string{"changed for LEGION-601, which you hold in accepting:", "sign LEGION-601 off with `sign_off`"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the architect is told %q, want the holder form to say %q", text, want)
+		}
+	}
+	if strings.Contains(text, "Each issue of the tree") {
+		t.Fatalf("the architect is told %q, want no summary of the tree: the architect took the approved version", text)
+	}
+	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
+		t.Fatalf("the architect's text carries %+v, want the accepting member's item", news)
 	}
 }
 

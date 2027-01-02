@@ -91,7 +91,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 				}
 				held, found, err := st.ReadClaim(r.ctx, old.Claim)
 				if err != nil || !found || end == "failed" && held.State != supervise.StateFailed || end == "stopped" && held.State != supervise.StateQueued {
-					t.Fatalf("the %s worker must still hold the old delivery in the store: %+v, found %t, error %v", end, held, found, err)
+					t.Fatalf("the %s worker in the store is %+v, found %t, error %v", end, held, found, err)
 				}
 				wantRepo := after
 				if change == "repository correction" {
@@ -122,7 +122,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 				got := r.rt.CallsOf("Spawn")[starts:]
 				if len(got) != 1 || got[0].Spec.Repository.String() != wantRepo || r.launches(next.Attempt) != 1 {
 					worker := m.View().Claim
-					t.Fatalf("replacement %s started %d workers and has launch %d; want one worker in %s. Claim state %s, pending",
+					t.Fatalf("replacement %s started %d workers and has launch %d; want one worker in %s. Claim state %s",
 						next.Attempt, len(got), r.launches(next.Attempt), wantRepo, worker.State)
 				}
 				if len(r.rt.CallsOf("Stop")) != stops || len(r.rt.CallsOf("Release")) != releases || len(r.rt.CallsOf("Resume")) != 0 {
@@ -206,6 +206,9 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 	r.reconcile("to give each worker its task")
 	for _, l := range first {
 		machines[l.Claim].Wait()
+		if session := machines[l.Claim].Claim().Session; !slices.Equal(sessionLaunches(t, st, session), bindingsOf(l)) {
+			t.Fatalf("the session %q of worker %s holds the launches %q, want its Dispatch launch %s", session, l.Claim, sessionLaunches(t, st, session), l.BindingID)
+		}
 	}
 	if _, err := st.OpenTreeLifecycle(r.ctx, r.w.projectID, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
@@ -221,11 +224,10 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 	spawn := supervise.RequestSpawn{Claim: architect}
 	handle(m, spawn)
 	register(m, "session-architect")
-	const architectTask = "architect-original-task"
 	m.Wait()
 	savedArchitect := claimRow(architect)
 	if savedArchitect.Locator == nil || starts() != 3 {
-		t.Fatalf("architect holds %+v after %d starts, want its original task on the third process", savedArchitect, starts())
+		t.Fatalf("architect holds %+v after %d starts, want its session on the third process", savedArchitect, starts())
 	}
 	fail := func(n int) {
 		t.Helper()
@@ -333,11 +335,12 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 		t.Fatalf("after retry Dispatch lists %d tasks and the runtime started %d processes with %d resumes, want two worker tasks and three resumes after the original starts",
 			len(after.Tasks), starts(), len(resumed))
 	}
-	if c := claimRow(architect); c.Generation <= savedArchitect.Generation || c.Budgets != savedArchitect.Budgets || !slices.ContainsFunc(resumed, func(call fake.Call) bool {
-		return call.Spec.Claim == architect && call.Spec.ResumeSessionID == savedArchitect.Session &&
-			call.Spec.ResumeSessionFile == savedArchitect.SessionFile && call.Spec.AgentProgram == ""
-	}) {
-		t.Fatalf("architect recovery left %+v with resumes %+v, want its original task, session, budget, and protocol", c, resumed)
+	if c := claimRow(architect); c.Generation <= savedArchitect.Generation || c.Budgets != savedArchitect.Budgets ||
+		!slices.ContainsFunc(resumed, func(call fake.Call) bool {
+			return call.Spec.Claim == architect && call.Spec.ResumeSessionID == savedArchitect.Session &&
+				call.Spec.ResumeSessionFile == savedArchitect.SessionFile && call.Spec.AgentProgram == ""
+		}) {
+		t.Fatalf("architect recovery left %+v with resumes %+v, want its session, budget and agent program", c, resumed)
 	}
 	for _, slot := range after.Tasks {
 		old := first[slot.Key]
@@ -460,18 +463,17 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("read the original worker: found %t, error %v", found, err)
 	}
 	defer unpin()
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(old.Claim, conn)
+	sup.deps.Conns.(*fake.Conns).Register(old.Claim, fake.NewConn())
 	process := issueRig{t: t, ctx: r.ctx}
 	process.sayReady(old.Claim, machine)
-	r.reconcile("to deliver the original task to its worker")
-	testwait.Returns(t, "the original worker to receive its task", machine.Wait)
+	r.reconcile("to bind the original task to its worker")
+	testwait.Returns(t, "the original worker to take its task", machine.Wait)
 	oldSession := machine.Claim().Session
 	if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); err != nil || !allowed {
 		t.Fatalf("Dispatch did not authorize the original launch before the stop: eligible %t, error %v", allowed, err)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != old.BindingID {
-		t.Fatalf("the original worker received %+v, want its bound delivery %s once", prompts, old.BindingID)
+	if held := sessionLaunches(t, st, oldSession); !slices.Equal(held, bindingsOf(old)) {
+		t.Fatalf("the original worker's session holds the launches %q, want its own %s", held, old.BindingID)
 	}
 	if _, err := st.Pool().Exec(r.ctx, `update issues set last_dispatch_seq = $2, handed_over = true,
 		dispatch_status = 'in_progress', repo = $3, github_repo = $3, default_branch = 'main'
@@ -595,20 +597,19 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatalf("read the replacement worker: found %t, error %v", found, err)
 	}
 	defer unpinReplacement()
-	replacementConn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(replacement.Claim, replacementConn)
+	sup.deps.Conns.(*fake.Conns).Register(replacement.Claim, fake.NewConn())
 	process.sayReady(replacement.Claim, replacementMachine)
 	readRoster()
-	testwait.Returns(t, "the replacement worker to receive its task", replacementMachine.Wait)
-	if prompts := replacementConn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != replacement.BindingID {
-		t.Fatalf("the replacement received %+v, want its new binding %s once", prompts, replacement.BindingID)
-	}
-	if prompts, count := len(conn.Prompts()), len(starts()); prompts != 1 || count != 2 {
-		t.Fatalf("the original connection received %d prompts and the runtime started %d processes, want 1 prompt and 2 starts", prompts, count)
+	testwait.Returns(t, "the replacement worker to take its task", replacementMachine.Wait)
+	if len(starts()) != 2 {
+		t.Fatalf("the runtime started %d processes, want the original and its replacement", len(starts()))
 	}
 	replacementSession := replacementMachine.Claim().Session
 	if allowed, err := r.client.TaskLaunchEligible(r.ctx, replacement.TaskLaunch, replacementSession, replacement.TaskLaunchProof); err != nil || !allowed {
 		t.Fatalf("Dispatch did not authorize the replacement launch: eligible %t, error %v", allowed, err)
+	}
+	if held := sessionLaunches(t, st, replacementSession); !slices.Contains(held, replacement.BindingID) {
+		t.Fatalf("the replacement's session holds the launches %q, want its new binding %s", held, replacement.BindingID)
 	}
 	endRequests := func() (ids []int64) {
 		t.Helper()
@@ -1000,12 +1001,12 @@ func TestAStoppedTaskOpensWhileParkedAndRunsOnceAfterTheTodo(t *testing.T) {
 		t.Fatalf("the new attempt %s has launch %d and the runtime %d spawns, want one launch", resumed, n, spawns)
 	}
 	r.receive(todo)
-	r.reconcile("after a second delivery of the todo")
+	r.reconcile("after a second copy of the todo")
 	if again, current, _ := r.attempts(); current != resumed || len(again) != 2 {
-		t.Fatalf("a second delivery of the same todo left attempts %v with current %q, want only %s besides %s", again, current, resumed, original)
+		t.Fatalf("a second copy of the same todo left attempts %v with current %q, want only %s besides %s", again, current, resumed, original)
 	}
 	if n, spawns := r.launches(resumed), len(r.rt.CallsOf("Spawn")); n != 1 || spawns != 1 {
-		t.Fatalf("a second delivery of the same todo left launch %d and %d spawns, want the one launch", n, spawns)
+		t.Fatalf("a second copy of the same todo left launch %d and %d spawns, want the one launch", n, spawns)
 	}
 
 	// A second Backlog move and todo stop the started attempt and start exactly one more.
@@ -1029,9 +1030,9 @@ func TestAStoppedTaskOpensWhileParkedAndRunsOnceAfterTheTodo(t *testing.T) {
 	}
 	r.reconcile("to launch the third attempt")
 	r.receive(second)
-	r.reconcile("after a second delivery of the second todo")
+	r.reconcile("after a second copy of the second todo")
 	if again, current, _ := r.attempts(); current != third || len(again) != 3 {
-		t.Fatalf("a second delivery of the second todo left attempts %v with current %q, want only %s", again, current, third)
+		t.Fatalf("a second copy of the second todo left attempts %v with current %q, want only %s", again, current, third)
 	}
 	if n, spawns := r.launches(third), len(r.rt.CallsOf("Spawn")); n != 1 || spawns != 2 {
 		t.Fatalf("the third attempt %s has launch %d and the runtime %d spawns, want one launch each for it and %s", third, n, spawns, resumed)

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry(t *testing.T) {
+func TestTheResumeOfAnAnsweredRootReachesItsArchitectInPlaceOfAWaitingTaskOfALowerEntry(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	r.admitPass()
 	r.runStarts()
@@ -42,29 +44,31 @@ func TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry(t *
 		t.Fatalf("the answered root = %+v, want it admitted again in generation 1 on the resume's handout", got)
 	}
 	r.runStarts()
-	sent := len(r.prompts())
+
 	r.bringUp()
 
 	resume := fmt.Sprintf("A person answered your ask %s on %s", mainPathAsk, r.key)
-	prompts := r.prompts()[sent:]
-	if len(prompts) == 0 {
-		t.Fatalf("the relaunched architect was sent nothing; it holds")
+	if heard := r.heard(); len(heard) != 1 || !strings.Contains(heard[0], resume) {
+		t.Fatalf("the relaunched architect heard %q, want the resume's task alone, naming %q: the task of entry 1 waited as the root left it", heard, resume)
 	}
-	if first := prompts[0]; !strings.Contains(first.Message, resume) {
-		t.Fatalf("the relaunched architect's first prompt is %s: %q, want the resume's task naming %q", first.DeliveryID, first.Message, resume)
+	if given := r.machine().Claim().GivenEntry; given != 2 {
+		t.Fatalf("the relaunched architect was given entry %d, want the resume's 2", given)
 	}
 }
 
-func TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect(t *testing.T) {
+func TestADecisionThatAStartOfTheRunBeforeNamedIsToldToTheReadmittedArchitect(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
+	r := newMainPathRig(t)
 	r.put(r.waitingRoot())
 	ref := r.decide(mainPathAsk)
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	if kept := keptDecisions(t, r.pool, r.records, r.key); len(kept) != 1 {
-		t.Fatalf("%s keeps %#v, want %s held by", r.key, kept, ref)
+	if heard := r.heard(); len(heard) != 1 || strings.Contains(heard[0], ref) {
+		t.Fatalf("the architect heard %q, want its first task alone without %s: a catch-up tells a kept decision", heard, ref)
+	}
+	if kept := keptDecisions(t, r.pool, r.records, r.key); len(kept) != 1 || kept[0].Ref != ref {
+		t.Fatalf("%s keeps %#v, want %s, which no catch-up told yet", r.key, kept, ref)
 	}
 
 	r.park()
@@ -73,14 +77,14 @@ func TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect(t *testing.
 	r.runStarts()
 
 	kept := keptDecisions(t, r.pool, r.records, r.key)
-	if len(kept) != 1 || kept[0].Ref != ref || kept[0].HeldBy.Claim != "" || kept[0].ClaimedBy != 0 {
-		t.Fatalf("%s keeps %#v, want %s standing, neither held nor claimed, once the task that held it was retired", r.key, kept, ref)
+	if len(kept) != 1 || kept[0].Ref != ref || kept[0].HeldBy.Claim != "" {
+		t.Fatalf("%s keeps %#v, want %s standing, held by no start, once the run whose start named it ended", r.key, kept, ref)
 	}
 
-	sent := len(r.prompts())
+	before := len(r.said)
 	r.bringUp()
-	if prompts := r.prompts()[sent:]; len(prompts) == 0 {
-		t.Fatalf("the re-admitted architect was prompted %+v, want generation 2's task first", prompts)
+	if heard := r.heard()[before:]; len(heard) != 1 || !strings.Contains(heard[0], workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(heard[0], ref) {
+		t.Fatalf("the re-admitted architect heard %q, want generation 2's task alone without %s", heard, ref)
 	}
 	ready := r.machine().Claim()
 	w := &workflowRuntime{pool: r.pool, records: r.records, handlers: r.runner.handlers}
@@ -92,16 +96,21 @@ func TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect(t *testing.
 	if len(catchUps) == 0 {
 		t.Fatalf("the ready of launch %d wrote no catch-up of %s", ready.Generation, r.key)
 	}
-	catchUp := catchUps[len(catchUps)-1]
+	kept = keptDecisions(t, r.pool, r.records, r.key)
+	if len(kept) != 1 || kept[0].ClaimedBy == 0 {
+		t.Fatalf("%s keeps %#v, want %s claimed by a catch-up", r.key, kept, ref)
+	}
+	telling := slices.IndexFunc(catchUps, func(row record.OutboxRow) bool { return row.ID == kept[0].ClaimedBy })
+	if telling < 0 {
+		t.Fatalf("row %d claims %s, want one of the catch-ups %+v", kept[0].ClaimedBy, ref, catchUps)
+	}
+	catchUp := catchUps[telling]
 	payload, err := record.DecodeOutboxPayload(catchUp)
 	if err != nil {
 		t.Fatalf("decode the catch-up %d: %v", catchUp.ID, err)
 	}
 	if notice := payload.(record.Notice); notice.CatchUp == nil || !strings.Contains(notice.CatchUp.Decided, ref) {
 		t.Fatalf("the catch-up of launch %d is %#v, want it naming %s", ready.Generation, payload, ref)
-	}
-	if kept := keptDecisions(t, r.pool, r.records, r.key); len(kept) != 1 || kept[0].ClaimedBy != catchUp.ID {
-		t.Fatalf("%s keeps %#v, want %s claimed by the catch-up %d", r.key, kept, ref, catchUp.ID)
 	}
 
 	catchUp.LeaseToken = leaseOutboxRow(t, r.pool, catchUp.ID)

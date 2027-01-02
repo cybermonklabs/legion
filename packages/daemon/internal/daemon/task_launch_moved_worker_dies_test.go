@@ -170,7 +170,7 @@ func (c *movedWorkerClient) ConfirmTaskLaunch(_ context.Context, issue, attempt 
 		c.sessions[number] = binding.Session
 	}
 	return report.Confirmation{ReportWriteRoute: "reports", Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
-		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
+		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}, TaskText: boundTaskText(binding)}, nil
 }
 
 func (c *movedWorkerClient) RetireReportLaunch(_ context.Context, issue, attempt string, number uint64) (report.Retirement, error) {

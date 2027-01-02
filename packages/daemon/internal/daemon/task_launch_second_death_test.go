@@ -74,7 +74,7 @@ func (d *secondDeathDispatch) ConfirmTaskLaunch(ctx context.Context, issue, atte
 		}
 	}
 	d.confirmed[number] = binding
-	return report.Confirmation{Placement: &d.placement}, nil
+	return report.Confirmation{Placement: &d.placement, TaskText: boundTaskText(binding)}, nil
 }
 
 func (d *secondDeathDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {

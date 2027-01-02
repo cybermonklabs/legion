@@ -637,7 +637,7 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, childKey).Scan(&suspendRow); err != nil {
 			t.Fatalf("read the linger's suspend row: %v", err)
 		}
-		if err := machine.StartedBy(ctx, suspendRow+1, nil); err != nil {
+		if err := machine.StartedBy(ctx, suspendRow+1); err != nil {
 			t.Fatalf("record the look's start: %v", err)
 		}
 		run("the linger's suspend, superseded by the look's start")

@@ -149,7 +149,8 @@ func (r *podUpdateRig) deliveredInATurn(role claim.Role, id, task string) {
 	testwait.Eventually(r.t, "the "+string(role)+"'s task to reach its connection", func() bool { return len(conn.Prompts()) == before+1 })
 	r.handle(role, supervise.StreamTurnStart{Claim: token})
 	if c := r.claimOf(role); c.State != supervise.StateWorking {
-		r.t.Fatalf("the %s is %s holding, want it in a turn of %s", role, c.State, id)
+		r.t.Fatalf("the %s is %s, want it in a turn of %s",
+			role, c.State, id)
 	}
 }
 

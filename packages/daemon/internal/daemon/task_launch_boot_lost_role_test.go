@@ -212,6 +212,6 @@ func (*bootRoleDispatch) WorkflowSnapshot(context.Context, string) (dispatch.Wor
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
-func (*bootRoleDispatch) ConfirmTaskLaunch(_ context.Context, issue, _ string, _ uint64, _ report.Binding) (report.Confirmation, error) {
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+func (*bootRoleDispatch) ConfirmTaskLaunch(_ context.Context, issue, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}, TaskText: boundTaskText(binding)}, nil
 }

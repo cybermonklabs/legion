@@ -80,8 +80,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn := fake.NewConn()
-			r.conns.Register(worker, conn)
+			r.conns.Register(worker, fake.NewConn())
 			issuePlace := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 			priorTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: firstModel, Repository: repo}
 			spawn := withTaskLaunch(ctx, taskLaunchSpec{Definition: priorTask, Placement: issuePlace})
@@ -90,7 +89,8 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			r.sayReady(worker, prior)
 			held := prior.Claim()
-			if held.State != supervise.StateReady || held.Session == "" || held.Locator == nil || held.WorkingRepository == nil || held.WorkingRepository.String() != repo {
+			if held.State != supervise.StateReady || held.Session == "" || held.Locator == nil || held.WorkingRepository == nil ||
+				held.WorkingRepository.String() != repo {
 				t.Fatalf("existing worker must be ready, registered, and free in %s: %+v", repo, held)
 			}
 			spawns := r.rt.CallsOf("Spawn")
@@ -147,8 +147,8 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("task never reached exact confirmation")
 			}
-			if spawns, stops := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")); spawns != 1 || stops != 0 || len(conn.Prompts()) != 0 {
-				t.Errorf("before confirmation: %d starts, %d stops, %d prompts; want only the prior process and no side effects", spawns, stops, len(conn.Prompts()))
+			if spawns, stops := len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")); spawns != 1 || stops != 0 {
+				t.Errorf("before confirmation: %d starts and %d stops; want only the prior process and no side effects", spawns, stops)
 			}
 			saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 			if err != nil || !found || saved.BindingID != binding.BindingID || saved.Launch != 1 || saved.ProcessGeneration != 0 || saved.Session != "" {
@@ -173,7 +173,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 				view := prior.Claim()
 				if !errors.Is(err, io.ErrUnexpectedEOF) || view.Generation != held.Generation || view.Session != held.Session ||
 					view.Locator == nil || view.Locator.Incarnation != held.Locator.Incarnation || len(r.rt.CallsOf("Stop")) != 0 ||
-					len(r.rt.CallsOf("Spawn")) != 1 || len(conn.Prompts()) != 0 {
+					len(r.rt.CallsOf("Spawn")) != 1 {
 					t.Fatalf("unconfirmed replacement changed the old process: err %v, session %q generation %d, starts %d, stops %d",
 						err, view.Session, view.Generation, len(r.rt.CallsOf("Spawn")), len(r.rt.CallsOf("Stop")))
 				}
@@ -182,18 +182,17 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			testwait.Returns(t, "the worker delivery to settle", prior.Wait)
+			testwait.Returns(t, "the launch to settle", prior.Wait)
 			bound, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 			if err != nil || !found || bound.BindingID != saved.BindingID || bound.Launch != saved.Launch {
 				t.Fatalf("the opened launch changed exact receipt identity: before %+v, after %+v, found %t, err %v", saved, bound, found, err)
 			}
 			if tc.reuse {
 				view := prior.Claim()
-				prompts := conn.Prompts()
 				if bound.Session != held.Session || bound.ProcessGeneration != held.Generation || view.Locator == nil ||
 					view.Locator.Incarnation != held.Locator.Incarnation || len(r.rt.CallsOf("Stop")) != 0 ||
-					len(r.rt.CallsOf("Spawn")) != 1 || len(prompts) != 1 || prompts[0].DeliveryID != bound.BindingID {
-					t.Fatalf("compatible session did not receive its exact launch on the original process: launch %+v, claim %+v, prompts %d", bound, view, len(conn.Prompts()))
+					len(r.rt.CallsOf("Spawn")) != 1 {
+					t.Fatalf("compatible session did not receive its exact launch on the original process: launch %+v, claim %+v", bound, view)
 				}
 				return
 			}
@@ -201,9 +200,9 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			stops, probes := r.rt.CallsOf("Stop"), r.rt.CallsOf("Probe")
 			view := prior.Claim()
 			if bound.Session != "" || bound.Claim != held.Token || bound.ProcessGeneration <= held.Generation ||
-				view.Session != "" || view.Abandoned.Session != held.Session || len(conn.Prompts()) != 0 {
-				t.Errorf("the old session received new work or was not replaced: launch session %q generation %d, prior %q generation %d, abandoned %q, prompts %d",
-					bound.Session, bound.ProcessGeneration, held.Session, held.Generation, view.Abandoned.Session, len(conn.Prompts()))
+				view.Session != "" || view.Abandoned.Session != held.Session {
+				t.Errorf("the old session received new work or was not replaced: launch session %q generation %d, prior %q generation %d, abandoned %q",
+					bound.Session, bound.ProcessGeneration, held.Session, held.Generation, view.Abandoned.Session)
 			}
 			if len(stops) != 1 || stops[0].Locator.Claim != held.Token || stops[0].Locator.Incarnation != held.Locator.Incarnation ||
 				len(probes) != 1 || probes[0].Locator.Claim != held.Token || probes[0].Locator.Incarnation != held.Locator.Incarnation || len(spawns) != 2 ||
@@ -225,8 +224,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 
 			const freshSession = "ses-fresh-implementer"
-			fresh := fake.NewConn()
-			r.conns.Register(worker, fresh)
+			r.conns.Register(worker, fake.NewConn())
 			if err := prior.Handle(ctx, supervise.RequestRegister{Claim: worker, Generation: bound.ProcessGeneration, Session: freshSession,
 				SessionFile: "/sessions/fresh.jsonl"}); err != nil {
 				t.Fatalf("register the replacement: %v", err)
@@ -238,14 +236,13 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Returns(t, "the replacement delivery to settle", prior.Wait)
+			testwait.Returns(t, "the replacement's launch to settle", prior.Wait)
 			current, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
-			prompts := fresh.Prompts()
 			if err != nil || !found || current.BindingID != bound.BindingID || current.Launch != bound.Launch ||
 				current.ProcessGeneration != bound.ProcessGeneration || current.Session != freshSession ||
-				len(prompts) != 1 || prompts[0].DeliveryID != current.BindingID || len(conn.Prompts()) != 0 || len(r.rt.CallsOf("Spawn")) != 2 {
-				t.Fatalf("the new session did not receive the same confirmed launch: before %+v, after %+v, err %v, old/fresh prompts %d/%d",
-					bound, current, err, len(conn.Prompts()), len(fresh.Prompts()))
+				len(r.rt.CallsOf("Spawn")) != 2 {
+				t.Fatalf("the new session did not receive the same confirmed launch: before %+v, after %+v, err %v",
+					bound, current, err)
 			}
 		})
 	}
@@ -429,7 +426,7 @@ func TestATaskThatNeedsAnotherSessionDoesNotStartInTheSessionAnEndKept(t *testin
 }
 
 // TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn gives one agent tasks of two roles on one model. A
-// session keeps the prompt and the GitHub App of the role that it started with, so a task of another role starts a
+// session keeps the role text and the GitHub App of the role that it started with, so a task of another role starts a
 // fresh one. A joiner task runs as an implementer, and an owner task of the architect runs as the architect.
 func TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn(t *testing.T) {
 	t.Parallel()
@@ -461,15 +458,19 @@ func TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn(t *testing.T) 
 				}
 				testwait.Returns(t, "the stop to settle", g.m.Wait)
 			}
-			mark, stops, prompts := movedTaskMark(g.r.rt), len(g.r.rt.CallsOf("Stop")), len(g.conn.Prompts())
+			mark, stops := movedTaskMark(g.r.rt), len(g.r.rt.CallsOf("Stop"))
 			const attempt = "8c0d6e1e-4f0b-4b8a-9d11-5a1f4d0a7e21"
 			team := g.take(tc.next.ID, attempt)
 			g.pass(team, tc.next.ID, attempt, tc.next, nil, g.previous)
 			starts, stopped, now := movedTaskStarts(g.r.rt, mark), len(g.r.rt.CallsOf("Stop"))-stops, g.m.Claim()
+			launched, found, err := g.st.LatestTaskLaunch(g.ctx, custodyTestIssue, tc.next.ID, attempt)
+			if err != nil || !found {
+				t.Fatalf("the launch of the %s task %s: found %t, %v", tc.next.Role, tc.next.ID, found, err)
+			}
 			if tc.reuse {
-				if len(starts) != 0 || stopped != 0 || len(g.conn.Prompts()) != prompts+1 || now.Session != held.Session || now.Role != tc.want {
-					t.Fatalf("the %s task %s started %s and stopped %d processes, and the session %q got %d prompts; want the ready session %q of role %s to take it, with nothing started or stopped",
-						tc.next.Role, tc.next.ID, roleSessionStarts(starts), stopped, now.Session, len(g.conn.Prompts())-prompts, held.Session, tc.want)
+				if len(starts) != 0 || stopped != 0 || launched.Session != held.Session || now.Session != held.Session || now.Role != tc.want {
+					t.Fatalf("the %s task %s started %s and stopped %d processes, and bound it to the session %q of the worker in %q; want the ready session %q of role %s to take it, with nothing started or stopped",
+						tc.next.Role, tc.next.ID, roleSessionStarts(starts), stopped, launched.Session, now.Session, held.Session, tc.want)
 				}
 				return
 			}
@@ -478,9 +479,9 @@ func TestATaskOfAnotherRoleOfTheSameAgentStartsInASessionOfItsOwn(t *testing.T) 
 				wantStops = 0
 			}
 			if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Role != tc.want || starts[0].Spec.ResumeSessionID != "" ||
-				starts[0].Spec.ResumeSessionFile != "" || starts[0].Spec.ResumeSession != "" || stopped != wantStops || len(g.conn.Prompts()) != prompts {
-				t.Fatalf("the %s task after the session %q of role %s started %s, stopped %d processes and gave that session %d prompts; want one fresh Spawn as role %s, %d stops and no prompt",
-					tc.next.Role, held.Session, held.Role, roleSessionStarts(starts), stopped, len(g.conn.Prompts())-prompts, tc.want, wantStops)
+				starts[0].Spec.ResumeSessionFile != "" || starts[0].Spec.ResumeSession != "" || stopped != wantStops || launched.Session == held.Session {
+				t.Fatalf("the %s task after the session %q of role %s started %s, stopped %d processes and bound the launch to the session %q; want one fresh Spawn as role %s, %d stops and no launch on that session",
+					tc.next.Role, held.Session, held.Role, roleSessionStarts(starts), stopped, launched.Session, tc.want, wantStops)
 			}
 			if now.Role != tc.want || now.Abandoned.Session != held.Session {
 				t.Fatalf("after the fresh start the claim runs as role %s and abandoned session %q, want role %s and session %q abandoned",
@@ -685,7 +686,7 @@ func TestATaskOfAnotherRoleOnAWorkerWithNoSessionStartsInItsOwnRole(t *testing.T
 				t.Fatalf("the pass spawned %d processes (%+v), want one of %s", len(spawns), spawns, worker)
 			}
 			if got := spawns[0].Spec.Role; got != claim.RolePlanner {
-				t.Fatalf("the task of role %s started as role %s, with that role's prompt and GitHub App; want %s", claim.RolePlanner, got, claim.RolePlanner)
+				t.Fatalf("the task of role %s started as role %s, with that role's text and GitHub App; want %s", claim.RolePlanner, got, claim.RolePlanner)
 			}
 		})
 	}
@@ -713,7 +714,6 @@ type roleSessionRig struct {
 	r        *issueRig
 	m        *supervise.Machine
 	worker   claim.Token
-	conn     *fake.Conn
 	place    report.Placement
 	previous dispatch.WorkflowAttempt
 	w        *workflowRuntime
@@ -738,8 +738,7 @@ func newRoleSessionRig(t *testing.T, agent string, role claim.Role, first dispat
 		Tree: custodyTestIssue, Role: role, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
-	g.conn = fake.NewConn()
-	g.r.conns.Register(g.worker, g.conn)
+	g.r.conns.Register(g.worker, fake.NewConn())
 	if err := g.m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: first, Placement: g.place}), supervise.RequestSpawn{Claim: g.worker}); err != nil {
 		t.Fatal(err)
 	}
@@ -789,7 +788,7 @@ func (c *roleTaskConfirmation) ConfirmTaskLaunch(_ context.Context, issue, _ str
 	if issue != custodyTestIssue || binding.BindingID == "" || binding.TeamRun == "" {
 		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
 	}
-	return report.Confirmation{Placement: &c.placement}, nil
+	return report.Confirmation{Placement: &c.placement, TaskText: boundTaskText(binding)}, nil
 }
 
 func TestALaunchWhoseConfirmedSessionTheDaemonDidNotRecordResumesThatSession(t *testing.T) {
@@ -840,8 +839,7 @@ func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	r.conns.Register(worker, conn)
+	r.conns.Register(worker, fake.NewConn())
 	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 	prior := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
 	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: prior, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
@@ -865,14 +863,13 @@ func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) 
 	ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob, log: quietLogger()}
 
-	prompts := len(conn.Prompts())
 	lost := w.launchSelectedTask(ctx, snapshot, slot)
 	testwait.Returns(t, "the launch whose answer was lost to settle", m.Wait)
 	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 	if !errors.Is(lost, io.ErrUnexpectedEOF) || err != nil || !found || saved.Launch != 1 || saved.Session != "" || saved.ProcessGeneration != 0 ||
-		client.binding.BindingID != saved.BindingID || client.binding.Session != held.Session || len(conn.Prompts()) != prompts {
-		t.Fatalf("lost answer: %v, local launch %+v (found %t, %v), Dispatch binding %+v, new prompts %d",
-			lost, saved, found, err, client.binding, len(conn.Prompts())-prompts)
+		client.binding.BindingID != saved.BindingID || client.binding.Session != held.Session {
+		t.Fatalf("lost answer: %v, local launch %+v (found %t, %v), Dispatch binding %+v",
+			lost, saved, found, err, client.binding)
 	}
 	if !tc.alive {
 		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -893,7 +890,8 @@ func testRetryAfterLostTaskConfirmation(t *testing.T, tc lostConfirmationRetry) 
 		c := m.Claim()
 		issues, err := st.TaskRetryIssues(ctx, c.Token)
 		if err != nil || !slices.Contains(issues, snapshot.Issue) {
-			t.Fatalf("retry discovery: issues %v, pending, error %v; want its issue with no bound delivery", issues, err)
+			t.Fatalf("retry discovery: issues %v, error %v; want its issue",
+				issues, err)
 		}
 		if tc.alive {
 			err := m.Handle(ctx, supervise.RequestAskedRetry{Claim: worker, FreshSession: true, By: supervise.AskedByOperator})
@@ -1143,7 +1141,7 @@ func (c *holdReuseConfirmation) ConfirmTaskLaunch(ctx context.Context, issue, at
 		if c.failure != nil {
 			return report.Confirmation{}, c.failure
 		}
-		return report.Confirmation{Placement: &c.placement}, nil
+		return report.Confirmation{Placement: &c.placement, TaskText: boundTaskText(binding)}, nil
 	case <-ctx.Done():
 		return report.Confirmation{}, ctx.Err()
 	}

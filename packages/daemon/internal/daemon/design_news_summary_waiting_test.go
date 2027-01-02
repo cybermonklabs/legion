@@ -59,14 +59,17 @@ func TestTheRootArchitectsSummarySaysAMemberWaitsWhileItsSubArchitectHoldsAnUnta
 				t.Fatalf("the news-only starts = %v, want the root architect's summary", startsTo(starts))
 			}
 
-			_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
-			if err := r.runner.execute(r.ctx, summary.row); err != nil {
-				t.Fatalf("run the root architect's news-only start: %v", err)
-			}
+			r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+			text, _ := r.says(summary.row)
 			const prefix = "- LEGION-602, in accepting: "
 			var line string
+			for _, candidate := range strings.Split(text, "\n") {
+				if strings.HasPrefix(candidate, prefix) {
+					line = candidate
+				}
+			}
 			if line == "" {
-				t.Fatalf("the root architect's summary =, want a line for LEGION-602")
+				t.Fatalf("the root architect's summary = %q, want a line for LEGION-602", text)
 			}
 			if tells := strings.Contains(line, "a task tells"); tells != tc.confirmed {
 				t.Fatalf("the summary's line for LEGION-602 = %q, want it to say a task tells it now: %t", line, tc.confirmed)

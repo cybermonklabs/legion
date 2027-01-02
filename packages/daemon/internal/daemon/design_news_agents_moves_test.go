@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
@@ -259,9 +258,10 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 			t.Fatalf("the reviewer's start rows = %d, want the one the tester's completion wrote", len(got))
 		}
 		machine, _ := r.connect(pathRoot, claim.RoleReviewer)
+		r.hears(pathRoot, claim.RoleReviewer)
 		r.startTurn(machine)
 		endTurn(r.ctx, t, machine, mustClaimToken(t, pathRoot, claim.RoleReviewer))
-		r.wantTold("after the reviewer's turn took version 5", pathRoot, record.AudienceHolder, 5, false)
+		r.wantTold("once the reviewer was told version 5", pathRoot, record.AudienceHolder, 5, false)
 
 		r.requestChanges(pathRoot)
 		issue := readIssue(t, r.pool, pathRoot)
@@ -365,27 +365,25 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	if got, want := startsTo(starts), []string{reconcileRoot + "/checker@step", reconcileRoot + "/critic@step"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the news-only starts = %v, want %v: one for each agent owed the news", got, want)
 	}
-	machines := map[claim.Agent]*supervise.Machine{}
-	for i, agent := range []claim.Agent{"p", "q"} {
+	for _, agent := range []claim.Agent{"p", "q"} {
 		role := map[claim.Agent]claim.Role{"p": "checker", "q": "critic"}[agent]
-		machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
+		if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: role, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
-			GivenEntry: 1})
-		if err != nil {
+			Locator: workingPane(tokens[agent]), GivenEntry: 1}); err != nil {
 			t.Fatalf("create the claim of %s: %v", agent, err)
 		}
-		machines[agent] = machine
-		if err := r.runner.execute(r.ctx, starts[i].row); err != nil {
-			t.Fatalf("run %s's news-only start: %v", agent, err)
-		}
+	}
+	if _, news := r.says(starts[1].row); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("q")}) {
+		t.Fatalf("q is told %+v, want the spec from 4 to 5 on q's record", news.Items)
 	}
 
 	r.enter(reconcileRoot, "p", "ses-p", "")
-	_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
-		log: quietLogger()}
-	_ = machines["p"].Claim()
 	r.wantRecord("after p's retry", reconcileRoot, "p", 4)
 	r.wantRecord("after p's retry", reconcileRoot, "q", 5)
+	if _, news := r.says(starts[0].row); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{agentItem("p")}) {
+		t.Fatalf("p is told %+v after its retry, want the spec from 4 to 5 on p's record: q took it, p did not", news.Items)
+	}
+	r.wantRecord("once p was told", reconcileRoot, "p", 5)
 }
 
 func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) {
@@ -399,7 +397,7 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	r.enter(reconcileChild, reviewer, "ses-reviewer", "")
 	r.enter(reconcileChild, accepting, "", reviewer)
 	r.record(reconcilePair, "")
-	_ = r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -408,12 +406,13 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	if got := startsTo(starts); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
 		t.Fatalf("the news-only starts = %v, want the root architect's one", got)
 	}
-	_ = r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the root architect's news-only start: %v", err)
-	}
+	r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
+
 	want := heldItem(reconcileChild, 4)
 	want.Agent = accepting
-	r.wantRecord("after the root architect's turn", reconcileChild, accepting, 5)
-	r.wantRecord("after the root architect's turn", reconcileChild, reviewer, 4)
+	if _, news := r.says(starts[0].row); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{want}) {
+		t.Fatalf("the root architect is told %+v, want the child's spec from 4 to 5 on its accepting step's agent's record", news.Items)
+	}
+	r.wantRecord("once the root architect was told", reconcileChild, accepting, 5)
+	r.wantRecord("once the root architect was told", reconcileChild, reviewer, 4)
 }

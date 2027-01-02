@@ -710,7 +710,7 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
 	if c := r.claim(G); c.State != supervise.StateIdle {
-		t.Fatalf("G after its turn's end = %s holding, want idle holding outbox:201 until its result comes",
+		t.Fatalf("G after its turn's end = %s, want idle holding outbox:201 until its result comes",
 			c.State)
 	}
 

@@ -128,7 +128,7 @@ func TestAPauseStopOwesItsWorkerALaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconf
 				r.eventually(fmt.Sprintf("%s to record a process", worker.Token), func() bool { return r.claim(worker.Token).Locator != nil })
 				c := r.claim(worker.Token)
 				if c.Locator == nil || c.DeathCharged {
-					t.Fatalf("before the pause %s is %s with process %v, death charged %t and task; want it up as seeded, with task: the case's own premise",
+					t.Fatalf("before the pause %s is %s with process %v, death charged %t; want it up as seeded: the case's own premise",
 						worker.Token, c.State, c.Locator != nil, c.DeathCharged)
 				}
 				pause = r.pauseProject().ID

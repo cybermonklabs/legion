@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -16,17 +15,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const newsModelLatest = 40
 
+const (
+	newsModelClears    = 3
+	newsModelHandovers = 2
+)
+
+func reviewerStarts(row pathRow) bool { return startsOf(row, pathChild, claim.RoleReviewer) }
+
+func rootArchitectStarts(row pathRow) bool { return startsOf(row, pathRoot, claim.RoleArchitect) }
+
+func startsOf(row pathRow, issue string, role claim.Role) bool {
+	request, ok := row.payload.(record.SuperviseRequest)
+	return ok && row.issue == issue && request.Op == "start" && request.Role == role
+}
+
 func (m *newsModel) enabled() []string {
-	rev, tester := m.reviewer, m.tester
 	var ops []string
 	add := func(name string, times int) {
 		for range times {
@@ -35,124 +48,60 @@ func (m *newsModel) enabled() []string {
 	}
 	add("tick", 1)
 	add("close-and-reopen", 1)
-	add("hello", 1)
+	add("restart", 1)
 	held := m.r.observe()
 	reconciles, starts := slices.ContainsFunc(held, ofKind(record.OutboxKindDesignChanges)), slices.ContainsFunc(held, reviewerStarts)
 	if reconciles {
 		add("reconcile", 6)
+	} else if m.stepRecord().took == newsModelUnknown {
+		add("tick", 2)
 	}
 	if starts {
 		add("starts", 6)
 	}
-	if !reconciles && rev.reads().base == newsModelUnknown {
-		add("tick", 2)
+	if slices.ContainsFunc(held, rootArchitectStarts) {
+		add("architect-starts", 3)
 	}
-	prompt := rev.turn
-	if prompt == "" {
-		prompt = rev.next
-	}
-	p := m.child.prompts[prompt]
-	tells := p != nil && p.run == m.child.run && p.tells()
-	window := tester.turn != "" && m.handovers == 1 && !m.reviewed
-	stale := false
-	if tp := m.child.prompts[tester.turn]; tester.turn != "" && m.handovers == newsModelHandovers && tp != nil {
-		stale = tp.run != m.child.run
-	}
-	passed := func(row *newsModelRow, id string) bool {
-		q := row.prompts[id]
-		if id == "" || q == nil {
-			return false
+	waits := false
+	for name, a := range map[string]*newsModelAgent{"reviewer": m.reviewer, "tester": m.tester, "architect": m.architect} {
+		if a.machine == nil || supervise.IsGone(a.machine.Claim().State) || !slices.ContainsFunc(held, wordsFor(m.t, a.row.issue, a.role)) {
+			continue
 		}
-		rec := row.record(q.record)
-		return q.run == row.run && q.opening != newsModelNoOpening && q.opening != rec.openSeq && !rec.told[rec.openSeq]
+		waits = true
+		add(name+"-hears", 4)
+		if len(a.written) == 0 {
+			add(name+"-loses-a-message", 2)
+		}
 	}
-	architectOpening := false
-	if ap := m.root.prompts[m.architect.turn]; m.architect.turn != "" && ap != nil {
-		architectOpening = ap.opening != newsModelNoOpening
-	}
+	slices.Sort(ops)
 	if m.latest < newsModelLatest {
-		switch {
-		case window:
-			add("approve-changed", 1)
-			add("approve-ask-only", 1)
-		case stale:
-			add("approve-changed", 6)
-			add("approve-ask-only", 6)
-		case architectOpening, prompt != "" && tells && rev.reads().base != newsModelUnknown, prompt == "" && !reconciles && !starts:
-			add("approve-changed", 3)
-			add("approve-ask-only", 3)
-		default:
-			add("approve-changed", 1)
-			add("approve-ask-only", 1)
+		times := 1
+		if waits || !reconciles && !starts {
+			times = 3
 		}
+		add("approve-changed", times)
+		add("approve-ask-only", times)
 	}
-	if rev.next != "" && rev.turn == "" {
-		add("turn-start", 6)
-		if window {
-			add("turn-start", 6)
-		}
-	}
-	if rev.turn != "" {
-		switch {
-		case window:
-			add("result", 12)
-		case passed(m.child, rev.turn):
-			add("result", 9)
-			add("provider-error", 3)
-		case tells:
-			add("result", 3)
-			add("provider-error", 3)
-		default:
-			add("result", 6)
-			add("provider-error", 1)
-		}
-	}
-	if prompt == "" && m.architect.turn == "" {
-		add("restart", 1)
-	}
-	if m.clock.armedLadder() {
-		add("ladder", 4)
-	}
-	switch {
-	case tester.turn != "" && m.handovers == 1:
-	case m.handoverClearDue():
-		add("reenter", 4)
-		add("readmit", 4)
-	case m.clears >= newsModelClears || prompt == "":
-	default:
+	if m.clears < newsModelClears {
 		add("reenter", 1)
 		add("readmit", 1)
-		if p != nil && p.run == m.child.run && !m.decisionOnly[m.latest] &&
-			slices.ContainsFunc(p.pairs, func(l newsModelLink) bool { return l.to == m.latest }) {
-			add("readmit", 3)
-		}
 	}
-	if m.handovers < newsModelHandovers && rev.turn == "" && tester.turn == "" && m.latest+2 <= newsModelLatest {
-		add("handover", 6)
+	if m.handovers < newsModelHandovers && m.latest+2 <= newsModelLatest {
+		add("handover", 2)
+		add("handover-untold", 1)
 	}
-	if tester.turn != "" && m.handovers == 1 && m.reviewed {
-		add("tester-provider-error", 6)
-	}
-	if m.architect.turn != "" {
-		switch {
-		case passed(m.root, m.architect.turn):
-			add("root-task-result", 8)
-		case architectOpening:
-			add("root-task-result", 1)
-		default:
-			add("root-task-result", 2)
+	if a := m.architect; len(m.waiting(a)) == 0 && (a.machine == nil || !supervise.IsGone(a.machine.Claim().State)) {
+		add("root-task", 1)
+		if m.entry == 0 {
+			add("root-task", 2)
 		}
 	}
 	if a := m.architect; m.architectFaults && a.machine != nil {
-		switch architect := a.machine.Claim(); {
-		case architect.State == supervise.StateFailed:
+		switch state := a.machine.Claim().State; {
+		case state == supervise.StateFailed:
 			add("architect-retry", 2)
-		}
-		if a.next != "" && a.turn == "" {
-			add("architect-turn-start", 4)
-		}
-		if slices.ContainsFunc(held, architectNewsStarts) {
-			add("architect-starts", 3)
+		case !supervise.IsGone(state):
+			add("architect-fails", 1)
 		}
 	}
 	return ops
@@ -160,7 +109,6 @@ func (m *newsModel) enabled() []string {
 
 func (m *newsModel) do(name string) {
 	m.t.Helper()
-	rev := m.reviewer
 	switch name {
 	case "approve-changed", "approve-ask-only":
 		m.approve(name == "approve-ask-only")
@@ -171,63 +119,42 @@ func (m *newsModel) do(name string) {
 	case "reconcile":
 		m.reconcile()
 	case "tick":
-		m.entryStarts = true
 		m.ticks++
 		applyFact(m.t, m.r.pool, "controller", fmt.Sprintf("tick-%d", m.ticks), intake.ControllerTick{}, m.r.engine, m.r.admission)
 	case "starts":
-		m.entryStarts = true
 		m.r.later(time.Hour)
-		m.r.run(reviewerStarts)
-	case "turn-start":
-		m.handle(rev, supervise.StreamTurnStart{Claim: rev.token})
-		rev.turn, rev.next = rev.next, ""
-	case "result":
-		m.result(rev)
-	case "provider-error":
-		m.providerError(rev)
-	case "tester-provider-error":
-		m.providerError(m.tester)
-	case "ladder":
-		m.clock.fireLadder()
-	case "supersede":
-		_ = readIssue(m.t, m.r.pool, pathChild)
-		m.superseding = fmt.Sprintf("model:%d", m.step)
-	case "reenter", "readmit":
-		m.entryStarts = true
-		if m.handoverClearDue() {
-			m.handoverClear++
-		} else {
-			m.clears++
-		}
-		if name == "reenter" {
-			m.reenter()
-		} else {
-			m.readmit()
-		}
-	case "handover":
-		m.entryStarts = true
-		m.handover()
+		m.startReviewer()
+	case "architect-starts":
+		m.r.later(time.Hour)
+		m.startArchitect()
+	case "reviewer-hears":
+		m.hears(m.reviewer)
+	case "tester-hears":
+		m.hears(m.tester)
+	case "architect-hears":
+		m.hears(m.architect)
+	case "reviewer-loses-a-message":
+		m.losesAMessage(m.reviewer)
+	case "tester-loses-a-message":
+		m.losesAMessage(m.tester)
+	case "architect-loses-a-message":
+		m.losesAMessage(m.architect)
+	case "reenter":
+		m.clears++
+		m.reenter()
+	case "readmit":
+		m.clears++
+		m.readmit()
+	case "handover", "handover-untold":
+		m.handover(name == "handover")
 	case "restart":
 		m.restart()
-	case "hello":
-		m.handle(rev, supervise.StreamHello{Claim: rev.token, Generation: rev.machine.Claim().Generation})
-	case "fail-writes":
-		m.claims.refuse(2)
 	case "root-task":
 		m.rootTask()
-	case "root-task-result":
-		m.result(m.architect)
 	case "architect-fails":
 		m.architectFails()
 	case "architect-retry":
 		m.architectRetry()
-	case "architect-turn-start":
-		a := m.architect
-		m.handle(a, supervise.StreamTurnStart{Claim: a.token})
-		a.turn, a.next = a.next, ""
-	case "architect-starts":
-		m.r.later(time.Hour)
-		m.r.run(architectNewsStarts)
 	default:
 		m.fail("no step %q", name)
 	}
@@ -256,78 +183,19 @@ func (m *newsModel) approve(decisionOnly bool) {
 	m.opened()
 }
 
-func (m *newsModel) handoverClearDue() bool {
-	tester := m.tester
-	p := m.child.prompts[tester.turn]
-	return tester.turn != "" && m.handovers == newsModelHandovers && m.handoverClear == 0 && p != nil && p.run == m.child.run
-}
-
 func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 	m.t.Helper()
-	if err := a.machine.Handle(m.r.ctx, ev); err != nil && !errors.Is(err, errModelWrite) {
+	if err := a.machine.Handle(m.r.ctx, ev); err != nil {
 		m.fail("handle %T for the %s: %v", ev, a.name, err)
 	}
 	m.settle(a)
 }
 
-func (m *newsModel) result(a *newsModelAgent) {
-	m.t.Helper()
-	spent := m.claims.spentCount()
-	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	a.took = append(a.took, a.turn)
-	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
-		a.ranAt[a.turn] = spent
+func refuseSends(sent *string) func(context.Context, notify.Message) error {
+	return func(_ context.Context, message notify.Message) error {
+		*sent = message.Text
+		return errNewsModelSend
 	}
-	if p := a.row.prompts[a.turn]; a == m.reviewer && m.handovers == 1 && m.tester.turn != "" && p != nil && p.run == a.row.run &&
-		len(p.pairs) > 0 && !a.superseded[a.turn] {
-		m.reviewed = true
-	}
-	a.turn = ""
-}
-
-// reportTask is the agent's report of the task its launch gave it, made in the turn that ran the launch's
-// delivery under the report identity the launch's text names, and the daemon's next read of the issue's
-// tasks, which holds that report's receipt. The claim keeps a launch's delivery until that read
-// (settleTaskDelivery), and every other task waits behind it.
-func (m *newsModel) reportTask(a *newsModelAgent, ran claim.TaskLaunch) {
-	m.t.Helper()
-	held, err := m.claims.Store.TaskClaimLaunches(m.r.ctx, a.token)
-	if err != nil {
-		m.fail("read the task launches of the %s: %v", a.name, err)
-	}
-	for _, launch := range held {
-		if launch.TaskLaunch != ran {
-			continue
-		}
-		receipt := report.Receipt{ID: fmt.Sprintf("model-report-%d", m.step), Issue: launch.Issue, Run: launch.Attempt, Launch: launch.Launch,
-			Session: launch.Session, Status: report.Accepted}
-		snapshot := dispatch.WorkflowSnapshot{Issue: launch.Issue, Project: "LEGION", Open: true, Status: "in_progress",
-			Attempts: []dispatch.WorkflowAttempt{{ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true, Report: &receipt}}}
-		if err := m.taskRuntime(newsModelBoard{confirmed: &atomic.Int32{}}).settleTaskDeliveries(m.r.ctx, snapshot); err != nil &&
-			!errors.Is(err, errModelWrite) {
-			m.fail("read the report of the %s's task %s: %v", a.name, launch.Task, err)
-		}
-		m.settle(a)
-		return
-	}
-	m.fail("the %s ran task launch %+v, which the task path does not hold: %+v", a.name, ran, held)
-}
-
-func (m *newsModel) providerError(a *newsModelAgent) {
-	m.t.Helper()
-	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	a.errored[a.turn] = true
-	a.turn = ""
-}
-
-const (
-	newsModelClears    = 3
-	newsModelHandovers = 2
-)
-
-func reviewerStarts(row pathRow) bool {
-	request, ok := row.payload.(record.SuperviseRequest)
-	return ok && row.issue == pathChild && request.Op == "start" && request.Role == claim.RoleReviewer
 }
 
 func (m *newsModel) reconcile() {
@@ -338,29 +206,34 @@ func (m *newsModel) reconcile() {
 	if looks == 0 {
 		return
 	}
-	m.drain()
+	m.settled(m.stepRecord())
+	m.settled(m.root.record(""))
+}
+
+// settled is what a look does to the record of a reader: a version that the record does not know is read from the review
+// history, and approvals that changed no work are taken without a word.
+func (m *newsModel) settled(rec *newsModelRecord) {
+	if rec.took == newsModelUnknown {
+		rec.took = m.latest - 1
+	}
+	if rec.told[rec.openSeq] && m.workUnchanged(rec.took, m.latest) {
+		rec.took = m.latest
+	}
 }
 
 func (m *newsModel) clear(row *newsModelRow) {
-	row.run++
 	for _, rec := range row.records {
-		rec.written, rec.base, rec.final, rec.inherited = false, newsModelUnknown, nil, nil
-		rec.cleared, rec.told = map[int]bool{}, map[int]bool{}
-	}
-	for _, a := range row.agents {
-		a.ranAt = map[string]int{}
+		rec.written, rec.took, rec.told = false, newsModelUnknown, map[int]bool{}
 	}
 }
 
-func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
+func (m *newsModel) entered(agent claim.Agent, took int) {
 	rec := m.child.record(agent)
-	rec.written, rec.base, rec.inherited = true, base, nil
-	return rec
+	rec.written, rec.took = true, took
 }
 
 func (m *newsModel) reenterChild(holder claim.Role) {
 	m.t.Helper()
-	m.observe()
 	if child := readIssue(m.t, m.r.pool, pathChild); child.DispatchStatus != child.Status {
 		m.r.statusEvent(pathChild, child.Status)
 	}
@@ -401,7 +274,23 @@ func (m *newsModel) startReviewer() {
 	m.settle(m.reviewer)
 }
 
-func (m *newsModel) handover() {
+// startArchitect runs the starts of the root's architect, and lets the session of its first one say that it is ready.
+func (m *newsModel) startArchitect() {
+	m.t.Helper()
+	m.r.run(rootArchitectStarts)
+	a := m.architect
+	if a.machine == nil {
+		if _, started := m.r.sup.Machine(a.token); !started {
+			return
+		}
+		a.machine, _ = m.r.connect(pathRoot, claim.RoleArchitect)
+	}
+	m.settle(a)
+}
+
+// handover lets the child's tester finish its step, and its reviewer take it over: the reviewer's record starts from
+// what the tester's says, whether the tester heard the news of its start or not.
+func (m *newsModel) handover(hears bool) {
 	m.t.Helper()
 	m.handovers++
 	m.reenterChild(claim.RoleTester)
@@ -409,65 +298,37 @@ func (m *newsModel) handover() {
 	m.approve(false)
 	m.reconcile()
 	tester := m.tester
-	tester.next = ""
 	if ran := m.r.run(startOf(pathChild, claim.RoleTester, false)); len(ran) == 0 {
 		m.fail("no start of %s's tester ran after its run reached testing", pathChild)
 	}
 	if tester.machine == nil {
-		tester.machine, tester.conn = m.r.connect(pathChild, claim.RoleTester)
+		tester.machine, _ = m.r.connect(pathChild, claim.RoleTester)
 	}
 	m.settle(tester)
-	m.observeAgent(tester)
-	if tester.next == "" && m.clock.armedLadder() {
-		m.do("ladder")
-		m.observeAgent(tester)
-	}
-	if p := m.child.prompts[tester.next]; p == nil || len(p.pairs) == 0 {
-		sent := "nothing"
-		if p != nil {
-			sent = strconv.Quote(p.text)
+	took := m.child.record(claim.Agent(claim.RoleTester))
+	if hears {
+		if m.hears(tester); took.took != m.latest {
+			m.fail("the tester took version %d, want version %d told by the message of its start: the hand-over's own premise", took.took, m.latest)
 		}
-		m.fail("the tester was sent %s, want its phase task telling version %d: the hand-over's own premise", sent, m.latest)
 	}
-	m.handle(tester, supervise.StreamTurnStart{Claim: tester.token})
-	tester.turn, tester.next = tester.next, ""
 	m.r.complete(pathChild)
-	child := readIssue(m.t, m.r.pool, pathChild)
-	if child.Phase != phase.Reviewing {
+	if child := readIssue(m.t, m.r.pool, pathChild); child.Phase != phase.Reviewing {
 		m.fail("%s stands in %s after its tester completed, want reviewing", pathChild, child.Phase)
 	}
-	m.drain()
-	m.reviewerTakesTheTesters()
+	reviewer := claim.Agent(claim.RoleReviewer)
+	m.entered(reviewer, took.took)
+	fresh := m.child.record(reviewer)
+	fresh.openSeq = m.toldRows()[record.ToldKey{Issue: pathChild, Audience: record.AudienceHolder, Agent: reviewer}].Opening
+	fresh.told[fresh.openSeq] = took.told[took.openSeq]
 	m.approve(false)
 	m.reconcile()
 	m.startReviewer()
-	m.reviewed = false
 }
 
-func (m *newsModel) reviewerTakesTheTesters() {
+// readmit closes the tree and takes it up again. It gives how many launches of the running step's task the read of the
+// child's tasks confirmed.
+func (m *newsModel) readmit() int32 {
 	m.t.Helper()
-	took := m.child.record(claim.Agent(claim.RoleTester))
-	in := &newsModelInherited{told: !m.owesOpening(took, nil)}
-	in.base, _ = newsModelClosure(took.base, took.final)
-	for _, a := range m.child.agents {
-		if a.machine == nil {
-			continue
-		}
-	}
-	fresh := m.entered(claim.Agent(claim.RoleReviewer), newsModelUnknown)
-	fresh.final = slices.Clone(took.final)
-	fresh.openSeq = m.toldRows()[record.ToldKey{Issue: pathChild, Audience: record.AudienceHolder, Agent: fresh.agent}].Opening
-	in.seq = fresh.openSeq
-	fresh.inherited = in
-	fresh.start()
-	if len(in.credits) == 0 {
-		fresh.inherited = nil
-	}
-}
-
-func (m *newsModel) readmit() {
-	m.t.Helper()
-	m.observe()
 	before := readIssue(m.t, m.r.pool, pathRoot)
 	m.r.statusEvent(pathRoot, record.DoneStatus)
 	confirmOutboxNeverMerged(m.t, m.r.pool, pathRoot)
@@ -485,9 +346,9 @@ func (m *newsModel) readmit() {
 	if reads := m.readsOf(pathChild) - asked; reads != 1 {
 		m.fail("the re-admission of %s asked %d reads of %s's tasks, want the one from which its running step starts again", pathRoot, reads, pathChild)
 	}
-	m.relaunch(child.Running[0])
+	confirmed := m.relaunch(child.Running[0])
 	m.clear(m.root)
-	m.root.record("").base = m.latest
+	m.root.record("").took = m.latest
 	m.r.marks++
 	applyFact(m.t, m.r.pool, "api", fmt.Sprintf("register-%s-%d", pathDoc, m.r.marks), intake.GateRegistered{Issue: pathRoot,
 		ArtifactID: pathDoc, Version: m.latest, ApprovedVersion: m.latest, ApprovedMark: record.EventMark{Seq: m.r.marks},
@@ -495,12 +356,13 @@ func (m *newsModel) readmit() {
 	m.opened()
 	m.markOpenings(m.rows()...)
 	m.startReviewer()
+	return confirmed
 }
 
-func (m *newsModel) relaunch(step record.RunningStep) {
+func (m *newsModel) relaunch(step record.RunningStep) int32 {
 	m.t.Helper()
 	token := mustClaimToken(m.t, pathChild, step.Role)
-	held, err := m.claims.Store.TaskClaimLaunches(m.r.ctx, token)
+	held, err := m.store().TaskClaimLaunches(m.r.ctx, token)
 	if err != nil || len(held) != 1 {
 		m.fail("%s's %s holds the task launches %+v (%v), want the one its task workflow gave it", pathChild, step.Role, held, err)
 	}
@@ -522,8 +384,8 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	m.settle(worker)
 	before := worker.machine.Claim()
 	if launch.ProcessGeneration == 0 && before.Locator != nil && before.ProcessEndedAt().IsZero() {
-		if err := errors.Join(m.claims.Store.BindTaskProcess(m.r.ctx, launch, before.Generation),
-			m.claims.Store.RecordTaskSession(m.r.ctx, launch, before.Session)); err != nil {
+		if err := errors.Join(m.store().BindTaskProcess(m.r.ctx, launch, before.Generation),
+			m.store().RecordTaskSession(m.r.ctx, launch, before.Session)); err != nil {
 			m.fail("bind %s's %s to its running process: %v", pathChild, step.Role, err)
 		}
 	}
@@ -537,17 +399,15 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	m.relaunches++
 	slot := dispatch.WorkflowTaskSlot{Key: launch.Task, TeamRun: launch.TeamRun, Attempt: launch.Attempt, LaunchReady: true,
 		ReadinessRevision: m.relaunches}
-	err = m.taskRuntime(board).launchSelectedTask(m.r.ctx, snapshot, slot)
-	if err != nil && !errors.Is(err, errModelWrite) {
+	if err := m.taskRuntime(board).launchSelectedTask(m.r.ctx, snapshot, slot); err != nil {
 		m.fail("relaunch %s's %s from the read of its tasks: %v", pathChild, step.Role, err)
 	}
 	m.settle(worker)
-	_ = worker.machine.Claim()
-	_ = board.confirmed.Load()
 	if wrote := m.agentRecords(); !slices.Equal(wrote, records) {
 		m.fail("the relaunch of %s's %s from the read of its tasks left the records of the agents %v, where it found %v: only the entry of a step writes them",
 			pathChild, step.Role, wrote, records)
 	}
+	return board.confirmed.Load()
 }
 
 func (m *newsModel) agentRecords() []string {
@@ -580,8 +440,17 @@ func (b newsModelBoard) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint
 // taskRuntime is the daemon's task workflow over the model's records, claims and outbox, with board standing
 // for Dispatch.
 func (m *newsModel) taskRuntime(board newsModelBoard) *workflowRuntime {
-	return &workflowRuntime{pool: m.r.pool, bootStore: m.claims.Store, dispatch: board, dispatchProject: "LEGION",
+	return &workflowRuntime{pool: m.r.pool, bootStore: m.store(), dispatch: board, dispatchProject: "LEGION",
 		projectID: "legion", outbox: m.r.runner, records: m.r.records, engine: m.r.engine, log: quietLogger(), now: time.Now}
+}
+
+func (m *newsModel) store() *store.Store {
+	m.t.Helper()
+	st, ok := m.r.sup.deps.Store.(*store.Store)
+	if !ok {
+		m.fail("the rig's claim store is %T, want the daemon's", m.r.sup.deps.Store)
+	}
+	return st
 }
 
 func (m *newsModel) taskRead(key string) {
@@ -596,66 +465,24 @@ func (m *newsModel) readsOf(key string) int {
 	return m.reads[key]
 }
 
+// rootTask gives the root's architect a task of a later entry.
 func (m *newsModel) rootTask() {
 	m.t.Helper()
-	a := m.architect
 	m.entry = max(m.entry, rolePhaseRow(m.t, m.r.pool, pathRoot, claim.RoleArchitect).Entry) + 1
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC).Add(time.Duration(m.entry) * time.Hour)
-	stays := record.DecisionMark{Issue: pathRoot, Ref: fmt.Sprintf("dispatch://%s/ask/entry-%d-stays", pathRoot, m.entry),
-		Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at}
-	replaced := stays
-	replaced.Ref, replaced.At = fmt.Sprintf("dispatch://%s/ask/entry-%d-replaced", pathRoot, m.entry), at.Add(time.Minute)
-	keep := func(marks ...record.DecisionMark) {
-		m.r.inTx(func(tx pgx.Tx) error {
-			for _, mark := range marks {
-				if err := m.r.records.AddParkedDecision(m.r.ctx, tx, record.ParkedDecision{Issue: mark.Issue, Ref: mark.Ref,
-					Decision: mark.Decision, Actor: mark.Actor, At: mark.At}); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-	}
-	keep(stays, replaced)
-	task := fmt.Sprintf("A person decided on the tree of %s while nobody in it could hear them: %s and %s. Read each before you continue.",
-		pathRoot, stays.Ref, replaced.Ref)
+	task := fmt.Sprintf("Take up entry %d of the tree.", m.entry)
 	m.r.architectRow(m.entry, task)
-	if a.machine != nil {
-		m.handle(a, supervise.StreamTurnStart{Claim: a.token})
-	}
-	request := record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: claim.RoleArchitect, Generation: m.rootGen, Entry: m.entry, Task: task,
-		Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{stays, replaced}}}
-	mark := m.r.lastRowID()
 	m.r.inTx(func(tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(pathRoot, request, time.Now().UTC())
+		row, err := record.NewOutboxRow(pathRoot, record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: claim.RoleArchitect,
+			Generation: m.rootGen, Entry: m.entry, Task: task}, time.Now().UTC())
 		if err != nil {
 			return err
 		}
 		return m.r.records.Enqueue(m.r.ctx, tx, row)
 	})
-	if ran := m.r.run(func(row pathRow) bool {
-		start, ok := row.payload.(record.SuperviseRequest)
-		return ok && row.id > mark && row.issue == pathRoot && start.Op == "start" && start.Role == claim.RoleArchitect && start.Entry == m.entry
-	}); len(ran) != 1 {
-		m.fail("the root architect's starts of entry %d run = %d, want the one queued", m.entry, len(ran))
+	m.r.later(time.Hour)
+	if m.startArchitect(); m.architect.machine == nil {
+		m.fail("the start of entry %d of the root's architect created no claim", m.entry)
 	}
-	newer := replaced
-	newer.At = replaced.At.Add(time.Hour)
-	keep(newer)
-	if a.machine == nil {
-		a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
-		m.settle(a)
-	} else {
-		m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
-	}
-	m.observeAgent(a)
-	if a.next == "" {
-	}
-	if text := m.root.prompts[a.next].text; !strings.Contains(text, stays.Ref) || strings.Contains(text, replaced.Ref) {
-		m.fail("the root's architect's task of entry %d is %q, want it naming %s alone: the narrowing, the step's own premise", m.entry, text, stays.Ref)
-	}
-	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
-	a.turn, a.next = a.next, ""
 }
 
 func (m *newsModel) opened() {
@@ -685,39 +512,25 @@ func (m *newsModel) opened() {
 
 func (m *newsModel) restart() {
 	m.t.Helper()
-	for _, a := range m.agents() {
-	}
-	deps := m.r.sup.deps
-	m.r.sup.stop()
-	sup := newSupervisor(context.Background(), nil, "legion", "LEGION", m.t.TempDir(), quietLogger())
-	deps.Conns = fake.NewConns()
-	m.clock = &heldClock{}
-	deps.Clock = m.clock
-	sup.deps = deps
-	m.t.Cleanup(sup.stop)
-	m.r.sup, m.r.conns, m.r.runner.supervisor = sup, deps.Conns.(*fake.Conns), sup
+	m.r.restartDaemon()
 	for _, a := range m.agents() {
 		if a.machine == nil {
 			continue
 		}
-		a.machine, a.conn = m.r.reconnect(a.row.issue, a.role, a.turn != "")
-		a.seen, a.next = 0, ""
-		if supervise.IsGone(a.machine.Claim().State) {
-			continue
+		a.machine, _ = m.r.reconnect(a.row.issue, a.role, false)
+		if !supervise.IsGone(a.machine.Claim().State) {
+			m.r.hello(a.machine)
 		}
-		m.handle(a, supervise.StreamHello{Claim: a.token, Generation: a.machine.Claim().Generation})
 	}
 }
 
-var architectNewsStarts = startOf(pathRoot, claim.RoleArchitect, true)
-
-// architectFails ends a turn that ran no prompt of the daemon's with a refusal of the provider that cannot clear, which
-// fails the root's architect while it holds nothing.
+// architectFails fails the root's architect: its session name belongs to another claim.
 func (m *newsModel) architectFails() {
 	m.t.Helper()
 	a := m.architect
+	m.handle(a, supervise.SessionConflict{Claim: a.token, Reason: "the session name is another claim's"})
 	if held := a.machine.Claim(); held.State != supervise.StateFailed {
-		m.fail("the root's architect is %s (%q) after a refusal that cannot clear, want it failed", held.State, held.Failure)
+		m.fail("the root's architect is %s (%q) after the conflict of its session, want it failed", held.State, held.Failure)
 	}
 }
 
@@ -725,9 +538,9 @@ func (m *newsModel) architectFails() {
 func (m *newsModel) architectRetry() {
 	m.t.Helper()
 	a := m.architect
+	m.r.sup.deps.Clock.(*hourClock).pass(2 * time.Hour)
 	m.handle(a, supervise.RequestAskedRetry{Claim: a.token, By: supervise.AskedByOperator})
-	a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
-	a.seen, a.next = 0, ""
+	a.machine, _ = m.r.connect(pathRoot, claim.RoleArchitect)
 	m.settle(a)
 	launch := a.machine.Claim().Generation
 	applyFact(m.t, m.r.pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", a.token, launch),
@@ -736,30 +549,4 @@ func (m *newsModel) architectRetry() {
 	if held := a.machine.Claim(); supervise.IsGone(held.State) {
 		m.fail("the root's architect is %s after a person's retry, want it running", held.State)
 	}
-}
-
-// newsModelRestRounds bounds the rounds in which looks at the news run with no step from outside.
-const newsModelRestRounds = 4
-
-// rest runs the looks at the news and the starts of news that wait, with no step from outside, until no look waits: the
-// looks come to rest. A look that the end of a start queued again would go round here for ever.
-func (m *newsModel) rest() {
-	m.t.Helper()
-	news := func(row pathRow) bool {
-		request, ok := row.payload.(record.SuperviseRequest)
-		return ok && request.Op == "start" && request.News
-	}
-	for range newsModelRestRounds {
-		m.r.later(time.Hour)
-		looks := len(m.r.run(ofKind(record.OutboxKindDesignChanges)))
-		m.looks += looks
-		m.wait()
-		m.r.run(news)
-		m.wait()
-		m.observe()
-		if looks == 0 && !slices.ContainsFunc(m.r.observe(), ofKind(record.OutboxKindDesignChanges)) {
-			return
-		}
-	}
-	m.fail("the looks at the news did not come to rest in %d rounds with no step from outside: outbox %s", newsModelRestRounds, m.outboxRows())
 }

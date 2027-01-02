@@ -225,7 +225,8 @@ func TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded(t *
 			}
 			r.passWhileWorking(before.BindingID)
 			if c := r.machine.Claim(); c.State != supervise.StateWorking {
-				t.Fatalf("the agent is %s holding, want it at work on the task before", c.State)
+				t.Fatalf("the agent is %s, want it at work on the task before",
+					c.State)
 			}
 			r.report(before)
 

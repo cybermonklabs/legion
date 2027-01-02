@@ -41,7 +41,6 @@ type workingCopyRig struct {
 	sup      *supervisor
 	rt       *fake.Runtime
 	runner   *outbox
-	conn     *fake.Conn
 	token    claim.Token
 	runtime  string
 	stateDir string
@@ -79,9 +78,8 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	sup.deps.WorkingCopy = w.workingCopy
 	sup.deps.Specs = recordSpecs{read: w.recordedIssue}
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	return &workingCopyRig{t: t, ctx: ctx, pool: pool, records: records, workflow: w, sup: sup, rt: rt, conn: conn,
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	return &workingCopyRig{t: t, ctx: ctx, pool: pool, records: records, workflow: w, sup: sup, rt: rt,
 		token: token, runtime: runtimeName, stateDir: stateDir,
 		runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
@@ -147,14 +145,6 @@ func (r *workingCopyRig) start(composedOn string) entryStartRow {
 	return start
 }
 
-func (r *workingCopyRig) run(start entryStartRow) {
-	r.t.Helper()
-	if err := r.runner.execute(r.ctx, start.row); err != nil {
-		r.t.Fatalf("run the implementer's start row %d: %v", start.row.ID, err)
-	}
-	r.wait()
-}
-
 func (r *workingCopyRig) launch() {
 	r.t.Helper()
 	machine := startedClaim(r.t, r.sup, claim.RoleImplementer)
@@ -205,28 +195,24 @@ func (r *workingCopyRig) corrects() {
 	correctRecord(r.t, r.pool, r.records, workingCopyIssue, "zeta/tools", "release/v9", time.Now())
 }
 
-func (r *workingCopyRig) prompt(n int) string {
+func (r *workingCopyRig) sent(request record.SuperviseRequest) string {
 	r.t.Helper()
-	prompts := r.conn.Prompts()
-	if len(prompts) != n {
-		r.t.Fatalf("the implementer was prompted %+v, want %d prompts", prompts, n)
-	}
-	return prompts[n-1].Message
+	text, _ := saysAtStart(r.t, r.runner, enqueueID(r.t, r.pool, r.records, mustOutboxRow(r.t, workingCopyIssue, request, time.Now())))
+	r.wait()
+	return text
 }
 
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
-	_, wrong := r.line(works), r.line(other)
-	for _, read := range []struct{ what, text string }{
-		{"the prompt", sent},
-		{"the task the claim holds after it"},
-	} {
-		if strings.Contains(read.text, wrong) {
-			r.t.Fatalf("%s names the working copy %q, where its receiving process does not work:\n%s", read.what, wrong, read.text)
-		}
-		if !strings.Contains(read.text, workingCopyOwnersBlock) {
-			r.t.Fatalf("%s does not preserve the owner's fenced text %q:\n%s", read.what, workingCopyOwnersText, read.text)
-		}
+	want, wrong := r.line(works), r.line(other)
+	if workingCopyTaskOpening(sent, want) == "" {
+		r.t.Fatalf("the agent is sent a text that does not open with workspace line %q, the branch instruction, and the implementer's continue line:\n%s", want, sent)
+	}
+	if strings.Contains(sent, wrong) {
+		r.t.Fatalf("the agent is sent the working copy %q, where its process does not work:\n%s", wrong, sent)
+	}
+	if !strings.Contains(sent, workingCopyOwnersBlock) {
+		r.t.Fatalf("the sent text does not preserve the owner's fenced text %q:\n%s", workingCopyOwnersText, sent)
 	}
 }
 
@@ -240,11 +226,10 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		start := r.start(left)
 		r.corrects()
 
-		r.run(start)
-		r.wantSent(r.prompt(1), left, moved)
+		r.wantSent(r.sent(start.request), left, moved)
 
 		r.relaunch()
-		r.wantSent(r.prompt(2), moved, left)
+		r.wantSent(r.sent(start.request), moved, left)
 	})
 
 	t.Run("kubernetes: a process of the pod built from the old repository is sent that pod's workspace until it is relaunched in a new pod", func(t *testing.T) {
@@ -253,12 +238,12 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 		r.launch()
 		r.corrects()
 
-		r.run(r.start(moved))
-		r.wantSent(r.prompt(1), left, moved)
+		start := r.start(moved)
+		r.wantSent(r.sent(start.request), left, moved)
 
 		r.rt.ScriptPodRepository(r.token, moved)
 		r.relaunch()
-		r.wantSent(r.prompt(2), moved, left)
+		r.wantSent(r.sent(start.request), moved, left)
 	})
 
 	t.Run("kubernetes: a role launched into the live pod after the correction is sent that pod's workspace", func(t *testing.T) {
@@ -270,21 +255,30 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 			t.Fatalf("the launch after the correction was %+v, want one spawn built for %s: the case's own premise", spawned, moved)
 		}
 
-		r.run(r.start(moved))
-		r.wantSent(r.prompt(1), left, moved)
+		r.wantSent(r.sent(r.start(moved).request), left, moved)
 	})
 
 	t.Run("a claim that records no working repository is sent the line as composed", func(t *testing.T) {
 		r := newWorkingCopyRig(t, "tmux")
-		_ = r.start(left).request.Task
+		composed := r.start(left).request.Task
 		r.corrects()
 		earlier := supervise.Claim{Token: r.token, Project: "legion", Tree: workingCopyIssue, Issue: workingCopyIssue,
 			Role: claim.RoleImplementer, State: supervise.StateReady, Locator: &runtime.Locator{
 				Runtime: runtime.RuntimeTmux, Claim: r.token, Incarnation: "31001:900001",
 				Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%41"},
 			}}
+		task, err := r.workflow.workingCopy(r.ctx, earlier, composed)
+		if err != nil || task != composed {
+			t.Fatalf("the earlier release's claim is sent %q (error %v), want the task as composed, naming %q:\n%s",
+				task, err, r.line(left), composed)
+		}
 
 		earlier.WorkingRepository = &ghrepo.Repository{}
-		_ = r.lineOn(ghrepo.Repository{})
+		task, err = r.workflow.workingCopy(r.ctx, earlier, composed)
+		unnamed := r.lineOn(ghrepo.Repository{})
+		if want := unnamed + strings.TrimPrefix(composed, r.line(left)); err != nil || task != want {
+			t.Fatalf("a claim whose launch named no repository is sent %q (error %v), want its line to name the pane's workspace of no repository, %q:\n%s",
+				task, err, unnamed, want)
+		}
 	})
 }

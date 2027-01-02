@@ -3,7 +3,6 @@ package daemon
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -21,16 +20,10 @@ func (r *priorityWakeRig) observeOutside(c supervise.Claim) {
 	}
 }
 
-type owedWork struct {
-	token claim.Token
-	at    time.Time
-}
-
-func (r *priorityWakeRig) bootOwing(owed ...owedWork) []supervise.Claim {
+func (r *priorityWakeRig) boots() []supervise.Claim {
 	r.t.Helper()
 	r.sup.stop()
-	for i, w := range owed {
-	}
+
 	r.st = outboxTreeStore(r.t, r.pool)
 	claims, err := snapshotClaims(r.t.Context(), r.st, "legion")
 	if err != nil {
@@ -93,12 +86,7 @@ func TestARestartPlacesTheRelaunchAfterAnEndFromOutsideThePodInTheSecondQueue(t 
 	dead := r.seed(supervise.StateWorking)
 	r.observe(dead, false)
 
-	claims := r.bootOwing(
-		owedWork{early.Token, wakeOrigin.Add(-3 * time.Hour)},
-		owedWork{outside.Token, wakeOrigin.Add(-2 * time.Hour)},
-		owedWork{late.Token, wakeOrigin.Add(-time.Hour)},
-		owedWork{dead.Token, wakeOrigin.Add(-time.Minute)},
-	)
+	claims := r.boots()
 
 	i := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == outside.Token })
 	if i < 0 {
@@ -108,6 +96,8 @@ func TestARestartPlacesTheRelaunchAfterAnEndFromOutsideThePodInTheSecondQueue(t 
 		t.Fatalf("the store holds %s decided %v with the record %+v at generation %d; want the end decided from outside the pod",
 			c.Token, c.DeathCharged, c.EndedWork, c.Generation)
 	}
-	wantWakeOrder(t, r.run(4), []claim.Token{dead.Token, early.Token, outside.Token, late.Token})
+	second := []claim.Token{early.Token, outside.Token, late.Token}
+	slices.Sort(second)
+	wantWakeOrder(t, r.run(4), append([]claim.Token{dead.Token}, second...))
 	r.wantQueueLines(map[claim.Token]string{dead.Token: "message", early.Token: "other", outside.Token: "other", late.Token: "other"})
 }

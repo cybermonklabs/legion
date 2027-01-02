@@ -20,8 +20,8 @@ import (
 
 const stopReplacementAttempt = "5d0c1c3e-6f1e-4a51-9f3a-2b8f4c7d9e10"
 
-// stopReplacementPlacement is the placement Dispatch confirmed for a launch. The daemon binds a task's
-// delivery only to a ready worker whose recorded repository and place match it (task_launch.go:500,
+// stopReplacementPlacement is the placement Dispatch confirmed for a launch. The daemon binds a
+// launch only to a ready worker whose recorded repository and place match it (task_launch.go:500,
 // taskSessionPlacementMatches), so the worker's spec names that repository, as the daemon's specs do.
 var stopReplacementPlacement = report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: "acme/widgets"}
 
@@ -75,9 +75,9 @@ func stopReplacementReleases(t *testing.T, w *workflowRuntime, snapshot dispatch
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(a taskgraph.Action) bool { return a.Kind == taskgraph.Release && a.Task == "build" })
 }
 
-// checkStopReplacementDelivered readies the replacement's worker and reconciles once more, which binds the
-// replacement's delivery to the ready worker (task_launch.go:550-573): only that delivery may reach it.
-func checkStopReplacementDelivered(t *testing.T, w *workflowRuntime, r *issueRig, conn *fake.Conn, old store.SavedTaskLaunch,
+// checkStopReplacementBound readies the replacement's worker and reconciles once more, which binds the
+// replacement's launch to the ready worker (task_launch.go:550-573). The stopped task's launch has ended.
+func checkStopReplacementBound(t *testing.T, w *workflowRuntime, r *issueRig, old store.SavedTaskLaunch,
 	replaced dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) {
 	t.Helper()
 	next, found, err := w.bootStore.LatestTaskLaunch(t.Context(), custodyTestIssue, "build", stopReplacementAttempt)
@@ -85,22 +85,18 @@ func checkStopReplacementDelivered(t *testing.T, w *workflowRuntime, r *issueRig
 	if err != nil || !found || next.ProcessGeneration == 0 || !exists {
 		t.Fatalf("replacement launch %+v (found %t, claim found %t, %v) did not start", next, found, exists, err)
 	}
-	got := conn
-	if next.Claim != old.Claim {
-		got = fake.NewConn()
-		r.conns.Register(next.Claim, got)
-	}
+	r.conns.Register(next.Claim, fake.NewConn())
 	r.sayReady(next.Claim, m)
 	if err := w.launchSelectedTask(t.Context(), replaced, slot); err != nil {
-		t.Fatalf("bind the replacement's delivery to its ready worker: %v", err)
+		t.Fatalf("bind the replacement's launch to its ready worker: %v", err)
 	}
-	testwait.Returns(t, "the replacement's delivery to reach its worker", m.Wait)
-	for _, p := range append(conn.Prompts(), got.Prompts()...) {
-		if p.DeliveryID == old.BindingID {
-			t.Fatalf("the stopped task's delivery %s reached a worker after its replacement", old.BindingID)
-		}
+	testwait.Returns(t, "the replacement's launch to settle", m.Wait)
+	next, found, err = w.bootStore.LatestTaskLaunch(t.Context(), custodyTestIssue, "build", stopReplacementAttempt)
+	if err != nil || !found || next.Session == "" || next.Session != m.Claim().Session || next.EndedAt != nil {
+		t.Fatalf("the replacement launched %+v (found %t, %v), want it bound to its ready worker's session %q", next, found, err, m.Claim().Session)
 	}
-	if prompts := got.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != next.BindingID {
-		t.Fatalf("replacement worker prompts = %+v, want the one delivery of binding %s", prompts, next.BindingID)
+	stopped, err := w.bootStore.ReadTaskLaunch(t.Context(), old.TaskLaunch, old.TeamRun)
+	if err != nil || stopped.EndedAt == nil || stopped.ProcessGeneration == next.ProcessGeneration && stopped.Claim == next.Claim {
+		t.Fatalf("after its replacement the stopped task's launch is %+v (%v), want it ended and in no process of the replacement", stopped, err)
 	}
 }

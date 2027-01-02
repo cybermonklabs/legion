@@ -37,9 +37,11 @@ func TestAnOwnerStepStartOfAnEndedAcceptanceIsFinishedUnsent(t *testing.T) {
 	}
 }
 
-func TestAHeldOwnerStepTaskStandsOnlyWhileItsRunIsOpen(t *testing.T) {
+func TestTheStartOfAnOwnerStepStandsOnlyWhileItsRunIsOpen(t *testing.T) {
 	t.Parallel()
-	_ = newEndCase(t, endAtOwn, "", 2)
+	c := newEndCase(t, endAtOwn, "", 2)
+	w := &workflowRuntime{pool: c.pool, records: c.records}
+	architect := supervise.Claim{Token: c.architect, Project: "legion", Tree: c.key, Issue: c.key, Role: claim.RoleArchitect, Generation: 1}
 	run := func(starts int64) *supervise.OwnerStepRun {
 		return &supervise.OwnerStepRun{Task: "default", Kind: "step", Place: 5, Starts: starts}
 	}
@@ -52,5 +54,10 @@ func TestAHeldOwnerStepTaskStandsOnlyWhileItsRunIsOpen(t *testing.T) {
 		{"a task of run 2, which is open", run(2), true},
 		{"a task of accepting that names no run", nil, true},
 	} {
+		stands, err := w.stepStands(context.Background(), architect,
+			supervise.StartTask{Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: tc.step})
+		if err != nil || stands != tc.wants {
+			t.Fatalf("stepStands of %s = %t, %v; want %t", tc.name, stands, err, tc.wants)
+		}
 	}
 }

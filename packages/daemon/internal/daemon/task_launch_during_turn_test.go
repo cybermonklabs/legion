@@ -876,8 +876,7 @@ func TestAnAgentThatStartsAgainIsGivenItsTaskInItsFirstTurn(t *testing.T) {
 	testwait.Receive(t, "a look at the issue before the first turn", reads)
 	r.registry.Ordered(r.worker, taskway.Run{Generation: c.Generation, PodUID: turnTaskPod})
 	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: r.worker, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile,
-			PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestRegister{Claim: r.worker, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile},
 		supervise.RequestReady{Claim: r.worker, Generation: c.Generation, Session: c.Session},
 	} {
 		if err := r.machine.Handle(t.Context(), ev); err != nil {

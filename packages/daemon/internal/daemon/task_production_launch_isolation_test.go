@@ -544,7 +544,7 @@ func (d *nativeProductionLaunchDispatch) ConfirmTaskLaunch(_ context.Context, is
 		binding.Revision != "" && binding.Revision != d.placement.Revision {
 		return report.Confirmation{}, fmt.Errorf("confirmation did not name the exact fresh production launch: %+v", binding)
 	}
-	return report.Confirmation{Placement: &d.placement}, nil
+	return report.Confirmation{Placement: &d.placement, TaskText: boundTaskText(binding)}, nil
 }
 
 type heldRoundStart struct {

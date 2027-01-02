@@ -102,27 +102,6 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	return result
 }
 
-func withoutMintedPendingFields(value any, mintedID, mintedAt string) {
-	switch v := value.(type) {
-	case map[string]any:
-		for key, field := range v {
-			if pending, ok := field.(map[string]any); ok && key == "pending" {
-				if _, held := pending["id"]; held {
-					pending["id"] = mintedID
-				}
-				if _, held := pending["queuedAt"]; held {
-					pending["queuedAt"] = mintedAt
-				}
-			}
-			withoutMintedPendingFields(field, mintedID, mintedAt)
-		}
-	case []any:
-		for _, item := range v {
-			withoutMintedPendingFields(item, mintedID, mintedAt)
-		}
-	}
-}
-
 func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []operatorParityCase{
@@ -132,10 +111,6 @@ func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			retained := runOperatorParity(t, true, tc)
 			evicted := runOperatorParity(t, false, tc)
-			if tc.name == "deliver" {
-				for name, run := range map[string]operatorParityResult{"retained": retained, "evicted": evicted} {
-				}
-			}
 			if !reflect.DeepEqual(retained, evicted) {
 				t.Errorf("%s differs after eviction:\nretained: %s\nevicted:  %s", tc.name, fmt.Sprintf("%+v", retained), fmt.Sprintf("%+v", evicted))
 			}
