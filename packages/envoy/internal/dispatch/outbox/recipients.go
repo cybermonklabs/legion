@@ -126,7 +126,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
 	}
-	reachedByBatchAlone := event.reachedByBatchAlone()
+	reachedWhileHeldAlone := event.reachedWhileHeldAlone()
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
 		if dest.intent != nil || dest.reason == "" {
@@ -137,7 +137,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
-			Place: index + 1, Batched: reachedByBatchAlone(dest)}
+			Place: index + 1, WhileHeld: reachedWhileHeldAlone(dest)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {
@@ -157,17 +157,17 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	return rows
 }
 
-// reachedByBatchAlone returns the function that reports whether only the fast batch reached a
-// destination of e. Call it for the event, not once for each recipient: it goes through the event's
-// subjects, and the whole batch waits for the event's rows.
-func (e *batchEvent) reachedByBatchAlone() func(dest destination) bool {
-	batched := make(map[string]bool, len(e.outcome.batched))
-	for _, subject := range e.outcome.batched {
-		batched[subject] = true
+// reachedWhileHeldAlone returns the function that reports whether e reached a destination only by copies
+// that count while this outbox holds the lock. Call it for the event, not once for each recipient: it goes
+// through the event's subjects, and the whole batch waits for the event's rows.
+func (e *batchEvent) reachedWhileHeldAlone() func(dest destination) bool {
+	whileHeld := make(map[string]bool, len(e.outcome.whileHeld))
+	for _, subject := range e.outcome.whileHeld {
+		whileHeld[subject] = true
 	}
-	outside := slices.DeleteFunc(slices.Clone(e.outcome.reached), func(subject string) bool { return batched[subject] })
+	outside := slices.DeleteFunc(slices.Clone(e.outcome.reached), func(subject string) bool { return whileHeld[subject] })
 	return func(dest destination) bool {
-		return reachedAddressee(e.outcome.batched, dest) && !reachedAddressee(e.destinations, dest) && !reachedAddressee(outside, dest)
+		return reachedAddressee(e.outcome.whileHeld, dest) && !reachedAddressee(e.destinations, dest) && !reachedAddressee(outside, dest)
 	}
 }
 

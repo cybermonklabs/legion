@@ -6,9 +6,9 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-)
 
-const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+)
 
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
 	if err := LockAdvisory(ctx, tx, AdvisoryLock{Key: `hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0)`, Arg: email}); err != nil {
@@ -34,8 +34,8 @@ func RecordMachineLoginRevocation(ctx context.Context, tx pgx.Tx, email string) 
 var ErrMachineLoginApprovalInFlight = errors.New("store: another holder has the person's machine-login approval lock")
 
 func tryMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	var held bool
-	if err := tx.QueryRow(ctx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_try_advisory_xact_lock"), email).Scan(&held); err != nil {
+	held, err := advisorystore.LockMachineLoginApprovals(email, advisorystore.Tried).Try(ctx, tx)
+	if err != nil {
 		return fmt.Errorf("take a person's machine-login approval lock: %w", err)
 	}
 	if !held {
