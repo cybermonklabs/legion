@@ -366,7 +366,7 @@ func Login(ctx context.Context, s ServerSpec, tokens TokenStore, o LoginOptions)
 		rt = staticHeaders{headers: s.Headers, base: rt}
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "legion-harness", Version: "1"}, &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{}}).
-		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: s.URL, HTTPClient: &http.Client{Transport: rt}, OAuthHandler: handler, DisableStandaloneSSE: true}, nil)
+		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: s.URL, HTTPClient: &http.Client{Transport: rt, CheckRedirect: refuseRedirect}, OAuthHandler: handler, DisableStandaloneSSE: true}, nil)
 	if err != nil {
 		return TokenKey{}, fmt.Errorf("log in to %s: %w", s.Name, err)
 	}

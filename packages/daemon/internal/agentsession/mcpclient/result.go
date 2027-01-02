@@ -344,6 +344,9 @@ func (t captureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			wroteMu.Unlock()
 		},
 	}))
+	// Without GetBody the transport cannot rewind the body, so it never resends the call on a
+	// reused connection that closes before answering, even with an Idempotency-Key header.
+	r.GetBody = nil
 	resp, err := t.base.RoundTrip(r)
 	wroteMu.Lock()
 	sent := wrote

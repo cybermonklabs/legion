@@ -55,6 +55,12 @@ func fitAgentSessionBaseline(t *testing.T) Model {
 	m.Faults = slices.DeleteFunc(m.Faults, func(f Fault) bool {
 		return !slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates })
 	})
+	// Slice F checks this fault in the test stage; before it, the fault was a search.
+	for i := range m.Faults {
+		if m.Faults[i].Name == "reconcile-starting-as-missing" {
+			m.Faults[i].Tests = nil
+		}
+	}
 	m.Depths["deep"].Simulate.SimulateTimeout = 20 * time.Minute
 	return m
 }

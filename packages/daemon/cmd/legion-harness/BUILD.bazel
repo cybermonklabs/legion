@@ -208,5 +208,8 @@ go_test_part(
     data = ["//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver"],
     deadline = 55,
     shared = True,
-    visibility = ["//packages/daemon/internal/agentsession/e2e:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/agentsession/e2e:__pkg__",
+        "//packages/daemon/internal/agentsession/mcpclient:__pkg__",
+    ],
 )
