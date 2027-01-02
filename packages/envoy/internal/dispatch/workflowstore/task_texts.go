@@ -68,6 +68,8 @@ type SessionTaskLaunch struct {
 	Retired        bool
 	Reported       bool
 	BoundAt        *time.Time
+	WorkerKey      *string
+	TeamProject    string
 }
 
 // SessionTaskLaunches lists the task launches of a session in the order in which its worker is to read
@@ -77,8 +79,10 @@ func SessionTaskLaunches(ctx context.Context, q store.Queryer, session string) (
 	rows, err := q.Query(ctx, `select l.issue_key, l.run_id::text, l.launch, l.binding_id::text, l.retired,
 			exists (select from workflow_run_reports r
 				where r.issue_key = l.issue_key and r.run_id = l.run_id and r.launch = l.launch and r.state <> 'returned'),
-			t.bound_at
-		from workflow_run_launches l left join workflow_launch_task_texts t using (issue_key, run_id, launch)
+			t.bound_at, l.worker_key_thumbprint, coalesce(a.team_project, '')
+		from workflow_run_launches l
+		left join workflow_launch_task_texts t using (issue_key, run_id, launch)
+		left join workflow_task_attempts a on a.issue_key = l.issue_key and a.id = l.run_id
 		where l.session = $1 and l.session <> '' and l.kind = 'task'
 		order by t.read_at nulls last, t.bound_at nulls last, l.issue_key, l.run_id, l.launch`, session)
 	if err != nil {

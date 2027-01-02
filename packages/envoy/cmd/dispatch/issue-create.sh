@@ -36,7 +36,7 @@ root=${TEST_SRCDIR:?}/_main
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source=../../../../scripts/e2e/lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
-export DISPATCH_TEST_DATABASE_URL=${LEGION_TEST_PG_DSN:?} BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+export DISPATCH_TEST_DATABASE_URL=${LEGION_TEST_PG_DSN:?}
 export ISSUE_CREATE_BASE_BIN=$TEST_SRCDIR/${ISSUE_CREATE_BASE_BIN:?}
 export ISSUE_CREATE_DISPATCH_BIN=$TEST_SRCDIR/${ISSUE_CREATE_DISPATCH_BIN:?}
 export ISSUE_CREATE_BROKER_BIN=$TEST_SRCDIR/${ISSUE_CREATE_BROKER_BIN:?}
