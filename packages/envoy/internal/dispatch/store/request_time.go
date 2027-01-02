@@ -139,6 +139,7 @@ func (t requestTimer) boundsOf(ctx context.Context) *connwait.Bounds {
 
 func (t requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	bounds, shared, timing := t.boundsOf(ctx), connwait.SharedOf(ctx), accesslog.TimingOf(ctx)
+	accesslog.ProbeWait(timing == nil)
 	if shared != nil && bounds != nil {
 		shared.Begin(*bounds)
 	}

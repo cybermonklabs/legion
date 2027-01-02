@@ -1,6 +1,7 @@
 package sightkit
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"bytes"
 
 	"log/slog"
@@ -66,6 +67,7 @@ func (a *KeyedAnswer) Header() http.Header {
 
 func (a *KeyedAnswer) WriteHeader(status int) {
 	if a.status == 0 {
+		accesslog.ProbeHeld(status)
 		a.status = status
 	}
 }

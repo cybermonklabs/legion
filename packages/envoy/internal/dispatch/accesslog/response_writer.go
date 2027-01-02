@@ -27,6 +27,7 @@ func (rec *recorder) WriteHeader(status int) {
 
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
+	ProbeAnswer(status)
 	if !rec.timing.RefusedWait() {
 		rec.timing.Unbound()
 	}

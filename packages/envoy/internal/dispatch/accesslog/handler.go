@@ -89,6 +89,7 @@ func commitOf(ctx context.Context) string {
 }
 
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, shown func(path string) string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
+	defer probeEnter()()
 	start := clk.Now()
 	caller, resolved := r.Context().Value(startCallerKey{}).(callerFacts)
 	if !resolved {
