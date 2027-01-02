@@ -40,16 +40,28 @@ func TestWorkflowNoticesListCarriedAndNewCommentsOnce(t *testing.T) {
 			id, kind := uuid.NewString(), "comment"
 			if row.carried {
 				kind = "message"
-			}
-			if _, err := pool.Exec(ctx, `
-				insert into comments (id, issue_key, author, body, moved)
-				values ($1, $2, '{"kind":"system","id":"dispatch-task-workflow"}', 'A notice.', $3)`, id, issue, row.carried); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := pool.Exec(ctx, `
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-				values ($1, $2, 1, 'aside', $3, 'pending')`, id, "session:"+session, session); err != nil {
-				t.Fatal(err)
+				if _, err := pool.Exec(ctx, `
+					insert into messages (id, issue_key, author, body, target)
+					values ($1, $2, '{"kind":"system","id":"dispatch-task-workflow"}', 'An old notice.', $3)`,
+					id, issue, "session:"+session); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+					values ($1, 1, 'aside', $2, 'pending')`, id, session); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := pool.Exec(ctx, `
+					insert into comments (id, issue_key, author, body)
+					values ($1, $2, '{"kind":"system","id":"dispatch-task-workflow"}', 'A new notice.')`, id, issue); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `
+					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+					values ($1, $2, 1, 'aside', $3, 'pending')`, id, "session:"+session, session); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if row.mark != "" {
 				mark := row.mark + " = now()"
