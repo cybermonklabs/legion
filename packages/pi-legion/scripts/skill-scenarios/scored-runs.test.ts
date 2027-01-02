@@ -1029,6 +1029,7 @@ describe("separate-pod observations", () => {
     ]) {
       expect(score("task", entries, "pass")["goes-on"]).toBe(false);
     }
+    expect(score("fits", [work, result(), fits])["goes-on"]).toBe(false);
   });
 
   test("the scorer validates the world source against the named run", () => {
