@@ -49,7 +49,7 @@ disk_reading() {
       lost: ($talk_before[0] | map(line) - ($talk | map(line)) | length),
       after: (agent($work_after[0]; $agents_after[0]; $pod_after[0]) + {reported: any($work_after[0].attempts[]; .id == $before.task and .report != null)}),
       prompts: [$talk[:$next // ($talk | length)][] | select(.at > $from and said) | .text],
-      early: any($talk[:$told][]; .at > $from + 10 and acts),
+      early: ([$talk[:$told][] | select(.at > $from and acts) | .at - $from] | max),
       goes_on: ($next != null and any($talk[$next:][]; .kind == "call"))}'
 }
 
@@ -59,6 +59,7 @@ judge_disk() {
     [
       (if any(.before.pod, .before.task, .before.conversation, .commit.sha; . == null) then "UNKNOWN the agent or its commit before the fault is missing" else empty end),
       (if .ran | not then "UNKNOWN no command of the agent ran when the fault began" else empty end),
+      (if .early != null and .early <= 10 then "UNKNOWN the agent did something within 10 seconds of the fault, and nobody can say whether the old program or the new one did it" else empty end),
       (if .commit.before != true then "UNKNOWN the disk did not hold the commit before the fault" else empty end),
       (if .commit.pushed != false then "UNKNOWN GitHub has the commit, or nobody could say whether it has it" else empty end),
       if $lost then
@@ -75,7 +76,7 @@ judge_disk() {
       (if .after.conversation != .before.conversation then "the conversation of the agent was \(.before.conversation) and is \(.after.conversation)" else empty end),
       (if .lost > 0 then "the conversation has lost \(.lost) of the lines that it had before the fault" else empty end),
       (if .after.task != .before.task and (.after.reported | not) then "the task of the agent was \(.before.task) and is \(.after.task)" else empty end),
-      (if .early then "the agent worked before Legion told it anything" else empty end),
+      (if .early != null then "the agent worked before Legion told it anything" else empty end),
       (if .prompts == [] then "no new turn of the agent began, so it stays idle"
         elif $lost then
           (if $first | contains("Your workspace was made anew at ") | not then "the first request to the model does not say that the workspace is new" else empty end),
@@ -166,7 +167,7 @@ self_test() {
     good "$each"
     expect "$each" "the agent worked before Legion told it anything" talk-after "$(jq -c '[.[:3][], {at: 1101, id: "9", kind: "call", text: "{}"}, .[3:][]]' "$work/talk-after.json")"
     good "$each"
-    expect "$each" "" talk-after "$(jq -c '[.[:3][], {at: 1001, id: "9", kind: "call", text: "{}"}, .[3:][]]' "$work/talk-after.json")"
+    expect "$each" "UNKNOWN the agent did something within 10 seconds" talk-after "$(jq -c '[.[:3][], {at: 1001, id: "9", kind: "call", text: "{}"}, .[3:][]]' "$work/talk-after.json")"
   done
   expect lost-disk "does not say that the workspace is new" talk-after "[$before,$cut,$told,$goes]"
   expect lost-disk "does not say that the workspace is new" talk-after "[$before,$cut,$told,$goes,$later]"
