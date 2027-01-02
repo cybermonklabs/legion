@@ -15,7 +15,7 @@ import (
 const workspaceGroupExpiryEvery = 30 * time.Second
 
 func (state *startupState) startWorkspaceGroupExpiry() {
-	if !state.boot.RoleFront.Enforced() {
+	if !state.boot.RoleFront.Enforced() && state.boot.RoleFront.Group("admin") == "\x00" {
 		return
 	}
 	state.runner.startJob(jobWorkspaceGroupExpiry, func() {
