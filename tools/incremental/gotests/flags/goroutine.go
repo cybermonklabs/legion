@@ -64,7 +64,7 @@ func formHooks(form string) []hook {
 		return nil
 	}
 	return []hook{{"testing", "", "tRunner", false, func(*ast.FuncDecl) (string, error) {
-		return "defer legionTestEnd(legionTestBegin(t.name)); ", nil
+		return "fn = legionOwnTable(fn); ", nil
 	}}}
 }
 
@@ -79,6 +79,17 @@ func legionTestBegin(name string) uintptr
 
 //go:linkname legionTestEnd runtime.legionTestEnd
 func legionTestEnd(table uintptr)
+
+// legionOwnTable gives the test its own table while it runs. The first cleanup of the test writes the table, so it runs after all others, and before
+// tRunner says that the test ended, after which the process can end.
+func legionOwnTable(fn func(t *T)) func(t *T) {
+	return func(t *T) {
+		if at := legionTestBegin(t.name); at != 0 {
+			t.Cleanup(func() { legionTestEnd(at) })
+		}
+		fn(t)
+	}
+}
 `
 }
 
@@ -110,6 +121,7 @@ func init() {
 		legionBase = 0
 		return
 	}
+	legionShared(at)
 	getg().legionDelta = at + physPageSize - legionBase
 }
 
@@ -133,9 +145,31 @@ func LegionGo(p *byte) byte {
 	return 1
 }
 `
-	if form == formTests {
+	if form != formTests {
+		text += `
+func legionShared(uintptr) {}
+`
+	} else {
 		text += `
 var legionTests atomic.Uint64
+
+// legionShared lays a file under the table of the main goroutine, as legionLay does under the marks. That table is the one of every goroutine
+// that no test started, and what it holds counts for every test. Through the file it is there also where the process ends without a word.
+func legionShared(at uintptr) {
+	legionHead(at, "")
+	fd := legionCreate(0)
+	if fd < 0 {
+		legionSay("F", "shared", -1)
+		return
+	}
+	if !legionWrite(fd, at, physPageSize+legionTableSize) {
+		legionSay("F", "shared", -1)
+	} else if _, failed := mmap(unsafe.Pointer(at), physPageSize+legionTableSize, 0x1|0x2, 0x1|0x10, fd, 0); failed != 0 {
+		// MAP_SHARED with MAP_FIXED
+		legionSay("F", "shared", -1)
+	}
+	closefd(fd)
+}
 
 // legionTestBegin gives the goroutine of a test a table of its own, which its goroutines take over.
 //
@@ -148,6 +182,13 @@ func legionTestBegin(name string) uintptr {
 	if at == 0 {
 		return 0
 	}
+	legionHead(at, name)
+	getg().legionDelta = at + physPageSize - legionBase
+	return at
+}
+
+// legionHead writes the page before a table: where the table stands, in which program, and of which test.
+func legionHead(at uintptr, name string) {
 	datap := &firstmoduledata
 	*(*[8]uintptr)(unsafe.Pointer(at)) = [8]uintptr{` + fmt.Sprint(testsMagic) + `, physPageSize, legionBase, legionTableSize, datap.covctrs, datap.ecovctrs, datap.text, datap.etext}
 	room := physPageSize - 72
@@ -156,8 +197,6 @@ func legionTestBegin(name string) uintptr {
 	}
 	*(*uintptr)(unsafe.Pointer(at + 64)) = room
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(at+72)), room), name)
-	getg().legionDelta = at + physPageSize - legionBase
-	return at
 }
 
 // legionTestEnd writes the table of a test that ended into a file of its own. What its goroutines do later goes into the table and is not
@@ -165,32 +204,36 @@ func legionTestBegin(name string) uintptr {
 //
 //go:linkname legionTestEnd
 func legionTestEnd(at uintptr) {
-	if at == 0 {
-		return
+	if fd := legionCreate(legionTests.Add(1)); fd >= 0 {
+		legionWrite(fd, at, physPageSize+legionTableSize)
+		closefd(fd)
 	}
+}
+
+// legionCreate makes the file of table n of this process. Table 0 is the one that counts for every test.
+func legionCreate(n uint64) int32 {
 	name := append([]byte(legionDir), "/` + testsPrefix + `"...)
 	var digits [20]byte
 	name = append(name, itoa(digits[:], uint64(legionPid))...)
 	name = append(name, '-')
-	name = append(name, itoa(digits[:], legionTests.Add(1))...)
+	name = append(name, itoa(digits[:], n)...)
 	name = append(name, 0)
 	// O_RDWR with O_CREAT, O_EXCL and O_CLOEXEC
-	fd := open(&name[0], 0x2|0x40|0x80|0x80000, 0o600)
-	if fd < 0 {
-		return
-	}
-	from, n := at, physPageSize+legionTableSize
+	return open(&name[0], 0x2|0x40|0x80|0x80000, 0o600)
+}
+
+func legionWrite(fd int32, from, n uintptr) bool {
 	for n > 0 {
 		did := write1(uintptr(fd), unsafe.Pointer(from), int32(min(n, 1<<30)))
 		if did == -_EINTR {
 			continue
 		}
 		if did <= 0 {
-			break
+			return false
 		}
 		from, n = from+uintptr(did), n-uintptr(did)
 	}
-	closefd(fd)
+	return true
 }
 `
 	}
@@ -198,7 +241,8 @@ func legionTestEnd(at uintptr) {
 }
 
 // Tests gives the declarations that ran in each test of the processes that wrote into dir, by the names of the tests, in the form "tests". A test
-// that ran more than once has what ran in each time.
+// that ran more than once has what ran in each time. Under "" stands what counts for every test: what the goroutines ran that no test started, and
+// the goroutine of package testing that starts the tests.
 func (t *Tables) Tests(dir string) (map[string][]string, error) {
 	if t.laid == nil {
 		return nil, errors.Join(t.unlaid, errors.New("nobody looked where the program says what it ran"))
