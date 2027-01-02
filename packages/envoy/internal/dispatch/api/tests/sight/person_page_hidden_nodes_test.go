@@ -126,7 +126,6 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 		{"liam", "a message in a conversation closed to the reader"},
 		{"paul", "a message that an agent of the private project wrote in a conversation whose stored parties the reader may see"},
 		{"quinn", "a comment there with no stored row of its node"},
-		{"ruth", "a lens whose stored row names no project"},
 	}
 	for _, held := range closed {
 		if answer := page(held.person, "carol"); answer.Code != http.StatusOK {
@@ -169,6 +168,7 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 		{"frank", "alice", map[string]personPageRow{inPrivate.ID: {kind: "comment", visibility: "project"}}},
 		{"heidi", "alice", nil},
 		{"ivan", "carol", nil},
+		{"ruth", "carol", nil},
 		{"ruth", "alice", map[string]personPageRow{unplaced: {kind: "lens", visibility: "project"}}},
 	} {
 		if answer := page(shown.person, shown.reader); answer.Code != http.StatusOK {

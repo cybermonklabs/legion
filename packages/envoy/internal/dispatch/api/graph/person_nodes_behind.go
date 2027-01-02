@@ -85,7 +85,7 @@ func personNodesKeptBehind(behind, order string) string {
 }
 
 func personNodesHidingBehind(behind, order string) string {
-	return personNodesHidingSources + `, chosen as (
+	return personNodesHidingSources(true) + `, chosen as (
 		select * from (
 			(select * from (
 				select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at
@@ -118,7 +118,7 @@ func personNodesHidingBehind(behind, order string) string {
 
 // ListPersonNodes reads the nodes of a person that page asks for, or those behind the first offset ones where
 // offset is not nil. The list of a person whom the reader credential does not see is empty.
-func (s *Server) ListPersonNodes(ctx context.Context, credential, who model.Actor, login string, projects []string, page resource.PlacePage, offset *int) (PersonNodeList, error) {
+func (s *Server) ListPersonNodes(ctx context.Context, credential model.Actor, login string, projects []string, page resource.PlacePage, offset *int) (PersonNodeList, error) {
 	read, err := s.openPersonRead(ctx, credential, login)
 	if err != nil {
 		return PersonNodeList{}, err
@@ -143,7 +143,7 @@ func (s *Server) ListPersonNodes(ctx context.Context, credential, who model.Acto
 		list.Targets = append(list.Targets, node.target())
 		list.Relations[node.target()] = node.relations
 	}
-	if list.Names, err = refs.TargetNamesInScope(ctx, read.tx, who, list.Targets, s.Deps.Origins); err != nil {
+	if list.Names, err = refs.TargetNamesInScope(ctx, read.tx, read.reader, list.Targets, s.Deps.Origins); err != nil {
 		return PersonNodeList{}, err
 	}
 	list.Targets = slices.DeleteFunc(list.Targets, func(target refs.Target) bool {
@@ -181,7 +181,7 @@ func (s *Server) personNodesBehind(ctx context.Context, read personRead, project
 }
 
 func (s *Server) personNodesFrom(ctx context.Context, read personRead, projects []string, limit, offset int) ([]listedPersonNode, int, error) {
-	rows, total, err := s.personRowsFrom(ctx, read, projects, limit, offset)
+	rows, total, err := s.personRowsFrom(ctx, read, true, projects, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
