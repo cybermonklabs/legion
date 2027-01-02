@@ -130,7 +130,7 @@ func TestTheCommandOnALaterDatabase(t *testing.T) {
 				files[name] = &fstest.MapFile{Data: text}
 			}
 			made.Files = files
-			require.NoError(t, (&store.Store{Pool: login.Pool}).MigrateSet(t.Context(), made))
+			require.NoError(t, (&store.DB{Pool: login.Pool}).MigrateSet(t.Context(), made))
 			_, err = login.Pool.Exec(t.Context(), `insert into nats_login_schema_migrations (version, name, checksum) values (9999, '9999_a_later_release.up.sql', repeat('ab', 32))`)
 			require.NoError(t, err)
 			before, err := login.CheckVersions(t.Context())
