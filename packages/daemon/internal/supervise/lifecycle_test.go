@@ -707,6 +707,7 @@ func TestAProcessStartRefusedAfterTheTriesGoOnIsTriedAgain(t *testing.T) {
 	if !h.m.RetryWaitingLaunch() {
 		t.Fatal("no launch waits after the refused process start, want the relaunch kept for the admission that lets it go")
 	}
+	waitForLines(t, h, func() bool { return h.starts(h.token) > starts })
 	h.settle(h.m)
 
 	h.wantStarts(h.token, starts+1)
