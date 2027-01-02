@@ -89,7 +89,7 @@ A worker process runs the verification writer where `DISPATCH_VERIFICATION` is `
 With the setting off, or no entry, it starts no writer and listens on no channel of it.
 The writer posts as the merge window's primary GitHub App, the one that `DISPATCH_APP_PEM_B64` and `DISPATCH_APP_ID` give, and keys each post it stores by that App's id.
 Where that App's private key or id is missing, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
-Otherwise it logs `dispatch: verification writer on` with the repositories, the check and the App's id.
+Otherwise it logs `dispatch: verification writer on` with the repositories, the check, the App's id and the `origin` on which its runs link each decision: Dispatch's canonical address (`DISPATCH_SERVER_URL`), or empty where that is unset.
 
 The writer's job first catches up: in one transaction it drops each mark of another App, each mark of an issue that owns no open pull request of its repositories, and each mark of an issue but its newest, and it marks owed each issue that owns an open pull request whose head has no stored decision, or has no confirmed run of `Dispatch verification` of this App that carries the newest stored decision of the open pull requests there.
 So a restart after an App switch owes each head a run of the new App, a decision whose post never went out is posted, and a head whose run is current gets no mark.
@@ -104,6 +104,10 @@ Just before it posts a success, the writer reads the open pull requests at that 
 It posts the success only while the pull requests that decide there are the ones in the run, each with the issue the run decided it for, and each one's newest stored decision is the one in the run.
 Otherwise it posts nothing for that head and marks its issues owed again.
 A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
+Each run's summary has, for each deciding pull request that an issue owns, a line with its decision's revision and counts, then a line that reads that stored decision, `Read the decision: [<owner/name>#<n> at revision <r>](<DISPATCH_SERVER_URL>/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>), or dispatch verification --repo <owner/name> --pr <n> --revision <r>`.
+The link opens the route's answer for that stored decision; Dispatch's web app has no page of its own for it.
+Where `DISPATCH_SERVER_URL` is unset, the line names the command alone, since GitHub would read a link with no address as one of its own pages.
+For a pull request whose issue is in a private project, neither the run nor the link names the issue or its items; the route names the items only to a reader who can see that project.
 An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
 Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`; the publisher logs its own lines under `dispatch: check publisher:`.
 `dispatch: verification: posted the check run` is logged once for each post and each pull request that decides it, and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the `revision` of that pull request's own decision, which `dispatch verification --repo <repository> --pr <pr> --revision <revision>` reads (0 for a pull request of no issue, which has no decision); a run that no pull request decides gets one line with `pr` 0 and the run's revision.

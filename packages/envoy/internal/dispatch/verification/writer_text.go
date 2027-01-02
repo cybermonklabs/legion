@@ -3,7 +3,9 @@ package verification
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -28,15 +30,19 @@ type DecidedPR struct {
 // pull request decides the head and each has an issue and a decision that passes. The summary has,
 // for each pull request in number order, its line, the line that tells the assignee to accept it
 // where it is not a Legion pull request and misses its acceptance, and the line that reads its
-// stored decision. It names no issue key, check, task or detail of an issue of a private project.
-func CheckRunText(prs []DecidedPR) (conclusion, title, summary string) {
+// stored decision. origin is Dispatch's canonical origin (DISPATCH_SERVER_URL): that last line
+// links the stored decision there (decisionLink) and names the command that prints it. Where origin
+// is "", it names the command alone, since GitHub would read a link with no origin as one of its
+// own pages. It names no issue key, check, task or detail of an issue of a private project, and
+// neither does the link.
+func CheckRunText(origin string, prs []DecidedPR) (conclusion, title, summary string) {
 	prs = slices.Clone(prs)
 	slices.SortStableFunc(prs, func(a, b DecidedPR) int {
 		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Repo, b.Repo))
 	})
 	var lines []checkRunLine
 	for _, pr := range prs {
-		lines = append(lines, pr.lines()...)
+		lines = append(lines, pr.lines(origin)...)
 	}
 	summary = checkRunSummary(lines)
 	if len(prs) == 0 {
@@ -84,8 +90,9 @@ type checkRunLine struct {
 	read bool
 }
 
-// lines is pr's lines of the summary. A pull request with no issue has no stored decision to read.
-func (pr DecidedPR) lines() []checkRunLine {
+// lines is pr's lines of the summary, whose last reads its stored decision on origin. A pull request
+// with no issue has no stored decision to read.
+func (pr DecidedPR) lines(origin string) []checkRunLine {
 	if pr.Issue == "" {
 		return []checkRunLine{{text: pr.noIssue()}}
 	}
@@ -117,7 +124,26 @@ func (pr DecidedPR) lines() []checkRunLine {
 		lines = append(lines, checkRunLine{text: fmt.Sprintf("%[1]s's assignee accepts #%[2]d: dispatch accept --issue %[1]s --pull-request %[3]s#%[2]d, or Accept in the Acceptance row of %[1]s's page.",
 			pr.Issue, pr.Number, pr.Repo)})
 	}
-	return append(lines, checkRunLine{text: fmt.Sprintf("Read the decision: dispatch verification --repo %s --pr %d --revision %d", pr.Repo, pr.Number, pr.Revision), read: true})
+	return append(lines, checkRunLine{text: pr.readLine(origin), read: true})
+}
+
+// readLine is the line that reads pr's stored decision: a link to it on origin and the command
+// that prints it, or the command alone where origin is "".
+func (pr DecidedPR) readLine(origin string) string {
+	command := fmt.Sprintf("dispatch verification --repo %s --pr %d --revision %d", pr.Repo, pr.Number, pr.Revision)
+	if origin == "" {
+		return "Read the decision: " + command
+	}
+	return fmt.Sprintf("Read the decision: [%s#%d at revision %d](%s), or %s", pr.Repo, pr.Number, pr.Revision, pr.decisionLink(origin), command)
+}
+
+// decisionLink is the address on origin of pr's stored decision: the route GET
+// /api/v2/verification at its repository, number and revision, which answers the decision as it
+// was stored. It names nothing of the issue, so a run may carry it where the issue is of a private
+// project; the route names the items only to a caller who can see that project.
+func (pr DecidedPR) decisionLink(origin string) string {
+	return strings.TrimSuffix(origin, "/") + "/api/v2/verification?repo=" + url.QueryEscape(pr.Repo) +
+		"&number=" + strconv.Itoa(pr.Number) + "&revision=" + strconv.FormatInt(pr.Revision, 10)
 }
 
 func countOfKind(records []Record, kind string) int {
