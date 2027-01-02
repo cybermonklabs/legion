@@ -1,0 +1,639 @@
+[
+  {
+    "name": "list: the first of chained lists goes",
+    "stored": "- a\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "uploaded": "* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "document": "- b\n\n* c\n\n- d\n\n* e\n\n- f\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "list: the first of chained numbered lists goes",
+    "stored": "1. a\n\n1) b\n\n1. c\n\n1) d\n\n1. e\n\nFirst after.\n",
+    "uploaded": "1) b\n\n1. c\n\n1) d\n\n1. e\n\nFirst after.\n",
+    "document": "1. b\n\n1) c\n\n1. d\n\n1) e\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "list: the first of chained lists becomes a paragraph",
+    "stored": "- a\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "uploaded": "Words.\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "document": "Words.\n\n- b\n\n* c\n\n- d\n\n* e\n\n- f\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "list: words change in the third of chained lists",
+    "stored": "- a\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "uploaded": "- a\n\n* b\n\n- changed\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "document": "- a\n\n* b\n\n- changed\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "list: words change in the first of chained lists",
+    "stored": "- a\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "uploaded": "- changed\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "document": "- changed\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "list: the first of chained lists gets an item",
+    "stored": "- a\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "uploaded": "- a\n- more\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "document": "- a\n- more\n\n* b\n\n- c\n\n* d\n\n- e\n\n* f\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "list: a chained list comes before two others",
+    "stored": "First before.\n\nSecond before.\n\n- b\n\n* c\n\n- d\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\n- a\n\n* b\n\n- c\n\n* d\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\n- a\n\n* b\n\n- c\n\n* d\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "list: a paragraph goes into the item above it",
+    "stored": "First before.\n\nSecond before.\n\n- a\n- b\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\n- a\n- b\n\n  Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "First before.\n\nSecond before.\n\n- a\n- b\n\n  Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: the heading gets a column",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count | Note |\n| --- | --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count | Note |\n| --- | --- | --- |\n| one | 1 |  |\n| two | 2 |  |\n| three | 3 |  |\n| four | 4 |  |\n| five | 5 |  |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: the line under the heading changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | ---: |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | ---: |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: the heading goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| --- | --- | | one | 1 | | two | 2 | | three | 3 | | four | 4 | | five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: the line under the heading goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count | | one | 1 | | two | 2 | | three | 3 | | four | 4 | | five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: a row becomes an empty line",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n| four | 4 | | five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: a row becomes a heading",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n# Three\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n# Three\n\n| four | 4 | | five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: a row becomes a list item",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n- three\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n- three | four | 4 | | five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: a row opens a fence",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n```\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n```\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n```\n",
+    "needs": "more"
+  },
+  {
+    "name": "table: a cell changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 33 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 33 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: words change in the heading",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Title | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Title | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row is added",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| more | 9 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| more | 9 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: the last row goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row without its pipes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\nthree\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three |  |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: words change in the block before it",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 1\nb := 2\n```\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 3\nb := 2\n```\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 3\nb := 2\n```\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "fence: it opens and does not close",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n```\n",
+    "needs": "more"
+  },
+  {
+    "name": "fence: it opens before another fence",
+    "stored": "First before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n```go\na := 1\nb := 2\n```\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\n```\nMiddle.\n\nThird after.\n\nSecond after.\n\n```go\na := 1\nb := 2\n```\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\n````\nMiddle.\n\nThird after.\n\nSecond after.\n\n```go\na := 1\nb := 2\n````\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "fence: its last line goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 1\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 1\nb := 2\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 1\nb := 2\n\nThird after.\n\nSecond after.\n\nFirst after.\n```\n",
+    "needs": "more"
+  },
+  {
+    "name": "fence: its first line goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 1\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\na := 1\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\na := 1 b := 2\n\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n```\n",
+    "needs": "more"
+  },
+  {
+    "name": "fence: its first line gets longer",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 1\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n````go\na := 1\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n````go\na := 1\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n````\n",
+    "needs": "more"
+  },
+  {
+    "name": "fence: it opens and closes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "fence: a line of code changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 1\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 3\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n```go\na := 3\nb := 2\n```\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "fence: it ends with the list item that holds it",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n- a\n- b\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n- a\n  ```\n- b\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n- a\n  ```\n  \n  ```\n- b\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "fence: it ends with the typed block that holds it",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n```\nInside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n```\nInside.\n```\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "html: a comment opens a block and does not close",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n<!-- Middle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "refusal": "outside Proof schema: block HTML is not accepted by Proof",
+    "needs": "more"
+  },
+  {
+    "name": "html: a comment opens inside a line and does not close",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nMid <!-- dle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nMid <!-- dle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "html: a tag inside a line",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nMid<b>dle</b>.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nMid<b>dle</b>.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "footnote: its definition goes",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "footnote: its definition comes",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "footnote: its definition gets another name",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^m]: Note.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^m]: Note.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "footnote: its definition becomes code",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n```\n[^n]: Note.\n```\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n```\n[^n]: Note.\n```\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "footnote: an open fence takes its definition in",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n\nFirst after.\n```\n",
+    "needs": "more"
+  },
+  {
+    "name": "footnote: a new mark names a far definition",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "needs": "footnotes"
+  },
+  {
+    "name": "footnote: words change beside a mark",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Changed[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "document": "Changed[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "needs": "footnotes"
+  },
+  {
+    "name": "footnote: words change in its definition",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Changed.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[^n]: Changed.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "footnote: one of two definitions goes",
+    "stored": "[^n]: First.\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nNamed[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nNamed[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nNamed[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "footnote: its definition moves",
+    "stored": "Named[^n].\n\nFirst before.\n\n[^n]: Note.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "footnote: a mark goes",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "footnote: words come that only look like a mark",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "needs": "footnotes"
+  },
+  {
+    "name": "footnote: its definition goes, and words that only look like a mark stay",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle[^n].\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "link: a definition names stored words in brackets",
+    "stored": "See [x].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "uploaded": "See [x].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[x]: https://example.com/x\n\nFirst after.\n",
+    "document": "See [x](https://example.com/x).\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "link: a definition in a quote names stored words in brackets",
+    "stored": "See [x].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n> Quoted.\n\nFirst after.\n",
+    "uploaded": "See [x].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n> Quoted.\n>\n> [x]: https://example.com/x\n\nFirst after.\n",
+    "document": "See [x](https://example.com/x).\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n> Quoted.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "link: a mark and its definition come far apart",
+    "stored": "See it.\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nFirst after.\n",
+    "uploaded": "See [it][x].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\n[x]: https://example.com/x\n\nFirst after.\n",
+    "document": "See [it](https://example.com/x).\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "link: a definition that nothing names",
+    "stored": "See it.\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nFirst after.\n",
+    "uploaded": "See it.\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\n[x]: https://example.com/x\n\nFirst after.\n",
+    "document": "See it.\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\n\\[x]: https://example.com/x\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "link: an address inside a line changes",
+    "stored": "See [it](https://example.com/x).\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "uploaded": "See [it](https://example.com/y).\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "document": "See [it](https://example.com/y).\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: its last line goes before another one",
+    "stored": "First before.\n\nSecond before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nThird after.\n\nSecond after.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nThird after.\n\nSecond after.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\n::::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nThird after.\n\nSecond after.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\nSecond.\n:::\n::::\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: its last line moves",
+    "stored": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\n:::\n\nFirst after.\n",
+    "document": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n:::\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: its last line goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "refusal": "outside Proof schema: typed block \"callout\" is unclosed at document level",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: its first line gets a colon more",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n::::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "refusal": "outside Proof schema: typed block \"callout\" is unclosed at document level",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: both its lines get a colon more",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n::::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n::::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: its first line goes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nInside.\n\nMore inside. :::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: it closes early",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nMore inside. :::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: another one comes into it",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\n:::callout{#c2 kind=\"note\" title=\"T\"}\nNested.\n:::\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n::::callout{#c1 kind=\"note\" title=\"T\"}\n:::callout{#c2 kind=\"note\" title=\"T\"}\nNested.\n:::\n::::\n\nMore inside. :::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: it comes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nMiddle.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nMiddle.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: an attribute changes",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"warning\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"warning\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: words change in it",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nChanged.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nChanged.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "id: a typed block takes the id of a far one",
+    "stored": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nFirst after.\n",
+    "uploaded": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nThird after.\n\nFirst after.\n",
+    "refusal": "outside Proof schema: block id \"c1\" would name two blocks; give one of them another id, or omit {#c1} to have one minted",
+    "needs": "more"
+  },
+  {
+    "name": "id: two new typed blocks have one id",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nFirst after.\n",
+    "refusal": "outside Proof schema: block id \"c1\" would name two blocks; give one of them another id, or omit {#c1} to have one minted",
+    "needs": "more"
+  },
+  {
+    "name": "id: a typed block has an id of its own",
+    "stored": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nFirst after.\n",
+    "uploaded": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nThird after.\n\nFirst after.\n",
+    "document": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nThird after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "id: a typed block moves with its id",
+    "stored": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "id: two typed blocks change their ids",
+    "stored": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nFirst after.\n",
+    "uploaded": ":::callout{#c2 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nFirst after.\n",
+    "document": ":::callout{#c2 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "refusal: it names a line",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n[][x]\n\n[x]: https://example.com/x\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "refusal": "outside Proof schema: line 7 links no text to \"https://example.com/x\", and a link without text is stored as nothing, so its address would be lost; write the text between its first brackets",
+    "needs": "more"
+  },
+  {
+    "name": "refusal: an attribute has a value that it cannot have",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"loud\" title=\"T\"}\nInside.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "refusal": "outside Proof schema: typed block \"callout\" attribute \"kind\": must be one of note, warning, got \"loud\"",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: a list in a text that opens with one ---",
+    "stored": "---\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "---\n\nFirst before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "---\n\nFirst before.\n\nSecond before.\n\n\\- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: a --- opens a text that holds a list",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n\\- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: its last line goes before a list",
+    "stored": "---\ntitle: x\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "---\ntitle: x\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "---\n\ntitle: x\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n\\- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: a second --- ends it",
+    "stored": "---\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "---\n\nFirst before.\n\nSecond before.\n\n---\n\nThird after.\n\nSecond after.\n",
+    "document": "---\n\nFirst before.\n\nSecond before.\n\n---\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: a --- becomes the first block of a text with a list",
+    "stored": "First before.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "***\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: the only list goes from a text that opens with ***",
+    "stored": "***\n\nFirst before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "***\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "document": "---\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: one of two lists goes from a text that opens with ***",
+    "stored": "***\n\nFirst before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n\n- More.\n",
+    "uploaded": "***\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n- More.\n",
+    "document": "***\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n- More.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: a block comes before the *** that opens a text",
+    "stored": "***\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "Words.\n\n***\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "Words.\n\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: a --- stays the second block",
+    "stored": "First before.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "Words.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "Words.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: a list comes after a --- in the middle",
+    "stored": "First before.\n\nSecond before.\n\n---\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\n---\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "First before.\n\nSecond before.\n\n---\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "place"
+  },
+  {
+    "name": "front matter: words change after a --- in the middle",
+    "stored": "First before.\n\nSecond before.\n\n---\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\n---\n\nChanged.\n\nThird after.\n\nSecond after.\n",
+    "document": "First before.\n\nSecond before.\n\n---\n\nChanged.\n\nThird after.\n\nSecond after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: it comes",
+    "stored": "First before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "---\ntitle: x\n---\n\nFirst before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "---\ntitle: x\n---\n\nFirst before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: a value changes",
+    "stored": "---\ntitle: x\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n",
+    "uploaded": "---\ntitle: y\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n",
+    "document": "---\ntitle: y\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: a paragraph comes before it",
+    "stored": "---\ntitle: x\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n",
+    "uploaded": "Words.\n\n---\ntitle: x\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n",
+    "document": "Words.\n\n---\n\n## title: x\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "paragraph: words change",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nChanged.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nChanged.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "paragraph: it joins the one before it",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before. Middle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "paragraph: a line under it makes it a heading",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n===\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n# Middle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "text: it starts with a byte order mark",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "\ufeffFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "text: its line ends are CRLF",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\r\n\r\nSecond before.\r\n\r\nThird before.\r\n\r\nChanged.\r\n\r\nThird after.\r\n\r\nSecond after.\r\n\r\nFirst after.\r\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nChanged.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "text: its last line has no end",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "nothing"
+  }
+]
