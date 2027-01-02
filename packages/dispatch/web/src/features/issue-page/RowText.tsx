@@ -279,7 +279,7 @@ function DrawnText({
   const link = useCallback(() => {
     const element = box.current;
     if (element === null) return;
-    dropDirectiveLines(element);
+    if (variant !== "inline") dropDirectiveLines(element);
     joinSplitLinks(element);
     linkRowReferences(element, rowNames, issue);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
@@ -297,7 +297,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [issue, rowNames, tabStops, variant]);
   useLayoutEffect(link, [link]);
   useLayoutEffect(() => {
     const element = box.current;
