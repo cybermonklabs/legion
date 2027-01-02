@@ -310,6 +310,22 @@ func credentialTourSteps() []TourStep {
 			Setup: dismiss, Missing: requestMissing,
 		},
 		{
+			Method: http.MethodPatch, Pattern: "/me/credential-requests/{id}", Status: http.StatusOK,
+			Setup: decide("approved", "pending"), Missing: requestMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/credential-requests/{id}", Name: "denied", Status: http.StatusOK,
+			Setup: decide("denied", "pending"), Missing: requestMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/credential-requests/{id}", Name: "approved already by its approver",
+			Status: http.StatusOK, Setup: decide("approved", "approved"),
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/me/credential-requests/{id}", Name: "dismissed", Status: http.StatusOK,
+			Setup: dismiss, Missing: requestMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/machine-login-lookups", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
 				tour.Secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK,

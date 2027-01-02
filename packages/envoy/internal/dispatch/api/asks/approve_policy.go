@@ -2,6 +2,7 @@ package asks
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -23,7 +24,8 @@ func ApprovePolicyFaults(table []core.ApiRoute) []string {
 }
 
 func approveFault(route core.ApiRoute) string {
-	states, byState := route.ApproveStates, route.Body.Kind == routing.BodyStateUnion
+	takes, byState := statesTaken(route.Body)
+	states := route.ApproveStates
 	switch {
 	case !route.ApproveOnly && (states != nil || route.ApproveApprovalAsks):
 		return "limits what an approve-only token may do there and does not state ApproveOnly"
@@ -35,9 +37,34 @@ func approveFault(route core.ApiRoute) string {
 		return fmt.Sprintf("names the states %s for an approve-only token, and the decoder does not read it, so no state check would hold the token to them", strings.Join(states, " and "))
 	}
 	for _, state := range states {
-		if route.Body.Arms[state] == nil {
+		if !takes(state) {
 			return fmt.Sprintf("names the state %s for an approve-only token, which it does not declare", state)
 		}
 	}
 	return ""
+}
+
+// statesTaken says which states a request chooses its operation by, and false where it chooses by none:
+// the arms of a union, or the enum of a member state that the body requires.
+func statesTaken(body routing.RequestBody) (takes func(state string) bool, byState bool) {
+	switch body.Kind {
+	case routing.BodyStateUnion:
+		return func(state string) bool { return body.Arms[state] != nil }, true
+	case routing.BodyJSON:
+		typ := reflect.TypeOf(body.Type)
+		for typ != nil && typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		if typ == nil || typ.Kind() != reflect.Struct {
+			return nil, false
+		}
+		for _, field := range reflect.VisibleFields(typ) {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			listed := field.Tag.Get("enum")
+			if name == "state" && listed != "" && field.Tag.Get("required") == "true" {
+				return func(state string) bool { return slices.Contains(strings.Split(listed, ","), state) }, true
+			}
+		}
+	}
+	return nil, false
 }

@@ -83,14 +83,18 @@ func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.
 	broker := apitest.NewFakeBrokerRig(t)
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{AgentSecretsURL: broker.Server.URL})
 	const record = "rec1"
-	for _, version := range testserver.ApproveOnlyVersions {
-		t.Run(version.Prefix, func(t *testing.T) {
+	for _, address := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/credential-requests/" + record + "/"},
+		{http.MethodPut, "/api/v2/credential-requests/" + record + "/state"},
+		{http.MethodPatch, "/api/v2/me/credential-requests/" + record},
+	} {
+		t.Run(address.method+" "+address.path, func(t *testing.T) {
 			send := func(state string) *http.Request {
-				if version.Prefix == testserver.ApproveV1.Prefix {
+				if address.method == http.MethodPost {
 					action := map[string]string{"approved": "approve", "denied": "deny", "dismissed": "dismiss"}[state]
-					return rig.Caller.Presenting(t, http.MethodPost, version.Prefix+"/credential-requests/"+record+"/"+action, rig.ApproveOnly, map[string]any{"code": "123456"})
+					return rig.Caller.Presenting(t, address.method, address.path+action, rig.ApproveOnly, map[string]any{"code": "123456"})
 				}
-				return rig.Caller.Presenting(t, http.MethodPut, version.Prefix+"/credential-requests/"+record+"/state", rig.ApproveOnly, map[string]any{"state": state, "code": "123456"})
+				return rig.Caller.Presenting(t, address.method, address.path, rig.ApproveOnly, map[string]any{"state": state, "code": "123456"})
 			}
 			for _, state := range []string{"approved", "denied"} {
 				before := broker.Calls
@@ -101,7 +105,7 @@ func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.
 				if broker.Calls == before {
 					t.Errorf("the approve-only token's %s of a credential request asked the broker nothing: %d %s", state, response.Code, response.Body.String())
 				}
-				if version.Prefix == testserver.ApproveV1.Prefix && !strings.Contains(broker.LastBody, `"approver":"`+apitest.BrokerTestPerson+`"`) {
+				if address.method == http.MethodPost && !strings.Contains(broker.LastBody, `"approver":"`+apitest.BrokerTestPerson+`"`) {
 					t.Errorf("the broker's last request after the %s = %s; want the token's person %s as the approver", state, broker.LastBody, apitest.BrokerTestPerson)
 				}
 			}
