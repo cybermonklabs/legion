@@ -76,8 +76,8 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 }
 
 func checkBucketsTaskRole(listener, buckets string) error {
-	if listener == buckets {
-		return core.InputErrorf("bucketsTaskRoleArn", "bucketsTaskRoleArn must differ from taskRoleArn: both sign in to NATS as the user service, the auth service gives each role one service, and the listener and the bucket task are two")
+	if sameRole(listener, buckets) {
+		return core.InputErrorf("bucketsTaskRoleArn", "bucketsTaskRoleArn must differ from taskRoleArn: both sign in to NATS as the user service, the auth service gives each role one service, and the listener and the bucket task are two. IAM names a role by its account and its name, whatever the path or the letter case")
 	}
 	return nil
 }

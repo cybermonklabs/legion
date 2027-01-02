@@ -388,6 +388,10 @@ func TestWebhookListenerBucketTaskNeedsARoleTokenForItsOwnRole(t *testing.T) {
 			in["taskRoleArn"] = property.New(bucketRoleArn)
 			in["bucketsTaskRoleArn"] = property.New(bucketRoleArn)
 		}},
+		{"the listener's role on another path in capitals", "bucketsTaskRoleArn", "must differ from taskRoleArn", false, func(in map[string]property.Value) {
+			in["taskRoleArn"] = property.New(bucketRoleArn)
+			in["bucketsTaskRoleArn"] = property.New("arn:aws:iam::000000000000:role/other/EXAMPLE-LISTENER-BUCKETS")
+		}},
 		{"a user's ARN once it resolves", "bucketsTaskRoleArn", "the ARN of an IAM role", true, func(in map[string]property.Value) {
 			in["bucketsTaskRoleArn"] = resolved("arn:aws:iam::000000000000:user/example-listener-buckets")
 		}},

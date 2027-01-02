@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -629,17 +630,20 @@ func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
 	args.AmiId = pulumi.String("ami-0fedcba9876543210")
 	m := newStoreMocks()
 	answer := m.CallResult
+	var mu sync.Mutex
 	var reads []string
 	m.CallResult = func(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
 		if strings.HasPrefix(a.Token, "aws:") {
+			mu.Lock()
 			reads = append(reads, a.Token)
+			mu.Unlock()
 		}
 		return answer(a)
 	}
 	children, _, err := runStoreOn(t, m, args)
 	require.NoError(t, err)
-	require.Equal(t, []string{"aws:ebs/getDefaultKmsKey:getDefaultKmsKey", "aws:kms/getKey:getKey"}, reads,
-		"explicit placement leaves only the reads for the snapshot seed's encryption key")
+	require.ElementsMatch(t, []string{"aws:ebs/getDefaultKmsKey:getDefaultKmsKey", "aws:kms/getKey:getKey", "aws:index/getCallerIdentity:getCallerIdentity"}, reads,
+		"explicit placement leaves only the reads for the snapshot seed's encryption key and for the account that the role ARNs must name")
 	require.Equal(t, "example-region-1b", inputsOf(t, children, "example-store-data")["availabilityZone"])
 }
 
@@ -937,6 +941,9 @@ func TestEventStoreRefusesRolesItsHostsCannotSignInWith(t *testing.T) {
 		{"a copy's role of the primary's name on another path", "replicaInstanceRoleArn", "must name another role than instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
 			a.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:role/other/" + storeRoleName)
 		}},
+		{"a copy's role of the primary's name in capitals", "replicaInstanceRoleArn", "must name another role than instanceRoleArn", func(a *envoyaws.EventStoreArgs) {
+			a.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:role/envoy/" + strings.ToUpper(storeRoleName))
+		}},
 		{"a copy's role that is no role", "replicaInstanceRoleArn", "the ARN of an IAM role", func(a *envoyaws.EventStoreArgs) {
 			a.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::000000000000:policy/example")
 		}},
@@ -960,6 +967,15 @@ func TestEventStoreRefusesRolesItsHostsCannotSignInWith(t *testing.T) {
 			a.InstanceRoleArn = pulumi.String(storeRoleArn).ToStringOutput()
 			a.ReplicaInstanceRoleArn = pulumi.String(storeRoleArn).ToStringOutput()
 		}},
+		{"a role of another account", "instanceRoleArn must name a role of account 000000000000", func(a *envoyaws.EventStoreArgs) {
+			a.InstanceRoleArn = pulumi.String("arn:aws:iam::111111111111:role/envoy/" + storeRoleName)
+		}},
+		{"a role of another partition", "instanceRoleArn must name a role of account 000000000000", func(a *envoyaws.EventStoreArgs) {
+			a.InstanceRoleArn = pulumi.String("arn:aws-us-gov:iam::000000000000:role/envoy/" + storeRoleName)
+		}},
+		{"a copy's role of another account", "replicaInstanceRoleArn must name a role of account 000000000000", func(a *envoyaws.EventStoreArgs) {
+			a.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::111111111111:role/envoy/example-store-copy-reader")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := replicatedStoreArgs()
@@ -975,6 +991,40 @@ func TestEventStoreRefusesRolesItsHostsCannotSignInWith(t *testing.T) {
 		require.NoError(t, err, "a store that runs no copy needs no role for it")
 		require.NotContains(t, children, "example-store-replica-instance")
 	})
+}
+
+func TestEventStoreGivesNothingToARoleOfAnotherAccount(t *testing.T) {
+	const copyName = "example-store-copy-reader"
+	for _, tc := range []struct {
+		name, account string
+		refused       bool
+	}{
+		{"a role of this account", "000000000000", false},
+		{"a role of another account", "111111111111", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := replicatedStoreArgs()
+			args.ReplicaInstanceRoleArn = pulumi.String("arn:aws:iam::" + tc.account + ":role/envoy/" + copyName)
+			m := zonedStoreMocks()
+			_, _, err := runStoreOn(t, m, args)
+			var given []string
+			for _, r := range m.Registrations() {
+				if r.Type != "aws:iam/rolePolicy:RolePolicy" && r.Type != "aws:iam/instanceProfile:InstanceProfile" {
+					continue
+				}
+				if role, ok := r.Inputs["role"]; ok && role.IsString() && role.StringValue() == copyName {
+					given = append(given, r.Name)
+				}
+			}
+			if !tc.refused {
+				require.NoError(t, err)
+				require.NotEmpty(t, given, "control: the copy's role of this account takes its profile and its grants")
+				return
+			}
+			require.ErrorContains(t, err, eventStoreType+" example-store: replicaInstanceRoleArn must name a role of account 000000000000")
+			require.Empty(t, given, "the role of that name in this account takes no profile and no grant")
+		})
+	}
 }
 
 func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {

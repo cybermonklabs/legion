@@ -119,6 +119,17 @@ func roleNameFromArn(input, value string) (string, error) {
 	return name, nil
 }
 
+func sameRole(first, second string) bool {
+	firstName, firstErr := roleNameFromArn("", first)
+	secondName, secondErr := roleNameFromArn("", second)
+	if firstErr != nil || secondErr != nil {
+		return first == second
+	}
+	a, _ := arn.Parse(first)
+	b, _ := arn.Parse(second)
+	return a.Partition == b.Partition && a.AccountID == b.AccountID && strings.EqualFold(firstName, secondName)
+}
+
 func newInlinePolicy(ctx *pulumi.Context, logicalName string, role, document pulumi.StringInput,
 	child []pulumi.ResourceOption,
 ) (*iam.RolePolicy, error) {

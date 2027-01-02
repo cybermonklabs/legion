@@ -6,8 +6,10 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
+	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
@@ -288,7 +290,8 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		return nil, err
 	}
 	region := resolveRegion(ctx, args.Region, invoke)
-	role, profile, roleWaits, err := newEventStoreRole(ctx, name, name, "instanceRoleArn", args.InstanceRoleArn, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
+	caller := awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke)
+	role, profile, roleWaits, err := newEventStoreRole(ctx, name, name, "instanceRoleArn", args.InstanceRoleArn, caller, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +376,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 			}
 			return v[1].(string), nil
 		}).(pulumi.StringOutput)
-		replicaRole, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, name, replica.name, "replicaInstanceRoleArn", copyRole, args,
+		replicaRole, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, name, replica.name, "replicaInstanceRoleArn", copyRole, caller, args,
 			logins.busWriter.secretArn, logGroup.Arn, tags, child)
 		if err != nil {
 			return nil, err
@@ -487,17 +490,30 @@ func checkEventStoreRoles(primary, replica string) error {
 	if err := cmp.Or(primaryErr, replicaErr); err != nil {
 		return err
 	}
-	if primaryName == replicaName {
-		return core.InputErrorf("replicaInstanceRoleArn", "replicaInstanceRoleArn must name another role than instanceRoleArn: an instance profile takes a role by its name alone, the primary's role writes the backups, and the copy's role must not")
+	if strings.EqualFold(primaryName, replicaName) {
+		return core.InputErrorf("replicaInstanceRoleArn", "replicaInstanceRoleArn must name another role than instanceRoleArn: an instance profile takes a role by its name alone, IAM does not tell role names apart by letter case, the primary's role writes the backups, and the copy's role must not")
 	}
 	return nil
 }
 
-func newEventStoreRole(ctx *pulumi.Context, component, name, input string, roleArn pulumi.StringInput, args *EventStoreArgs,
-	passwordSecret, logGroupArn pulumi.StringOutput, tags pulumi.StringMap, child []pulumi.ResourceOption,
+func roleOfDeployAccount(input, role, account, caller string) (string, error) {
+	name, err := roleNameFromArn(input, role)
+	if err != nil {
+		return "", err
+	}
+	parsed, _ := arn.Parse(role)
+	deployer, err := arn.Parse(caller)
+	if err != nil || parsed.AccountID != account || parsed.Partition != deployer.Partition {
+		return "", core.InputErrorf(input, "%s must name a role of account %s, the account that this stack deploys to: the component gives its instance profile and its grants to the role of that name in this account", input, account)
+	}
+	return name, nil
+}
+
+func newEventStoreRole(ctx *pulumi.Context, component, name, input string, roleArn pulumi.StringInput, caller awssdk.GetCallerIdentityResultOutput,
+	args *EventStoreArgs, passwordSecret, logGroupArn pulumi.StringOutput, tags pulumi.StringMap, child []pulumi.ResourceOption,
 ) (pulumi.StringOutput, *iam.InstanceProfile, []pulumi.Resource, error) {
-	role := roleArn.ToStringOutput().ApplyT(func(arn string) (string, error) {
-		role, err := roleNameFromArn(input, arn)
+	role := pulumi.All(roleArn, caller.AccountId(), caller.Arn()).ApplyT(func(v []any) (string, error) {
+		role, err := roleOfDeployAccount(input, v[0].(string), v[1].(string), v[2].(string))
 		if err != nil {
 			return "", fmt.Errorf("%s %s: %w", eventStoreType, component, err)
 		}
