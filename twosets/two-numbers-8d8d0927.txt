@@ -1,0 +1,13 @@
+TestTheNewServersStop/1h0m0s | two_sets_test.go:373: before the stop 51 calls are served after 844.226135ms, and of the new messages 10 of the daemon and 10 of the session are accepted
+TestTheNewServersStop/8s | two_sets_test.go:373: before the stop 51 calls are served after 822.413596ms, and of the new messages 10 of the daemon and 10 of the session are accepted
+TestTheNewServersStop/8s | two_sets_test.go:416: once the new servers are back 51 calls are served after 3.730456992s, and of the new messages 10 of the daemon and 10 of the session are accepted
+TestTheNewServersStop/8s | two_sets_test.go:418: 41 messages were kept, and the holder read 41
+    --- PASS: TestTheNewServersStop/8s (19.34s)
+TestTheNewServersStop/1h0m0s | two_sets_test.go:416: once the new servers are back 51 calls are served after 7.34373478s, and of the new messages 10 of the daemon and 11 of the session are accepted
+TestTheNewServersStop/1h0m0s | two_sets_test.go:418: 41 messages were kept, and the holder read 41
+    --- PASS: TestTheNewServersStop/1h0m0s (25.94s)
+    --- PASS: TestTheNewServersStop (0.00s)
+TestTodaysServersStop | two_sets_test.go:431: before the stop 51 calls are served after 781.644768ms, and of the new messages 10 of the daemon and 11 of the session are accepted
+TestTodaysServersStop | two_sets_test.go:446: once today's servers are back 53 calls are served after 3.529085352s, and of the new messages 11 of the daemon and 10 of the session are accepted
+TestTodaysServersStop | two_sets_test.go:448: 43 messages were kept, and the holder read 43
+    --- PASS: TestTodaysServersStop (17.42s)

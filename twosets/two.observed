@@ -1,0 +1,13 @@
+`TestTheNewServersStop` and `TestTodaysServersStop` pass at 8d8d09279790. The test starts two clusters of three NATS servers: "today's servers" hold the log of messages and the records of who serves a role, "the new servers" hold the leases and the mail of the roles. In each scene one of the two sets stops and comes back. These are not the production servers.
+
+| Scene | Messages kept | Time from the return of the set until more than 50 calls were served | New messages accepted by then |
+| --- | --- | --- | --- |
+| The new servers stop. The service changes its connections meanwhile (its login lasts 8 seconds) | 41 | 3.7 s | 10 of the daemon, 10 of the session |
+| The new servers stop. The service keeps its connections to today's servers (its login lasts one hour) | 41 | 7.3 s | 10 of the daemon, 11 of the session |
+| Today's servers stop | 43 | 3.5 s | 11 of the daemon, 10 of the session |
+
+- **Kept messages:** "kept" counts a message whose sender heard `delivered` or `stored`. The test compares each of them by its id with what the holder read, and none is missing. In 2 of the 12 scenes the holder read one or more messages beyond the kept ones (42 for 41, 44 for 43). The test allows it: a message can be stored although its sender heard `unavailable`. 0 to 1 of the kept messages of a scene were accepted between the two counts, so nearly all were accepted before the stop or after the return.
+- **Each sender has new messages accepted after the return,** at least 9 in all 12 scenes of the clean runs. INFRA-7055's architect had asked for that.
+- **One holder:** the test fails if the second session, which tries to claim the role during the whole scene, ever gets it, or if the first session no longer holds it with the same epoch at the end. It didn't fail. The logs don't say how often the second session tried.
+- **By itself:** nothing restarts the service in the test. Where the new servers stop, one more replica of the service starts while they are away.
+- **Two more runs without the race detector and one with it** pass too: 41 to 45 messages kept in each scene, and no data race.
