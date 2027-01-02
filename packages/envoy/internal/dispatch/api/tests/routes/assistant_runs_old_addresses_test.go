@@ -342,12 +342,12 @@ func TestARunAtItsOwnAddressHoldsWhatTheOldOneDoes(t *testing.T) {
 		t.Errorf("the stream of the run answers %d %q, want that of the old address: %q", is.Code, is.Body, was.Body)
 	}
 
-	for body, code := range map[string]apicode.Code{`{}`: apicode.GoingPlanReviewInput, `{"rows":[0]}`: apicode.GoingPlanReviewInput, `[0]`: apicode.InvalidInput} {
+	for _, body := range []string{`{}`, `{"rows":[0]}`, `[0]`} {
 		request := apitest.NewDispatchRequest(t, http.MethodPut, at+"/reversal", json.RawMessage(body), "")
 		request.Header.Set(contracts.IdempotencyKeyHeader, "reversal")
 		response := httptest.NewRecorder()
 		w.Alice.ServeHTTP(response, request)
-		apitest.WantAccess(t, "a reversal with the body "+body, response, http.StatusBadRequest, code)
+		apitest.WantAccess(t, "a reversal with the body "+body, response, http.StatusBadRequest, apicode.InvalidInput)
 	}
 	undone := membersOf(t, "undo the run under the key of the refused reversal", apitest.KeyedRequest(t, w.Alice, http.MethodPut, at+"/reversal", nil, "", "reversal"), http.StatusOK)
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Tide table")
@@ -373,17 +373,17 @@ func TestARequestOfTheAssistantThatFitsTheOtherKindIsRefused(t *testing.T) {
 	}{
 		{"a question stopped", http.MethodPatch, question, map[string]any{"state": "stopped"}, 404, apicode.GoingRunNotFound},
 		{"a run withdrawn", http.MethodPatch, run, map[string]any{"state": "withdrawn"}, 404, apicode.GoingRunNotFound},
-		{"a run stopped for a reason", http.MethodPatch, run, map[string]any{"state": "stopped", "reason": "stopped"}, 400, apicode.InvalidBody},
+		{"a run stopped for a reason", http.MethodPatch, run, map[string]any{"state": "stopped", "reason": "stopped"}, 400, apicode.InvalidInput},
 		{"a run put to work", http.MethodPatch, run, map[string]any{"state": "working"}, 400, apicode.InvalidInput},
 		{"a change that names no state", http.MethodPatch, run, map[string]any{}, 400, apicode.InvalidInput},
 		{"a change that names two states", http.MethodPatch, run, json.RawMessage(`{"state":"withdrawn","state":"stopped"}`), 400, apicode.InvalidInput},
-		{"a question at a level", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "level": "deep"}, 400, apicode.GoingInput},
-		{"a question that goes on with a run", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "continues": uuid.NewString()}, 400, apicode.GoingInput},
-		{"a question that files an issue", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "new_issue": true}, 400, apicode.GoingInput},
-		{"a run of a project", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": "Look.", "project": "ANY"}, 400, apicode.GoingInput},
+		{"a question at a level", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "level": "deep"}, 400, apicode.InvalidInput},
+		{"a question that goes on with a run", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "continues": uuid.NewString()}, 400, apicode.InvalidInput},
+		{"a question that files an issue", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "new_issue": true}, 400, apicode.InvalidInput},
+		{"a run of a project", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": "Look.", "project": "ANY"}, 400, apicode.InvalidInput},
 		{"a run of another mode", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": "Look.", "mode": "never"}, 400, apicode.InvalidInput},
 		{"what is of no kind", http.MethodPost, assistantRuns, map[string]any{"words": "Look."}, 400, apicode.InvalidInput},
-		{"words of space alone", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": " "}, 400, apicode.GoingInput},
+		{"words of space alone", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": " "}, 400, apicode.InvalidInput},
 	} {
 		apitest.WantAccess(t, c.name, apitest.DispatchRequest(t, handler, c.method, c.target, c.body, "alice"), c.status, c.code)
 	}
@@ -624,6 +624,18 @@ func TestARepeatOfTheAssistantGoesToWhomTheOldAddressGivesIt(t *testing.T) {
 	}
 }
 
+// cacheFacts is what a browser's cache goes by in an answer. Accept is no part of it, since the final address alone has
+// two forms.
+func cacheFacts(response *httptest.ResponseRecorder) string {
+	header, varies := response.Header(), map[string]bool{}
+	for name := range strings.SplitSeq(strings.Join(header.Values("Vary"), ","), ",") {
+		varies[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+	}
+	delete(varies, "Accept")
+	return fmt.Sprintf("Cache-Control %q, Expires %q, a tag %t, Vary %q",
+		header.Values("Cache-Control"), header.Values("Expires"), header.Get("ETag") != "", slices.Sorted(maps.Keys(varies)))
+}
+
 // TestAReadOfTheAssistantKeepsTheRightToItsKind reads a question and a run, both of one personal token, and ids that
 // are neither, as JSON and as a stream, where every project is public and where one is private. Who reads one at its old
 // address reads it at the final one, and everybody else is told one thing of every id.
@@ -720,6 +732,9 @@ func TestAReadOfTheAssistantKeepsTheRightToItsKind(t *testing.T) {
 						was := caller.read(old, accept)
 						if (was.Code == http.StatusOK) != of.given {
 							t.Errorf("%s: the old address answers %d %s, want it given: %t", what, was.Code, was.Body, of.given)
+						}
+						if kept, before := cacheFacts(is), cacheFacts(was); of.given && accept != apitest.EventStream && kept != before {
+							t.Errorf("%s: a cache goes by %s, want what it goes by at the old address: %s", what, kept, before)
 						}
 						if of.given && accept == apitest.EventStream && is.Body.String() != was.Body.String() {
 							t.Errorf("%s: the stream is %q, want that of the old address: %q", what, is.Body, was.Body)

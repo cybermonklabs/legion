@@ -300,7 +300,7 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 
 func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 	t.Helper()
-	cases := []issueKeyCase{issueKeyReviewCase("/api/v2/going-runs/"), issueKeyReviewCase("/api/v2/assistant-runs/")}
+	cases := []issueKeyCase{issueKeyReviewCase("/api/v2/going-runs/", "GOING_PLAN_REVIEW_INPUT"), issueKeyReviewCase("/api/v2/assistant-runs/", "INVALID_INPUT")}
 	for _, row := range issueKeyBodyRows() {
 		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 			issues.RunOnBase(t, row)
@@ -309,10 +309,10 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 	return cases
 }
 
-func issueKeyReviewCase(address string) issueKeyCase {
+func issueKeyReviewCase(address, refusedAs string) issueKeyCase {
 	reviewRow := issueKeyRow{
 		route: "PUT " + address + "{id}/plan-review", field: "rows[].values{}",
-		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
+		status: http.StatusBadRequest, code: refusedAs,
 	}
 	return issueKeyCase{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
@@ -352,6 +352,9 @@ func issueKeyReviewCase(address string) issueKeyCase {
 			reviewed.State != "approved" || !slices.Equal(arguments.BlockedBy, []string{replacement.Key}) {
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
+		// An approved run is queued, and the next case's witness claims the run that is queued first.
+		stopped := apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/assistant-runs/"+plan.Run, map[string]any{"state": "stopped"}, "")
+		apitest.RequireCommandStatus(t, "stop the approved run", stopped, http.StatusOK)
 	}}
 }
 
@@ -391,7 +394,7 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	})
 	pid := issueKeyBackendPID(t, c.pool)
 	mux := http.NewServeMux()
-	c.served = api.RegisterForTest(mux, c.parent.Context(), deps)
+	c.served = apptest.RegisterModules(mux, c.parent.Context(), deps)
 	c.handler = mux
 	testcleanup.Add(c.parent, func() { testserver.WaitBackgroundOf(c.parent, c.served) })
 	return c.served, c.handler, pid

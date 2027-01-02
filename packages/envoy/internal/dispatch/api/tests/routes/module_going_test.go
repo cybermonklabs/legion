@@ -16,7 +16,7 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"POST /api/v2/going-runs",
-	"POST /api/v2/assistant-runs: a run",
+	"POST /api/v2/assistant-runs",
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
@@ -40,17 +40,17 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 	"POST /api/v2/assistant-runs": {
 		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
-		{Name: "a question that says how much a run may work", Change: refusalQuestionWithALevel, Code: apicode.GoingInput},
+		{Name: "a question that says how much a run may work", Change: refusalQuestionWithALevel, Code: apicode.InvalidInput},
 	},
 	"PATCH /api/v2/assistant-runs/{id}": {
 		{Name: "a question is stopped as a run", Change: refusalStopOfAQuestion, Code: apicode.GoingRunNotFound},
 	},
 	"PUT /api/v2/assistant-runs/{id}/plan-review": {
-		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired},
 	},
 	"PUT /api/v2/assistant-runs/{id}/reversal": {
-		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
-		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
+		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired},
+		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.InvalidInput},
 	},
 	"POST /api/v2/going-requests": {
 		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},

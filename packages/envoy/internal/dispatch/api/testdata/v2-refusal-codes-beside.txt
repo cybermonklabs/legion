@@ -84,6 +84,9 @@ PARENT_STATUS_CONFLICT
 ASK_ANSWER_CHANGED
 ASK_EDITED
 
+# What changed in the plan that its person reviews or undoes: they read it again first.
+GOING_PLAN_CHANGED
+
 # Another caller acted first, or holds the name or the thing.
 ALREADY_ACTIONED
 ARTIFACT_NAME_TAKEN

@@ -630,7 +630,8 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 			t.Errorf("%s repeats %s: %d %s, want a refusal", other.name, write.name, again.Code, again.Body.String())
 		}
 	}
-	if want := []string{"an issue on v1", "an issue on v2", "a comment on v1", "a comment on v2", "a question of the project", "a question of every project"}; !slices.Equal(taken, want) {
+	if want := []string{"an issue on v1", "an issue on v2", "a comment on v1", "a comment on v2", "a question of the project", "a question of every project",
+		"a question of the project at its own address", "a question of every project at its own address"}; !slices.Equal(taken, want) {
 		t.Errorf("a named token of the project may send %q, want %q", taken, want)
 	}
 }
@@ -741,6 +742,7 @@ func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	statements := map[string]int{
 		"an issue on v1": 10, "an issue on v2": 10, "a comment on v1": 8, "a comment on v2": 8,
 		"a question of the project": 6, "a question of every project": 6,
+		"a question of the project at its own address": 6, "a question of every project at its own address": 6,
 	}
 	for _, write := range repeatedWrites(of) {
 		t.Run(write.name, func(t *testing.T) {

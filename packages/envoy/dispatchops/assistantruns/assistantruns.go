@@ -33,7 +33,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
 			"GET /api/v2/assistant-runs/{id} gives the answer as it is written. "+
 			"Once a project is private, a project or an issue that the caller doesn't see is 404 PROJECT_NOT_FOUND or ISSUE_NOT_FOUND, as is one that doesn't exist, and nothing is recorded. "+
 			"A limited member is held to this while every project is public too.",
-			contracts.GoingRunWindow, apicode.GoingAskerNamesNobody.Name(), apicode.RunNeedsPersonCredential.Name(), apicode.ProjectScopeDeployment.Name(), contracts.GoingWordsMax, apicode.GoingInput.Name()),
+			contracts.GoingRunWindow, apicode.GoingAskerNamesNobody.Name(), apicode.RunNeedsPersonCredential.Name(), apicode.ProjectScopeDeployment.Name(), contracts.GoingWordsMax, apicode.InvalidInput.Name()),
 	},
 	Policy: routing.Policy{
 		Kind:   routing.KindCollection,
@@ -52,9 +52,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch},
-			{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput},
 			{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
-			{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject},
 			{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.GoingRunPredecessorNotLatest, Code: apicode.GoingRunNotLatest},
@@ -116,7 +114,6 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		KeptAnswer: routing.KeptAssistantEnd,
 		Refusals: []apicode.Refusal{
 			undeclaredKey, valueMalformed, runMissing,
-			{Condition: apicode.GoingCancelReasonInvalid, Code: apicode.InvalidBody},
 		},
 	},
 })
@@ -138,7 +135,8 @@ var ReviewPlan = routing.Declare(Operations, routing.Operation[ReviewPlanInput, 
 		Scope:      routing.ScopeDeployment,
 		OwnerRules: []ownerrule.Rule{ownerrule.ReadsRunGrant},
 		Refusals: []apicode.Refusal{
-			undeclaredKey, valueMalformed, runMissing, planMalformed, planChanged, signInRequired,
+			undeclaredKey, valueMalformed, runMissing, planChanged, signInRequired,
+			{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
 			{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound},
 			{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable},
 			{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout},
@@ -147,7 +145,6 @@ var ReviewPlan = routing.Declare(Operations, routing.Operation[ReviewPlanInput, 
 			{Condition: apicode.DocumentHistoryUnloadable, Code: apicode.DocumentUnloadable},
 			{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent},
 			{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema},
-			{Condition: apicode.DocumentPointerBroken, Code: apicode.InvalidMarkdown},
 		},
 	},
 })
@@ -168,7 +165,7 @@ var Reverse = routing.Declare(Operations, routing.Operation[ReverseInput, Revers
 		Scope:    routing.ScopeDeployment,
 		Resumes:  true,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, valueMalformed, runMissing, planMalformed, planChanged, signInRequired, documentServiceDown,
+			undeclaredKey, valueMalformed, runMissing, planChanged, signInRequired, documentServiceDown,
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingReversalMetAnotherWrite, Code: apicode.WriteConflict},
@@ -183,7 +180,6 @@ var (
 	undeclaredKey       = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
 	valueMalformed      = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	runMissing          = apicode.Refusal{Condition: apicode.GoingRunMissing, Code: apicode.GoingRunNotFound}
-	planMalformed       = apicode.Refusal{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput}
 	planChanged         = apicode.Refusal{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged}
 	signInRequired      = apicode.Refusal{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}
 	documentServiceDown = apicode.Refusal{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable}

@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -110,6 +112,26 @@ func (call assistantCall) signedRun(named string) (id string, person model.Actor
 	return id, person, signIn, err
 }
 
+// atFinalAddress gives what is wrong in a request the one code of that case, and a stored document that cannot be read
+// the code of a document. The old addresses share the functions that refuse, and keep codes of their own.
+func atFinalAddress(err error) error {
+	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) {
+		return core.Errorf(apicode.DocSchema, "%s", err.Error())
+	}
+	refused, isRefusal := errors.AsType[*apicode.Refused](err)
+	switch {
+	case isRefusal && (refused.Code == apicode.GoingInput || refused.Code == apicode.InvalidProject):
+		return core.Errorf(apicode.InvalidInput, "%s", refused.Message)
+	case isRefusal && refused.Code == apicode.GoingPlanReviewInput:
+		return core.InputErrorf("rows", apicode.InvalidInput, "rows: %s", refused.Message)
+	}
+	return err
+}
+
+func bodyOfReversal(sent []byte) error {
+	return core.Errorf(apicode.InvalidInput, "body: a reversal takes none, and the request sent %.100q", sent)
+}
+
 func (h assistantRuns) create(ctx context.Context, in *assistantruns.CreateInput) (*assistantruns.Answer, error) {
 	start := h.ask
 	if in.Body.Kind == assistantruns.KindRun {
@@ -117,14 +139,14 @@ func (h assistantRuns) create(ctx context.Context, in *assistantruns.CreateInput
 	}
 	answer, err := start(ctx, handledCall(ctx), in.Body)
 	if err != nil {
-		return nil, err
+		return nil, atFinalAddress(err)
 	}
 	return &assistantruns.Answer{Body: answer}, nil
 }
 
 func (h assistantRuns) ask(ctx context.Context, call assistantCall, body assistantruns.NewAssistantRun) (assistantruns.AssistantRun, error) {
 	if body.NewIssue || body.Level != "" || body.Mode != "" || body.Line != "" || body.Continues != "" {
-		return assistantruns.AssistantRun{}, core.Errorf(apicode.GoingInput, "new_issue, level, mode, line and continues are for the kind run")
+		return assistantruns.AssistantRun{}, core.Errorf(apicode.InvalidInput, "new_issue, level, mode, line and continues are for the kind run")
 	}
 	caller, err := call.admitted()
 	if err != nil {
@@ -140,7 +162,10 @@ func (h assistantRuns) ask(ctx context.Context, call assistantCall, body assista
 
 func (h assistantRuns) queue(ctx context.Context, call assistantCall, body assistantruns.NewAssistantRun) (assistantruns.AssistantRun, error) {
 	if body.Project != "" {
-		return assistantruns.AssistantRun{}, core.Errorf(apicode.GoingInput, "project is for the kind question: a run names its project in context")
+		return assistantruns.AssistantRun{}, core.InputErrorf("project", apicode.InvalidInput, "project is for the kind question: a run names its project in context")
+	}
+	if body.NewIssue && body.Level != "" && body.Level != "fast" {
+		return assistantruns.AssistantRun{}, core.InputErrorf("level", apicode.InvalidInput, "level is fast for a run that files an issue")
 	}
 	grant, err := grantedRun(ctx)
 	if err != nil {
@@ -286,7 +311,7 @@ func (h assistantRuns) change(ctx context.Context, in *assistantruns.ChangeInput
 		return &assistantruns.Answer{Body: answer}, nil
 	}
 	if in.Body.Reason != "" {
-		return nil, core.Errorf(apicode.InvalidBody, "reason is for the state withdrawn: a run that is stopped has none")
+		return nil, core.InputErrorf("reason", apicode.InvalidInput, "reason is for the state withdrawn: a run that is stopped has none")
 	}
 	id, person, err := call.ownRun(in.ID)
 	if err != nil {
@@ -348,9 +373,12 @@ func (h assistantRuns) reviewPlan(ctx context.Context, in *assistantruns.ReviewP
 	if err != nil {
 		return nil, err
 	}
+	if in.Body.Decision == "reject" && len(in.Body.Rows) != 0 {
+		return nil, core.InputErrorf("rows", apicode.InvalidInput, "rows are for the decision approve: a plan is rejected whole")
+	}
 	plan, err := h.going().reviewGoingPlanOf(ctx, id, person, signIn, reviewInput(in.Body))
 	if err != nil {
-		return nil, err
+		return nil, atFinalAddress(err)
 	}
 	return &assistantruns.PlanAnswer{Body: *planAnswer(plan)}, nil
 }
@@ -377,7 +405,7 @@ func (h assistantRuns) reverse(ctx context.Context, in *assistantruns.ReverseInp
 		return nil, err
 	}
 	if len(in.Raw()) != 0 {
-		return nil, reversalTakesNoBody()
+		return nil, bodyOfReversal(in.Raw())
 	}
 	request, _ := routing.RequestOf(ctx)
 	undone, err := h.going().reverseGoingRunOf(ctx, request.Writer().Header(), id, person, signIn)
@@ -392,7 +420,7 @@ func (h assistantRuns) authorizeReversal(ctx context.Context, request *routing.R
 		return err
 	}
 	if len(request.Raw) != 0 {
-		return reversalTakesNoBody()
+		return bodyOfReversal(request.Raw)
 	}
 	return h.authorizeReview(ctx, request)
 }

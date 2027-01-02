@@ -200,6 +200,7 @@ var sightShownAt = map[string]string{
 	"planted92event":                                "GET /api/v2/going-runs/{id}/events",
 	"planted92plan":                                 "GET /api/v2/going-runs/{id}/plan",
 	"planted92planrow":                              "GET /api/v2/going-runs/{id}/plan",
+	"planted92request":                              "GET /api/v2/assistant-runs/{id}",
 	"planted92run":                                  "GET /api/v2/going-runs/{id}",
 	sightCheckInWord:                                sightCheckInList,
 	"the address of HIDDEN's Legion daemon":         "GET /api/v1/projects/{key}/legion/daemon",
@@ -217,5 +218,4 @@ var sightNeverShown = map[string]string{
 	"planted46outsiderword": "the outsider alone reads the words they looked up; the seeds hold that they do while HIDDEN is public",
 	"planted111stage":       "the board shows nobody a stage of a private project, its member neither, and says so in its note",
 	"planted122outsiderrow": "the outsider alone reads their own run; the seeds hold that it shows them this while HIDDEN is public",
-	"planted92request":      "no row gives back the words of a question to the command bar, not even to the person who asked",
 }

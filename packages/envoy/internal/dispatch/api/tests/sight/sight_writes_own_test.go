@@ -80,12 +80,13 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		ask("that question withdrawn", put, requests+"/{id}/cancellation", requests+"/"+asked+"/cancellation", map[string]any{"reason": "stopped"})
 	}
 	const assistant = "/api/v2/assistant-runs"
-	asked = sightMadeID(ask("a question to the assistant that cites a hidden issue", post, assistant, assistant, map[string]any{"kind": "question", "words": "What of dispatch://" + cited + "?", "project": apitest.SightSeen, "context": about(visible, apitest.SightSeen)}))
+	question := "What of dispatch://" + cited + "?"
+	asked = sightMadeID(ask("a question to the assistant that cites a hidden issue", post, assistant, assistant, map[string]any{"kind": "question", "words": question, "project": apitest.SightSeen, "context": about(visible, apitest.SightSeen)}))
 	pair("a question to the assistant about the hidden project", post, assistant, assistant, map[string]any{"kind": "question", "words": "What stands there?", "project": apitest.SightHidden})
 	pair("a question to the assistant from a hidden issue's page", post, assistant, assistant, map[string]any{"kind": "question", "words": "What stands there?", "context": about(above, apitest.SightHidden)})
 	testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 	if asked != "" {
-		ask("that question to the assistant withdrawn", http.MethodPatch, assistant+"/{id}", assistant+"/"+asked, map[string]any{"state": "withdrawn", "reason": "stopped"})
+		send(writer, "that question to the assistant withdrawn", patch, assistant+"/{id}", assistant+"/"+asked, map[string]any{"state": "withdrawn", "reason": "stopped"}, false, question)
 	}
 
 	bar, unlisted := writer, writer

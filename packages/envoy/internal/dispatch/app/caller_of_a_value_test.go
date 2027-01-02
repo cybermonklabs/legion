@@ -30,7 +30,11 @@ type orderInput struct {
 	Body scratchOrder
 }
 
-type orderOutput struct{ Body scratchOrder }
+type takenOrder struct {
+	Kind string `json:"kind" enum:"sketch,mural"`
+}
+
+type orderOutput struct{ Body takenOrder }
 
 // TestAValueOfTheBodyHasACallerRuleOfItsOwn serves a write that each signed-in caller makes, and whose kind
 // mural only a person's own sign-in or personal token makes, for the deployment. A session's mural is refused
@@ -60,7 +64,7 @@ func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 		if _, granted := ctx.Value(core.RunGrantKey{}).(core.GoingGrant); granted != (in.Body.Kind == "mural") {
 			return nil, errors.New("the handler of a mural has the grant of its caller's gate, and that of a sketch has none")
 		}
-		return &orderOutput{Body: in.Body}, nil
+		return &orderOutput{Body: takenOrder(in.Body)}, nil
 	}
 	forms := newScratchForms(t, apptest.WithModule(apptest.Serving("orders", routing.Bind(operation, take, routing.Hooks{}))), apptest.WithSet(set))
 	send := func(t *testing.T, sent scratchRequest) *httptest.ResponseRecorder {
@@ -125,8 +129,8 @@ func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 			Authorities []map[string]any `json:"x-authorities"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(served.Body.Bytes(), &document); err != nil {
-		t.Fatalf("read the served document: %v", err)
+	if err := json.Unmarshal(served.Body.Bytes(), &document); err != nil || served.Code != http.StatusOK {
+		t.Fatalf("the served document answers %d, %v", served.Code, err)
 	}
 	want := []map[string]any{{"in": "body", "name": "kind", "value": "mural", "scopes": []any{}, "caller": "callerPersonalCredential", "write_scope": "deployment"}}
 	if stated := document.Paths["/api/v2/scratch-orders"]["post"].Authorities; !reflect.DeepEqual(stated, want) {

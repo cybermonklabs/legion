@@ -20,11 +20,13 @@ func testCommandSignInReplays(t *testing.T) {
 	for _, tc := range []struct {
 		name, pattern string
 		ended         bool
+		// emptyIsNone is a route that reads an empty body as no body. The old reversal refuses each reader that is sent.
+		emptyIsNone bool
 	}{
-		{"plan-review", "/going-runs/{id}/plan-review", false},
-		{"reversal", "/going-runs/{id}/reversal", true},
-		{"plan-review at its own address", "/assistant-runs/{id}/plan-review", false},
-		{"reversal at its own address", "/assistant-runs/{id}/reversal", true},
+		{"plan-review", "/going-runs/{id}/plan-review", false, false},
+		{"reversal", "/going-runs/{id}/reversal", true, false},
+		{"plan-review at its own address", "/assistant-runs/{id}/plan-review", false, true},
+		{"reversal at its own address", "/assistant-runs/{id}/reversal", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, tokenFirst := range []bool{true, false} {
@@ -68,7 +70,12 @@ func testCommandSignInReplays(t *testing.T) {
 						sending := tour.Request(t, route, signed, key)
 						sending.Body = io.NopCloser(strings.NewReader(""))
 						bad := tour.Serve(sending)
-						if code, _ := testserver.RefusalOf(t, bad); bad.Code != http.StatusBadRequest ||
+						if tc.emptyIsNone {
+							if bad.Code != http.StatusOK || !apitest.Replayed(bad) {
+								t.Fatalf("reversal with an empty supplied reader: status=%d body=%s replayed=%v, want the kept 200",
+									bad.Code, bad.Body.String(), apitest.Replayed(bad))
+							}
+						} else if code, _ := testserver.RefusalOf(t, bad); bad.Code != http.StatusBadRequest ||
 							code != apicode.GoingPlanReviewInput.Name() || apitest.Replayed(bad) {
 							t.Fatalf("reversal with an empty supplied reader: status=%d body=%s replayed=%v, want a fresh 400 %s",
 								bad.Code, bad.Body.String(), apitest.Replayed(bad), apicode.GoingPlanReviewInput.Name())

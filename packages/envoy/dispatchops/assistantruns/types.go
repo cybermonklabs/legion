@@ -91,7 +91,7 @@ type AssistantRun struct {
 	Kind      string                   `json:"kind" enum:"question,run"`
 	ID        string                   `json:"id"`
 	Words     string                   `json:"words"`
-	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty" doc:"With Dispatch-Trees: 1, the words as the tree that a reader is shown."`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
 	CreatedAt time.Time                `json:"created_at"`
 	Question  *AssistantQuestion       `json:"question" ornull:"true" doc:"null for a run."`
 	Run       *AssistantWork           `json:"run" ornull:"true" doc:"null for a question."`
@@ -133,9 +133,9 @@ type AssistantUsed struct {
 
 type AssistantPlanReview struct {
 	Decision string              `json:"decision" required:"true" enum:"approve,reject"`
-	Plan     int                 `json:"plan" required:"true" doc:"The plan that was displayed."`
-	Version  string              `json:"version" required:"true" doc:"The version of the plan that was displayed."`
-	Rows     []AssistantPlanTick `json:"rows" doc:"With approve, each row that was reviewed, at most 50."`
+	Plan     int                 `json:"plan" required:"true" minimum:"1" doc:"The plan that was displayed."`
+	Version  string              `json:"version" required:"true" minLength:"1" doc:"The version of the plan that was displayed."`
+	Rows     []AssistantPlanTick `json:"rows" maxItems:"50" doc:"With approve, each row that was reviewed."`
 }
 
 type AssistantPlanTick struct {

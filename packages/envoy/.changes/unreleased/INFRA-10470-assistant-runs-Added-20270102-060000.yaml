@@ -8,7 +8,8 @@ body: |-
   An id that is not the caller's own is `404 GOING_RUN_NOT_FOUND` for a question and a run alike, also for a caller without the `person` scope.
   A read-only or delegated credential gets that answer for each question too, and reads a run as it does today.
   A repeated withdrawal of a question whose project its caller no longer sees is `200 ANSWER_NOT_KEPT`, without the question's words.
-  A `level`, `mode`, `line`, `state` or `decision` that the address does not know is `400 INVALID_INPUT`.
+  A request that is wrong is `400 INVALID_INPUT` and names the member, where the old addresses answer `GOING_INPUT`, `INVALID_PROJECT`, `INVALID_BODY`, `RUN_MODE_UNKNOWN` or `GOING_PLAN_REVIEW_INPUT`. A plan review of more than 50 rows is `CAP_EXCEEDED`.
+  A plan review that meets a stored document that cannot be read is `409 DOC_SCHEMA`, where the old address answers `400 INVALID_MARKDOWN`.
   A run that files one new issue says `new_issue: true`, where the old address takes `kind: "new_issue"`.
 time: 2027-01-02T06:00:00Z
 custom:

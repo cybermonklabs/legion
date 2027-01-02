@@ -390,8 +390,9 @@ func miscTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/assistant-runs/{id}/reversal", Status: http.StatusOK,
-			SetupIsolated: CommandTourRun(true),
-			Missing:       []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+			SetupIsolated:     CommandTourRun(true),
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/limit-set", Status: http.StatusOK,
