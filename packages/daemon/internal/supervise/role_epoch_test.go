@@ -597,6 +597,58 @@ func TestATaskStartsInItsOwnRole(t *testing.T) {
 	}
 }
 
+// TestAWorkerThatChangesItsRoleForgetsWhatItsLastRoleServedAs changes the role of a worker whose last role, a role of
+// the plan, ran as a reviewer. Until the next process starts, the claim says nothing of the new role's program.
+func TestAWorkerThatChangesItsRoleForgetsWhatItsLastRoleServedAs(t *testing.T) {
+	t.Parallel()
+	const last, next, lastType = claim.Role("auditor"), claim.Role("scribe"), "review"
+	for _, tc := range []struct {
+		name   string
+		kept   string
+		role   claim.Role
+		starts bool
+	}{
+		{name: "the session of its last role is left", kept: session, role: next},
+		{name: "a start that fails leaves the session of its last role", kept: session, role: next, starts: true},
+		{name: "a start that fails, with no session", role: next, starts: true},
+		{name: "a start that fails in the same role", kept: session, role: last, starts: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			held := h.claim()
+			held.Role, held.State, held.Session = last, StateQueued, tc.kept
+			held.SessionRun.ServesAs, held.SessionRun.RoleType = claim.RoleReviewer, lastType
+			if _, err := h.store.PutClaim(h.ctx, held); err != nil {
+				t.Fatal(err)
+			}
+			h.restart()
+			refuse := func(context.Context) error { return errBoom }
+			h.rt.OnSpawn, h.rt.OnResume = refuse, refuse
+			if before := h.claim(); before.Role != last || before.ServedRole() != claim.RoleReviewer || before.Session != tc.kept {
+				t.Fatalf("setup: the worker has role %s, serves as %q and holds session %q", before.Role, before.ServedRole(), before.Session)
+			}
+			if tc.starts {
+				if err := h.m.StartTaskProcessInRole(h.ctx, tc.role, "", false, EndsWithIssue, nil); !errors.Is(err, errBoom) {
+					t.Fatalf("the start answered %v, want the runtime's refusal", err)
+				}
+			} else if err := h.m.EndIncompatibleTaskSession(h.ctx, h.claim(), EndsWithIssue, tc.role, "the task runs as another role"); err != nil {
+				t.Fatal(err)
+			}
+			wantServes, wantType := claim.Role(""), ""
+			if tc.role == last {
+				wantServes, wantType = claim.RoleReviewer, lastType
+			}
+			for where, got := range map[string]Claim{"the worker": h.claim(), "its stored row": h.store.load(h.token)} {
+				if got.Role != tc.role || got.ServedRole() != wantServes || got.SessionRun.RoleType != wantType {
+					t.Errorf("%s has role %s, serves as %q and has role type %q; want %s, %q and %q",
+						where, got.Role, got.ServedRole(), got.SessionRun.RoleType, tc.role, wantServes, wantType)
+				}
+			}
+		})
+	}
+}
+
 func TestAnIncompatibleTaskSessionClearsOnlyAtItsRoleEpoch(t *testing.T) {
 	t.Parallel()
 	const why = "the confirmed task uses another model"

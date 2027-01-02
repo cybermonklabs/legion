@@ -43,11 +43,24 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 			Put *struct{} `json:"put"`
 		} `json:"paths"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/openapi", nil, &catalogue); err != nil {
+	var unchanged http.Header
+	read := c.durableCatalogue.Load()
+	if read != nil {
+		unchanged = http.Header{"If-None-Match": {*read}}
+	}
+	header, err := c.exchangeWithHeaders(ctx, c.httpClient, http.MethodGet, "/api/v2/openapi", "", nil, &catalogue, unchanged)
+	var answer *Error
+	if read != nil && errors.As(err, &answer) && answer.Status == http.StatusNotModified {
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
 	if catalogue.Paths[durableReportRoute].Put == nil {
 		return errors.New("Dispatch does not advertise durable run reports")
+	}
+	if tag := header.Get("ETag"); tag != "" {
+		c.durableCatalogue.Store(&tag)
 	}
 	return nil
 }

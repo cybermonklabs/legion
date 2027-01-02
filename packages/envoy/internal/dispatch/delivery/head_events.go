@@ -115,9 +115,13 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		checkedAt = &now
 	}
 	var check *headAttributionCheck
+	var evidence *itemHeadEvidence
 	if attributed.complete && attributed.kept == nil {
 		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo}
+	}
+	if (attributed.complete || read) && attributed.kept == nil {
+		evidence = itemEvidenceOf(facts, facts, headRepo, w.attributor, attributed.whole)
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string
@@ -143,6 +147,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		windowClaimKey: claim, windowClaimRead: claimRead,
 		commitKeys: readCommitKeys(at, attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
+		itemEvidence: evidence, itemWordsRefused: attributed.wordsRefused,
 	})
 }
 

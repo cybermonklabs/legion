@@ -165,8 +165,6 @@ type PullRequest struct {
 	CrossRepository                   bool       `json:",omitempty"`
 	HeadRepositoryUnread              bool       `json:",omitempty"`
 	ReadOwedSince                     *time.Time `json:",omitempty"`
-	RequiredCheckStart                time.Time  `json:",omitzero"`
-	RunningHolderEnded                bool       `json:",omitempty"`
 	StackUnreadEnded                  bool       `json:",omitempty"`
 }
 

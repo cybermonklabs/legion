@@ -258,7 +258,7 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	info := p.registered(t)
 	require.Equal(t, "INFRA-12 implementer", info.Title)
-	require.Equal(t, []string{"steer"}, info.Capabilities)
+	require.Equal(t, []string{"steer", "aside"}, info.Capabilities)
 	require.Equal(t, listenerwire.SessionState("live"), info.State)
 
 	p.begin()
@@ -520,7 +520,7 @@ func forHub(e listenerwire.Envelope) listenerwire.Envelope {
 	return e
 }
 
-func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) {
+func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) []byte {
 	t.Helper()
 	var key string
 	e = forHub(changed(t, e, func(event, message, delivery map[string]any) {
@@ -541,6 +541,7 @@ func (p *pod) sendEvent(t *testing.T, e listenerwire.Envelope, change func(event
 	answer, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, response.StatusCode, "%s", answer)
+	return answer
 }
 
 func asDelivery(mode string) func(event, message, delivery map[string]any) {
@@ -599,6 +600,20 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	}, p.blocks["d1"])
 	require.Equal(t, "agent:session-2", p.writers[p.waiting[1]])
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
+}
+
+// Dispatch sends the notes of a task, such as a new finding for a CI fix, as an aside. The listener refuses a mode
+// that the session does not list, so the agent's own conversation gets one only while the program lists aside.
+func TestAnAsideGoesIntoTheConversation(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	answer := p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "A new finding: the build fails."), asDelivery("aside"))
+	require.NotContains(t, string(answer), "does not advertise")
+	p.awaitWaiting(t, 1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Equal(t, "d1", p.waiting[0])
 }
 
 // The listener hands over the messages of a session that is no longer there to the next holder of its role.

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `TestDispatchEventsCommitWhileModelTotalsArePending` rejects a model totals reply that reaches
+  the daemon's transport before the Dispatch event's effect, beside its cancellation and deadline
+  controls. The daemon's behaviour does not change.
+time: 2027-01-02T06:02:47Z
+custom:
+  Issue: INFRA-3570

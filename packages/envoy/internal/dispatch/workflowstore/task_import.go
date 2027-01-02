@@ -139,7 +139,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		if err != nil {
 			return answer, false, err
 		}
-		if err := SyncTaskPlan(ctx, tx, w.Issue, w.Plan, &written, nil); err != nil {
+		if _, err := SyncTaskPlan(ctx, tx, w.Issue, w.Plan, &written, nil); err != nil {
 			return answer, false, err
 		}
 	} else if len(input.Plan.Tasks) != 0 || len(input.Attempts) != 0 || input.PersonWait == nil {
@@ -417,9 +417,11 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, at
 		}
 		// The signed import can confirm a new exact binding for the plural report
 		// route. Leave the route of an existing binding unchanged on conflict.
+		// An imported launch ran before the import, so it names no time of confirmation and counts
+		// before each confirmed one (branchPullPlaces).
 		written, err := tx.Exec(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired, durable_reports)
-			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8, true)
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired, durable_reports, confirmed_at)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8, true, null)
 			on conflict (issue_key, run_id, launch) do update set placement = excluded.placement,
 			  agent_key = excluded.agent_key, retired = workflow_run_launches.retired or excluded.retired
 			where workflow_run_launches.session = excluded.session and workflow_run_launches.binding_id = excluded.binding_id
@@ -508,7 +510,7 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, at
 		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, state,
 		 reason, historical_body, task_decision, check_serial, result_pull_request, return_to)
 		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9, '')::uuid, $10,
-		    $11, $12, $13, nullif($14, 0), $15, $16)`, receipt.ID, issue, attempt.ID, int64(receipt.Launch), receipt.Summary, receipt.Verdict,
+		    $11, case when $9 = '' then $12 end, $13, nullif($14, 0), $15, $16)`, receipt.ID, issue, attempt.ID, int64(receipt.Launch), receipt.Summary, receipt.Verdict,
 		receipt.Commit, receipt.FailedTasks, receipt.HandoffID, receipt.Status, receipt.Reason, receipt.Body,
 		attempt.Decision, attempt.CheckSerial, receipt.PullRequest, receipt.ReturnTo)
 	return err

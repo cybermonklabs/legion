@@ -105,6 +105,7 @@ export function ThreadHead({
               reference,
               sectionOf: menuSectionOf,
             },
+            muteInMore: dismissThread?.kind === "ask",
             snooze: acts?.snooze,
           },
           flow: ofAsk ? "wrap" : "line",

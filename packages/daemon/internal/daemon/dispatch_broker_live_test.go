@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -361,6 +362,15 @@ func (r *dispatchBrokerRig) createIssue(project, title, spec string) string {
 		r.t.Fatalf("Dispatch created the issue %q with no key", title)
 	}
 	return created.Key
+}
+
+func pathPastVersion(path string) string {
+	rest, versioned := strings.CutPrefix(path, "/api/v")
+	if !versioned {
+		return path
+	}
+	_, route, _ := strings.Cut(rest, "/")
+	return "/" + route
 }
 
 func (r *dispatchBrokerRig) call(method, path string, person bool, body any, want int, into any) {
@@ -1956,7 +1966,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			return err
 		}
 		if !slices.ContainsFunc(ends, func(got report.StepRecord) bool {
-			return got.ID == stepID && got.Agent == step.Agent && got.Generation == int64(step.Generation) &&
+			return got.ID == stepID && got.Agent == step.Agent && store.StoredGeneration(got) == step.Generation &&
 				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
 		}) {
 			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
@@ -2695,10 +2705,11 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		r.assertTokensOf(session, write)
 		bad := !write.ok
 		for _, record := range write.records {
-			bad = bad || record.Status/100 != 2
+			unchangedRead := record.Method == http.MethodGet && record.Status == http.StatusNotModified
+			bad = bad || record.Status/100 != 2 && !unchangedRead
 		}
 		if bad {
-			t.Errorf("with the token of %s, %s's %s = %s; the proxy recorded %+v: every row of the P table must be 2xx, and this one is a defect to report", rigP, write.client, write.write, write.outcome, write.records)
+			t.Errorf("with the token of %s, %s's %s = %s; the proxy recorded %+v: every request of the P table must be answered 2xx, or 304 where it is a read, and this one is a defect to report", rigP, write.client, write.write, write.outcome, write.records)
 		}
 		if route, tracked := daemonReads[write.write]; tracked && write.client == "the daemon's client" {
 			if len(write.records) == 0 {

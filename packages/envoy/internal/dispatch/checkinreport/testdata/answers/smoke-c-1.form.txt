@@ -1,0 +1,24 @@
+# Check-in for ACME-7: Each customer gets a report of their monthly usage by email on the 2nd of the month
+# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.
+# Deadline: 2 Jan 12:00Z. No forecast: the email task has no estimate, and the test send waits for it. 2 of 6 tasks done.
+Overall: Yes, we can add verified reports to the portal’s Files tab on 2 Jan in about an hour and email them later. Email is stuck, with no forecast for the noon UTC deadline.
+# Finished since your last check-in (31 Dec 22:00Z), by Dispatch's record: backfill (1 Jan 02:05Z).
+Finished: We loaded 12 months of usage and reconciled counts and totals for all 1,482 customers.
+Doing: December invoice checks are running. The files go to review around 06:30 UTC today and the help page is due around 06:00 UTC.
+# One line for each thing that waits: "Blocked <task or thing>: <what it waits for>". If nothing waits: "Blocked: nothing".
+# Dispatch records that mailer waits since 1 Jan 01:12Z.
+Blocked mailer: None of 14 tests reached our inbox. We’ve asked Operations to check the sender’s domain records and may need a mail administrator to check quarantine.
+Blocked test-send: Testing with five customers and then sending to all takes about four hours. It needs verified reports and working email by 08:00 UTC on 2 Jan.
+# What Pat must decide or do, with your recommendation; or "nothing".
+From you: Please approve using the portal with a banner if email is still unproven at that cutoff.
+
+# One line for each task under way. Dispatch shows the task's name and these facts above your line.
+# export: "Make each customer's monthly CSV file from the table"
+#   implement, open since 1 Jan 02:40Z · 11.3 h of 6 h expected · sent back 2 times · PRs: #4410 open
+Task export: Rounding the total once matched all 1,482 invoices in the November test.
+# mailer: "Email each customer their CSV file from billing@acme-usage.com"
+#   implement, open since 31 Dec 20:30Z · 8.0 h, no estimate · never sent back · waits since 1 Jan 01:12Z · PRs: #4433 open
+Task mailer: At 05:00 UTC today we’ll try an outside inbox to narrow down where the messages stop.
+# docs: "Write the help page that tells customers what the report shows"
+#   implement, open since 1 Jan 03:55Z · 0.6 h of 2 h expected · never sent back
+Task docs: The draft explains the columns, time zones and rounding, and tells customers where to get help.

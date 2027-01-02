@@ -43,6 +43,7 @@ def delivery_rank_tests():
             name = "delivery_rank_" + part + "_test",
             size = "small",
             args = [step],
+            command_case = True,
             data = data,
             deadline = 60,
             env = env,

@@ -2,11 +2,18 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -37,6 +44,127 @@ func TestALaterPageIsAskedForByTheSidesOwnToken(t *testing.T) {
 		if got := side.rewrite(sidebyside.Request{Target: tc.sent}).Target; got != tc.want {
 			t.Errorf("%s: asked for as %s, want %s", name, got, tc.want)
 		}
+	}
+}
+
+const nodesSchema = `create table nodes (id text primary key); create table links (id int primary key, node text not null references nodes (id))`
+
+func nodesServer(t *testing.T, answered func(sent string) string) *stub {
+	t.Helper()
+	s := newStub(t, nodesSchema)
+	s.mux.HandleFunc("GET /nodes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.answers(w, r, http.StatusOK, `select convert_to(json_build_object('id', $1::text)::text, 'UTF8')`, answered(r.PathValue("id")))
+	})
+	return s
+}
+
+func linkedNode(id, sent string) []sidebyside.Request {
+	return []sidebyside.Request{
+		{World: "nodes", Mount: "GET /nodes/{id}", Setup: 1, Replay: []sidebyside.Change{{Table: "nodes", Op: "INSERT", New: json.RawMessage(`{"id":"` + id + `"}`), Depth: 1}}},
+		{World: "nodes", Mount: "GET /nodes/{id}", Method: http.MethodGet, Target: "/nodes/" + sent, Answer: &sidebyside.Answer{Status: http.StatusOK, Body: []byte(`{"id":"` + id + `"}`)}},
+		{World: "nodes", Mount: "GET /nodes/{id}", Setup: 1, Replay: []sidebyside.Change{{Table: "links", Op: "INSERT", New: json.RawMessage(`{"id":1,"node":"` + id + `"}`), Depth: 1}}},
+		{World: "nodes", Mount: "GET /nodes/{id}", Method: http.MethodGet, Target: "/nodes/" + id, Answer: &sidebyside.Answer{Status: http.StatusOK, Body: []byte(`{"id":"` + id + `"}`)}},
+	}
+}
+
+// A build that answers an id in the form it was sent is found by its answer. A text column holds the id in
+// one form alone, so a later Setup must write the form that the side's own row has.
+func TestAnIDInAnotherFormIsWrittenByNoLaterSetup(t *testing.T) {
+	t.Parallel()
+	id := uuid.NewString()
+	for name, sent := range map[string]string{"in upper case": strings.ToUpper(id), "with no dashes": strings.ReplaceAll(id, "-", "")} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			head := nodesServer(t, func(sent string) string { return sent })
+			log := sendTo(t, nodesServer(t, func(string) string { return id }), head, linkedNode(id, sent)...)
+			if log.Stopped != nil {
+				t.Fatalf("the world stopped: %+v, want each request sent", log.Stopped)
+			}
+			namedOnly(t, log.Differences, "body /id")
+			if log.Differences[0].Request != 1 {
+				t.Errorf("the difference is charged to request %d, want 1, the one sent in another form", log.Differences[0].Request)
+			}
+			var linked int
+			if err := head.pool.QueryRow(t.Context(), `select count(*) from links where node = $1`, id).Scan(&linked); err != nil || linked != 1 {
+				t.Errorf("%d links name the head's own node (%v), want 1", linked, err)
+			}
+		})
+	}
+}
+
+// A store writes no zero at the end of a time's fraction, so the side's own time can hold another number of digits
+// than the recorder's. A request that names the recorder's time must still name the side's own.
+func TestATimeWithAnotherNumberOfDigitsIsLearned(t *testing.T) {
+	t.Parallel()
+	const recorded, own = "2026-12-27T10:00:57.247205Z", "2026-12-27T10:00:15.76964Z"
+	side := newSide(comparison.Head)
+	side.learn(&sidebyside.Answer{Status: http.StatusOK, Body: []byte(`{"made":"` + recorded + `"}`)},
+		comparison.Answer{Status: http.StatusOK, Body: []byte(`{"made":"` + own + `"}`)})
+	if got, want := side.rewrite(sidebyside.Request{Target: "/notes?before=" + recorded}).Target, "/notes?before="+own; got != want {
+		t.Errorf("the request names %s, want %s", got, want)
+	}
+}
+
+// An id of no row looks like a side's own id, so the run learns it, and only the store can refuse it. The world
+// ends there, and the report holds the answer that gave the id.
+func TestASetupsWriteThatTheStoreRefusesEndsItsWorldWithAReport(t *testing.T) {
+	t.Parallel()
+	id := uuid.NewString()
+	own := func(string) string { return id }
+	ofNoRow := func(string) string { return uuid.NewString() }
+	for name, tc := range map[string]struct {
+		base, head func(string) string
+		refused    []string
+		where      []string
+		exit       int
+		says       string
+	}{
+		"of the head":   {own, ofNoRow, []string{"head"}, []string{"body /id", "Setup"}, 1, "where the store of the head refused a write of its Setup: 1 of its 4 lines were not sent."},
+		"of the base":   {ofNoRow, own, []string{"base"}, []string{"body /id", "Setup"}, 1, "where the store of the base refused a write of its Setup: 1 of its 4 lines were not sent."},
+		"of both sides": {ofNoRow, ofNoRow, []string{"base", "head"}, nil, 2, "where the store of the base and that of the head refused a write of its Setup: 1 of its 4 lines were not sent."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			log := sendTo(t, nodesServer(t, tc.base), nodesServer(t, tc.head), linkedNode(id, id)...)
+			if log.Stopped == nil || log.Stopped.Request != 2 || !slices.Equal(log.Stopped.Refused, tc.refused) || len(log.Stopped.Never) != 0 {
+				t.Fatalf("stopped %+v, want the world ended at request 2 by the store of %q", log.Stopped, tc.refused)
+			}
+			if tc.where != nil {
+				namedOnly(t, log.Differences, tc.where...)
+			}
+			last := log.Differences[len(log.Differences)-1]
+			for side, does := range map[string]string{"base": last.Base, "head": last.Head} {
+				if refused := strings.Contains(does, "foreign key") && strings.Contains(does, `is not present in table "nodes"`); refused != slices.Contains(tc.refused, side) || !refused && does != "written" {
+					t.Errorf("the %s: %q, want the store's own words where it refused, and else written", side, does)
+				}
+			}
+			found := newReport(nil, nil, joinRuns([]worldRun{{name: "nodes", log: log}}).log, scope{})
+			if exit, why := found.verdict(); exit != tc.exit || !strings.Contains(why, "1 worlds stopped") {
+				t.Errorf("exit %d (%s), want %d and the world named", exit, why, tc.exit)
+			}
+			if summary := found.markdown(); !strings.Contains(summary, "The world nodes stopped at request 2, "+tc.says) {
+				t.Errorf("the report does not say where the world stopped:\n%s", summary)
+			}
+		})
+	}
+}
+
+// A fault of the run itself, such as a table the side lacks, is no answer of the build, so it must not read as one.
+func TestOnlyARowTheStoreRefusesIsARefusal(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[string]bool{
+		pgerrcode.ForeignKeyViolation: true, pgerrcode.InvalidTextRepresentation: true, pgerrcode.RaiseException: true,
+		pgerrcode.UndefinedTable: false, pgerrcode.QueryCanceled: false, pgerrcode.AdminShutdown: false,
+	} {
+		if got := refusalOf(fmt.Errorf("replay: %w", &pgconn.PgError{Code: code})) != ""; got != want {
+			t.Errorf("SQLSTATE %s is a refusal: %v, want %v", code, got, want)
+		}
+	}
+	if got := refusalOf(errors.New("the connection is closed")); got != "" {
+		t.Errorf("an error that is not the store's is the refusal %q, want none", got)
+	}
+	if got := refusalOf(nil); got != "" {
+		t.Errorf("no error is the refusal %q, want none", got)
 	}
 }
 

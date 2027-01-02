@@ -435,7 +435,7 @@ func TestDeliveredEndRecoveryLocksRetriedCountsInSweepOrder(t *testing.T) {
 	for _, count := range []deliveredRecoveryCount{first, second} {
 		s := count.Record
 		ends = append(ends, report.StepRecord{ID: s.ID, Task: s.Task, Step: s.Step, Kind: s.Kind,
-			Role: s.Role, Type: s.Type, Agent: s.Agent, Generation: int64(s.Generation),
+			Role: s.Role, Type: s.Type, Agent: s.Agent, Generation: new(int64(s.Generation)),
 			StartedAt: &count.StartedAt, EndedAt: &count.endedAt})
 	}
 	held := holdLock(t, pool.Config(), first.Record.ID, `select 1 from step_late_counts where id = $1 for update`, first.Record.ID)
@@ -647,10 +647,13 @@ func (c deliveredRecoveryCount) pending(t *testing.T, r *ownerStepsRig) int {
 func (c deliveredRecoveryCount) step(t *testing.T, r *ownerStepsRig) stepRecordRead {
 	t.Helper()
 	read, err := r.readStepsOf(c.Issue)
-	if err != nil || read.Issue != c.Issue {
-		t.Fatalf("read %s's original step: issue %q, error %v", c.Issue, read.Issue, err)
+	if err != nil {
+		t.Fatalf("read %s's original step: %v", c.Issue, err)
 	}
 	for _, step := range read.records() {
+		if step.Issue != c.Issue {
+			t.Fatalf("read %s's original step: step %s is of issue %q", c.Issue, step.ID, step.Issue)
+		}
 		if step.ID == c.Record.ID {
 			return step
 		}
@@ -714,6 +717,31 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 				t.Fatal(err)
 			}
 			count.requireAmendment(t, r, 3)
+		})
+	}
+}
+
+func TestALateCountTakesTheEndOfAStepWithoutAPlanOnlyForARunWithoutAGeneration(t *testing.T) {
+	t.Parallel()
+	started := time.Unix(1, 0).UTC()
+	ended := started.Add(time.Second)
+	for _, tt := range []struct {
+		name       string
+		generation uint64
+		want       time.Time
+	}{
+		{name: "the daemon's run has no generation", want: ended},
+		{name: "the daemon's run has the generation 1", generation: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			count := record.LateCount{StartedAt: started, Record: record.StepRecord{ID: "805d47c9-89ee-55be-8799-b8af898d4e20",
+				Task: "default", Step: 1, Kind: record.PlaceStep, Agent: "legion-legion-72-implementer", Generation: tt.generation}}
+			delivered := report.StepRecord{ID: count.Record.ID, Task: count.Record.Task, Step: count.Record.Step, Kind: count.Record.Kind,
+				Agent: count.Record.Agent, StartedAt: &started, EndedAt: &ended}
+			if end, absent := deliveredLegacyStepEnd(count, []report.StepRecord{delivered}); !end.Equal(tt.want) || absent {
+				t.Fatalf("the delivered end is %v and absent is %t, want %v and false", end, absent, tt.want)
+			}
 		})
 	}
 }

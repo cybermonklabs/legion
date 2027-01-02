@@ -328,6 +328,76 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 	}
 }
 
+// TestBuildCoverageRefusesEachPlantedGap plants each gap of the full run's coverage (plan task
+// t-build-coverage: a target left out, Arm and larger tests too) in a run that is otherwise whole
+// and has an Arm part. The plan and its parts leave out a test that the inventory holds; the plan
+// lists the Arm-only test but gives it to no part; a part's Bazel reports a size filter
+// (--test_size_filters) in its canonical command line while every planned result is present, so
+// the filter alone refuses it (planned_test_without_summary covers a filter that also drops a
+// result). Each run gets no result, and the same run with no gap passes.
+func TestBuildCoverageRefusesEachPlantedGap(t *testing.T) {
+	t.Parallel()
+	planned := func(r *buildRig, gap func(*buildPlan)) BuildRead {
+		r.read()
+		objects := r.planObjects()
+		p := r.plan()
+		gap(&p)
+		labels := make([]string, len(p.Targets))
+		for i, target := range p.Targets {
+			labels[i] = target.Label
+		}
+		p.TargetsSHA256 = targetsSHA256(labels)
+		objects[BuildPlanObject] = mustJSON(p)
+		r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: objects, manifest: func(m *buildManifest) {
+			m.TargetsSHA256 = p.TargetsSHA256
+		}})
+		return r.read()
+	}
+	for _, tc := range []struct {
+		name  string
+		plant func(r *buildRig) BuildRead
+		want  string
+	}{
+		{name: "no_gap", plant: func(r *buildRig) BuildRead { return r.partsRun(nil) }},
+		{name: "target_left_out", want: `the plan omits targets in the inventory: ["//b:b_test"]`, plant: func(r *buildRig) BuildRead {
+			return planned(r, func(p *buildPlan) {
+				p.Targets = slices.DeleteFunc(p.Targets, func(target buildTarget) bool { return target.Label == "//b:b_test" })
+				for i := range p.Parts {
+					p.Parts[i].Targets = slices.DeleteFunc(p.Parts[i].Targets, func(label string) bool { return label == "//b:b_test" })
+				}
+			})
+		}},
+		{name: "arm_test_left_out", want: "the plan gives target //r:arm_only_test to 0 parts", plant: func(r *buildRig) BuildRead {
+			return planned(r, func(p *buildPlan) { p.Parts = p.Parts[:r.tester.Settings.Parts] })
+		}},
+		{name: "larger_tests_filtered", want: "part 1's BEP applies --test_size_filters; the full run requires unfiltered tests", plant: func(r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			const filter = `{"optionName":"test_size_filters","optionValue":"small,medium"}`
+			bep := strings.Replace(string(objects[BuildBEPObject]), `{"optionName":"repo_env"`, filter+`,{"optionName":"repo_env"`, 1)
+			objects[BuildBEPObject] = []byte(bep)
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.armPart()
+			if p := r.plan(); len(p.Parts) != r.tester.Settings.Parts+1 || p.Parts[len(p.Parts)-1].Arch != BuildArchArm ||
+				!slices.Equal(p.Parts[len(p.Parts)-1].Targets, []string{"//r:arm_only_test"}) {
+				t.Fatalf("the whole run's parts %+v, want the native parts and an Arm part with //r:arm_only_test alone", p.Parts)
+			}
+			read := tc.plant(r)
+			if tc.want == "" {
+				if read.State != BuildPassed {
+					t.Fatalf("state %v, reason %q; want passed", read.State, read.Reason)
+				}
+				return
+			}
+			wantNoResult(t, read, tc.want)
+		})
+	}
+}
+
 type buildCreateRecorder struct {
 	*fakeManager
 	attempts int

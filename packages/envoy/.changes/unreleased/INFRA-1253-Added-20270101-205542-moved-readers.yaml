@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Reads follow a `moved_to` link out of an ask, a comment, a requirement or a check, which a
+  change of an item's kind writes from the old item to the new one. `GET /api/v2/asks/{id}`,
+  `GET /api/v2/comments/{id}` and the ask and comment nodes of the references reads answer
+  `moved_to`, the `dispatch://` address of the last item of the chain, where the caller may see
+  that item: it is not an item only its author sees, and the caller sees the item's project.
+  The conversation tree leaves out an item that moved and the rows still under it, and a
+  `responds_to` or an `informed_by` that names a moved item names the last item. The graph
+  census resolves these links and follows the same steps as the reads. A new SQL function,
+  `item_moved_to(kind, id)`, follows the newest link out of each item, at most 8 links, and
+  answers nothing for a longer chain or a loop. The graph census also follows only the newest
+  `moved_to` out of a block, as the reads do, so a chain whose newest step reaches no block is
+  unresolved, whatever an older step reaches.
+time: 2027-01-01T20:55:42Z
+custom:
+    Issue: INFRA-1253

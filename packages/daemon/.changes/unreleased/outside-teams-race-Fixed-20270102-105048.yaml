@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The daemon no longer reads the record of the issues that took a task of another issue while a
+  second request writes to it. Such a read at the same moment could stop the daemon.
+time: 2027-01-02T10:50:48Z
+custom:
+    Issue: outside-teams-race

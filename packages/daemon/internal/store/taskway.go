@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -71,6 +72,16 @@ func (s *Store) TaskwayRuns(ctx context.Context, tokens []claim.Token) (map[clai
 // SaveTurnEnd keeps the first record of a turn's end, and reports whether this call saved it. Each task
 // that the turn worked on gets the model.
 func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (saved bool, err error) {
+	return s.saveTurnEnd(ctx, token, ended, at, nil)
+}
+
+// SaveCapacityTurnEnd is SaveTurnEnd for a capacity refusal. Its callback runs only after
+// a new receipt commits, even if its reply is lost.
+func (s *Store) SaveCapacityTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time, onCommit func()) (bool, error) {
+	return s.saveTurnEnd(ctx, token, ended, at, onCommit)
+}
+
+func (s *Store) saveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time, onCommit func()) (saved bool, err error) {
 	record, err := json.Marshal(ended.End)
 	if err != nil {
 		return false, fmt.Errorf("save the end of turn %s: %w", ended.End.Turn, err)
@@ -87,6 +98,9 @@ func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 			if err := recordTurnModel(ctx, tx, token, launch, ended.End.Model); err != nil {
 				return err
 			}
+		}
+		if onCommit != nil {
+			pg.OnCommit(ctx, onCommit)
 		}
 		return nil
 	})

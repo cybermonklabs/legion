@@ -19,62 +19,82 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type lateJudgement struct {
+	*expiryRig
+	proxy    *testnats.Proxy
+	clock    *clocktest.Fake
+	answered chan *httptest.ResponseRecorder
+}
+
+func (r *lateJudgement) holdRecordRead() *testnats.Withheld {
+	return r.proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.KnownSessionBucket, `"last_by_subj":"`+testnats.KVSubject(bus.KnownSessionBucket, r.sessionID)+`"`)
+}
+
+func (r *lateJudgement) spendTheBudget() { r.clock.Advance(sendRequestBudget - time.Millisecond) }
+
+func (r *lateJudgement) spendTheRecordsTime() {
+	r.clock.Advance(knownRecordWriteTimeout - 100*time.Millisecond)
+}
+
+func (r *lateJudgement) register(t *testing.T) {
+	t.Helper()
+	body := r.registration(t, expiryReturn{})
+	go func() { r.answered <- r.send(t, body) }()
+}
+
 func TestARegistrationJudgesItsExpiredMailInsideItsTime(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
 		name      string
-		unchanged bool
-	}{{"a full registration", false}, {"an unchanged heartbeat", true}} {
+		lose      func(t *testing.T, rig *lateJudgement) (lost uint64)
+		registers func(t *testing.T, rig *lateJudgement)
+	}{
+		{"a full registration", func(t *testing.T, rig *lateJudgement) uint64 {
+			return rig.store(t, rig.inbox())
+		}, func(t *testing.T, rig *lateJudgement) {
+			records := make(chan *testnats.Withheld, 1)
+			rig.deps.afterRegistrationUnlock = func(string) { rig.spendTheBudget() }
+			rig.deps.consumers.beforeAnswer = func() { records <- rig.holdRecordRead() }
+			rig.register(t)
+			record := testwait.Receive(t, "the registration to begin its record's write", records)
+			t.Cleanup(record.Release)
+			testwait.Receive(t, "the registration's first read of its record", record.Held())
+			rig.spendTheRecordsTime()
+			record.Release()
+		}},
+		{"an unchanged heartbeat", func(t *testing.T, rig *lateJudgement) uint64 {
+			standIn := rig.attach(t, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
+			rig.comeBack(t, expiryReturn{})
+			lost := rig.store(t, rig.inbox())
+			standIn.receive(t, 1)
+			return lost
+		}, func(t *testing.T, rig *lateJudgement) {
+			rig.deps.afterRegistrationUnlock = func(string) {
+				rig.spendTheBudget()
+				rig.spendTheRecordsTime()
+			}
+			rig.register(t)
+		}},
+	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
-			rig, proxy := expiryReadAheadRig(t)
+			expiry, proxy := expiryReadAheadRig(t)
+			rig := &lateJudgement{expiryRig: expiry, proxy: proxy, clock: clocktest.New(time.Now()), answered: make(chan *httptest.ResponseRecorder, 1)}
 			rig.join(t, expirySession)
-			var standIn *sessionStandIn
-			if path.unchanged {
-				standIn = rig.attach(t, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
-				rig.comeBack(t, expiryReturn{})
-			}
-			lost := rig.store(t, contracts.LegacyAgentSubject(rig.sessionID))
-			if standIn != nil {
-				standIn.receive(t, 1)
-			}
+			lost := path.lose(t, rig)
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, lost)
-			fake := clocktest.New(time.Now())
-			start := fake.Now()
-			rig.deps.clock = fake
-			spend := func() { fake.Advance(knownRecordWriteTimeout - 100*time.Millisecond) }
-			rig.deps.afterRegistrationUnlock = func(string) {
-				fake.Advance(sendRequestBudget - time.Millisecond)
-				if path.unchanged {
-					spend()
-				}
-			}
-			holdRecordRead := func() *testnats.Withheld {
-				return proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.KnownSessionBucket, `"last_by_subj":"`+testnats.KVSubject(bus.KnownSessionBucket, rig.sessionID)+`"`)
-			}
-			records := make(chan *testnats.Withheld, 1)
-			if !path.unchanged {
-				rig.deps.consumers.beforeAnswer = func() { records <- holdRecordRead() }
-			}
+			rig.deps.clock = rig.clock
+			ends := rig.clock.Now().Add(sendRequestBudget + knownRecordWriteTimeout)
 			judgments := make(chan *testnats.Withheld, 1)
-			rig.relays.beforeExpiryNotice = func(string) { judgments <- holdRecordRead() }
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			body := rig.registration(t, expiryReturn{})
-			go func() { answered <- rig.send(t, body) }()
-			if !path.unchanged {
-				record := testwait.Receive(t, "the registration to begin its record's write", records)
-				t.Cleanup(record.Release)
-				testwait.Receive(t, "the registration's first read of its record", record.Held())
-				spend()
-				record.Release()
-			}
+			rig.relays.beforeExpiryNotice = func(string) { judgments <- rig.holdRecordRead() }
+			path.registers(t, rig)
 			judged := testwait.Receive(t, "the registration to judge its expired mail", judgments)
 			t.Cleanup(judged.Release)
 			testwait.Receive(t, "the read of what the session is owed", judged.Held())
-			fake.AwaitArmedAt(t, "the end of the registration's time for its expired mail", start.Add(sendRequestBudget+knownRecordWriteTimeout))
-			fake.Set(start.Add(sendRequestBudget + knownRecordWriteTimeout))
-			requireStatus(t, testwait.Receive(t, "the registration to answer", answered), http.StatusOK, "the registration whose expired mail was not judged in time")
+			rig.clock.AwaitArmedAt(t, "the end of the registration's time for its expired mail", ends)
+			rig.clock.Set(ends)
+			requireStatus(t, testwait.Receive(t, "the registration to answer", rig.answered), http.StatusOK, "the registration whose expired mail was not judged in time")
 			judged.Release()
 			rig.deps.afterRegistrationUnlock = nil
 			rig.deps.consumers.beforeAnswer = nil

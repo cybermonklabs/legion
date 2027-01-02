@@ -173,7 +173,26 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+func LockMachineLoginApprovals(email string, mode Mode) Take {
+	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+}
+
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
 	t.keys = logins
@@ -408,6 +427,10 @@ func LockMeaningVectorIndexBuild() Take {
 func LockMeaningGraphBuilds() Take {
 	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
 }
+
+// LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
+// name's files when the name passes to another repository, and of the cache's prune.
+func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
 
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {

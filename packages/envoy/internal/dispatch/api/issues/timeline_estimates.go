@@ -91,64 +91,63 @@ const estimatePositionVisible = `($3 or coalesce(o.writer_projects, public.unfil
 
 const estimateNativeVisible = `($3 or k.team_project in ('', $2) or k.team_project = any($4::text[]))`
 
-const estimateClockSQL = `
+const estimateAttempt = `
+			select k.id, k.task_key, k.task as definition, k.started_at from workflow_task_attempts k
+			where k.issue_key = w.issue and ` + estimateNativeVisible + ` and k.started_at <= $5`
+
+var estimateClockSQL = `
 	with wanted as materialized (
 		select issue, task from jsonb_to_recordset($1::jsonb) as w(issue text, task text)
-	), native as (
-		select w.issue, w.task, k.id
-		from wanted w cross join lateral (
-			select k.id from workflow_task_attempt_keys k
-			where k.issue_key = w.issue and k.task_id = w.task and k.plan_id <> ''
-				and ` + estimateNativeVisible + ` and k.started_at <= $5
+	), nodes as materialized (
+		select w.issue, w.task, s.* from wanted w cross join lateral (
+			select o.id, coalesce(n.attributes->>'kind', '') as kind, coalesce(n.attributes->>'role', '') as role,
+				coalesce(n.attributes->>'type', '') as role_type,
+				case when pg_input_is_valid(n.attributes->>'started_at', 'timestamptz')
+					then (n.attributes->>'started_at')::timestamptz end as started,
+				case when pg_input_is_valid(n.attributes->>'ended_at', 'timestamptz')
+					then (n.attributes->>'ended_at')::timestamptz end as ended
+			from workflow_step_order o join workflow_nodes n on n.kind = 'step' and n.id = o.id collate "default"
+			where (o.issue, o.task) = (w.issue, w.task) and ` + estimatePositionVisible + `
+			offset 0
+		) s
+	), attempts as materialized (
+		select w.issue, w.task, k.* from nodes w cross join lateral (` + estimateAttempt + `
+				and k.id = ` + store.CastableUUID("w.id") + `
 			offset 0
 		) k
 		union all
-		select w.issue, w.task, k.id
-		from wanted w cross join lateral (
-			select k.id from workflow_task_attempts k
-			where not (select done from workflow_task_attempt_keys_fill)
-				and k.issue_key = w.issue and k.task_id = w.task and k.plan_id <> ''
-				and ` + estimateNativeVisible + ` and k.started_at <= $5
-				and not exists (select from workflow_task_attempt_keys p where (p.issue_key, p.id) = (k.issue_key, k.id))
+		select w.issue, w.task, k.* from wanted w cross join lateral (` + estimateAttempt + `
+				and k.task_id = w.task and not exists (
+					select from workflow_step_order o where o.id = k.id::text collate "C" and o.issue = k.issue_key
+						and ` + estimatePositionVisible + `
+				)
 			offset 0
 		) k
 	)
-	select w.issue, w.task, s.kind, s.role, s.role_type, ''::text, s.started, s.ended
-	from wanted w cross join lateral (
-		select coalesce(n.attributes->>'kind', '') as kind, coalesce(n.attributes->>'role', '') as role,
-			coalesce(n.attributes->>'type', '') as role_type,
-			case when pg_input_is_valid(n.attributes->>'started_at', 'timestamptz')
-				then (n.attributes->>'started_at')::timestamptz end as started,
-			case when pg_input_is_valid(n.attributes->>'ended_at', 'timestamptz')
-				then (n.attributes->>'ended_at')::timestamptz end as ended
-		from workflow_step_order o join workflow_nodes n on n.kind = 'step' and n.id = o.id collate "default"
-		where (o.issue, o.task) = (w.issue, w.task) and ` + estimatePositionVisible + `
-		offset 0
-	) s
+	select issue, task, id, kind, role, role_type, started, ended, '' as result, false as native, '' as task_key
+	from nodes
 	union all
-	select k.issue, k.task, launch.kind, coalesce(a.task->>'role', ''),
-		coalesce(nullif(a.task->'launch_role_types'->>(launch.launch::text), ''), a.task->>'type', ''),
-		a.task_key, a.started_at, coalesce(accepted.at, launch.ended_at)
-	from native k join workflow_task_attempts a on (a.issue_key, a.id) = (k.issue, k.id)
+	select k.issue, k.task, k.id::text, shown.kind, coalesce(k.definition->>'role', ''),
+		coalesce(nullif(k.definition->'launch_role_types'->>(shown.launch::text), ''), k.definition->>'type', ''),
+		k.started_at, coalesce(accepted.at, shown.ended_at),
+		case when r.task_decision in ('pass', 'fail') then r.task_decision when r.id is null and shown.retired then 'stopped' else '' end,
+		true, k.task_key
+	from attempts k
 	left join lateral (
-		select r.id, r.launch from workflow_run_reports r
+		select r.id, r.launch, r.task_decision from workflow_run_reports r
 		where (r.issue_key, r.run_id) = (k.issue, k.id) and r.state in ('accepted', 'applied')
 		order by r.seq desc limit 1
 	) r on true
-	join lateral (
-		select l.kind, l.launch, l.session, l.ended_at from workflow_run_launches l
-		where (l.issue_key, l.run_id) = (k.issue, k.id) and (r.id is null or l.launch = r.launch)
-		order by l.launch desc limit 1
-	) launch on launch.session <> ''
+	cross join lateral (
+		select l.kind, l.launch, l.ended_at, l.retired from workflow_run_launches l
+		where (l.issue_key, l.run_id) = (k.issue, k.id) and l.session <> ''
+		order by l.launch = r.launch desc nulls last, l.launch desc limit 1
+	) shown
 	left join lateral (
 		select min(e.created_at) as at from events e
 		where e.issue_key = k.issue and e.type = 'workflow.report.accepted' and e.payload->>'receipt' = r.id::text
 			and e.payload->>'run' = k.id::text
-	) accepted on r.id is not null
-	where not exists (
-		select from workflow_step_order o where o.id = k.id::text collate "C" and o.issue = k.issue
-			and ` + estimatePositionVisible + `
-	)`
+	) accepted on r.id is not null`
 
 func readEstimateClocks(ctx context.Context, q store.Queryer, project string, viewer model.Viewer, keys []estimateTask, asOf time.Time) (map[estimateTask]estimateTaskClocks, error) {
 	rows, err := q.Query(ctx, estimateClockSQL, keys, project, access.SeesEveryRow(viewer), viewer.Sees, asOf)
@@ -156,33 +155,48 @@ func readEstimateClocks(ctx context.Context, q store.Queryer, project string, vi
 		return nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
 	}
 	defer rows.Close()
-	clocks := make(map[estimateTask]estimateTaskClocks, len(keys))
+	nodes, attempts := make(map[estimateTask][]workflowstore.StepRead), make(map[estimateTask][]workflowstore.StepRead)
 	for rows.Next() {
 		var key estimateTask
-		var kind, role, roleType, nativeTaskKey string
-		var start, end *time.Time
-		if err := rows.Scan(&key.Issue, &key.Task, &kind, &role, &roleType, &nativeTaskKey, &start, &end); err != nil {
+		var run workflowstore.StepRead
+		var native bool
+		var taskKey string
+		if err := rows.Scan(&key.Issue, &key.Task, &run.ID, &run.Kind, &run.Role, &run.Type, &run.StartedAt, &run.EndedAt, &run.Result, &native, &taskKey); err != nil {
 			return nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
 		}
-		if start == nil || start.After(asOf) {
-			continue
+		if workflowstore.GeneratedRetro(taskKey) {
+			run.Kind = workflowstore.StepKindRetro
 		}
-		retro := kind == workflowstore.StepKindRetro || workflowstore.IsGeneratedRetro(&workflowstore.TaskAttempt{TaskKey: nativeTaskKey})
-		phase := workflowstore.StepPhase(kind, role, roleType)
-		if retro || phase == "" {
-			continue
+		if native {
+			attempts[key] = append(attempts[key], run)
+		} else {
+			nodes[key] = append(nodes[key], run)
 		}
-		clock := clocks[key]
-		if clock.first.IsZero() || start.Before(clock.first) {
-			clock.first = *start
-		}
-		if phase != "plan" && end != nil && end.After(*start) && !end.After(asOf) {
-			clock.ended = append(clock.ended, estimateInterval{start: *start, end: *end})
-		}
-		clocks[key] = clock
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
+	}
+	clocks := make(map[estimateTask]estimateTaskClocks, len(keys))
+	for _, key := range keys {
+		runs, native := workflowstore.OverNodes(nodes[key], attempts[key])
+		for _, run := range append(runs, native...) {
+			start, end := run.StartedAt, run.EndedAt
+			if start == nil || start.After(asOf) {
+				continue
+			}
+			phase := workflowstore.StepPhase(run.Kind, run.Role, run.Type)
+			if run.Kind == workflowstore.StepKindRetro || phase == "" {
+				continue
+			}
+			clock := clocks[key]
+			if clock.first.IsZero() || start.Before(clock.first) {
+				clock.first = *start
+			}
+			if phase != "plan" && end != nil && end.After(*start) && !end.After(asOf) {
+				clock.ended = append(clock.ended, estimateInterval{start: *start, end: *end})
+			}
+			clocks[key] = clock
+		}
 	}
 	return clocks, nil
 }

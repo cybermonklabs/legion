@@ -777,8 +777,14 @@ func (r *relayRun) restartedBefore(heard uint64) bool {
 	return at != 0 && at < heard
 }
 
-func registeredAgain(was, now session.SessionEntry) bool {
-	return now.AdmissionToken != was.AdmissionToken || now.RepositoryGap == was.RepositoryGap
+func (m *sessionRelays) registeredAgain(sessionID string, was, now session.SessionEntry) bool {
+	if now.AdmissionToken != was.AdmissionToken {
+		return true
+	}
+	if _, held := m.delivery.rowsHeld.held(sessionID); held {
+		return now.UpdatedAt != was.UpdatedAt || now.ClaimedAt != was.ClaimedAt
+	}
+	return now.RepositoryGap == was.RepositoryGap
 }
 
 func (r *relayRun) dropWake() {
@@ -1303,7 +1309,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		if epochChanged {
 			event |= relayRestart
 		}
-		if epochChanged || revision != run.entryRevision && registeredAgain(run.entry, entry) {
+		if epochChanged || revision != run.entryRevision && m.registeredAgain(sessionID, run.entry, entry) {
 			event |= relayResume
 			notice.woke = max(notice.woke, m.delivery.mark())
 		}
@@ -2084,6 +2090,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
 		var pull *bus.SessionPull
+		// arch: receives id=dispatch-session-delivery at="Envoy listener"
 		if pull, err = m.delivery.consumers.Pull(ctx, sessionID, start.Name, m.pullBound, bus.PullRequeued(start.Requeued)); err == nil {
 			run.dropWake()
 			return start, pull, relayRetry
@@ -3298,6 +3305,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			next, cancelNext = c.WithDeadline(standing.ctx, deadline)
 		}
+		// arch: receives id=broker-listener-session-wake at="Envoy listener"
 		msg, err := pull.Next(next)
 		cancelNext()
 		if err != nil {
@@ -3721,6 +3729,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		publish = m.publish
 	}
 	frame.gapLeftOut, frame.gapOwed = false, false
+	// arch: sends id=listener-session-delivery in="Envoy listener" to="Agents (their plugins and worker shim)" via="Core NATS or the listener WebSocket relay" crosses="Stored messages, replay gap notices, and delivery receipts" direction="two-way" when="ENVOY_NATS_URL or ENVOY_INBOUND=listener on the agent"
 	err := publish(ctx, out, bound)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {

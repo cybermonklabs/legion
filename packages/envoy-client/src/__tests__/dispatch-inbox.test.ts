@@ -6,6 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { pageOf } from "../../test/page-answer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-inbox");
 
@@ -228,12 +229,10 @@ const server = Bun.serve({
       answer === LISTED
         ? Response.json(listed)
         : Response.json(answer.body, { status: answer.status });
-    if (pathname === "/api/v1/whoami") {
+    if (pathname === "/api/v2/me") {
       return answered(whoamiAnswer, {
-        kind: "agent",
-        owner: VIEWER,
-        service: null,
-        scopes: ["person"],
+        ...WHOAMI_NO_CUT,
+        person: VIEWER,
       });
     }
     if (pathname === "/api/v2/me/inbox") {
@@ -333,8 +332,8 @@ describe("dispatch inbox", () => {
       EXPIRED_LINE,
     ]);
     expect(requests.sort()).toEqual([
-      "GET /api/v1/whoami",
       "GET /api/v2/credential-requests?limit=200&offset=0",
+      "GET /api/v2/me",
       "GET /api/v2/me/inbox?state=unread",
     ]);
   });

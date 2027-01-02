@@ -155,6 +155,29 @@ export const TIMELINE_WORDS = {
   milestone_done: (day: string, late: number) =>
     late > 0 ? `Done ${day}, ${late} ${late === 1 ? "day" : "days"} late.` : `Done ${day}.`,
   milestone_finished: "All tasks finished, not marked done.",
+  milestone_issues_closed: "All issues closed, not marked done.",
+  milestone_blocked: (note: string | null) => {
+    const reason = TIMELINE_WORDS.milestone_blocked_reason(note);
+    return reason === undefined ? "Blocked." : `Blocked: ${reason}`;
+  },
+  milestone_blocked_lead: (reason: boolean) => (reason ? "Blocked:" : "Blocked."),
+  milestone_blocked_reason: (note: string | null) => {
+    const said = note?.trim().replace(/[.\s]+$/u, "") ?? "";
+    return said === "" ? undefined : `${said}.`;
+  },
+  milestone_blocked_state: "Blocked",
+  milestone_status_set_by: (
+    kind: "blocked" | "not_started" | "under_way",
+    who: string,
+    day: string
+  ) =>
+    `Marked ${{ blocked: "blocked", not_started: "not started", under_way: "under way" }[kind]} by ${who} on ${day}.`,
+  milestone_found: (from: "issues" | "tasks", kind: "done" | "not_started" | "under_way") =>
+    kind === "done"
+      ? from === "tasks"
+        ? "Its tasks are all finished."
+        : "Its issues are all closed."
+      : `Its ${from} show it ${kind === "under_way" ? "under way" : "not started"}.`,
   milestone_empty: "No tasks in the plan.",
   milestone_tasks: (done: number, of: number) => `${done} of ${of} tasks finished`,
   milestone_unseen: (count: number) => `, ${count} not on this timeline`,

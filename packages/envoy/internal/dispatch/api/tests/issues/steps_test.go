@@ -63,7 +63,7 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	want := model.StepRecord{
 		ID: id, Issue: issue, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Model: "anthropic/claude-opus-5",
-		Generation: 1, Attempt: 1, StartedAt: &apitest.StepStart, EndedAt: &apitest.StepEnd, Result: "passed",
+		Generation: new(int64(1)), Attempt: 1, StartedAt: &apitest.StepStart, EndedAt: &apitest.StepEnd, Result: "passed",
 	}
 	if got := apitest.AsJSON(t, read.Tasks[0].Steps[0]); got != apitest.AsJSON(t, want) {
 		t.Fatalf("the read lists\n%s\nwant\n%s", got, apitest.AsJSON(t, want))
@@ -101,7 +101,7 @@ func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	want := model.StepRecord{
 		ID: id, Issue: issue, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Session: "ses_implementer_run",
-		Model: "anthropic/claude-opus-5", Generation: 2, Attempt: 1, StartedAt: &apitest.StepStart,
+		Model: "anthropic/claude-opus-5", Generation: new(int64(2)), Attempt: 1, StartedAt: &apitest.StepStart,
 		EndedAt: &apitest.StepEnd, Result: "failed", ReturnedTo: &returned, Report: &report,
 	}
 	if got := apitest.AsJSON(t, ended); got != apitest.AsJSON(t, want) {
@@ -367,10 +367,13 @@ func seedStepConversation(t *testing.T, database *store.Store, issue, session, b
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, database, "store the session's conversation root", `
-		insert into messages (id, issue_key, author, body, target)
-		values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4)`, id, issue, body, "session:"+session)
+		insert into comments (id, issue_key, author, body, moved)
+		values ($1, $2, '{"kind":"user","id":"alice"}', $3, true)`, id, issue, body)
+	apitest.SeedExec(t, database, "store the root's mention", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'btw', $2)`, id, session)
 	apitest.SeedExec(t, database, "store the root's first delivery", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', $2, 'sent')`, id, session)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		values ($1, 'session:' || $2::text, 1, 'btw', $2, 'sent', true)`, id, session)
 	return id
 }
 
@@ -448,14 +451,14 @@ func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 
 	againStart, againEnd := apitest.StepEnd.Add(time.Minute), apitest.StepEnd.Add(time.Hour)
 	started := apitest.PutStepOK(t, handler, issue, second, apitest.WithFields(apitest.ImplementerStart(daemon), map[string]any{"started_at": againStart}))
-	if started.Attempt != 2 || started.Generation != 1 {
+	if started.Attempt != 2 || started.Generation == nil || *started.Generation != 1 {
 		t.Fatalf("the second run's start answers %s, want attempt 2 of generation 1", apitest.AsJSON(t, started))
 	}
 	ended := apitest.PutStepOK(t, handler, issue, second, apitest.ImplementerEnd(daemon, "passed", againEnd))
 	want := model.StepRecord{
 		ID: second, Issue: issue, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Model: "anthropic/claude-opus-5",
-		Generation: 1, Attempt: 2, StartedAt: &againStart, EndedAt: &againEnd, Result: "passed",
+		Generation: new(int64(1)), Attempt: 2, StartedAt: &againStart, EndedAt: &againEnd, Result: "passed",
 	}
 	if got := apitest.AsJSON(t, ended); got != apitest.AsJSON(t, want) {
 		t.Fatalf("the second run's end answers\n%s\nwant\n%s", got, apitest.AsJSON(t, want))
@@ -626,7 +629,7 @@ func TestAStepWriteAppendsItsEvent(t *testing.T) {
 		t.Fatalf("the start's event carries %+v, want the record the steps read lists, %+v", start.Record.StepRecord, read)
 	}
 	if run := start.Record.StepRecord; run.ID != id || run.Issue != issue || run.Task != "default" || run.Step != 2 ||
-		run.Kind != "step" || run.Role != "implementer" || run.Type != "implementation" || run.Generation != 1 ||
+		run.Kind != "step" || run.Role != "implementer" || run.Type != "implementation" || run.Generation == nil || *run.Generation != 1 ||
 		run.Agent != "legion-leg-leg-1-implementer" || run.StartedAt == nil || !run.StartedAt.Equal(apitest.StepStart) ||
 		run.EndedAt != nil || run.Result != "" || run.Attempt != 1 {
 		t.Fatalf("the start's event carries %+v, want run %s of %s: the implementer's step 2 of task default, generation 1, attempt 1, its agent, started at %s",

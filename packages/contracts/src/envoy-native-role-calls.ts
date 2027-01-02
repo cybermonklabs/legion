@@ -52,13 +52,15 @@ export const ROLE_GROUP_SIDES = ["listener", "moving", "service"] as const;
 export type RoleGroupSide = (typeof ROLE_GROUP_SIDES)[number];
 /** The most copies of one page. */
 export const ROLE_PAGE_MAX_COPIES = 100;
+/** The most roles that a page of holders names as unreadable. */
+export const ROLE_HOLDERS_MAX_UNREADABLE = 100;
 
 export interface RoleName {
   readonly role: string;
   readonly project: string;
 }
 
-interface HeldRole extends RoleName {
+export interface HeldRole extends RoleName {
   readonly holder_epoch: bigint;
 }
 
@@ -161,6 +163,11 @@ export interface RoleGroupState {
  * serves each group of roles, and the number of the record that says so, by which a reader tells two
  * pages of different states apart. `listener_serves_all` is true while the listener serves both
  * groups, and false from the first moment of a move of either.
+ *
+ * `unreadable` names, in the same order and on each page, every role of these groups and projects whose
+ * lease the service cannot read, so nothing says who holds it. Its lease can have a holder, so a reader
+ * keeps what it last knew of such a role, and never takes it for free. It is absent where there is none,
+ * and above `ROLE_HOLDERS_MAX_UNREADABLE` of them the answer is `unavailable`.
  */
 export type RoleHoldersAnswer =
   | {
@@ -169,9 +176,12 @@ export type RoleHoldersAnswer =
       readonly listener_serves_all: boolean;
       readonly groups: { readonly small: RoleGroupState; readonly rest: RoleGroupState };
       readonly holders: readonly RoleHeldBy[];
+      readonly unreadable?: readonly RoleName[];
     }
   | RoleCallUnavailable;
 
+const ANSWER_FIELDS = ["protocol", "result"] as const;
+const HOLDERS_FIELDS = ["next", "listener_serves_all", "groups", "holders"] as const;
 const NAME_FIELDS = ["role", "project"] as const;
 const HELD_FIELDS = [...NAME_FIELDS, "holder_epoch"] as const;
 const COPY_FIELDS = [
@@ -234,7 +244,7 @@ function readAnswer<T extends string>(
 }
 
 function answerKeys(reader: RecordReader, ...fields: readonly string[]): RecordReader {
-  return reader.keys(["protocol", "result", ...fields]);
+  return reader.keys([...ANSWER_FIELDS, ...fields]);
 }
 
 function readUnavailable(reader: RecordReader): RoleCallUnavailable {
@@ -259,7 +269,7 @@ export function readRoleName(reader: RecordReader): RoleName {
   return name;
 }
 
-function readHeld(reader: RecordReader): HeldRole {
+export function readHeldRole(reader: RecordReader): HeldRole {
   return { ...readRoleName(reader), holder_epoch: positive(reader, "holder_epoch") };
 }
 
@@ -337,7 +347,7 @@ export function encodeRoleClaimAnswer(answer: RoleClaimAnswer): string {
 
 export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
   const reader = readRequest("role catch-up", body, [...HELD_FIELDS, "after"]);
-  return { ...readHeld(reader), after: BigInt(reader.integer("after")) };
+  return { ...readHeldRole(reader), after: BigInt(reader.integer("after")) };
 }
 
 export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
@@ -454,7 +464,7 @@ const RECEIPT_FIELDS = [...HELD_FIELDS, "copy", "seq"] as const;
 
 function readReceipt(reader: RecordReader): RoleReceiptRequest {
   return {
-    ...readHeld(reader),
+    ...readHeldRole(reader),
     copy: reader.matching("copy", isDigestHex, DIGEST),
     seq: positive(reader, "seq"),
   };
@@ -496,7 +506,7 @@ export function encodeRoleRefuseRequest(request: RoleRefuseRequest): string {
 
 export function decodeRoleReleaseRequest(body: string | Uint8Array): RoleReleaseRequest {
   const reader = readRequest("role release", body, [...HELD_FIELDS, "mode"]);
-  return { ...readHeld(reader), mode: reader.oneOf("mode", ROLE_RELEASE_MODES) };
+  return { ...readHeldRole(reader), mode: reader.oneOf("mode", ROLE_RELEASE_MODES) };
 }
 
 export function encodeRoleReleaseRequest(request: RoleReleaseRequest): string {
@@ -536,7 +546,7 @@ export function encodeRoleHoldersRequest(request: RoleHoldersRequest): string {
 function readHeldBy(reader: RecordReader): RoleHeldBy {
   reader.keys(HOLDER_FIELDS);
   return {
-    ...readHeld(reader),
+    ...readHeldRole(reader),
     session: reader.session("session"),
     client_instance_id: readInstance(reader),
   };
@@ -572,7 +582,7 @@ export function decodeRoleHoldersAnswer(body: string | Uint8Array): RoleHoldersA
   const what = "role holders answer";
   const { reader, result } = readAnswer(what, body, ROLE_HOLDERS_RESULTS);
   if (result === "unavailable") return readUnavailable(reader);
-  answerKeys(reader, "next", "listener_serves_all", "groups", "holders");
+  reader.keys([...ANSWER_FIELDS, ...HOLDERS_FIELDS], ["unreadable"]);
   const next = readCursor(reader, "next");
   const listenerServesAll = reader.boolean("listener_serves_all");
   const groupsReader = reader.object("groups").keys(["small", "rest"]);
@@ -593,13 +603,41 @@ export function decodeRoleHoldersAnswer(body: string | Uint8Array): RoleHoldersA
     }
   });
   if (next !== null && holders.length === 0) reader.fail("a next beside no holder");
-  return { result, next, listener_serves_all: listenerServesAll, groups, holders };
+  const page = { result, next, listener_serves_all: listenerServesAll, groups, holders };
+  return reader.has("unreadable") ? { ...page, unreadable: readUnreadable(reader, holders) } : page;
+}
+
+function readUnreadable(reader: RecordReader, holders: readonly RoleName[]): readonly RoleName[] {
+  const values = reader.array("unreadable");
+  if (values.length === 0) reader.fail("unreadable names no role");
+  if (values.length > ROLE_HOLDERS_MAX_UNREADABLE) {
+    reader.fail(`${values.length} unreadable roles, more than ${ROLE_HOLDERS_MAX_UNREADABLE}`);
+  }
+  const roles = values.map((value, i) =>
+    readRoleName(RecordReader.of(`${reader.what} unreadable role ${i}`, value).keys(NAME_FIELDS))
+  );
+  roles.forEach((role, i) => {
+    const before = roles[i - 1];
+    if (before !== undefined && compareNames(before, role) >= 0) {
+      reader.fail(`unreadable role ${i} is not after the one before it`);
+    }
+    if (holders.some((held) => compareNames(held, role) === 0)) {
+      reader.fail(`unreadable role ${i} has a holder`);
+    }
+  });
+  return roles;
 }
 
 export function encodeRoleHoldersAnswer(answer: RoleHoldersAnswer): string {
   if (answer.result === "unavailable") {
     return checked(unavailableText(answer), decodeRoleHoldersAnswer);
   }
+  const unreadable = answer.unreadable?.map(({ project, role }) =>
+    objectText([
+      ["project", quoted(project)],
+      ["role", quoted(role)],
+    ])
+  );
   const text = objectText([
     ...resultTexts(answer.result),
     ["next", answer.next === null ? "null" : quoted(answer.next)],
@@ -612,6 +650,7 @@ export function encodeRoleHoldersAnswer(answer: RoleHoldersAnswer): string {
       ]),
     ],
     ["holders", `[${answer.holders.map(heldByText).join(",")}]`],
+    ...(unreadable === undefined ? [] : ([["unreadable", `[${unreadable.join(",")}]`]] as const)),
   ]);
   return checked(text, decodeRoleHoldersAnswer);
 }

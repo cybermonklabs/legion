@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The plan of an issue's run, a node of kind plan part of its issue, and the read of a project's
@@ -1287,8 +1289,9 @@ func TestProjectPlansFilterAndLimitEachNarrowTheRead(t *testing.T) {
 // decision, a rating where reason is not "", and the moment an event accepted the report (nil for
 // none).
 type nativeRun struct {
-	task                 string
+	id, task             string
 	started, launchEnded time.Time
+	agent                string
 	decision             report.TaskDecision
 	rating               int
 	reason               string
@@ -1300,7 +1303,7 @@ type nativeRun struct {
 func seedNativeRun(t *testing.T, pool *store.Pool, issue, plan string, run nativeRun) string {
 	t.Helper()
 	ctx := context.Background()
-	id := uuid.NewString()
+	id := cmp.Or(run.id, uuid.NewString())
 	exec := func(what, query string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, query, args...); err != nil {
@@ -1313,8 +1316,8 @@ func seedNativeRun(t *testing.T, pool *store.Pool, issue, plan string, run nativ
 		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
 		values ($1, $2::uuid, $3, $3, gen_random_uuid(), split_part($1, '-', 1), $4, 1, '{}'::jsonb, $5)`,
 		issue, id, run.task, plan, run.started)
-	exec("the launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
-		values ($1, $2::uuid, 1, $2, 'task', 0, 1, 'session-' || $2, gen_random_uuid(), $3)`, issue, id, run.launchEnded)
+	exec("the launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, agent_key)
+		values ($1, $2::uuid, 1, $2, 'task', 0, 1, 'session-' || $2, gen_random_uuid(), $3, $4)`, issue, id, run.launchEnded, run.agent)
 	if run.decision == "" {
 		return id
 	}
@@ -1352,9 +1355,9 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	plan := uuid.NewString()
 	putPlan(t, pool, defaultPlan(plan, "LEG-1", 1), minute(0))
 	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "default/work", started: minute(1), launchEnded: minute(5),
-		decision: report.TaskFail, accepted: new(minute(6))})
+		agent: "legion-leg-1-implementer", decision: report.TaskFail, accepted: new(minute(6))})
 	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "default/check", started: minute(10), launchEnded: minute(15),
-		decision: report.TaskPass})
+		agent: "legion-leg-1-tester", decision: report.TaskPass})
 	seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "generated/merger/1/default/work", started: minute(16),
 		launchEnded: minute(18), decision: report.TaskFail, accepted: new(minute(19))})
 	retro := seedNativeRun(t, pool, "LEG-1", plan, nativeRun{task: "generated/retro/1/default/work", started: minute(20),
@@ -1362,6 +1365,13 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	otherRetro := seedNativeRun(t, pool, "LEG-2", "no-node", nativeRun{task: "generated/retro/2/default/work", started: minute(30),
 		launchEnded: minute(31), decision: report.TaskPass, rating: 2, reason: "The plan was thin."})
 	seedNativeRun(t, pool, "LEG-3", "no-node", nativeRun{task: "default/work", started: minute(40), launchEnded: minute(41)})
+	seedNativeRun(t, pool, "LEG-3", "", nativeRun{task: PlanningTaskKey, started: minute(35), launchEnded: minute(36)})
+	silent := seedNativeRun(t, pool, "LEG-3", "no-node", nativeRun{task: "default/silent", started: minute(30), launchEnded: minute(50)})
+	silentRetro := seedNativeRun(t, pool, "LEG-3", "no-node", nativeRun{task: "generated/retro/3/default/work", started: minute(51),
+		launchEnded: minute(52), decision: report.TaskPass, rating: 1, reason: "Nobody ran it."})
+	if _, err := pool.Exec(t.Context(), `update workflow_run_launches set session = '' where run_id = any($1::uuid[])`, []string{silent, silentRetro}); err != nil {
+		t.Fatal(err)
+	}
 
 	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
 	if err != nil {
@@ -1382,15 +1392,19 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 		t.Errorf("LEG-1 counts %d attempts, %d failures, %d failed steps and %d fixes; want 4, 1, 0 and 0",
 			first.Attempts, first.Failures, first.FailedSteps, first.Fixes)
 	}
+	if first.SetModelSteps != (SetModelSteps{Unknown: 2}) {
+		t.Errorf("LEG-1 counts %+v of the runs that name an agent, want its two as unknown", first.SetModelSteps)
+	}
 	second := read.Issues[1]
 	if second.Attempts != 1 || second.Failures != 0 || len(second.Ratings) != 1 || second.Ratings[0].StepID != otherRetro ||
 		second.Ratings[0].EndedAt == nil || !second.Ratings[0].EndedAt.Equal(minute(31)) {
 		t.Errorf("LEG-2 is %s with %d attempts and %d failures, want its one retro rated 2, ended at its launch's end",
 			issuePlanText(second), second.Attempts, second.Failures)
 	}
-	if third := read.Issues[0]; third.Attempts != 1 || third.StartedAt == nil || !third.StartedAt.Equal(minute(40)) ||
-		third.EndedAt == nil || !third.EndedAt.Equal(minute(41)) {
-		t.Errorf("LEG-3 is %s with %d attempts, want one attempt from minute 40 to 41", issuePlanText(third), third.Attempts)
+	if third := read.Issues[0]; third.Attempts != 2 || third.StartedAt == nil || !third.StartedAt.Equal(minute(35)) ||
+		third.EndedAt == nil || !third.EndedAt.Equal(minute(41)) || len(third.Ratings) != 0 {
+		t.Errorf("LEG-3 is %s with %d attempts, want two from minute 35 to 41, and nothing of the two that no session started",
+			issuePlanText(third), third.Attempts)
 	}
 
 	kept, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{PlannedOrRated: true})
@@ -1403,6 +1417,150 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	}
 	if !slices.Equal(keys, []string{"LEG-2", "LEG-1"}) || kept.Total != 2 {
 		t.Errorf("the read with a plan or a rating lists %v of %d, want LEG-2 and LEG-1 of 2", keys, kept.Total)
+	}
+}
+
+func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	first, second := new(minute(5)), new(minute(9))
+	rows := []struct {
+		name     string
+		launches []seededLaunch
+		report   *seededReport
+		runs     int
+		end      *time.Time
+	}{
+		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, first},
+		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, first},
+		{"the newest start with a session goes on", []seededLaunch{{session: "one", ended: first}, {session: "two"}}, nil, 1, nil},
+		{"a start before the newest one reported", []seededLaunch{{session: "one", ended: first}, {ended: second}},
+			&seededReport{launch: 1, decision: report.TaskPass}, 1, first},
+		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, nil},
+	}
+	issues, keys := make([]seededIssue, len(rows)), make([]string, len(rows))
+	for i := range rows {
+		keys[i] = fmt.Sprintf("LEG-%d", i+1)
+		issues[i] = seededIssue{key: keys[i], status: "todo"}
+	}
+	seedIssues(t, pool, "LEG", issues...)
+	for i, row := range rows {
+		seedAttempt(t, pool, keys[i], seededAttempt{role: "tester", team: "LEG", started: minute(1), launches: row.launches, report: row.report})
+	}
+
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	recorded := &explaintest.RecordedTx{Tx: tx}
+	read, err := PlansOfIssues(t.Context(), recorded, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := IssuesRuns(t.Context(), pool, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(moment *time.Time) string {
+		if moment == nil {
+			return "no end"
+		}
+		return moment.UTC().Format(time.TimeOnly)
+	}
+	plans := map[string]IssuePlan{}
+	for _, issue := range read {
+		plans[issue.Issue] = issue
+	}
+	for i, row := range rows {
+		got := plans[keys[i]]
+		if got.Attempts != row.runs || got.SetModelSteps.Unknown != row.runs || at(got.EndedAt) != at(row.end) {
+			t.Errorf("%s: the plans read counts %d runs, %d of them with an agent, and %s; want %d of each and %s",
+				row.name, got.Attempts, got.SetModelSteps.Unknown, at(got.EndedAt), row.runs, at(row.end))
+		}
+		if held := runs[keys[i]]; len(held) != row.runs || (len(held) == 1 && at(held[0].EndedAt) != at(row.end)) {
+			t.Errorf("%s: IssuesRuns answers %+v, want %d runs and %s", row.name, held, row.runs, at(row.end))
+		}
+	}
+
+	plan := explaintest.ExplainBuffered(t, t.Context(), pool, recorded.Sent[0], "force_custom_plan", "json")
+	looks := 0
+	for _, scan := range explaintest.Scans(t, plan) {
+		if scan.Relation == "workflow_run_launches" {
+			looks++
+		}
+	}
+	if looks != 1 {
+		t.Errorf("the statement looks for the starts of a run %d times, want once:\n%s", looks, explaintest.Outline(t, plan))
+	}
+}
+
+func TestProjectPlansTakesAnImportedRunFromItsNode(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	rows := []struct {
+		name, kind, role, result string
+		agent                    string
+		task                     string
+		want                     IssuePlan
+	}{
+		{"a step that passed", StepKindStep, "tester", ResultPassed, "node-agent", "default/check", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step that stopped", StepKindStep, "tester", ResultStopped, "node-agent", "default/check", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step that failed", StepKindStep, "tester", ResultFailed, "node-agent", "default/check",
+			IssuePlan{Failures: 1, FailedSteps: 1, SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step with no end", StepKindStep, "tester", "", "node-agent", "default/check", IssuePlan{Failures: 1, SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step with no end and no agent", StepKindStep, "tester", "", "", "default/check", IssuePlan{Failures: 1, SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a merge that failed", StepKindMerge, "merger", ResultFailed, "node-agent", "default/converted-merge", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a retro that failed", StepKindRetro, "architect", ResultFailed, "node-agent", "default/converted-retro", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+	}
+	issues := make([]seededIssue, len(rows))
+	for i := range rows {
+		issues[i] = seededIssue{fmt.Sprintf("LEG-%d", i+1), "done", new(t0.Add(time.Duration(i+1) * time.Hour))}
+	}
+	seedIssues(t, pool, "LEG", issues...)
+	for i, row := range rows {
+		id, place := uuid.NewString(), 1
+		if row.kind != StepKindStep {
+			place = 0
+		}
+		write := StepWrite{ID: id, Issue: issues[i].key, Project: new("LEG"), Task: new("default"), Kind: &rows[i].kind, Role: &rows[i].role,
+			Place: &place, Generation: new(int64(1)), StartedAt: new(minute(1))}
+		if row.agent != "" {
+			write.Agent = &rows[i].agent
+		}
+		if row.result != "" {
+			write.Result, write.EndedAt = &rows[i].result, new(minute(3))
+		}
+		put(t, pool, write, minute(1))
+		seedNativeRun(t, pool, issues[i].key, "no-node", nativeRun{id: id, task: row.task, started: minute(1), launchEnded: minute(4),
+			agent: "attempt-agent", decision: report.TaskFail, accepted: new(minute(5))})
+	}
+
+	read, err := ProjectPlans(t.Context(), pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Issues) != len(rows) {
+		t.Fatalf("the read lists %d issues, want %d", len(read.Issues), len(rows))
+	}
+	for i, row := range rows {
+		got := read.Issues[len(rows)-1-i]
+		end := minute(3)
+		if row.result == "" {
+			end = minute(5)
+		}
+		if got.Issue != issues[i].key || got.Attempts != 1 || got.Failures != row.want.Failures || got.FailedSteps != row.want.FailedSteps ||
+			got.SetModelSteps != row.want.SetModelSteps || got.EndedAt == nil || !got.EndedAt.Equal(end) {
+			t.Errorf("%s: %s has %d attempts, %d failures, %d failed steps, %+v of its models and the end %v; want 1, %d, %d, %+v and %v", row.name,
+				got.Issue, got.Attempts, got.Failures, got.FailedSteps, got.SetModelSteps, got.EndedAt, row.want.Failures, row.want.FailedSteps, row.want.SetModelSteps, end)
+		}
+		runs, err := IssuesRuns(t.Context(), pool, []string{got.Issue}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := runs[got.Issue]; len(held) != 1 || (held[0].Kind == StepKindStep && held[0].Result == ResultFailed) != (got.Failures == 1) {
+			t.Errorf("%s: IssuesRuns answers %+v, and the list counts %d failures", row.name, held, got.Failures)
+		}
 	}
 }
 
