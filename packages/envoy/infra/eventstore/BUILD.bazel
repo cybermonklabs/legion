@@ -21,6 +21,26 @@ go_library(
     ],
 )
 
+_EVENTSTORE_TEST_DEPS = [
+    ":eventstore",
+    "//packages/envoy/eventstoreaccess",
+    "//packages/envoy/infra/core",
+    "//packages/envoy/internal/testnats",
+    "//packages/envoy/internal/testport",
+    "//packages/envoy/internal/testwait",
+    "//packages/envoy/testexec",
+    "@com_github_stretchr_testify//require",
+]
+
+_CLICKHOUSE_LIVE_TEST_DEPS = [
+    "//packages/envoy/internal/dispatch/telemetry",
+]
+
+config_setting(
+    name = "clickhouselive",
+    flag_values = {"@rules_go//go/config:tags": "clickhouselive"},
+)
+
 go_test(
     name = "eventstore_test",
     srcs = [
@@ -33,17 +53,10 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
     shards = 1,  # keep
-    deps = [
-        ":eventstore",
-        "//packages/envoy/eventstoreaccess",
-        "//packages/envoy/infra/core",
-        "//packages/envoy/internal/dispatch/telemetry",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/testexec",
-        "@com_github_stretchr_testify//require",
-    ],
+    deps = _EVENTSTORE_TEST_DEPS + select({
+        ":clickhouselive": _CLICKHOUSE_LIVE_TEST_DEPS,
+        "//conditions:default": [],
+    }),  # keep
 )
 
 # keep
@@ -64,4 +77,5 @@ go_tagged_test(
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
     tag = "clickhouselive",
+    deps = _EVENTSTORE_TEST_DEPS + _CLICKHOUSE_LIVE_TEST_DEPS,
 )
