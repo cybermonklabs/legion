@@ -3,8 +3,9 @@
 # coverage check (uncoveredAtCompletion) failing on a stop that completes while a child is live.
 # It lives outside controls/, whose patches are code mutations each with its go_control_test.
 #
-# Usage: completes-over-live-child.sh <quint> <jq> <model-commit> <out.itf.json>
-# Run it from the repository root of a clone that holds <model-commit>.
+# Usage: completes-over-live-child.sh <quint> <jq> <biome> <model-commit> <out.itf.json>
+# Run it from the repository root of a clone that holds <model-commit>, so <biome> formats the trace
+# with that root's biome.json, as the tree's Biome check reads it.
 #
 # The trace comes only from committed sources:
 #   1. tests/models/agentsession at <model-commit>, whose run completesOverLiveChildRefusedTest
@@ -19,8 +20,9 @@ set -euo pipefail
 
 quint=$1
 jq=$2
-commit=$3
-out=$4
+biome=$3
+commit=$4
+out=$5
 here=$(cd "$(dirname "$0")" && pwd)
 
 work=$(mktemp -d)
@@ -33,6 +35,7 @@ git archive "$commit" tests/models/agentsession | tar -x -C "$work"
   --match '^completesOverLiveChildRefusedTest$' --out-itf="$work/{test}_{seq}.itf.json" --backend=rust --verbosity=2)
 
 trace=$(ls "$work"/completesOverLiveChildRefusedTest_*.itf.json)
-"$jq" -c '.states |= map(select(has("log")) | . + {"mbt::actionTaken": "scripted", "mbt::nondetPicks": {}})' "$trace" >"$out"
+"$jq" -c '.states |= map(select(has("log")) | . + {"mbt::actionTaken": "scripted", "mbt::nondetPicks": {}})' "$trace" |
+  "$biome" format --stdin-file-path="$out" >"$out"
 printf 'completes-over-live-child: %s at %s -> %s (%s states)\n' completesOverLiveChildRefusedTest "$commit" "$out" \
   "$("$jq" '.states|length' "$out")"
