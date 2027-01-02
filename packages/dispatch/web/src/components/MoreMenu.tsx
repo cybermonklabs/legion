@@ -3,8 +3,6 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
-  type RefObject,
-  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -28,21 +26,17 @@ function words({ children, copied, icon, label, refusal }: MoreRowProps): ReactN
   return (
     <>
       <ToolbarGlyph glyph={icon} />
-      <span className="flex flex-col">
+      <span className="flex min-w-0 flex-col wrap-anywhere">
         {children ?? label}
         {refusal === undefined ? null : <span className="max-w-56 text-xs">{refusal.words}</span>}
       </span>
       {copied === undefined ? null : (
-        <span className="ms-auto">
+        <span className="ms-auto shrink-0">
           <Icon name={copied === "copied" ? "check" : "copy"} />
         </span>
       )}
     </>
   );
-}
-
-export interface MoreMenuActions {
-  readonly close: () => void;
 }
 
 export interface MenuSection {
@@ -53,32 +47,34 @@ export interface MenuSection {
 
 export interface MoreMenuProps {
   readonly actions: readonly (MoreRowProps | MenuSection)[];
-  readonly actionsRef?: RefObject<MoreMenuActions | null>;
   readonly display?: DisplayMenuProps;
   readonly name?: string;
   readonly onOpenChange?: (open: boolean) => void;
+  readonly open?: boolean;
   readonly place?: "bar" | "head";
   readonly size?: ControlSize;
 }
 
 export function MoreMenu({
   actions,
-  actionsRef,
   display,
   name = LABEL,
   onOpenChange,
+  open: shown,
   place = "bar",
   size = "comfortable",
 }: MoreMenuProps): ReactNode {
-  const [entry, setEntry] = useState<MenuEntry | null>(null);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const [entry, setEntry] = useState<MenuEntry>({ row: 0 });
+  const isOpen = shown ?? ownOpen;
+  const setOpen = onOpenChange ?? setOwnOpen;
   const shut = () => {
-    setEntry(null);
-    onOpenChange?.(false);
+    setOpen(false);
     if (display?.open === true) display.onOpenChange(false);
   };
   const displayOpen = useRef(false);
   useLayoutEffect(() => {
-    if (display === undefined && displayOpen.current) setEntry(null);
+    if (display === undefined && displayOpen.current) setOpen(false);
     displayOpen.current = display?.open === true;
   });
   const trigger = useRef<HTMLButtonElement>(null);
@@ -89,15 +85,14 @@ export function MoreMenu({
     trigger.current?.focus();
   };
   const open = (row: MenuEntry["row"]) => {
-    onOpenChange?.(true);
     setEntry({ row });
+    setOpen(true);
   };
-  useImperativeHandle(actionsRef, () => ({ close: entry === null ? close : shut }));
   const hung = { anchorRef: trigger, label: name };
   let menu: ReactNode = null;
-  if (entry !== null && parts === undefined)
+  if (isOpen && parts === undefined)
     menu = <WaitingPanel {...hung} align="right" onOpenChange={shut} />;
-  if (entry !== null && parts !== undefined) {
+  if (isOpen && parts !== undefined) {
     const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
     const appearance = { Item: MorePanelItem, kind: "item" } as const;
     menu = (
@@ -112,7 +107,6 @@ export function MoreMenu({
             copied,
             label,
             id = label,
-            onPress,
             panel,
             stays = checked !== undefined,
           } = action;
@@ -123,18 +117,23 @@ export function MoreMenu({
               </PanelAction>
             );
           }
-          const pressed = () => {
+          const leave = () => {
             shut();
             trigger.current?.focus({ preventScroll: true });
             if (trigger.current !== null) armHandOff(trigger.current);
-            onPress();
           };
           return (
             <Fragment key={id}>
-              <MoreMenuItem {...action} onPress={stays ? onPress : pressed}>
+              <MoreMenuItem
+                {...action}
+                onLeave={stays ? undefined : leave}
+                title={tooltips && copied !== undefined ? action.name : undefined}
+              >
                 {words(action)}
               </MoreMenuItem>
-              {copied === undefined ? null : <CopyNote status={copied} />}
+              {copied === undefined ? null : (
+                <CopyNote className="block max-w-64 px-2 wrap-anywhere" marked status={copied} />
+              )}
             </Fragment>
           );
         })}
@@ -148,9 +147,9 @@ export function MoreMenu({
     open(event.key === "ArrowDown" ? 0 : -1);
   };
   const own = {
-    "aria-expanded": entry !== null,
+    "aria-expanded": isOpen,
     "aria-haspopup": "menu" as const,
-    onClick: entry === null ? heldPress(false, () => open(0)).onClick : close,
+    onClick: isOpen ? close : heldPress(false, () => open(0)).onClick,
     onKeyDown: openOnArrow,
     ref: trigger,
   };

@@ -1,4 +1,4 @@
-import { type MenuItemProps, ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
+import { ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import type { CopyStatus } from "../hooks/useCopyFeedback";
@@ -26,8 +26,8 @@ export interface MoreRowProps extends BarActionProps {
   readonly children?: ReactNode;
   readonly copied?: CopyStatus;
   readonly held?: boolean;
+  readonly href?: string;
   readonly id?: string;
-  readonly link?: MenuItemProps["render"];
   readonly name?: string;
   readonly opens?: "dialog";
   readonly stays?: boolean;

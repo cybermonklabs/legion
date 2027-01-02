@@ -14,14 +14,12 @@ export function CopyRefButton({
   failureIn,
   primary,
   route,
-  statusIn,
 }: {
   className?: string;
   copiedMark?: boolean;
   failureIn?: Element | null;
   primary?: { label: string; value: string };
   route: DispatchReferenceRoute;
-  statusIn?: Element | null;
 }): ReactNode {
   const reference = buildDispatchReference(route);
   return (
@@ -35,7 +33,6 @@ export function CopyRefButton({
             ? undefined
             : `Copy ${primary.label} · ${MODIFIER}-click copies the reference`
         }
-        statusIn={statusIn}
         value={
           primary === undefined
             ? reference

@@ -49,7 +49,7 @@ function drawMore() {
           label={issue.key}
           namesQuestion={false}
           openPage={undefined}
-          reference={undefined}
+          reference={{ id: "comment-2", key: issue.key, kind: "comment" }}
           sectionOf="comment-2"
           sessionAuthor={undefined}
         />
@@ -174,7 +174,7 @@ test("a check-in move that lands after More closes leaves focus in the reply box
   }
 });
 
-test("a check-in move that fails says so in More, where End goes to Retry and Enter sends it again", async () => {
+test("a check-in move that fails says so in More, where the arrow keys and r reach Retry and Enter sends it again", async () => {
   let sent = 0;
   answerRequests(
     http.patch(`/api/v2/issues/${issue.key}`, () => {
@@ -191,8 +191,13 @@ test("a check-in move that fails says so in More, where End goes to Retry and En
     await user.click(await screen.findByRole("menuitem", { name: "Move it here" }));
     const menu = screen.getByRole("menu", { name: "More" });
     expect(await within(menu).findByRole("alert")).toHaveTextContent("The issue is closed.");
+    const retry = within(menu).getByRole("menuitem", { name: "Retry" });
+    await user.keyboard("{ArrowDown}");
+    expect(retry).toHaveFocus();
     await user.keyboard("{End}");
-    expect(within(menu).getByRole("menuitem", { name: "Retry" })).toHaveFocus();
+    expect(retry).not.toHaveFocus();
+    await user.keyboard("r");
+    expect(retry).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
     expect(more).toHaveFocus();

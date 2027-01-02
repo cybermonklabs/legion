@@ -7,9 +7,17 @@ import {
   type MenuPopupProps,
   type MenuProps,
 } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
+import { isPlainClick } from "../lib/plain-click";
 import type { MoreRowProps } from "./BarAction";
 import { ARM_ON_PRESS, armHeldControl, registerDialogOpener, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
@@ -40,21 +48,25 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
 export interface MoreMenuItemProps
   extends Pick<
     MoreRowProps,
-    "checked" | "held" | "label" | "link" | "name" | "onPress" | "opens" | "refusal"
+    "checked" | "held" | "href" | "label" | "name" | "onPress" | "opens" | "refusal"
   > {
   readonly children: ReactNode;
+  readonly onLeave?: () => void;
+  readonly title?: string;
 }
 
 export function MoreMenuItem({
   checked,
   children,
   held: out = false,
+  href,
   label,
-  link,
   name,
+  onLeave,
   onPress,
   opens,
   refusal,
+  title,
 }: MoreMenuItemProps): ReactNode {
   const held = out || refusal !== undefined;
   const own: Omit<MenuItemProps, "children"> = {
@@ -67,8 +79,16 @@ export function MoreMenuItem({
     onClickCapture: held
       ? ({ currentTarget }) => currentTarget.focus({ preventScroll: true })
       : undefined,
+    title,
   };
-  const press = heldPress(held, onPress).onClick;
+  const press = (event: ReactMouseEvent<HTMLElement>) => {
+    const followsHere = href !== undefined && isPlainClick(event.nativeEvent);
+    if (followsHere) event.preventDefault();
+    heldPress(held, (row) => {
+      onLeave?.();
+      if (href === undefined || followsHere) onPress(row);
+    }).onClick(event);
+  };
   return checked === undefined ? (
     <MenuItem
       {...own}
@@ -76,7 +96,7 @@ export function MoreMenuItem({
         event.preventBaseUIHandler();
         press(event);
       }}
-      render={link}
+      render={href === undefined ? undefined : <a href={href}>{children}</a>}
     >
       {children}
     </MenuItem>

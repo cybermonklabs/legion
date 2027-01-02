@@ -1,11 +1,12 @@
 import { Button } from "@legion/design/ui";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
 import { CopyNote } from "../../components/CopyNote";
 import { firstFocusableIn } from "../../components/focus-place";
-import { type MenuSection, MoreMenu, type MoreMenuActions } from "../../components/MoreMenu";
+import { type MenuSection, MoreMenu } from "../../components/MoreMenu";
+import { observeStrip } from "../../hooks/observe-strip";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
@@ -17,6 +18,16 @@ import { HeadMenuSectionContext, useHeadPin } from "./head-acts";
 const GIVES_WAY = ["assign", "pin"] as const;
 
 type GivenWay = (typeof GIVES_WAY)[number];
+
+function headControls(more: HTMLElement | null): HTMLElement | null {
+  return more?.closest<HTMLElement>("[data-ask-head-controls]") ?? null;
+}
+
+function awayFrom(head: HTMLElement | null): readonly GivenWay[] {
+  return GIVES_WAY.filter(
+    (part) => !head?.querySelector(`[data-head-${part}]`)?.getClientRects().length
+  );
+}
 
 function answerControlNear(
   from: HTMLElement | null,
@@ -72,30 +83,33 @@ export function AskMoreMenu({
   const [open, setOpen] = useState(false);
   const [away, setAway] = useState<readonly GivenWay[]>([]);
   const [copied, setCopied] = useState("");
-  const { copy, status } = useCopyFeedback();
+  const { copy, reset, status } = useCopyFeedback();
   const box = useRef<HTMLSpanElement>(null);
-  const menu = useRef<MoreMenuActions>(null);
-  const shown = useRef(false);
+  const owner = useRef<HTMLAnchorElement>(null);
   const menuSection = useContext(HeadMenuSectionContext);
   const pin = useHeadPin(acts);
-  const close = () => menu.current?.close();
-  const section =
-    sectionOf === undefined
-      ? null
-      : menuSection(sectionOf, () => {
-          if (shown.current) close();
-        });
+  const close = () => setOpen(false);
+  useEffect(() => {
+    const head = headControls(box.current);
+    if (!open || head === null) return;
+    return observeStrip(head, () => setAway(awayFrom(head)), { childList: true, subtree: true });
+  }, [open]);
+  const section = sectionOf === undefined ? null : menuSection(sectionOf, close);
   const assignRow = useAssignRow(assign, open ? close : undefined);
-  const copyRow = (words: string, what: string, text: string): MoreRowProps => ({
-    copied: copied === text ? status : "idle",
-    label: words,
-    name: `Copy ${what} ${text}`,
-    onPress: () => {
-      setCopied(text);
-      copy(text);
-    },
-    stays: true,
-  });
+  const copyRow = (words: string, what: string, text: string): MoreRowProps => {
+    const name = `Copy ${what} ${text}`;
+    return {
+      copied: copied === name ? status : "idle",
+      label: words,
+      name,
+      onPress: () => {
+        reset();
+        setCopied(name);
+        copy(text);
+      },
+      stays: true,
+    };
+  };
   const failed = typeof status === "object";
   const copyReference =
     reference === undefined
@@ -120,7 +134,7 @@ export function AskMoreMenu({
     onNextChange && { label: "Next change", onPress: onNextChange },
     openPage === undefined
       ? undefined
-      : { label: "Open page", link: <WorkspaceLink to={openPage} />, onPress: () => {} },
+      : { href: openPage, label: "Open page", onPress: () => owner.current?.click() },
     reviews && {
       label: "Reviews",
       onPress: () => setReviewsOpen(true),
@@ -138,7 +152,10 @@ export function AskMoreMenu({
           children: <code className="font-mono">{sessionAuthor.tmux}</code>,
         },
   ].filter((row) => row !== undefined);
-  if (rows.length === 0) return null;
+  if (rows.length === 0) {
+    if (open) setOpen(false);
+    return null;
+  }
   const name = namesQuestion ? `More for ${label}` : "More";
   return (
     <span
@@ -147,24 +164,17 @@ export function AskMoreMenu({
     >
       <MoreMenu
         actions={rows}
-        actionsRef={menu}
         name={name}
         onOpenChange={(next) => {
-          shown.current = next;
+          if (next) setAway(awayFrom(headControls(box.current)));
           setOpen(next);
-          if (!next) return;
-          const head = box.current?.closest("[data-ask-head-controls]");
-          setAway(
-            GIVES_WAY.filter(
-              (part) => !head?.querySelector(`[data-head-${part}]`)?.getClientRects().length
-            )
-          );
         }}
+        open={open}
         place="head"
       />
       <span hidden>
         {openPage === undefined ? null : (
-          <WorkspaceLink data-inbox-owner="" to={openPage}>
+          <WorkspaceLink data-inbox-owner="" ref={owner} to={openPage}>
             Open page
           </WorkspaceLink>
         )}
@@ -181,11 +191,11 @@ export function AskMoreMenu({
         data-ask-copy-status=""
         role="status"
       >
-        {open || (failed && refusalIn !== null) ? null : <CopyNote seen status={status} />}
+        {open || (failed && refusalIn !== null) ? null : <CopyNote status={status} />}
       </span>
       {open || !failed || refusalIn === null
         ? null
-        : createPortal(<CopyNote status={status} />, refusalIn)}
+        : createPortal(<CopyNote className="wrap-anywhere" status={status} />, refusalIn)}
       {reviews === undefined || !reviewsOpen ? null : (
         <ReviewsDialog
           artifactId={reviews.artifactId}

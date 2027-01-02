@@ -43,8 +43,11 @@ import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { successText } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
@@ -3090,9 +3093,95 @@ test("the head draws no More while it holds the thread's own acts alone and noth
   }
 });
 
-for (const { outcome, words, works } of [
-  { outcome: "finished", words: "Copied", works: true },
-  { outcome: "failed", words: "Copy failed - planner", works: false },
+test("a copy in the head's More is said under the row pressed last, and only once its own answer is there", async () => {
+  const user = userEvent.setup();
+  const answers: (() => void)[] = [];
+  const write = spyOn(navigator.clipboard, "writeText").mockImplementation(
+    () => new Promise<void>((resolve) => answers.push(resolve))
+  );
+  const { view } = renderCard(
+    <AskMoreMenu
+      label="Ship it?"
+      namesQuestion={false}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={{ id: "planner", title: "planner" }}
+    />
+  );
+  const page = within(document.body);
+  const answer = async (press: number) => {
+    await act(async () => answers[press]?.());
+  };
+  const marks = () =>
+    page
+      .getAllByRole("menuitem")
+      .map((row) => row.querySelector("[data-icon]")?.getAttribute("data-icon"));
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    const id = page.getByRole("menuitem", { name: "Copy session ID planner" });
+    const title = page.getByRole("menuitem", { name: "Copy session title planner" });
+    await user.click(id);
+    await answer(0);
+    expect(marks()).toEqual(["check", "copy"]);
+    await user.click(title);
+    expect(marks()).toEqual(["copy", "copy"]);
+    await user.click(id);
+    await answer(1);
+    expect(marks()).toEqual(["copy", "copy"]);
+    await answer(2);
+    expect(marks()).toEqual(["check", "copy"]);
+  } finally {
+    write.mockRestore();
+    view.unmount();
+  }
+});
+
+test("Open page in the head's More opens an agent in the workspace from inside the card, and leaves a press with Ctrl to the browser", async () => {
+  const user = userEvent.setup();
+  const open = jest.fn((_session: string, _source: HTMLElement) => true);
+  const { view } = renderCard(
+    <AgentWorkspaceNavigation value={{ activeSession: null, open, shown: true }}>
+      <AskMoreMenu
+        label="Ship it?"
+        namesQuestion={false}
+        openPage="/agents/planner/live"
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </AgentWorkspaceNavigation>
+  );
+  const page = within(document.body);
+  const kept = jest.fn((event: MouseEvent) => {
+    const followed = !event.defaultPrevented;
+    event.preventDefault();
+    return followed;
+  });
+  window.addEventListener("click", kept);
+  try {
+    const more = view.getByRole("button", { name: "More" });
+    await user.click(more);
+    const row = page.getByRole("menuitem", { name: "Open page" });
+    expect(row).toHaveAttribute("href", "/agents/planner/live");
+    kept.mockClear();
+    fireEvent.click(row, { ctrlKey: true });
+    expect(open).not.toHaveBeenCalled();
+    expect(kept.mock.results.map(({ value }) => value)).toEqual([true]);
+    expect(page.queryByRole("menu")).toBeNull();
+    await user.click(more);
+    await user.click(page.getByRole("menuitem", { name: "Open page" }));
+    expect(open.mock.calls.map(([session]) => session)).toEqual(["planner"]);
+    expect(view.container).toContainElement(open.mock.calls[0]?.[1] ?? null);
+    expect(page.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    window.removeEventListener("click", kept);
+    view.unmount();
+  }
+});
+
+for (const { outcome, tone, words, works } of [
+  { outcome: "finished", tone: successText, words: "Copied", works: true },
+  { outcome: "failed", tone: dangerText, words: "Copy failed - planner", works: false },
 ] as const) {
   test(`a ${outcome} copy is said in the head's More while it is open, and in the head once it is shut`, async () => {
     const user = userEvent.setup();
@@ -3117,6 +3206,7 @@ for (const { outcome, words, works } of [
       const status = view.getByRole("status", { name: "Reference copy status" });
       await user.click(more);
       const row = page.getByRole("menuitem", { name: "Copy session ID planner" });
+      expect(row).toHaveAttribute("title", "Copy session ID planner");
       await user.click(row);
       const menu = page.getByRole("menu", { name: "More" });
       await waitFor(() => expect(said(menu)).toBe(words));
@@ -3127,6 +3217,9 @@ for (const { outcome, words, works } of [
       expect(page.queryByRole("menu")).toBeNull();
       expect(more).toHaveFocus();
       expect(said(status)).toBe(words);
+      const note = status.querySelector("[data-copy-status]");
+      expect(note).toHaveClass("text-xs", "font-medium", tone);
+      expect(note).not.toHaveClass("max-w-64");
     } finally {
       write.mockRestore();
       view.unmount();

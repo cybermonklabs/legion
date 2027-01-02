@@ -672,6 +672,51 @@ test("a window that narrows until Assign to me moves into More gives More the fo
   await expect(page.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
 });
 
+// SLOW(>=2s): one question seeded on an issue nobody holds, and the window narrowed and widened under its open More.
+test("More that stands open takes Assign to me in when the window narrows, and gives it back when it widens", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  await patchIssue(key, { priority: null });
+  await sql(
+    `UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`,
+    `UPDATE asks SET urgency = 'blocking' WHERE id = ${sqlLiteral(id)}`
+  );
+  const card = await openCard(page, 2560, id);
+  const name = { exact: true, name: `Assign ${key} to me` };
+  const inHead = card.locator("[data-ask-card-head]").getByRole("button", name);
+  const menu = await openCardMore(card);
+  const row = menu.getByRole("menuitem", name);
+  await expect(inHead, "Assign to me in a wide head").toBeVisible();
+  await expect(row, "no second Assign to me in More").toHaveCount(0);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expect(inHead, "the head has no room for the button").toHaveCount(0);
+  await expect(row, "the open More takes it in").toBeVisible();
+  await page.setViewportSize({ height: 900, width: 2560 });
+  await expect(inHead, "the head has room again").toBeVisible();
+  await expect(row, "the open More gives it back").toHaveCount(0);
+});
+
+// SLOW(>=2s): one question of an agent with a long tmux target seeded, and its card opened at 320 px.
+test("at 320 px a long tmux target in More breaks, and its copy sign stands inside the menu", async ({
+  page,
+}) => {
+  const { key } = await seedQuestion();
+  const tmux = `dispatch-release-candidate-${"planner-".repeat(8)}window:4.7`;
+  const ask = await createAsk(
+    key,
+    { question: "Should the canary run overnight?" },
+    { ...agent, actor: { ...agent.actor, origin: { session_title: "Planner", tmux } } }
+  );
+  const menu = await openCardMore(await openCard(page, 320, ask.id));
+  const row = menu.getByRole("menuitem", { exact: true, name: `Copy tmux target ${tmux}` });
+  const box = await boxOf(menu, "More");
+  const sign = await boxOf(row.locator("[data-icon]"), "the copy sign");
+  expect(sign.right, "the copy sign inside More").toBeLessThanOrEqual(box.right);
+  expect(box.right, "More inside the window").toBeLessThanOrEqual(320);
+  expect(sign.right - sign.left, "the copy sign keeps its size").toBe(16);
+});
+
 // SLOW(>=2s): one question seeded and opened in its issue's Threads tab at 1728 px, then the window narrowed under its focused Pin.
 test("in an issue's Threads tab a window that narrows until Pin moves into More gives More the focus, and the next key opens it with Pin as a row", async ({
   page,
