@@ -48,7 +48,7 @@ done
 [[ $ended_rows =~ ^(0|[1-9][0-9]{0,5})$ ]] && [ "$ended_rows" -le 200000 ] || refuse '--ended-rows must be a whole number from 0 to 200000'
 [[ $copies =~ ^[1-9]?$ ]] || refuse '--copies must be a whole number from 1 to 9'
 [[ $processors =~ ^([1-9][0-9]?)?$ ]] || refuse '--processors must be a whole number from 1 to 99'
-[[ $pool =~ ^([1-9][0-9]?)?$ ]] || refuse '--pool-connections must be a whole number from 1 to 99'
+[[ $pool =~ ^([1-9]|[1-5][0-9]|6[0-4])?$ ]] || refuse '--pool-connections must be a whole number from 1 to 64'
 [ -z "$processors" ] || pool=${pool:-8}
 [[ $commit_us =~ ^(0|[1-9][0-9]{0,4})?$ ]] || refuse '--commit-us must be a whole number of microseconds from 0 to 99999'
 plan=${LEGION_WAVES_PLAN:-stops}

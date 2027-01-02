@@ -164,13 +164,14 @@ class Judge(unittest.TestCase):
             {"at_ms": 1000, "in": 10, "refused": 40, "cpu_ms": [1800, 499], "pod_cpu_ms": 18000},
             {"at_ms": 2000, "in": 20, "refused": 7, "cpu_ms": [1799, 2000], "pod_cpu_ms": 17999},
             {"at_ms": 2500, "in": 30, "refused": 1, "cpu_ms": [900, 0], "pod_cpu_ms": None},
+            {"at_ms": 2625, "in": 31, "refused": 0, "cpu_ms": [500, 0], "pod_cpu_ms": None},
         ]
         result = judge.judge(events)
         self.assertEqual(result["failures"], [])
         self.assertEqual(result["use"], [
-            {"wave": "known", "hang_ms": 0, "side": "main", "process": "0", "seconds": 2.5, "full_s": 1.5, "idle_s": 0, "refused_full": 41, "refused_idle": 0},
-            {"wave": "known", "hang_ms": 0, "side": "main", "process": "1", "seconds": 2.5, "full_s": 1, "idle_s": 1.5, "refused_full": 7, "refused_idle": 41},
-            {"wave": "known", "hang_ms": 0, "side": "main", "process": "pod", "seconds": 2, "full_s": 1, "idle_s": 0, "refused_full": 40, "refused_idle": 0},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "0", "seconds": 2.625, "highest": 0.9, "full_s": 1.625, "idle_s": 0, "refused_full": 41, "refused_idle": 0},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "1", "seconds": 2.625, "highest": 1, "full_s": 1, "idle_s": 1.625, "refused_full": 7, "refused_idle": 41},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "pod", "seconds": 2, "highest": 0.9, "full_s": 1, "idle_s": 0, "refused_full": 40, "refused_idle": 0},
         ])
         for event in events:
             event.pop("processors", None)

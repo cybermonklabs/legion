@@ -37,7 +37,9 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 - `--processors` is how many processors each of these processes may use, by `GOMAXPROCS`, from 1 to 99.
   Go takes the same number by itself in a pod with that limit.
 
-- `--pool-connections` is how many connections the pool of each database address holds at most, from 1 to 99, by `pool_max_conns`.
+- `--pool-connections` is how many connections a process holds at most in each of its pools, from 1 to 64.
+  It sets `pool_max_conns` for the two databases, and `BROKER_NATS_PATH_POOL_SIZE` for the pool in which a sign-in reads and stores its path.
+  The pools for the hold and for the ended rights keep their own sizes.
   With `--processors` the default is 8, which is what a pool takes by itself on a machine with eight processors.
   A limit on a process's processors does not change that number.
 
@@ -53,16 +55,19 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 
 ## At an installation's size
 
-With `--copies`, `--processors` or `--pool-connections` the run has the size of an installation, such as three processes with two processors each:
+With `--copies` and `--processors` the run has the size of an installation, such as three processes with two processors each:
 
 ```sh
 bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-dir /work/waves --copies 3 --processors 2
 ```
 
+- Without `--processors` no process has a limit, and the run says nothing about an installation.
+
 - Every side gets the same size, so the sides stay comparable.
 
 - Each new connection for token requests goes to the next process of the side, as a Service shares them out in a cluster.
   It waits while 256 others wait until that process takes them, so the kernel drops none.
+  Nothing holds connections back from a real process in that way.
   Without the three options every token request goes to the first process.
 
 - Each round of the plan `stops` also has a wave `again` on `main`.
@@ -135,6 +140,8 @@ A wave `again` shows how long a real return takes, where the others compare two 
 
 - A session that the hub refuses waits as the TypeScript client does: 2 to 4 seconds, twice as long each time, and 10 to 20 at most.
   The wait counts from the start of its last try.
+  So does a connection that stood before (`brokerRedialDelays`).
+  A session that only starts then waits in another way (`connectNats`, `MailDial`): after each failure, and with `MailDial` for up to 30 seconds.
 
 - At the second "Authorization Violation" a session drops its token, gets another one from the auth service, and dials again at once.
   It does that once.
@@ -186,6 +193,8 @@ The second table says what the processes used, and it judges nothing.
 For each process, and for the pod that holds the driver, the hubs and the processes, without a PostgreSQL server of the script's own, it counts two kinds of seconds in which sessions were still out.
 In `full_s` it used nine tenths of its processors or more, and in `idle_s` less than a quarter.
 `refused_full` and `refused_idle` are the refusals of the whole side in these seconds.
+`highest` is the largest share of its processors that it used in one second, and shows a process that was nearly full.
+A last part of less than half a second does not count there.
 Processes that are full at first and idle later are the limit all the same, since whoever they refuse at first waits up to 20 seconds.
 A pod that is full takes processors from the processes, so its run needs more of them.
 

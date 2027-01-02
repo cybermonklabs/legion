@@ -15,6 +15,7 @@ PROBE_EVERY_MS = 10
 FULL = {"sessions": 21700, "rounds": 5}
 BUSY_SHARE = 0.9
 IDLE_SHARE = 0.25
+SHORTEST_SECOND_MS = 500
 SHORTEST_COMMIT_US = 600
 
 
@@ -147,9 +148,11 @@ def use(configuration, events):
                 if used is None or not limit or not length:
                     continue
                 key = {"wave": event["wave"], "hang_ms": event["hang_ms"], "side": event["side"], "process": process}
-                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
+                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "highest": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
                 row["seconds"] += length / 1000
                 share = used / (length * limit)
+                if length >= SHORTEST_SECOND_MS:
+                    row["highest"] = max(row["highest"], share)
                 name = "full" if share >= BUSY_SHARE else "idle" if share < IDLE_SHARE else None
                 if name:
                     row[f"{name}_s"] += length / 1000
@@ -203,7 +206,7 @@ def show(summary):
     show_table(("wave", "hang_ms", "side", "refused", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
     if summary.get("use"):
         print()
-        show_table(("wave", "hang_ms", "side", "process", "seconds", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
+        show_table(("wave", "hang_ms", "side", "process", "seconds", "highest", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
     if summary.get("commits"):
         print("\n" + summary["commits"])
     for failure in summary["failures"]:

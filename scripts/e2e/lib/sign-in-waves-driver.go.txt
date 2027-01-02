@@ -160,8 +160,10 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		s.loginURL = storetest.DatabaseURL(t)
 		env = append(env, offersNative, startsOnNative, "BROKER_NATS_NATIVE_INSTALL="+pathInstall, "BROKER_NATS_LOGIN_DATABASE_URL="+size.database(t, s.loginURL))
 	}
-	if size.processors > 0 {
-		env = append(env, "GOMAXPROCS="+strconv.Itoa(size.processors))
+	for name, value := range map[string]int{"GOMAXPROCS": size.processors, "BROKER_NATS_PATH_POOL_SIZE": size.pool} {
+		if value > 0 {
+			env = append(env, name+"="+strconv.Itoa(value))
+		}
 	}
 	if size.given {
 		s.front = "http://127.0.0.1:1"
