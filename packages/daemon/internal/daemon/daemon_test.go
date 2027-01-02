@@ -2503,6 +2503,19 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 	return []string{"acme"}, nil
 }
 
+func publishesDesignGates(t *testing.T, r *http.Request) bool {
+	t.Helper()
+	if r.Method != http.MethodPatch || !strings.HasPrefix(r.URL.Path, "/api/v2/issues/") {
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return bytes.Contains(body, []byte(`"design_gates"`))
+}
+
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
 	if sharedScratchBroker().servesBrokerDaemon(w, r) {
@@ -2515,8 +2528,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/design-gates") {
+	if publishesDesignGates(t, r) {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}

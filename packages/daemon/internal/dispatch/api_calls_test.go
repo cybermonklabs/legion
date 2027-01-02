@@ -110,6 +110,14 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{"ISSUE_CHANGED"},
 		routes:      []string{"PATCH /api/v2/issues/{key}"},
 	},
+	"PutDesignGates": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PutDesignGates(ctx, callIssue, []dispatch.DesignGateDocument{{Step: "spec", ArtifactID: callUUID, Holds: new(true)}}, new(true))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound},
+		routes:      []string{"PATCH /api/v2/issues/{key}"},
+	},
 	"PutGatedSteps": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.PutGatedSteps(ctx, callProject, []string{"criteria", "spec"})
@@ -709,6 +717,13 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/import"},
 	},
+	"ReadTaskImportSteps": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ReadTaskImportSteps(ctx, callIssue))
+		},
+		refusals: []string{dispatch.IssueNotFound},
+		routes:   []string{"GET /api/v2/issues/{key}/steps"},
+	},
 	"ContinueTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			body, err := json.Marshal(sampled[dispatch.TaskImportContinuation](d, "TaskImportContinuation"))
@@ -930,6 +945,7 @@ var ownStructs = map[string][]string{
 		"dispatch.artifactResponse",
 		"dispatch.askReadResponse",
 		"dispatch.claimResponse",
+		"dispatch.designGatesWrite",
 		"dispatch.issueResponse",
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
@@ -968,6 +984,7 @@ var ownStructs = map[string][]string{
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
+		"dispatch.DesignGateDocument",
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
 		"dispatch.RoleFailure",

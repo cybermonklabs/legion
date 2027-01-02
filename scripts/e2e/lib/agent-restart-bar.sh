@@ -18,7 +18,7 @@ bar_reading() {
     {issue: $issue, messages: ($published[0] | length), limit: ($setting[0].launch_failure_limit // 3),
       starts: ([$barred[0][].start] | unique | length), pods: ([$looks[].pods[] | {uid, restarts}] | unique | length),
       told: [[$published[0][] | select(.at >= $from and (.payload.kind? // null) == "worker-died" and .status != null and .status >= 200 and .status < 300)] |
-        group_by([.to, .key // .at])[] | first | {at, who: who, role: (.payload.role? // null), text}] | sort_by(.at)}'
+        group_by([.to, .key // .at])[] | first | {at, who: who, role: (.payload.role? // null), text: (.payload.reason? // .text)}] | sort_by(.at)}'
 }
 
 # shellcheck disable=SC2016
@@ -64,10 +64,10 @@ self_test_bar() {
   echo '{"launch_failure_limit":3}' >"$work/setting.json"
   echo '{"at":101,"pods":[{"uid":"P","restarts":0}]}' >"$work/looks.jsonl"
   echo '[{"at":110,"start":1},{"at":120,"start":2},{"at":120.1,"start":2},{"at":130,"start":3}]' >"$work/barred.json"
-  jq -cn '{at: 140, to: "notifications.role.legion-x-x-1-architect", key: "k", status: 200, text: "The architect of X-2 cannot start", payload: {kind: "worker-died", role: "architect"}} |
+  jq -cn '{at: 140, to: "notifications.role.legion-x-x-1-architect", key: "k", status: 200, text: "worker-died on X-2", payload: {kind: "worker-died", role: "architect", reason: "The architect of X-2 cannot start"}} |
     [., .at = 150, (.key = "l" | .status = 503), {at: 90, to: "notifications.role.legion-x-x-2-architect", status: 200, text: "a task", payload: "a task"}]' >"$work/published.json"
   bar_reading "$work" >"$work/run.json" && judge_bar child-architect-fails "$work/run.json"
-  jq -e '.starts == 3 and .messages == 4 and (.told | length) == 1' "$work/run.json" >/dev/null || cat "$work/run.json"
+  jq -e '.starts == 3 and .messages == 4 and [.told[].text] == ["The architect of X-2 cannot start"]' "$work/run.json" >/dev/null || cat "$work/run.json"
   parent=''
   bar_reading "$work" >"$work/run.json"
   [[ $(judge_bar worker-fails "$work/run.json") == *"x-1-architect was told"* ]] || echo "another architect is taken for the one of the issue"
