@@ -174,6 +174,14 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+# This test runs a scratch Dispatch and a daemon, stops a tree of three issues, restarts the daemon and
+# resumes the tree's root. In a shard of daemon_test, beside the shard's other tests, it took 72.9 s and
+# 60.8 s in Main cache runs 53269858745 and 53276013565, over the 60 s that a case may take. So it runs in a
+# part of its own, on the Dispatch template that postgres_dispatch builds before the test starts.
+_STOPPED_TREE_RESTART = {
+    "daemon_stopped_tree_restart_test": "TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -202,6 +210,7 @@ PART_TESTS = (
     + _BLOCKED_SCRATCH_DISPATCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
+    + sorted(_STOPPED_TREE_RESTART.values())
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -715,7 +724,7 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    for name, test in _ATTESTATION.items():
+    for name, test in _ATTESTATION.items() + _STOPPED_TREE_RESTART.items():
         go_test_part(
             name = name,
             size = "small",
