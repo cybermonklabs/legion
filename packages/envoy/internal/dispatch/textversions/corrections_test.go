@@ -224,10 +224,8 @@ func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kin
 		if _, err := tx.Exec(ctx, update, id, body); err != nil {
 			t.Fatalf("write %s %s: %v", kind, id, err)
 		}
-		if kind == kindComment {
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, textversionstest.TransactionStart(t, tx), nil, nil); err != nil {
-				t.Fatalf("index the blocks of comment %s: %v", id, err)
-			}
+		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, textversionstest.TransactionStart(t, tx), nil, nil); err != nil {
+			t.Fatalf("index the blocks of comment %s: %v", id, err)
 		}
 		event = appendPostEvent(t, tx, broker, eventType, id, body)
 	})
