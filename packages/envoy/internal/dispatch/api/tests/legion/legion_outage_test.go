@@ -154,7 +154,8 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	t.Parallel()
 	const disposition = "Dispatch-Outage-Effect-Disposition"
 	r := testserver.NewOutageRig(t)
-	first := r.Send(t, "o-1", apitest.OutageJoin(1, 11, "A/x", "launch refused: no pod"))
+	firstJoin := apitest.OutageJoin(1, 11, "A/x", "launch refused: no pod")
+	first := r.Send(t, "o-1", firstJoin)
 	if first.Code != http.StatusOK {
 		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
 	}
@@ -182,7 +183,7 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 		second.Header().Get(disposition) != "applied" {
 		t.Fatalf("second join: %d %s", second.Code, second.Body.String())
 	}
-	if repeat := r.Send(t, "o-1b", apitest.OutageJoin(1, 11, "A/x", "launch refused")); repeat.Code != http.StatusOK ||
+	if repeat := r.Send(t, "o-1b", firstJoin); repeat.Code != http.StatusOK ||
 		repeat.Header().Get(disposition) != "already_recorded" {
 		t.Fatalf("repeated effect under a new key: %d %s", repeat.Code, repeat.Body.String())
 	}

@@ -33,9 +33,6 @@ type OutageReceipt struct {
 	Disposition string `json:"-"`
 }
 
-// AlreadyRecorded requires an explicit disposition; older servers send none.
-func (r OutageReceipt) AlreadyRecorded() bool { return r.Disposition == legion.OutageAlreadyRecorded }
-
 func OutageKey(project string, item, effect int64) string {
 	return fmt.Sprintf("core-outage:%s:%d:%d", project, item, effect)
 }

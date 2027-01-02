@@ -40,7 +40,7 @@ func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 			t.Fatalf("join = %+v, %v; want an open outage at LEGION-77", receipt, err)
 		}
 	}
-	if receipt, err := client.OutageEnd(context.Background(), "LEGION", 3, 42); err != nil || !receipt.AlreadyRecorded() {
+	if receipt, err := client.OutageEnd(context.Background(), "LEGION", 3, 42); err != nil || receipt.Disposition != "already_recorded" {
 		t.Fatalf("end = %+v, %v; want the server's already-recorded disposition", receipt, err)
 	}
 	if len(got) != 3 {

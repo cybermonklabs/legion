@@ -132,6 +132,11 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 			strings.Contains(logged, "the core point owes neither an event nor a task reconciliation") {
 			t.Fatalf("the lane of %s logged %q, want its current points delivered, not dropped or retried", key, logged)
 		}
+		var events int
+		if err := pool.QueryRow(t.Context(), `select count(*) from core_events
+			where core = $1 and subject = $2 and key = 'point:LEGION:1000000'`, workflowcore.Name, key).Scan(&events); err != nil || events != 1 {
+			t.Fatalf("the due point produced %d core events under its key, want 1 (read error %v)", events, err)
+		}
 	})
 	t.Run("a point with no obligation or imported work is dropped", func(t *testing.T) {
 		t.Parallel()

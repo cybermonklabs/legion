@@ -1227,10 +1227,16 @@ func (r *outbox) validateCoreOutage(ctx context.Context, _ record.OutboxRow, out
 			LastError: outage.LastError,
 		})
 	}
-	if err == nil && receipt.AlreadyRecorded() {
+	if err != nil {
+		return outboxkit.Verdict{}, err
+	}
+	switch receipt.Disposition {
+	case legion.OutageOnlyRecorded:
+		return outboxkit.Verdict{Drop: "Dispatch recorded the outage receipt without applying the effect"}, nil
+	case legion.OutageAlreadyRecorded:
 		return outboxkit.Verdict{Drop: "Dispatch already recorded this outage effect"}, nil
 	}
-	return outboxkit.Verdict{}, err
+	return outboxkit.Verdict{}, nil
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {

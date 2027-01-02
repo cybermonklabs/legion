@@ -588,12 +588,15 @@ func TestOutboxTaskEndReplaysToItsActualMailbox(t *testing.T) {
 
 	summary := noticeSummary(record.TaskFinishedNotice, child)
 	rig.run("accept the task end, then cut the successful reply")
-	queuedRow, queued := outboxRowOf(t, rig.pool, id)
-	if !queued || original.framesOf(summary) != 1 {
-		t.Fatalf("after the lost reply: queued=%t, original mailbox copies=%d; want a queued row and one copy", queued, original.framesOf(summary))
+	var saved *record.FirstPublish
+	if err := rig.pool.QueryRow(ctx, "select first_publish from outbox where id = $1", id).Scan(&saved); err != nil {
+		t.Fatalf("the lost reply did not leave a queued task end: %v", err)
 	}
-	if queuedRow.FirstPublish == nil || queuedRow.FirstPublish.Topic != architectTopic(t, taskFinishedBoundIssue) {
-		t.Fatalf("the lost reply left saved publication %+v, want its original architect topic", queuedRow.FirstPublish)
+	if got := original.framesOf(summary); got != 1 {
+		t.Fatalf("after the lost reply the original mailbox has %d copies, want 1", got)
+	}
+	if saved == nil || saved.Topic != architectTopic(t, taskFinishedBoundIssue) {
+		t.Fatalf("the lost reply left saved publication %+v, want its original architect topic", saved)
 	}
 	architectClaim(t, rig.sup, child, supervise.StateWorking)
 	rig.clock = rig.rowNextAt(id)
@@ -611,8 +614,8 @@ func TestOutboxTaskEndReplaysToItsActualMailbox(t *testing.T) {
 		t.Fatalf("published on %s and %s with keys %s and %s; want two calls to %s under one key",
 			first.Topic, replay.Topic, first.DedupeKey, replay.DedupeKey, topic)
 	}
-	if first.Payload == nil || replay.Payload == nil || *first.Payload != queuedRow.FirstPublish.Payload ||
-		*replay.Payload != queuedRow.FirstPublish.Payload || first.DedupeKey != queuedRow.FirstPublish.DedupeKey {
+	if first.Payload == nil || replay.Payload == nil || *first.Payload != saved.Payload ||
+		*replay.Payload != saved.Payload || first.DedupeKey != saved.DedupeKey {
 		t.Fatal("the HTTP offers did not both carry the persisted task end bytes and key")
 	}
 }

@@ -2326,6 +2326,18 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	setHead(reloadFailureHead)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
 	first := testwait.Receive(t, "the first send to A", sends)
+	var savedNotice int64
+	if tc.nextHead != "" || tc.amend != nil {
+		if err := r.st.Pool().QueryRow(t.Context(), `select id from outbox
+			where issue = $1 and kind = 'role_message' and lease_token <> ''
+			  and task_check_failure->>'head' = $2 and task_check_failure->>'attempt' = $3
+			  and first_publish->>'dedupe_key' = $4
+			  and first_publish->'task_notice_target'->>'binding_id' = $5
+			  and first_publish->'task_notice_target'->>'session' = $6`,
+			issue, reloadFailureHead, attempt.ID, first.key, launch.BindingID, checker.session).Scan(&savedNotice); err != nil {
+			t.Fatalf("find the leased CI notice with A's saved launch and send key: %v", err)
+		}
+	}
 	wantStatus := 0
 	if forwarded {
 		wantStatus = http.StatusOK
@@ -2491,6 +2503,12 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		})
 		if err != nil || told {
 			t.Errorf("discarded CI notice's told mark = %t (%v), want false", told, err)
+		}
+		skipped := loggedMessages(t, r.logs.String(), "outbox validator skipped execution; settlement is still owed")
+		if !slices.ContainsFunc(skipped, func(line map[string]any) bool {
+			return line["row"] == float64(savedNotice) && line["why"] == "the failure no longer owes this role message"
+		}) {
+			t.Errorf("the validator did not skip execution before settling saved notice row %d", savedNotice)
 		}
 		return
 	}

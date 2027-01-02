@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -248,9 +249,15 @@ func TestAClosedChildNoticeDropsItsSavedFormerAncestorBeforeExecution(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	row.FirstPublish = &record.FirstPublish{
-		Topic: architectTopic(t, "LEGION-9"), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt),
-		Message: noticeSummary(notice.Kind, row.Issue), Payload: string(body),
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		first, err := rig.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
+			Topic: architectTopic(t, "LEGION-9"), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt),
+			Message: noticeSummary(notice.Kind, row.Issue), Payload: string(body),
+		}, nil)
+		row.FirstPublish = &first
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	rig.runner.beforeExecute = func(row record.OutboxRow) {
 		t.Errorf("notice %d reached execution with a saved destination outside its ancestry", row.ID)
