@@ -93,6 +93,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		if !slices.Equal(dropped, wantDropped) {
 			t.Fatalf("RetireIndexes dropped %q; want %q", dropped, wantDropped)
 		}
+		if _, err := store.Pool.Exec(ctx, "drop index public.embeddings_cosine_issue"); err != nil {
+			t.Fatal(err)
+		}
 		requireOnlyPerKindGraphs(t, store, before, nil, "after the retirement")
 		for _, name := range dropped {
 			if !IndexRetired(name) {
