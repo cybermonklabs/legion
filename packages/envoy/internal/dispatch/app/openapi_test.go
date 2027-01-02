@@ -163,7 +163,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 			}
 		}
 		for name, schema := range before.Components.Schemas {
-			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || name == "CredentialPendingRow" || name == "CredentialSession" || strings.HasPrefix(name, "WriteRecipient")
+			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
 			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
@@ -180,7 +180,27 @@ func sameJSON(t *testing.T, a, b json.RawMessage) bool {
 	if err := errors.Join(json.Unmarshal(a, &left), json.Unmarshal(b, &right)); err != nil {
 		t.Fatal(err)
 	}
-	return reflect.DeepEqual(left, right)
+	return reflect.DeepEqual(sortTypes(left), sortTypes(right))
+}
+
+// sortTypes puts the names of each "type" in one order: a schema means the same in any, and Huma
+// writes another than package api.
+func sortTypes(value any) any {
+	switch value := value.(type) {
+	case []any:
+		for _, item := range value {
+			sortTypes(item)
+		}
+	case map[string]any:
+		for key, item := range value {
+			if names, several := item.([]any); several && key == "type" {
+				slices.SortFunc(names, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+			} else {
+				sortTypes(item)
+			}
+		}
+	}
+	return value
 }
 
 // TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation holds each document's bytes, whose

@@ -257,3 +257,37 @@ func TestABrokerThatKnowsNoPagesAnswersItsWholeList(t *testing.T) {
 		require.Empty(t, page.Items, query)
 	}
 }
+
+func TestARequestWithNoStateOfAnOlderBrokerIsPendingAndOrdered(t *testing.T) {
+	t.Parallel()
+	handler := credentialRequestHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pending/count" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"pending": [
+			{"record_id": "r2", "requested_at": "2026-12-01T12:00:00Z"},
+			{"record_id": "r3", "state": "expired", "requested_at": "2026-12-01T12:00:00Z"},
+			{"record_id": "r1", "state": "pending", "requested_at": "2026-12-01T12:00:00Z"}]}`))
+	}))
+	for query, want := range map[string][]string{"": {"r3", "r2", "r1"}, "?sort=requested_at": {"r1", "r2", "r3"}} {
+		require.Equal(t, want, readMyCredentialRequests(t, handler, myCredentialRequestsPath+query, "alice").ids(), "requests of one moment stand by their id: %q", query)
+	}
+	for query, want := range map[string]int{"?limit=0": 3, "?limit=0&state=pending": 2, "?limit=0&state=expired": 1} {
+		require.Equal(t, &want, readMyCredentialRequests(t, handler, myCredentialRequestsPath+query, "alice").Total, query)
+	}
+}
+
+func TestACountThatTheBrokerRefusesIsNotReadFromTheList(t *testing.T) {
+	t.Parallel()
+	handler := credentialRequestHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pending/count" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code": "NO_SUCH_APPROVER", "error": "no such approver"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"pending": []}`))
+	}))
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, myCredentialRequestsPath+"?limit=0", nil, "alice"),
+		http.StatusBadGateway, apicode.AgentSecretsRefusalUndeclared.Name())
+}
