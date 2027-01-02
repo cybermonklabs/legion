@@ -56,10 +56,16 @@ export function SuggestionDiff({
   );
 }
 
-export function TurnSuggestion({ comment }: { comment: CommentWithTrees }): ReactNode {
+export function TurnSuggestion({
+  className = "",
+  comment,
+}: {
+  className?: string;
+  comment: CommentWithTrees;
+}): ReactNode {
   if (comment.suggestion === null) return null;
   return (
-    <div className="mt-2 space-y-1 font-mono text-xs" data-inbox-thread-suggestion="">
+    <div className={`space-y-1 font-mono text-xs ${className}`} data-inbox-thread-suggestion="">
       <SuggestionDiff clamp={false} quote={comment.anchor?.quote} suggestion={comment.suggestion} />
     </div>
   );

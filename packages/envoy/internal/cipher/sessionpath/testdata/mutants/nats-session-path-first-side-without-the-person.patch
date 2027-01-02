@@ -3,11 +3,11 @@
 # must fail: TestTheSuccessorOfAServedSessionStartsWhereItIs
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -228,6 +228,7 @@
+@@ -296,6 +296,7 @@
  			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
- 		case path == "":
- 			path = Legacy
+ 		case h.path == "":
+ 			h.path = Legacy
 +			l.Holder = ""
- 			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
- 		case path == Legacy:
+ 			kept, err = s.storeFirst(ctx, l, h.path, logindb.NewID(), l.programs())
+ 		case h.path == Legacy:
  			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)

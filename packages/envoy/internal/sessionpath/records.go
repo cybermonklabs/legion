@@ -36,7 +36,8 @@ const LateAfter = 30 * time.Minute
 // of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
-// GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
+// CameBack says that the session's last change took it back to the old side and is complete, also where that
+// path has ended since. GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
 // session had on the new side. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
 // Unanswered is of Ask alone: the store did not answer this read, so it says nothing of a session without a record
 // either.
@@ -49,6 +50,7 @@ type Answer struct {
 	Delete     bool
 	HandedOver bool
 	Word       bool
+	CameBack   bool
 	GoesBack   bool
 	Lack       Lack
 	Unanswered bool
@@ -228,7 +230,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 	}
 	if told != nil {
 		held.heard = r.clock.Now()
-		held.elsewhere = side != Old && (held.elsewhere || side == NotOld && read.noChange())
+		held.elsewhere = side != Old && (held.elsewhere || side == NotOld && (read.noChange() || told.ended()))
 	}
 	if held.record || held.elsewhere {
 		r.sessions[sessionID] = held
@@ -245,6 +247,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		Delete:     read.Delete,
 		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
 		Word:       side == NotOld && held.elsewhere,
+		CameBack:   read.Found == Recorded && !read.Open && read.Change == native.SideLegacy,
 		GoesBack:   read.Found == Recorded && read.GoesBack,
 	}
 }

@@ -46,7 +46,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []refusal.Cause{
 			refusal.TokenNotActive, refusal.TokenRefused, refusal.MembershipHeld, refusal.MembershipLapsed, refusal.DelegationOnly,
-			refusal.SessionNotBound, refusal.PathTooOld, refusal.PathElsewhere, refusal.PathUnknown, refusal.RegistrationNotProven, refusal.RegistrationMoveRefused, refusal.BrokerUnreachable, refusal.TokenCheckFailed, refusal.KnownRecordUnreadable,
+			refusal.SessionNotBound, refusal.PathTooOld, refusal.PathEnded, refusal.PathElsewhere, refusal.PathUnknown, refusal.RegistrationNotProven, refusal.RegistrationMoveRefused, refusal.BrokerUnreachable, refusal.TokenCheckFailed, refusal.KnownRecordUnreadable,
 			refusal.RateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []refusal.Cause{

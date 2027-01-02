@@ -385,7 +385,7 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	if err != nil || binding.StatusSession == nil || *binding.StatusSession != session {
 		t.Fatalf("publish the controller status binding: %+v, %v", binding, err)
 	}
-	if code, posted := r.agent(http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
+	if code, posted := r.agent(http.MethodPost, issueCommentsPath(issue), map[string]any{
 		"body":  "Reopened after an early close: the widgets report no merge on main. The early-close table of this project records it.",
 		"actor": map[string]string{"kind": "session", "id": session},
 	}); code != http.StatusCreated {

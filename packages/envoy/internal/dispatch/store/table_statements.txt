@@ -197,9 +197,9 @@ github_pending_links duty | each linking of a GitHub account that a person began
 github_rate_limits observation | until when GitHub wants no more requests from the app, from one of its installations or from one person
 github_read_attempts duty | when each kind of reading at GitHub was last tried, and whether it worked
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
-github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid
-github_repository_observations observation | which number GitHub gave for a repository's name, and when | nearest github_repository_visibility: it holds only the last answer
-github_repository_visibility observation | whether a repository is public or private
+github_repository_generations duty | a number for each repository name that, raised by one, makes every earlier answer about its access invalid, and the last answer: public, private or internal, or that GitHub refused Dispatch's App. visibility_repository_id says whose answer and stored files the name holds, and repository_id for which repository the answer is confirmed: null means in doubt, and the two are never merged
+github_repository_observations observation | which number GitHub gave for a repository's name, and when | nearest github_repository_generations: it holds only the last answer
+github_repository_visibility observation | whether a repository is public or private | until no running release reads or writes it, then INFRA-10506 deletes it | into github_repository_generations
 github_send_allowances duty | how many requests to GitHub, or passes of the CI repair that send them, each share used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
 github_snippet_refs observation | the commit that a branch name in a link to a file meant when it was read
@@ -341,10 +341,10 @@ pull_request_closes duty | each closing of a pull request that a rule asks for b
 pull_request_commit_read_heads observation | the pull requests that are known only from a reading of one commit, so that nobody trusts whose they are
 pull_request_deploys link | the deploy with which a pull request's merge went live | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 pull_request_event_window_checks view | how the checks of a pull request's commit stand | from ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, ci_commit_statuses
-pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until pull_request_item_heads stands and holds its rows, then INFRA-10506 deletes it
+pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until no release reads or writes it, then INFRA-10506 deletes it
 pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue
 pull_request_item_claim_marks duty | the pull requests whose claims have to be worked out again, with what a deleted row named | nearest pull_request_moves_owed: it says only that a pull request is owed
-pull_request_item_heads observation | every commit and branch that a pull request had | replaces pull_request_former_heads
+pull_request_item_heads observation | every commit and branch that a pull request had, and when a push of its present open time replaced each | replaces pull_request_former_heads
 pull_request_items link | the issues that claim a pull request, kept also after its live row is gone | nearest pull_request_heads: its row goes with the live commit, and the claims outlast it
 pull_request_link_reads duty | the pull requests that have to be read at GitHub for the issue that they name
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
@@ -445,17 +445,18 @@ task_progress_owed duty | the issues whose count of done tasks has to be made ag
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
-user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until one table holds what a person marks on a session, then INFRA-10505 deletes it | replaces user_agent_thread_dismissed
-user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agent_read holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_state mark | up to where a person cleared a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
+user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until no running build reads it beside user_threads, then INFRA-10505 deletes it | into user_threads | replaces user_agent_thread_dismissed
+user_agent_pin mark | that a person pinned a session | until no release reads or writes it, then INFRA-10505 deletes it | into user_agents
+user_agent_read mark | how far a person read a session's conversation | until no release reads or writes it, then INFRA-10505 deletes it | into user_agents
+user_agent_reply_read mark | each single reply in a conversation with a session that a person read, up to the time that user_threads holds or by itself | until one table holds what a person marks on a session, then INFRA-10505 deletes it
+user_agent_state mark | up to where a person cleared a session's conversation | until no release reads or writes it, then INFRA-10505 deletes it | into user_agents
 user_agent_thread_dismissed mark | that a person dismissed one thread of their conversation with a session | until the messages are comments, then INFRA-10505 deletes it
-user_ask_snooze mark | until when a person put a question aside | until user_threads holds its rows, then INFRA-10505 deletes it | into user_threads
+user_agents mark | what a person marked on a session: read, cleared and pinned | replaces user_agent_read
+user_ask_snooze mark | until when a person put a question aside | until no release reads or writes it, then INFRA-10505 deletes it | into user_threads
 user_document_reads mark | the version of a document that a person last read
-user_issue_state mark | what a person marked on an issue: pinned, dismissed, and how far they read
+user_issue_state mark | what a person marked on an issue: pinned, the items that they pinned in it, and how far they read
 user_sessions actor | a number for each person that, raised by one, ends all of that person's browser sign-ins
-user_threads mark | how far a person read a thread that they wrote in or are named in, when somebody else last replied there, and whether the person dismissed it
+user_threads mark | how far a person read a thread that they wrote in or are named in, when somebody else last replied there, whether the person dismissed it, and until when they put a question aside; of a conversation with a session, how far they read it and whether they dismissed it
 word_questions event | each time that a person asked what words mean, with those words, so that a model that writes for the person knows them
 workflow_launch_task_texts text | the task text that an agent was given at a start | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_merge_inclusions observation | GitHub's answer whether a merge contains the commit that an agent reported

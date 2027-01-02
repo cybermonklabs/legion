@@ -520,7 +520,7 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.create("POST "+at+"/issues/{key}/comments", everyone, to("/issues/"+w.SeenWaiting+"/comments"), note, w.plantOnComment, reasonsOnComment)
 	r.create("POST "+at+"/issues/{key}/messages", everyone, to("/issues/"+w.SeenWaiting+"/messages"), note, w.plantOnRoleMessage, reasonsOnRoleMessage)
 
-	r.write("PATCH "+at+"/comments/{id}", everyone, w.failedComment, map[string]any{"body": "A note, edited."}, reasonsOnComment)
+	r.write("PATCH "+at+"/comments/{id}", everyone, w.failedComment, map[string]any{"body": "A note, edited.", "words_revision": nil}, reasonsOnComment)
 	r.write("DELETE "+at+"/comments/{id}", everyone, w.failedComment, map[string]any{}, reasonsOnComment)
 	r.write("PATCH "+at+"/messages/{id}", everyone, message, map[string]any{"body": "A note, edited."}, reasonsOnRoleMessage)
 	r.write("DELETE "+at+"/messages/{id}", everyone, message, map[string]any{}, reasonsOnRoleMessage)

@@ -112,7 +112,7 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 	var rowSHA string
 	var former bool
 	if err := h.pool.QueryRow(h.ctx, `
-		select h.head_sha, exists (select 1 from pull_request_former_heads f where f.repo = h.repo and f.number = h.number and f.head_sha = $3)
+		select h.head_sha, exists (select 1 from pull_request_item_heads i where i.repo = lower(h.repo) and i.number = h.number and i.head_sha = $3 and i.left_at is not null)
 		from pull_request_heads h where h.repo = $1 and h.number = $2
 	`, gitHubRepository, moved.number, moved.sha).Scan(&rowSHA, &former); err != nil {
 		t.Fatalf("read the row of #%d: %v", moved.number, err)

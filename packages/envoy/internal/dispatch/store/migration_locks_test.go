@@ -147,6 +147,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		userAgentsMigration: {
+			"key_fills":        {"RowExclusiveLock"},
+			"user_agent_pin":   {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_read":  {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_state": {"RowExclusiveLock", "ShareRowExclusiveLock"},
+		},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
@@ -159,17 +165,21 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102085127_comments_check_in_report_due": {
 			"comments": {"ShareUpdateExclusiveLock"},
 		},
-		"20270102104001_drop_merge_bot_tree_checks": {
+		"20270102130001_drop_merge_bot_tree_checks": {
 			"merge_bot_tree_checks": {"AccessExclusiveLock"},
 		},
-		"20270102104002_drop_github_read_claims": {
+		"20270102130002_drop_github_read_claims": {
 			"github_read_claims": {"AccessExclusiveLock"},
 		},
-		"20270102104003_graph_edges_asks_from_the_store": {
+		"20270102130003_graph_edges_asks_from_the_store": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 	}
 
+	wantAboveAccessRead["20270102075001_pull_request_claims_from_the_item"] = map[string][]string{}
+	wantAboveAccessRead["20270102075002_pull_request_heads_claims_gone"] = map[string][]string{
+		"pull_request_heads": {"AccessExclusiveLock"},
+	}
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
 		"comments":   {"ShareRowExclusiveLock"},

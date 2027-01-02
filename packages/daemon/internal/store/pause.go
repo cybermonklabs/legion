@@ -129,11 +129,6 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 		if open {
 			return &AlreadyPausedError{Standing: standing}
 		}
-		if running, runs, err := runningProjectReleaseTx(ctx, tx, token); err != nil {
-			return err
-		} else if runs {
-			return &ProjectReleasingError{Release: running}
-		}
 		if pause, err = scanPause(tx.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, by_session, reason)
 			values ($1, $2, $3, $4, $5) returning `+pauseColumns,
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
@@ -198,8 +193,12 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 	if req.At.IsZero() {
 		return Resumed{}, fmt.Errorf("resume %s: a resume needs its moment", req.Project)
 	}
+	token, err := claim.ProjectToken(req.Project)
+	if err != nil {
+		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
+	}
 	var out Resumed
-	err := TransactAdmission(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactAdmission(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		out = Resumed{}
 		pause, open, err := readOpenPause(ctx, tx, req.Project, " for update")
 		if err != nil {
@@ -207,6 +206,11 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		}
 		if !open {
 			return &NotPausedError{Project: req.Project}
+		}
+		if running, runs, err := runningProjectReleaseTx(ctx, tx, token); err != nil {
+			return err
+		} else if runs {
+			return &ProjectReleasingError{Release: running}
 		}
 		if req.MarkHeld != nil {
 			if err := req.MarkHeld(ctx, tx, pause); err != nil {

@@ -1,7 +1,7 @@
 /** @stack real the browser's editor syncs the document the server's live room holds (`/ws/doc`),
  *  and the stored text and versions a write would change are the server's */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import { SAVE_AFTER_MS } from "../web/src/features/priorities/InPlaceField";
+import { SAVE_AFTER_MS } from "../web/src/components/InPlaceField";
 import {
   createIssue,
   createPriority,

@@ -31,7 +31,6 @@ var triggerWholeReads = []triggerWholeRead{
 		table: "agent_sessions", function: "session_history_complete_check",
 		reason: "it looks for a session whose first use has no record", bound: "read once, when an operator says from when the history of sessions is whole",
 	},
-	{table: "legion_fences", function: "legion_fence_activation", reason: "the refusal of a process names the first fence and counts all", bound: "one row per project"},
 	{table: "qualified_need_activation", function: "qualified_need_track_legacy_instance", reason: "it asks whether the rollout is fenced", bound: "one row"},
 	{
 		table: "embedding_window_membership_owed", function: "embedding_window_membership_guard",

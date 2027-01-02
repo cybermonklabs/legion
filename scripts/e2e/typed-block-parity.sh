@@ -29,6 +29,11 @@ timeout_hook=''
 dispatch_bin=${DISPATCH_BIN:-}
 database_url=${DATABASE_URL:-}
 evidence_dir=${TYPED_BLOCK_PARITY_EVIDENCE_DIR:-}
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  database_url=${LEGION_TEST_PG_DSN:?the Bazel proof needs its PostgreSQL service}
+  dispatch_bin=$TEST_SRCDIR/${TYPED_BLOCK_PARITY_DISPATCH_RUNFILE:?}
+  evidence_dir=${TEST_UNDECLARED_OUTPUTS_DIR:?the Bazel proof needs its evidence directory}
+fi
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -114,7 +119,7 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
   --setting DISPATCH_NATS_DISABLED=1 \
   --setting DISPATCH_WEB_DIST="$work/web-dist" \
   --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
-  -- "$dispatch_bin"
+  -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$dispatch_bin"
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 300 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"

@@ -21,7 +21,7 @@
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
-// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// step (envoy-dispatch migrate) still runs, from their start, the release
 // passes the seed does not settle. A serving process runs the text tree fill, the refs forms index,
 // the recount of the coverage counts and the activation of the search upkeep, whose state the seed
 // returns to inactive before its first write. None of them writes a document_search or search table
@@ -200,8 +200,8 @@ type Options struct {
 // Seed fills the database Options names and reports every row count, distribution and measurement
 // subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building, and then builds the search indexes and drops the retired indexes as a
-// server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit
+// data set it is building, and then builds the search indexes and drops the retired indexes.
+// --no-migrate leaves all three to the caller, which is what the two-commit
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold none of the indexes this release builds
 // (TestSeedWithoutMigratingBuildsNoSearchIndex). That schema must be the one of

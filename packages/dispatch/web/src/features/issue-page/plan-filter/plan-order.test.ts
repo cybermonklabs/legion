@@ -327,5 +327,3 @@ test("a task with two needs chips for one task, one of them pinned to a version,
     ["t2", ["t1"]],
   ]);
 });
-
-// Each task holds its 1h block estimate on the wall clock, from now or from its needs' ends.

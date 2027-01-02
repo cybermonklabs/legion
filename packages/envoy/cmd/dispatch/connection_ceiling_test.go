@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdispatchstep"
 )
 
 var dispatchProcessesRunning atomic.Int64
@@ -176,18 +177,10 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 // none. It reads each binary's list once.
 func listsSetting(t *testing.T, binary, name string) (listed, read bool) {
 	t.Helper()
-	cached, ok := settingsListings.Load(binary)
-	if !ok {
-		out, err := dispatchCommand(t, binary, nil, "settings").Output()
-		cached, _ = settingsListings.LoadOrStore(binary, settingsListing{text: string(out), read: err == nil})
+	defaults, err := testdispatchstep.Settings(testwait.Context(t), binary, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	listing := cached.(settingsListing)
-	return listing.read && strings.Contains(listing.text, `"`+name+`"`), listing.read
+	_, listed = defaults[name]
+	return listed, defaults != nil
 }
-
-type settingsListing struct {
-	text string
-	read bool
-}
-
-var settingsListings sync.Map

@@ -12,7 +12,8 @@
         "proposed",
         "settled",
         "gone",
-        "live"
+        "live",
+        "overtaken"
       ],
       "type": "string"
     }

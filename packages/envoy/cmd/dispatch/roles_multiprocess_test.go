@@ -512,7 +512,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobSessionTuples, wait: 5 * time.Second, seed: (*workerAloneRig).seedSessionTuples, check: workerAloneSQL(
 		`select not exists (select from session_tuple_marks)`)},
 	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, check: workerAloneSQL(`select
-		exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
+		exists (select from pull_request_items where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
 		and not exists (select from pull_request_item_claim_marks where repo = 'acme/alone' and number = 41)`)},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
@@ -533,7 +533,7 @@ var workerAloneWork = []workerAloneRow{
 		and exists (select from search_word_projects where project_key = 'ACME' and not listed)
 		and exists (select from search_word_counts where project_key = 'ACME' and word = 'zqxpl')`)},
 	{job: jobAnchorArtifactSpellingFill, seed: (*workerAloneRig).seedAnchorArtifactSpellingFill, check: workerAloneSQL(`select done from anchor_artifact_spelling_fill`)},
-	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
+	{job: jobSearchIndexBuild, unitTests: []string{"TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(

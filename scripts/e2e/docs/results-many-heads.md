@@ -117,7 +117,7 @@ Every cell starts cold: the cell's database is dropped and copied again from the
 ## The represented case
 
 The driver, `results-many-heads.ts`, seeds it once, on the baseline server, through Dispatch's routes and the normalized `pull_request` envelopes, as `verification-results.ts` seeds its cases; `results-many-heads-fixture.ts` is its one definition, and every name and commit in it is synthetic.
-The head migrates each copy forward as it boots, as a release that rolls over the baseline's database does.
+The head's `migrate` moves each copy forward before the head starts, as a release that rolls over the baseline's database does.
 
 - The issue's project resolves to `acme/many-heads-own`.
 

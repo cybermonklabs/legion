@@ -126,8 +126,9 @@ var (
 	dispatchSQLInstance      = dispatchResourceName{sqlInstanceType, "example-dispatch"}
 	dispatchAppDeployment    = dispatchResourceName{deploymentType, "example-dispatch"}
 	dispatchListenerDeploy   = dispatchResourceName{deploymentType, "example-dispatch-listener"}
-	dispatchSeedDeployments  = []dispatchResourceName{dispatchAppDeployment, dispatchListenerDeploy}
-	dispatchAdmissionWaiters = []dispatchResourceName{dispatchSQLInstance, dispatchAppDeployment, dispatchListenerDeploy}
+	dispatchMigrateJob       = dispatchResourceName{dispatchMigrateJobType, dispatchMigrateJobName}
+	dispatchSeedWaiters      = []dispatchResourceName{dispatchAppDeployment, dispatchListenerDeploy, dispatchMigrateJob}
+	dispatchAdmissionWaiters = []dispatchResourceName{dispatchSQLInstance, dispatchAppDeployment, dispatchListenerDeploy, dispatchMigrateJob}
 )
 
 // If this test fails because it is brittle, delete it.
@@ -137,7 +138,7 @@ func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T
 		t.Run(shape.shape, func(t *testing.T) {
 			base := prodRenderDispatchRun(t, shape, nil)
 			require.Len(t, dispatchRegisteredOf(base, dispatchSeedUIDGrants), 2, "the default registers both grants by uid")
-			requireStaleDependenciesCaught(t, base, dispatchSeedUIDGrants, dispatchSeedDeployments)
+			requireStaleDependenciesCaught(t, base, dispatchSeedUIDGrants, dispatchSeedWaiters)
 			off := prodRenderDispatchRun(t, shape, map[string]property.Value{"natsSeedGrantsByUid": property.New(false)})
 			require.Empty(t, dispatchLeftOutSteps(t, base, off, dispatchSeedUIDGrants))
 			on := prodRenderDispatchRun(t, shape, map[string]property.Value{"natsSeedGrantsByUid": property.New(true)})
@@ -199,7 +200,7 @@ func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 		{"the default", dispatchArgs, 7, 2, dispatchAdmissionWaiters},
 		{"existingCluster", existingClusterArgs, 7, 2, dispatchAdmissionWaiters},
 		{"existingCluster with regionalNetwork false", regionalOff, 5, 2, dispatchAdmissionWaiters},
-		{"existingDatabaseInstance", existingDatabaseInstanceArgs, 7, 2, dispatchSeedDeployments},
+		{"existingDatabaseInstance", existingDatabaseInstanceArgs, 7, 2, dispatchSeedWaiters},
 		{"natsAudience", dispatchServiceIdentityArgs, 3, 0, []dispatchResourceName{dispatchSQLInstance}},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
@@ -212,7 +213,7 @@ func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 				waiters  []dispatchResourceName
 			}{
 				{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }, dispatchAdmissionChildren, mode.admissionChildren, mode.admissionWaiters},
-				{"natsSeedGrantsByUid false", func(a *gcp.DispatchArgs) { a.NatsSeedGrantsByUid = pulumi.BoolRef(false) }, dispatchSeedUIDGrants, mode.uidGrants, dispatchSeedDeployments},
+				{"natsSeedGrantsByUid false", func(a *gcp.DispatchArgs) { a.NatsSeedGrantsByUid = pulumi.BoolRef(false) }, dispatchSeedUIDGrants, mode.uidGrants, dispatchSeedWaiters},
 			} {
 				t.Run(row.name, func(t *testing.T) {
 					require.Len(t, dispatchRegisteredOf(base, row.children), row.count, "the mode registers %d of the switch's children without it", row.count)

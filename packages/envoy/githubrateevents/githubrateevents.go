@@ -416,9 +416,6 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 			state.left = true
 		}
 	}
-	// A dropped leaving message might otherwise be the scope's last message forever. Make a new
-	// leaving message on recovery so its missing sequence is visible, unless a later message for
-	// that scope was made since.
 	if ready {
 		for _, key := range slices.Sorted(maps.Keys(p.state)) {
 			if state := p.state[key]; state.lost && state.left && !held[key] {

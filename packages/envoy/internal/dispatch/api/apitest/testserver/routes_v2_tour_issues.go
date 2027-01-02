@@ -67,8 +67,7 @@ func issuesTourSteps() []TourStep {
 		repo := "example-org/" + strings.ToLower(issue.Key)
 		apitest.StoreHead(t, tour.Database, repo, 70, apitest.FormerB, "open", issue.Key, time.Now())
 		apitest.SeedExec(t, tour.Database, "the prior pull request head", `
-			insert into pull_request_former_heads (repo, number, head_sha, event_at)
-			values ($1, 70, $2, now())
+			select pull_request_commit_left($1, 70, $2, now(), now())
 		`, repo, apitest.HeadCommit)
 		return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice, Body: map[string]any{
 			"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.HeadCommit, "reason": "The pass still holds.",

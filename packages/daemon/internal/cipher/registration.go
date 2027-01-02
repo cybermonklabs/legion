@@ -35,11 +35,13 @@ type PodSessionRenewal struct {
 	Binding    bool
 	Taken      func()
 	Verified   func(time.Time)
-	Latest     func() int64
-	Token      func(ctx context.Context) (string, error)
-	After      func(d time.Duration, f func()) (stop func() bool)
-	Now        func() time.Time
-	Bound      time.Duration
+	// Refused hears that the broker refused a write for good, so no later one follows.
+	Refused func(error)
+	Latest  func() int64
+	Token   func(ctx context.Context) (string, error)
+	After   func(d time.Duration, f func()) (stop func() bool)
+	Now     func() time.Time
+	Bound   time.Duration
 }
 
 func (c *Client) KeepPodSession(ctx context.Context, r PodSessionRenewal) (stop func(), err error) {
@@ -161,6 +163,8 @@ func (k *podSessionKeeper) write() error {
 	k.mu.Unlock()
 	if err == nil && reason == "" && k.r.Verified != nil {
 		k.r.Verified(expires)
+	} else if reason == "" && IsPermanent(err) && k.r.Refused != nil {
+		k.r.Refused(err)
 	} else if notify {
 		k.r.Taken()
 	}

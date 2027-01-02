@@ -236,6 +236,8 @@ A move to the native path turns back by itself where it cannot read the place an
 | `not_offered` | Offer the native path to the session in the stack's settings. |
 | `program_too_old` | Start or update the session's program. A move to the native path that turns back stays open until the program can run the old path. |
 | `no_path` | The session has never signed in, or not for a long time. Let it sign in. |
+| `old_path_ended` | The stack has ended the old path, so no session goes back to it. |
+| `session_ended` | There is nothing to move. A session that never moved gets the native path at its next connection, where its program can run it and new sessions get that path. One that had gone back to the old path gets no new one: start a new session in its place. |
 | `sign_in_too_old` | Update the sign-in service. |
 | `not_operator` | Give the login its `session-move` entry at the sign-in service. |
 | `service_ended` | An operator has ended this pod or its account's tokens. Run the command in another pod or with a newer token. |
@@ -258,6 +260,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names, as "Setting a path by hand" says, and run the same command again. |
 | `stores_unread`, `count_unread` | Look at the servers of the native path and at `--native-servers`, and run the command again. To go back all the same, add `--without-stores`. |
+| `mail_on_the_way` | Run the command again at the time in the line, and first let the agent read its unread direct messages. Until then fan-out can still bring the session the mail that waited for its first sign-in, and the native path goes on serving it. The old path starts at the first list of a session that began on `native`, so waiting mail that the agent has not read stays behind, and the agent hears that some may be missing. So take back a session that began on `native` only if it has to leave the native path, and only after its agent has read its unread direct messages or you have given them to it. A session that came from `legacy` can go back at any time. With `--without-stores` the session goes back at once, and that mail stays behind too. In a log that has lost its end the agent can get it twice instead. |
 | `log_unread` | Look at the hub that `--servers` names, and run the command again. Without the log nobody knows where the old path starts. |
 | `bad_request` | Use the version of the command that belongs to the read service. |
 | `id_too_long`, `id_has_slash` | The old path cannot carry this session's id. The session stays on the native path. |

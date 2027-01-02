@@ -438,7 +438,11 @@ func TestAPageWithAMemberOfEachRowIsSmaller(t *testing.T) {
 
 // TestAnEmptyListAnswersAnEmptyArray holds that items is never null, in an answer and in the document.
 func TestAnEmptyListAnswersAnEmptyArray(t *testing.T) {
-	page, err := resource.PagedBy(byName).Open(&keyset.Page{Limit: 1})
+	opened, err := keyset.Open(byName, "/things", nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := resource.PagedBy(byName).Open(&opened)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,10 +492,18 @@ func TestAListComposesWithItsPolicy(t *testing.T) {
 }
 
 // TestAListWhosePageTheServerDidNotOpenFails holds that a list whose policy leaves out its order is no list of
-// one endless page.
+// one endless page, and that one whose policy states the order of another list does not sort by one order and
+// go on by the other.
 func TestAListWhosePageTheServerDidNotOpenFails(t *testing.T) {
 	if page, err := resource.PagedBy(byName).Open(nil); err == nil {
 		t.Errorf("a page that the server did not open is %+v", page)
+	}
+	opened, err := keyset.Open(byMade, "/things", nil, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page, err := resource.PagedBy(byName).Open(&opened); err == nil {
+		t.Errorf("a page that the server opened in another order than the list's is %+v", page)
 	}
 }
 

@@ -536,6 +536,11 @@
       "effect": "adds"
     },
     {
+      "name": "kept_approvals",
+      "sha256": "c241e2794429f7e4c40924fc90a5868bfc91294760a237aac65f84cc1d34d3eb",
+      "effect": "adds"
+    },
+    {
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
@@ -825,6 +830,7 @@
     "goal-check",
     "hook-prompt-undelivered",
     "intake-gave-up",
+    "kept-approvals-boot",
     "launch",
     "launch-held",
     "memory-guard-kill",
@@ -2180,9 +2186,9 @@
       "table": "project_releases",
       "difference": "changed",
       "columns": ["ended_at", "ended_by"],
-      "after": "old->'ended_at' = 'null' and (new->>'ended_at')::timestamptz between (old->>'started_at')::timestamptz and now() and new->>'ended_by' = 'boot'",
+      "after": "old->'ended_at' = 'null' and (new->>'ended_at')::timestamptz between (old->>'started_at')::timestamptz and now() and new->>'ended_by' = 'boot' and (old->'finished_at' <> 'null' or exists (select from project_releases n where n.project = old->>'project' and n.id > (old->>'id')::bigint))",
       "migration": "boot: EndProjectReleasesAtBoot",
-      "reason": "The boot ends an open project release. Which agents it had stopped stays stored, in its result and in claims.release_stopped, and the daemon starts them from there.",
+      "reason": "The boot ends a project release that has finished, or that a newer release followed. It leaves the newest one while that one runs. Which agents it had stopped stays stored, in its result and in claims.release_stopped, and the daemon starts them from there.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },

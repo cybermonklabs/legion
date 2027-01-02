@@ -114,7 +114,7 @@ export const StepRecordSchema = /* @__PURE__ */ lazySchema("StepRecordSchema", (
       .array(z.object({ model: z.string(), calls: z.number().int().positive() }))
       .nullable(),
     profile: z.string().nullable(),
-    generation: z.number().int().positive(),
+    generation: z.number().int().positive().nullable(),
     attempt: z.number().int().positive(),
     started_at: z.iso.datetime().nullable(),
     ended_at: z.iso.datetime().nullable(),

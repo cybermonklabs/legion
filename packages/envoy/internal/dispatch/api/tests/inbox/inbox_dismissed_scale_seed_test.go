@@ -62,11 +62,11 @@ func markDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleS
 	t.Helper()
 	ctx := context.Background()
 	tag, err := shape.Database.Pool.Exec(ctx, `
-		insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
-		select $1, ordered.id,
+		insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+		select $1, ordered.id, 'comment', $2, ordered.created_at,
 		       now() - (($3::int * ordered.n) || ' minutes')::interval
 		from (
-			select root.id, row_number() over (order by root.created_at desc, root.id desc) as n
+			select root.id, root.created_at, row_number() over (order by root.created_at desc, root.id desc) as n
 			from comments root
 			where root.reply_to is null and root.direct_session_id = $2
 			  and root.body like $4
@@ -107,7 +107,7 @@ func readDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleS
 		select $1, $2, reply.id
 		from comments reply
 		join comments root on root.id = reply.answers
-		where root.body like $3
+		where root.direct_session_id = $2 and root.body like $3
 		order by root.created_at
 		limit $4::int
 		on conflict do nothing
@@ -127,9 +127,9 @@ func assertDismissedScaleSeed(t *testing.T, shape *apitest.DismissedScaleShape) 
 		statement string
 		want      int64
 	}{
-		{"dismissed Reply threads", `select count(*) from user_threads where login = $1 and dismissed_at is not null`,
+		{"dismissed Reply threads", `select count(*) from user_threads where login = $1 and agent_session_id is null and dismissed_at is not null`,
 			int64(shape.DismissedReplies)},
-		{"dismissed Agent threads", `select count(*) from user_agent_comment_thread_dismissed where login = $1`,
+		{"dismissed Agent threads", `select count(*) from user_threads where login = $1 and agent_session_id is not null and dismissed_at is not null`,
 			int64(shape.DismissedAgents)},
 		{"undismissed Reply threads", `select count(*) from user_threads where login = $1 and replied_at is not null and dismissed_at is null`,
 			int64(dismissedScaleInboxReplies + dismissedScaleMarkAll)},

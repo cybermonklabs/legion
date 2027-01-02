@@ -9,6 +9,7 @@ go_library(
         "bridge_testhooks.go",
         "compose.go",
         "compose_testhooks.go",
+        "credential_requests.go",
         "declared.go",
         "huma.go",
         "modules.go",
@@ -26,6 +27,7 @@ go_library(
     deps = [
         "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
@@ -45,6 +47,7 @@ go_test(
     size = "small",
     srcs = [
         "absent_fields_test.go",
+        "body_arms_test.go",
         "call_test.go",
         "checked_text_test.go",
         "declared_test.go",

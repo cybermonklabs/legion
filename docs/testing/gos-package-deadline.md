@@ -149,10 +149,10 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 
 To run the store's Go tests with the same targets as CI, give the remote runner the suite `store_test`, which holds every shard and every `go_test_part` of the package.
 Each target starts its own PostgreSQL server, except `store_calibration_test` and `store_migration_files_test`, which need none.
-`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; each `store_down_files_<part>_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
+`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; each `store_down_files_<part>_test` and the three `store_generated_…sql_test` run the same build on PostgreSQL 18.
 `store_policy_rule_postgres17_test` runs under the race detector on PostgreSQL 17, and the other targets do on PostgreSQL 18.
 To rerun a test in a separate part, use that part's Bazel label.
-For example, use `store_generated_sql_test` for `TestContentRowSecurityMigrationMatchesRegistry` because the shards skip it even when given a test name.
+For example, use `store_generated_content_sql_test` for `TestContentRowSecurityMigrationMatchesRegistry` because the shards skip it even when given a test name.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 For a named test in a direct Go run, use `--go` with `--run`.
 

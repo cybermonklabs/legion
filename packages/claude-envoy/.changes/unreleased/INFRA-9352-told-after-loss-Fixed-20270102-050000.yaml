@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An agent now hears that messages may be missing where a loss in Envoy's sign-in puts its session on
+  the other path without a move: back on the listener's relay after it was on Envoy's native path, or
+  on the native path with a lower count of moves than before. Its direct messages of the last three
+  days can lie on the path that it left. Until now nobody told it. It hears this once for each such
+  loss, at a start or while it runs. Where the plugin has an address of Envoy's native path, it also
+  hears this about the sessions that it replaced.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-9352

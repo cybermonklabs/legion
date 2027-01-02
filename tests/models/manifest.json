@@ -1008,7 +1008,7 @@
           "name": "sweep-tells-one-issue-at-a-time",
           "patch": "tests/models/lock-order/faults/sweep-tells-one-issue-at-a-time.patch",
           "violates": "noWaitCycle",
-          "stage": "simulate"
+          "stage": "exhaustive"
         }
       ],
       "depths": {

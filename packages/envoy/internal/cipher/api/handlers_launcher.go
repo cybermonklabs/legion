@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
+	"github.com/sjawhar/envoy/internal/cipher/reasoncheck"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
@@ -66,7 +67,11 @@ type tokenLoginResponse struct {
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
 // person's pod of a role namespace each refusal writePodPersonRefusal answers, a request
-// object that does not verify or repeats a jti 400 REQUEST_INVALID, a key another live credential
+// object that does not verify or repeats a jti 400 REQUEST_INVALID, one in whose reason the
+// credential detector finds something that looks like a credential 400 REASON_HOLDS_CREDENTIAL
+// with a fixed message, before its jti or any row is written (reasoncheck.Check; the caller sends
+// no Proof header, so nothing is recorded before it, and a launcher signs an empty reason), a key
+// another live credential
 // holds 409 KEY_HOLDS_LIVE_CREDENTIAL, a key a live read token is bound to 409
 // KEY_BINDS_READ_TOKEN, and a broker that trusts no Kubernetes token issuer answers 404
 // TOKEN_LOGIN_OFF. An unavailable issuer, person's pod cluster, or roster answers 503 with
@@ -160,6 +165,8 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", err.Error())
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
+	case errors.Is(err, reasoncheck.ErrSuspectedCredential):
+		writeError(w, http.StatusBadRequest, "REASON_HOLDS_CREDENTIAL", err.Error())
 	case errors.Is(err, machine.ErrKeyHoldsLiveCredential):
 		writeError(w, http.StatusConflict, "KEY_HOLDS_LIVE_CREDENTIAL", err.Error())
 	case errors.Is(err, machine.ErrKeyBindsReadToken):

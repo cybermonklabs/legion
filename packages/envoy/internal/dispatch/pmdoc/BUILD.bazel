@@ -126,6 +126,7 @@ go_library(
         "multiblock.go",
         "nesting.go",
         "node.go",
+        "node_reads.go",
         "nohooks.go",
         "other_list_marker.go",
         "own_place.go",
@@ -133,6 +134,7 @@ go_library(
         "parse.go",
         "parts_headline.go",
         "path_copy.go",
+        "pieces.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
@@ -352,6 +354,7 @@ go_test(
         "multiblock_test.go",
         "nesting_test.go",
         "node_json_test.go",
+        "node_reads_test.go",
         "node_test.go",
         "node_token_test.go",
         "nohooks_test.go",
@@ -949,9 +952,17 @@ filegroup(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/text:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_testdata_corpus_errors_any_md",
+    srcs = glob(["testdata/corpus-errors/*.md"]),
+    visibility = ["//packages/envoy/internal/dispatch/doctext:__pkg__"],
 )
 
 # keep
@@ -966,6 +977,17 @@ filegroup(
         "testdata/typed-block-id-spellings.json",
     ],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_typed_block_parity",
+    testonly = True,
+    srcs = [
+        "schema/blocks.json",
+        "testdata/typed-block-parity.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 # keep

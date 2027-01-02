@@ -104,8 +104,7 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 				foldWrite(t, ctx, pool, delivered(history.head))
 				for _, commit := range history.former {
 					if _, err := pool.Exec(ctx, `
-						insert into pull_request_former_heads (repo, number, head_sha, event_at)
-						values ($1, $2, $3, $4)
+						select pull_request_commit_left($1, $2, $3, $4, now())
 					`, history.head.Repo, history.head.Number, commit, at(1)); err != nil {
 						t.Fatalf("store former head %s of %s#%d: %v", commit, history.head.Repo, history.head.Number, err)
 					}
@@ -132,7 +131,8 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 func TestSharedPullRequestHeadRepoReturnsQueryErrors(t *testing.T) {
 	t.Parallel()
 	pool, ctx, _ := foldSetup(t, nil)
-	if _, err := pool.Exec(ctx, `alter table pull_request_former_heads rename to unavailable_former_heads`); err != nil {
+	foldWrite(t, ctx, pool, delivered(credited(foldHead("Acme/Widgets", 5, sha("3")), foldIssue)))
+	if _, err := pool.Exec(ctx, `alter table pull_request_item_heads rename to unavailable_item_heads`); err != nil {
 		t.Fatalf("make former heads unavailable: %v", err)
 	}
 	recorder := &storetest.StatementRecorder{}
@@ -158,8 +158,8 @@ func TestSharedPullRequestHeadRepoDoesNotJoinHeadsAcrossSnapshots(t *testing.T) 
 		var gotFormer []string
 		err := rig.pool.QueryRow(rig.ctx, `
 			select h.state, h.head_sha, array(
-				select f.head_sha from pull_request_former_heads f
-				where f.repo = h.repo and f.number = h.number order by f.head_sha
+				select distinct i.head_sha from pull_request_item_heads i
+				where i.repo = lower(h.repo) and i.number = h.number and i.left_at is not null order by i.head_sha
 			)
 			from pull_request_heads h where h.repo = $1 and h.number = $2
 		`, repo, number).Scan(&gotState, &gotCurrent, &gotFormer)

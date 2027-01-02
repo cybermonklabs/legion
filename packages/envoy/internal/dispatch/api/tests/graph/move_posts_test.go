@@ -308,6 +308,50 @@ func TestAnOpOtherThanMoveRefusesAnAskOrACommentAddress(t *testing.T) {
 	rig.wantOrder("the refused moves leave the posts where they stood", issue, question, root)
 }
 
+// An address whose id is no uuid names no post, in each member of an op that takes one, and hides no
+// refusal of an earlier op. One that PostgreSQL reads as the post's uuid names the post.
+func TestAnOpNamesAPostOnlyByItsUUID(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	issue := "dispatch://" + rig.issue
+	question := rig.ask(issue, "")
+	rig.answer(question)
+	root := rig.post("A thought of its own.", "", "")
+	for _, kind := range []string{"ask", "comment", "message"} {
+		for _, id := range []string{"not-a-uuid", "urn:uuid:" + addressedNode(root).ID} {
+			post := issue + "/" + kind + "/" + id
+			for _, refused := range []struct {
+				name, code string
+				op         map[string]any
+			}{
+				{"a move of ", "NODE_OPERATION_INPUT", moveOp(post, question)},
+				{"a move under ", "UNDER_INPUT", moveOp(root, post)},
+				{"a move after ", "UNDER_INPUT", moveOp(root, question, "after", post)},
+				{"a requirement under ", "NODE_NEEDS_SOURCE", map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": post}},
+				{"a requirement informed by ", "NODE_OPERATION_INPUT", map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": question, "informed_by": []string{post}}},
+				{"a supersession under ", "NODE_NEEDS_SOURCE", map[string]any{"op": "create", "kind": "supersession", "under": post}},
+			} {
+				rig.refused(refused.name+post, rig.send("alice", refused.op), http.StatusBadRequest, refused.code)
+			}
+			rig.refused("a misspelled state before a state of "+post, rig.send("alice", stateOp(root, "misspelled"), stateOp(post, graphstore.StateLive)),
+				http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE")
+		}
+	}
+	rig.wantOrder("the refused ops leave the posts where they stood", issue, question, root)
+	capitals := issue + "/comment/" + strings.ToUpper(addressedNode(root).ID)
+	moved := rig.write("a move that names the post in capitals", "alice", moveOp(capitals, question))
+	if moved[0].Address != root {
+		t.Errorf("the move that names the post in capitals answers %s, want %s", moved[0].Address, root)
+	}
+	second, third := rig.post("A second thought.", "", ""), rig.post("A third thought.", "", "")
+	rig.write("a move after the post in capitals", "alice", moveOp(third, question, "after", capitals))
+	rig.wantOrder("the post named in capitals, and the one placed after it", question, root, third)
+	rig.write("a move under the post in capitals", "alice", moveOp(second, capitals))
+	rule := rig.write("a requirement under the post in capitals", "alice",
+		map[string]any{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": capitals})[0].Address
+	rig.wantOrder("the nodes written under the post in capitals", root, second, rule)
+}
+
 // A root comment moves under an ask and under another comment: the move writes one part_of, which
 // is where the tree draws it, and none of the columns that make a reply, so the comment keeps its
 // own thread, wakes nobody, and moves out again. A chain that mixes a reply with a place is still

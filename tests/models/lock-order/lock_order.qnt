@@ -26,6 +26,7 @@ module lock_order {
     "agentsession.workspace",
     "session_evidence_table",
     "outbox row",
+    "kept_approvals",
     "selected_claims.owner",
   )
 

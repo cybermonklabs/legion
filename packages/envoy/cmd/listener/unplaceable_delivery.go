@@ -208,11 +208,18 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 }
 
 func decidedOnNewPath(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, entry session.SessionEntry, registered bool, attempt dedupe.Attempt) bool {
-	recipient := cfg.recipients.look(context.Background(), sessionID, entry, registered)
-	if recipient.path == onNewPath {
-		recipient = cfg.recipients.present(context.Background(), sessionID, recipient)
+	reader, subagent := contracts.TaskSubagentOwner(sessionID)
+	if !subagent {
+		reader = sessionID
 	}
-	woken, agent := recipient.woken(sessionID, legionEntryRead{})
+	recipient := cfg.recipients.look(context.Background(), reader, entry, registered)
+	if subagent {
+		recipient = recipient.ofSubagent()
+	}
+	if recipient.path == onNewPath {
+		recipient = cfg.recipients.present(context.Background(), reader, recipient)
+	}
+	woken, agent := recipient.woken(reader, legionEntryRead{})
 	switch {
 	case recipient.path == onOldPath:
 		return false

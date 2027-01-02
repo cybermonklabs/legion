@@ -298,8 +298,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if ended > 0 {
-		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
+		log.Info("legion daemon: the boot ended the project releases an earlier process finished; it starts the claims they stopped",
 			"project", cfg.Project, "releases", ended)
+	}
+	newest, found, err := st.ReadProjectRelease(boot, plan.project)
+	if err != nil {
+		abandonStart()
+		return err
+	}
+	if found && newest.Runs() {
+		plan.release.mark()
+		plan.release.recorded(newest.ID)
+		plan.carriedRelease = &newest
+		log.Info("legion daemon: a project release runs that an earlier process started; this boot starts nothing of the project",
+			"project", cfg.Project, "release", newest.ID)
 	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
@@ -407,6 +419,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.readReportRetryStart = workflow.readReportRetryStart
 		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
+		plan.engine = workflow.engine
 		plan.recordStartFailure = workflow.startFailures.record
 		plan.podTriesStopped = workflow.podTriesStopped
 		if workflow.taskIssues != nil {
@@ -526,7 +539,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if plan.launchRounds != nil {
 		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
 	}
-	if plan.probe != nil {
+	if plan.probe != nil && plan.carriedRelease != nil {
+		log.Warn("legion daemon: the boot does not probe its worker image, because a project release runs and the probe makes a pod of the project",
+			"project", cfg.Project, "release", plan.carriedRelease.ID)
+	} else if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
 		if err != nil {
 			abandonStart()

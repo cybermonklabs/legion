@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -37,7 +36,6 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 func storedLinks(typed []model.ExternalLink) []model.ExternalLink {
 	stored := make([]model.ExternalLink, 0, len(typed))
 	for _, link := range typed {
-		link.Kind = lineending.ToLF(link.Kind)
 		if address := refs.StoredLink(link.URL); address != link.URL {
 			holds := func(other model.ExternalLink) bool { return other.URL == address }
 			if slices.ContainsFunc(typed, holds) || slices.ContainsFunc(stored, holds) {
@@ -156,18 +154,17 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 }
 
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links []model.ExternalLink) error {
-	gone := make(map[string]string, len(held))
+	gone := make(map[string]bool, len(held))
 	for _, link := range held {
-		gone[link.URL] = link.Kind
+		gone[link.URL] = true
 	}
-	var urls, kinds []string
+	var urls []string
 	for _, link := range links {
-		kind := cmp.Or(link.Kind, "url")
-		if gone[link.URL] == kind {
+		if gone[link.URL] {
 			delete(gone, link.URL)
 			continue
 		}
-		urls, kinds = append(urls, link.URL), append(kinds, kind)
+		urls = append(urls, link.URL)
 	}
 	if len(gone) > 0 {
 		if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = any($2)`, key, slices.Sorted(maps.Keys(gone))); err != nil {
@@ -181,12 +178,12 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links 
 	batch := &pgx.Batch{}
 	batch.Queue(store.LimitSaveLocks)
 	batch.Queue(`
-		insert into issue_external_links (issue_key, url, kind)
-		select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+		insert into issue_external_links (issue_key, url)
+		select $1, link.url from unnest($2::text[]) as link(url)
 		order by link.url
 		on conflict (url) do nothing
 		returning url
-	`, key, urls, kinds).Query(func(rows pgx.Rows) (err error) {
+	`, key, urls).Query(func(rows pgx.Rows) (err error) {
 		written, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	})

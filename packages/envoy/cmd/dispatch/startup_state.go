@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -54,6 +55,7 @@ type startupState struct {
 	serverURL   string
 	dataDir     string
 	appCfg      *auth.AppConfig
+	codec       doctext.Codec
 
 	signals     context.Context
 	stopSignals context.CancelFunc
@@ -93,16 +95,15 @@ type startupState struct {
 	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
+	roleHolders        *dispatchenvoy.RoleReader
 
-	database, requests        *store.Store
-	mergeWindow               []string
-	attributor                *delivery.Attributor
-	webDistDir                string
-	release                   readiness.Build
-	dashboardEntry            string
-	releaseEnv                releasePassEnv
-	fileStore                 files.Store
-	searchIndexesInBackground bool
+	database, requests *store.Store
+	mergeWindow        []string
+	attributor         *delivery.Attributor
+	webDistDir         string
+	release            readiness.Build
+	dashboardEntry     string
+	fileStore          files.Store
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore

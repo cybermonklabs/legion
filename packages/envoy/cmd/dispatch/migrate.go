@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -63,14 +66,20 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	if cfg.Dispatch != nil {
 		serverURL = cfg.Dispatch.ServerURL
 	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if err := migrateRelease(ctx, boot, serverURL, stdout); err != nil {
-		printCommandOutput(stderr, "migrate: %v\n", err)
+		printCommandOutput(stderr, "migrate: %s\n", withPostgresHint(err))
 		return 1
 	}
 	return 0
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
+	codec, err := documentCodec(boot.EditorCode)
+	if err != nil {
+		return err
+	}
 	database, err := openConfiguredStore(ctx, boot, storeOpenOptions(boot)...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -102,14 +111,14 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		Database: database, Build: build,
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		Events:               broker,
-		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
+		DashboardTimeout:     dashboardPublishTimeout,
 	}
 	rule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
+		documents, origins := newDocumentService(boot, serverURL, codec, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
@@ -119,7 +128,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 		env.ParentStatusDeps = core.Deps{
 			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
-			Origins: origins, SpecForm: form,
+			Origins: origins, SpecForm: form, Text: documents.Codec(),
 		}
 		repairTestHooks(&env.ParentStatusDeps)
 	}
@@ -146,6 +155,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("stopped before the release build %s was complete: %w", build, err)
+	}
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {
 		return fmt.Errorf("write the release completion message: %w", err)
 	}

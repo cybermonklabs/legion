@@ -21,8 +21,10 @@ import (
 
 type openHub func(sessionmail.Hub) (*sessionmail.Client, error)
 
-const usage = `usage: envoy-admin session <report|give-again|set-place|move> <session> [flags]
-"envoy-admin session move --help" says what move takes. The others take:
+const usage = `usage: envoy-admin session <report|give-again|set-place|move|end> <session> [flags]
+       envoy-admin old-path resume [flags]
+"envoy-admin session move --help" says what move takes, and "envoy-admin session
+end --help" what end and old-path resume take. The others take:
   --servers <urls>      The hub's NATS URLs, comma-separated (required).
   --token-file <path>   The operator's platform identity token (required).
   give-again also takes:
@@ -53,6 +55,9 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
+	if len(args) > 1 && args[0] == "old-path" {
+		return oldPath(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) < 2 || args[0] != "session" {
 		return wrong("name a session command")
 	}
@@ -60,8 +65,10 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	case "report", "give-again", "set-place":
 	case "move":
 		return move(ctx, args[2:], stdout, stderr)
+	case "end":
+		return endSession(ctx, args[2:], stdout, stderr)
 	default:
-		return wrong("name report, give-again, set-place or move")
+		return wrong("name report, give-again, set-place, move or end")
 	}
 	action := args[1]
 	args = args[2:]

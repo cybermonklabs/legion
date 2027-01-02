@@ -113,7 +113,6 @@
 ["TestAPanicInTheBodyGivesItsConnectionBack"]	300
 ["TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey"]	300
 ["TestAPauseClaimKeepsACompletionCommittedWhileItWaits"]	300
-["TestAPauseIsRefusedWhileAProjectReleaseRuns"]	300
 ["TestAPendingStepRecordHoldsNoIdlePod"]	300
 ["TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule"]	300
 ["TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass"]	300

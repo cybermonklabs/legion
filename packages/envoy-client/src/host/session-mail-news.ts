@@ -23,6 +23,7 @@ import {
   asksAlone,
   type FollowLine,
   followChange,
+  formsOf,
   linesByAsk,
   type SavedFollows,
   savedFollows,
@@ -496,6 +497,20 @@ export function stepOfNews(
     step: isNothing ? undefined : step(payload, follows),
     asks: [...openAsks, ...made],
     isStillWanted: made.length === 0 ? undefined : isStillWanted,
+  };
+}
+
+export type TopicWish = Pick<TopicChange, "topic" | "kind"> & { readonly wasSaved?: boolean };
+
+export function takenOffIn(view: RecordView): (topic: string, since?: number) => boolean {
+  const { state, leftAt, leftSinceListed } = savedFollows(view);
+  const followed = new Set(state?.topics);
+  return (topic, since = 0) => {
+    const forms = formsOf(topic);
+    return (
+      forms.some((form) => since < (leftAt.get(form) ?? 0)) &&
+      !forms.some((form) => followed.has(form) || leftSinceListed.has(form))
+    );
   };
 }
 

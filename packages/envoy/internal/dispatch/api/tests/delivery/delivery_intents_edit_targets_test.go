@@ -45,7 +45,7 @@ func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *tes
 		created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 			"body": "Text before the edit, naming nobody.",
 		}))
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, route+created.ID, map[string]any{"body": body}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, route+created.ID, map[string]any{"body": body, "words_revision": nil}, "alice")
 		if response.Code != http.StatusOK {
 			t.Errorf("PATCH %s{id} with a body naming %d delivery targets answered %d %s, want 200 and the body stored: the edit stored any text at the base",
 				route, conversations.MaxCommentMentionsForTest+1, response.Code, strings.TrimSpace(response.Body.String()))

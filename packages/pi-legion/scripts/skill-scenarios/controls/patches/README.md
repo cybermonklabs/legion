@@ -46,6 +46,16 @@ the `SEPARATE-POD` line was added to both, to `main` when read.
   `48f46e49059e7dd57af9c143e1d862c39abf7dfc67cd7ca9eb7876f4b999a02b` and
   `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
 
+## `separate-pod-roles.patch` (`controls/separate-pod-roles.txt`)
+
+`ctl-r21` applies this patch in reverse to the candidate's shared `packages/daemon/internal/prompts/roles/pod.md`.
+Its only hunk removes the request paragraph and its separating blank line.
+`ctl-4611` continues to use `controls/separate-pod.txt` and the two earlier prompt files above.
+
+- Candidate prompt blob at the source of the hunk: `598e1edb6a97335a46f957bcb25643b65c8e286b`.
+- `git apply --numstat packages/pi-legion/scripts/skill-scenarios/controls/patches/separate-pod-roles.patch` reads `2 0` for `packages/daemon/internal/prompts/roles/pod.md`.
+- Patch SHA-256: `ccba6dfd87df46288390947175dd1af0b8b79263f52433f2aeebd16e4a97c4cc`.
+
 ## The change's head's two files (`controls/pr-4902-head/`)
 
 `architect-common.md` and `plan.md` are `packages/daemon/internal/prompts/go/architect-common.md`

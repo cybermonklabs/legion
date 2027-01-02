@@ -173,7 +173,7 @@ func TestACarryFromAnotherPullRequestIsRefused(t *testing.T) {
 				source = apitest.FormerA
 				r.CarrySourceResult(t, source, "pass")
 				r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("merged", apitest.FormerB, 20))
-				if _, err := r.Database.Pool.Exec(context.Background(), `delete from pull_request_former_heads where repo = $1 and number = 70`, apitest.MarksOwnRepo); err != nil {
+				if _, err := r.Database.Pool.Exec(context.Background(), `update pull_request_item_heads set left_at = null, left_event_at = null where repo = lower($1) and number = 70`, apitest.MarksOwnRepo); err != nil {
 					t.Fatal(err)
 				}
 			}

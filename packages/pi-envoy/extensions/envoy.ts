@@ -177,6 +177,7 @@ import {
   createNativeRegistry,
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
+import { createRelayLosses, type RelayLosses } from "@legion/envoy-client/host/path-loss";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
@@ -1377,6 +1378,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
 
 interface EnvoyExtensionSetup {
   readonly nativePath: NativeBuild;
+  readonly losses: RelayLosses;
   readonly pi: PiApi;
   readonly logger: typeof scrubbedHostLogger;
   readonly notify: (
@@ -1526,6 +1528,7 @@ export default async function envoyExtension(
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
   const later = {} as EnvoyExtensionLater;
+  const losses = createRelayLosses();
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -1537,6 +1540,7 @@ export default async function envoyExtension(
         const manager = vars.activeSessionContext?.sessionManager;
         return manager !== undefined && (await wasOnNative(manager));
       },
+      onPath: losses.onPath,
       waits: false,
     }),
   });
@@ -1552,6 +1556,7 @@ export default async function envoyExtension(
   const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
   const setup: EnvoyExtensionSetup = {
     nativePath,
+    losses,
     pi,
     logger,
     notify,
@@ -9224,7 +9229,7 @@ function installRegistration(
   ): Promise<RegistrationAnswer> => {
     const registeringFor = vars.sessionID;
     const visit = registrations.visit();
-    await registry.sync();
+    const known = await registry.sync();
     if (vars.shuttingDown || !sessionOpen(registeringFor)) throw new RegistrationStoppingError();
     sent.check();
     const role = registrationState.heldRole();
@@ -9240,7 +9245,9 @@ function installRegistration(
       { sessionID: registeringFor, topics },
       async () => {
         await ledgerFollowedChanged();
-        return await registry.follow(topics);
+        const { isCut, ...made } = await registry.follow(topics, undefined, known);
+        if (isCut) await registry.sync();
+        return made;
       }
     );
     if (sent.counts()) inboundOutage.accepted();
@@ -9743,6 +9750,7 @@ function installSessionWays(
 ) {
   const {
     nativePath,
+    losses,
     pi,
     logger,
     requireEnvoy,
@@ -9856,6 +9864,16 @@ function installSessionWays(
         view,
         startsFirst: startsFirst ?? isFirstStart(),
       });
+      if (brokerServers === undefined) {
+        losses.open(host, {
+          mail: async () => records,
+          harness: harnessFor(host, records),
+          clock: systemClock,
+          view: records.view,
+          save: (answer) => records.save("native-session", answer),
+          log: (line) => logger.warn(line),
+        });
+      }
     } catch (error) {
       endOpening();
       records.close();
@@ -10514,6 +10532,7 @@ function installReconcile(
     }
     const savedNow = async () =>
       native === undefined ? ledger?.state() : await nativeState(context, native);
+    await native?.registry.sync();
     const state = await savedNow();
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
@@ -11646,11 +11665,16 @@ function installRoleClaimBridge(
         throw error;
       }
     }
+    const refuseWithoutRole = (): void => {
+      refuseClaimWhileStopping(whileHolding);
+      if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
+        throw new RoleNotHeldError(targetSessionID, whileHolding);
+      }
+    };
     await registrationState.roleMoves.settled();
-    refuseClaimWhileStopping(whileHolding);
-    if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
-      throw new RoleNotHeldError(targetSessionID, whileHolding);
-    }
+    refuseWithoutRole();
+    await nativeOf(vars)?.registry.sync();
+    refuseWithoutRole();
     const marked = registrationState.markRoleBoundSubjects(
       expandSubscriptionTopics([topic]),
       whileHolding,
@@ -12012,7 +12036,10 @@ function installSubagentRelays(
       };
       return inTopicTurns(
         topics,
-        () => refusedFollows.during(subscribe),
+        async () => {
+          await nativeOf(vars)?.registry.sync();
+          return await refusedFollows.during(subscribe);
+        },
         sharedInterestTurns,
         saves
       );
@@ -12305,6 +12332,7 @@ function installSessionLifecycle(
   later: EnvoyExtensionLater
 ) {
   const {
+    losses,
     pi,
     logger,
     notify,
@@ -12695,6 +12723,7 @@ function installSessionLifecycle(
     stopAgentStreamWork();
     stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
+    losses.close();
     stopStartupRetry();
     stopHeartbeat();
     later.unwritten.stopHandBack();
@@ -13658,7 +13687,10 @@ function installEnvoyToolExecute(
           };
           return await inTopicTurns(
             requested,
-            () => refusedFollows.during(subscribe),
+            async () => {
+              await nativeOf(vars)?.registry.sync();
+              return await refusedFollows.during(subscribe);
+            },
             undefined,
             saves
           ).finally(() => {

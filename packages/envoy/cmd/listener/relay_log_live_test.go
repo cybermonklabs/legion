@@ -196,7 +196,7 @@ func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 // wakes the relay or the pause's own backoff ends first: both causes name that topic.
 func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineA, machineB = "relay-log-a", "relay-log-b"
 	const third, fourth, fifth = "ses_relay_log_third", "ses_relay_log_fourth", "ses_relay_log_fifth"
 	publisher := connectPublisher(t, uri)
@@ -206,6 +206,8 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	a.WaitForOutput(t, `"msg":"durable receiving"`)
 	b := startRelayLogListener(t, uri, machineB)
 	b.WaitForOutput(t, `"msg":"durable receiving"`)
+	requireOneTermOf(t, machineA, a.Output)
+	requireOneTermOf(t, machineB, b.Output)
 	aBind := awaitLogRecords(t, a, relayEventBind, nil, 1)[0]
 	aProcess := aBind["process_id"]
 	sessions := []*splitSession{{id: "ses_relay_log_one"}, {id: "ses_relay_log_two"}}

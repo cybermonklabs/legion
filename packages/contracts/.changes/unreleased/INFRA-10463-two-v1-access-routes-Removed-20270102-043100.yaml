@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has these two routes, which answer `410 API_V1_ENDED`: `GET /api/v1/access/person` and `GET /api/v1/projects/{key}/membership`. Their schemas `AccessAnswer` and `PersonAnswer` stay in the `/api/v2` document.
+time: 2027-01-02T04:31:00Z
+custom:
+  Issue: INFRA-10463

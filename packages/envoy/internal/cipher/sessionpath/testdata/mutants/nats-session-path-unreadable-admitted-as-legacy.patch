@@ -4,12 +4,12 @@
 # must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/unknown-word
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -453,7 +453,7 @@
+@@ -476,7 +476,7 @@
  	for {
- 		stored, found, err := s.askForThePath(ctx, l.Session)
+ 		now, err := s.askForThePath(ctx, l.Session)
  		if err != nil {
 -			return Admission{}, nil, err
 +			return Admission{Path: Legacy, Link: logindb.NewID()}, nil, nil
  		}
- 		path, link := stored.path, stored.link
- 		judged := rules.judge(l, path)
+ 		h, link, err := now.held()
+ 		if err != nil {

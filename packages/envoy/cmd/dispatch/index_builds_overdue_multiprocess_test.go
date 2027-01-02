@@ -155,10 +155,10 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 	}
 }
 
-// A step-on process runs its overdue check while it waits for the release prerequisites
+// A process runs its overdue check while it waits for the release prerequisites
 // (openDatabase). At bound 1, migrate records the marked build of ib_wait_k on ib_wait_t, a table
 // of rows, as owed; the test then deletes the record of a middle migration of the embedded set
-// (removeMiddleMigration), so the process's prerequisites never pass, and starts a step-on process
+// (removeMiddleMigration), so the process's prerequisites never pass, and starts a process
 // once that build's version was recorded more than DISPATCH_TEST_INDEX_BUILD_OVERDUE's second ago.
 // The process writes the overdue line of ib_wait_k, not building, at each of two reads of its check,
 // and afterwards /readyz still names that migration missing and no server process is registered.
@@ -176,14 +176,16 @@ func TestIndexBuildAStepOnProcessWritesTheOverdueLineWhileItWaitsForItsPrerequis
 	awaitOwedLongerThan(t, rig.database, indexBuildVersion(2), time.Second)
 	env["DISPATCH_TEST_INDEX_BUILD_OVERDUE"] = "1s"
 	env["DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY"] = "1s"
-	process := startDispatchProcessWith(t, rig.url, stepOnProcessEnv(env))
+	options := jobProcessEnv(env)
+	options.WithoutStep, options.WebDist = true, env["DISPATCH_WEB_DIST"]
+	process := startDispatchProcessWith(t, rig.url, options)
 	waitReadyz(t, process, missing)
 	for _, line := range awaitOverdueReads(t, process, "public.ib_wait_k", 2, "table", "public.ib_wait_t", "building", "false") {
 		t.Log(line.Raw)
 	}
 	waitReadyz(t, process, missing)
 	if registered := migrateRead[int](t, rig.database, `select count(*) from server_processes`); registered != 0 {
-		t.Errorf("the step-on process registered %d server processes while /readyz named %s missing; want none before its prerequisites pass", registered, missing)
+		t.Errorf("the process registered %d server processes while /readyz named %s missing; want none before its prerequisites pass", registered, missing)
 	}
 }
 

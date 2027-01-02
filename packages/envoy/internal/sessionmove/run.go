@@ -29,7 +29,7 @@ type Mover struct {
 // Command is one call of the operator. To is the side that the session moves to, the native one where it is
 // empty. Check writes nothing. Rewrite writes the damaged record of a session that has never moved anew, and moves
 // nothing. Served counts for a move to the native side alone. WithoutStores goes back to the old side also where
-// nothing but the log of the native side can be read.
+// nothing but the log of the native side can be read, and while fan-out still brings a new session its waiting mail.
 type Command struct {
 	Session       string
 	To            native.Side
@@ -105,6 +105,8 @@ func (r *run) start(ctx context.Context, path Path, refusal *Refused) Result {
 	case entry.Damage != nil:
 		why, _ := r.damage(path, entry)
 		return r.refuse(ctx, why)
+	case path.Path == PathEnded && r.record.State != native.TransferOpen:
+		return r.refuse(ctx, sessionEnded(path))
 	case r.To == native.SideLegacy && entry.Record.State != native.TransferUnknown:
 		return r.goBack(ctx, path, entry)
 	case r.record.State == native.TransferOpen:

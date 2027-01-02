@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +40,9 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
 			faults = append(faults, config.NATSNativeSessionsVariable+" names sessions, and "+config.NATSSessionProfilesVariable+" does not offer native")
 		}
 	}
+	if paths.EndsOldPath && rules.NewSessions != sessionpath.Native {
+		faults = append(faults, config.NATSSessionProfilesVariable+" is native, which ends the old path, and "+config.NATSNewSessionPathVariable+" is not native")
+	}
 	if rules.NewSessions == sessionpath.Native && (rules.Offer != sessionpath.Offered || len(rules.OfferedTo) > 0) {
 		faults = append(faults, config.NATSNewSessionPathVariable+" is native, and native is not offered to every session")
 	}
@@ -47,11 +53,12 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
 }
 
 type sessionPaths struct {
-	store   sessionpath.Store
-	lists   sessionlist.Store
-	rules   sessionpath.Rules
-	text    string
-	metrics *natscallout.Metrics
+	store       sessionpath.Store
+	lists       sessionlist.Store
+	rules       sessionpath.Rules
+	endsOldPath bool
+	text        string
+	metrics     *natscallout.Metrics
 }
 
 func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
@@ -70,8 +77,53 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 	writes := logindb.NewWrites(pool)
 	return sessionPaths{
 		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
-		rules: settings.Rules, text: settings.Install, metrics: metrics,
+		rules: settings.Rules, endsOldPath: settings.EndsOldPath, text: settings.Install, metrics: metrics,
 	}
+}
+
+func thisStart() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return "a start of cipherd"
+	}
+	return "the start of cipherd on " + host
+}
+
+const (
+	sessionLeftMessage  = "session mail paths: a session is left on the old path"
+	oldPathEndedMessage = "session mail paths: the old path has ended on this stack, for each copy of the service"
+)
+
+func (p sessionPaths) endOldPath(ctx context.Context, by string, log *slog.Logger) error {
+	if !p.endsOldPath {
+		return nil
+	}
+	left, err := p.store.EndOldPath(ctx, by)
+	if err != nil {
+		return fmt.Errorf("%s is native, and the old path cannot be ended: %w", config.NATSSessionProfilesVariable, err)
+	}
+	for _, session := range left {
+		can, next := "has not said what it can run", "start or update its program, then move it"
+		switch {
+		case slices.Contains(session.Programs, sessionpath.Native):
+			can, next = "can run native", "move it"
+		case session.Programs != nil:
+			can, next = "can run only legacy", "update its program, then move it"
+		}
+		switch {
+		case session.Path != sessionpath.Legacy:
+			next = "start a release that knows its path: this one can neither move nor end it"
+		case !session.NativeCanName():
+			next = "end it: native cannot name it"
+		}
+		log.Error(sessionLeftMessage, "session", session.Session, "path", string(session.Path), "behind_it", session.Holder,
+			"program", can, "to_do", next, "last_connected", session.UsedAt.UTC().Format(time.RFC3339), "was_moved_back", session.MovedBack)
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%s is native, and %d sessions are left on the old path: the log names each one and what to do with it. Do that, then start again", config.NATSSessionProfilesVariable, len(left))
+	}
+	log.Info(oldPathEndedMessage)
+	return nil
 }
 
 func (p sessionPaths) reading(ctx context.Context, read natscallout.Read) func(error) error {
@@ -146,7 +198,7 @@ func (p sessionPaths) listDiffers(ctx context.Context, session string, list sess
 }
 
 func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformTokens) api.SessionPaths {
-	routes := api.SessionPaths{Store: p.store, Rules: p.rules, Movers: cfg.NATS.SessionMovers()}
+	routes := api.SessionPaths{Store: p.store, Rules: p.rules, EndsOldPath: p.endsOldPath, Movers: cfg.NATS.SessionMovers()}
 	if len(tokens.Verifiers) > 0 {
 		routes.Token = tokens.Verify
 	}
@@ -168,7 +220,11 @@ func (p sessionPaths) log() {
 	if newSessions == "" {
 		newSessions = sessionpath.Legacy
 	}
-	slog.Info("session mail paths", "profiles", offers[p.rules.Offer], "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
+	profiles := offers[p.rules.Offer]
+	if p.endsOldPath {
+		profiles = "native"
+	}
+	slog.Info("session mail paths", "profiles", profiles, "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
 func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {

@@ -1165,10 +1165,8 @@ func (r *approvalCommitRig) tree(t *testing.T, tree, path, content string) strin
 // published at that head stays a subject of the settler.
 func (r *approvalCommitRig) readHead(t *testing.T, head, baseRef string) {
 	t.Helper()
-	r.h.Exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		select h.repo, h.number, h.head_sha, now() from pull_request_heads h
-		where h.repo = $1 and h.number = $2 and h.state = 'open' and h.head_sha <> $3
-		on conflict (repo, number, head_sha) do update set event_at = excluded.event_at`, mergewindowtest.Repo, apitest.SettlementPull, head)
+	r.h.Exec(`select pull_request_commit_left(h.repo, h.number, h.head_sha, now(), now()) from pull_request_heads h
+		where h.repo = $1 and h.number = $2 and h.state = 'open' and h.head_sha <> $3`, mergewindowtest.Repo, apitest.SettlementPull, head)
 	apitest.WriteHeadOnBase(t, r.f.Database, mergewindowtest.Repo, apitest.SettlementPull, head, "open", r.f.Issue.Key, baseRef)
 	r.h.Exec(`update pull_request_heads set attribution_complete = true,
 		verified_head_repository = repo, verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,

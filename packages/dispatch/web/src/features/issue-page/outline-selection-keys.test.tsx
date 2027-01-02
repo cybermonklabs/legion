@@ -281,7 +281,7 @@ function detailsModel(): MarginSheetModel {
       onSelectCard: () => {},
       openAskCount: 1,
       owner: { key: KEY, kind: "issue" },
-      pendingActionIds: new Set<string>(),
+      pendingActions: new Map(),
       pinned: [],
       pinnedLoading: false,
       pinnedConversations: [],

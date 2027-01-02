@@ -57,6 +57,7 @@ function rig(answers: readonly Answer[], { wasNative = false, waits = true } = {
   const tokens = relayAlone({
     tell: (text) => told.push(text),
     wasNative: async () => wasNative,
+    onPath: () => undefined,
     waits,
   })({ servers: PATH_SERVERS.relay, named, silent });
   const waiting = async () => {

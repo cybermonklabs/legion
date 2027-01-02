@@ -85,9 +85,6 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobMeaningVectorsFill, func() {
 		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
-	if !boot.MigrateStep {
-		startup.startMeaningVectorIndexBuild()
-	}
 	if startup.embedder != nil {
 		runner.startJob(jobMeaningVectorPrewarm, func() {
 			searchkit.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
@@ -95,7 +92,6 @@ func (startup *startupState) startStoreLoops() {
 	}
 	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
 	runner.startJob(jobFileTextExtractor, func() {
-		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, startup.fillPause(database.Pool, fileTextPauseLines), wakes.fileText)
 	})
 	runner.startJob(jobSearchCounts, func() {
@@ -104,7 +100,6 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobAnchorArtifactSpellingFill, func() {
 		documents.RunAnchorArtifactSpellingFill(ctx, documentService, leases.jobs[jobAnchorArtifactSpellingFill], boot.LeaseInterval)
 	})
-	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
 		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	})
@@ -141,12 +136,8 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
 	})
-	if runner.allows(jobDisplayTreeFill) {
-		if boot.TextTreeFillOff {
-			slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
-		} else if !boot.MigrateStep {
-			startup.startTextTreeFill()
-		}
+	if runner.allows(jobDisplayTreeFill) && boot.TextTreeFillOff {
+		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 	}
 	startup.startVersionPass()
 	startup.startGraphCopy()

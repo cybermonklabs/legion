@@ -15,7 +15,14 @@ import {
   resolveComment,
 } from "./api";
 import { askBack } from "./ask-card";
-import { conversationFilter, marginCard, openMarginCard, openSpec, threadCard } from "./editor";
+import {
+  conversationFilter,
+  marginCard,
+  openMarginCard,
+  openSpec,
+  setSheet,
+  threadCard,
+} from "./editor";
 import { inboxRow } from "./inbox-pane";
 import { openView } from "./issue-views";
 import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
@@ -726,9 +733,10 @@ test("two suggestions on one block are each accepted from their collapsed card @
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const firstCard = threadCard(page, first.id);
-    const secondCard = threadCard(page, second.id);
+    await page.goto(`/issues/${issue.key}/spec`);
+    await setSheet(page, testInfo.project.name, true);
+    const firstCard = marginCard(page, first.id);
+    const secondCard = marginCard(page, second.id);
     await expect(firstCard).toHaveAttribute("aria-expanded", "false");
     await expect(secondCard).toHaveAttribute("aria-expanded", "false");
     await expect(firstCard.locator("del")).toHaveText("quick");
@@ -746,31 +754,25 @@ test("two suggestions on one block are each accepted from their collapsed card @
         expect(bounds.height).toBeGreaterThanOrEqual(testInfo.project.name === "iphone" ? 44 : 28);
       }
     }
-    const [del, ins, note] = await Promise.all([
-      secondCard.locator("del").boundingBox(),
+    const [sentence, note] = await Promise.all([
       secondCard.locator("ins").boundingBox(),
       secondCard.getByText("Closer to the photo.").boundingBox(),
     ]);
-    if (del === null || ins === null || note === null) {
+    if (sentence === null || note === null) {
       throw new Error("The collapsed suggestion preview has no measurable rows.");
     }
-    expect(ins.y).toBeGreaterThanOrEqual(del.y + del.height);
-    expect(note.y).toBeGreaterThanOrEqual(ins.y + ins.height);
+    expect(note.y).toBeGreaterThanOrEqual(sentence.y + sentence.height);
 
-    await firstCard.getByRole("button", { name: "Accept suggestion" }).click();
-    await expect(firstCard.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
-    await expect(firstCard).toHaveCount(1);
+    const accept = { name: "Accept suggestion" };
+    await firstCard.getByRole("button", accept).click();
+    await expect(firstCard).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Thread" })).toHaveCount(0);
     await expect(secondCard).toHaveAttribute("aria-expanded", "false");
-    await secondCard.getByRole("button", { name: "Accept suggestion" }).click();
-    await expect(secondCard.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
-    await expect(secondCard).toHaveCount(1);
-    await conversationFilter(page, "Open").click();
-    await expect(firstCard).toHaveCount(0);
+    await expect(secondCard.getByRole("button", accept)).toHaveAccessibleDescription(
+      "The swift removed brown added red fox"
+    );
+    await secondCard.getByRole("button", accept).click();
     await expect(secondCard).toHaveCount(0);
-    await conversationFilter(page, "Closed").click();
-    await expect(firstCard).toHaveCount(1);
-    await expect(secondCard).toHaveCount(1);
     await expect
       .poll(() =>
         listComments(issue.key, issue.primary_artifact_id).then((items) =>
@@ -810,8 +812,9 @@ test("accepting a later suggestion over an earlier one's text leaves the earlier
     const laterCard = page
       .locator(`[data-turn="comment:${later.id}"]`)
       .getByTestId(`margin-comment-${later.id}`);
-    await laterCard.getByRole("button", { name: "Accept suggestion" }).click();
-    await expect(laterCard.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
+    await expect(laterCard.getByRole("button", { name: "Reject suggestion" })).toBeVisible();
+    await acceptSuggestion(later.id, { login: "alice" });
+    await expect(laterCard.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
     await expect(laterCard).toHaveCount(1);
     await conversationFilter(page, "Open").click();
     await expect(laterCard).toHaveCount(0);
@@ -827,7 +830,6 @@ test("accepting a later suggestion over an earlier one's text leaves the earlier
       .toBe(true);
     const earlierTurn = page.locator(`[data-turn="comment:${earlier.id}"]`);
     await expect(earlierTurn).toContainText("Text changed.");
-    await expect(earlierTurn.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
     await expect(earlierTurn.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
   } finally {
     await alice.close();
@@ -858,11 +860,8 @@ test("an orphaned suggestion stays non-actionable through resolve and reopen", a
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await page
-      .locator(`[data-turn="comment:${later.id}"]`)
-      .getByTestId(`margin-comment-${later.id}`)
-      .getByRole("button", { name: "Accept suggestion" })
-      .click();
+    await expect(threadCard(page, later.id)).toBeVisible();
+    await acceptSuggestion(later.id, { login: "alice" });
     await expect
       .poll(() =>
         listComments(issue.key, issue.primary_artifact_id).then(
@@ -872,7 +871,7 @@ test("an orphaned suggestion stays non-actionable through resolve and reopen", a
       .toBe(true);
 
     const expanded = await expandedThread(page, earlier.id);
-    await expect(expanded.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
+    await expect(expanded.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
     await expanded.getByRole("button", { name: "Resolve" }).click();
     await expect(page.getByRole("dialog", { name: "Thread" })).toHaveCount(0);
     await expect(threadCard(page, earlier.id)).toBeVisible();
@@ -881,7 +880,7 @@ test("an orphaned suggestion stays non-actionable through resolve and reopen", a
     await conversationFilter(page, "Closed").click();
     const resolved = await expandedThread(page, earlier.id);
     await expect(resolved).toContainText(/Resolved by alice/);
-    await expect(resolved.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
+    await expect(resolved.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
     await resolved.getByRole("button", { name: "Reopen" }).click();
     await conversationFilter(page, "All").click();
     await expect(
@@ -991,7 +990,7 @@ test("a suggestion accepted while its thread's own reply is out keeps the reply'
 
     await acceptSuggestion(suggestionId, { login: "bob" });
     await expect(thread.getByText(/^Accepted by bob/)).toBeVisible();
-    await expect(thread.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
+    await expect(thread.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
     await expect(field).toHaveValue("Reply under an accept");
 
     refuse();

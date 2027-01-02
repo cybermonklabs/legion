@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The controller's `pause` and `resume` descriptions state the daemon's new rule: a pause is taken
+  while a project release runs, and a resume is refused with `PROJECT_RELEASING` until that release
+  finishes.
+time: 2027-01-02T04:35:07Z
+custom:
+  Issue: INFRA-10219

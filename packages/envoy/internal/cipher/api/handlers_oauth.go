@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/reasoncheck"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -39,8 +40,12 @@ import (
 // there rolls the login back too. A refused request is 429 with Retry-After. Deps.DeviceLogin's
 // refusals are OAuth errors (invalid_request) whose description names the broker's code: a
 // request object that does not verify, repeats a jti or names another key than dpop_jkt
-// REQUEST_INVALID, one naming a service SERVICE_LOGS_IN_WITH_TOKEN. The answer's verification_uri
-// is this listener's page (server.verificationURI).
+// REQUEST_INVALID, one naming a service SERVICE_LOGS_IN_WITH_TOKEN, and one in whose reason the
+// credential detector finds something that looks like a credential REASON_HOLDS_CREDENTIAL, with a
+// fixed message and before the login's record or its jti is written (reasoncheck.Check), so no
+// person is shown that reason; the device code the provider wrote in the same transaction is
+// rolled back with it. The answer's verification_uri is this listener's page
+// (server.verificationURI).
 func (s *server) deviceAuthorization(w http.ResponseWriter, r *http.Request) {
 	if !s.launcherLimiter.addressAllows(r) {
 		oauth.WriteRefusal(w, rateLimitedRefusal(s.launcherLimiter.perAddress.Every()))
@@ -130,6 +135,8 @@ func deviceLoginRefusal(err error) error {
 		return &oauth.Refusal{Status: http.StatusBadRequest, Code: "SERVICE_LOGS_IN_WITH_TOKEN", Message: err.Error()}
 	case errors.Is(err, record.ErrRequestInvalid):
 		return &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: err.Error()}
+	case errors.Is(err, reasoncheck.ErrSuspectedCredential):
+		return &oauth.Refusal{Status: http.StatusBadRequest, Code: "REASON_HOLDS_CREDENTIAL", Message: err.Error()}
 	default:
 		return err
 	}

@@ -126,9 +126,13 @@ func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request A
 	return response, nil
 }
 
+// AppFailure is class's failure of request, whose sending or whose answer's read failed with err
+// under ctx, named by err's class alone (TransportFailure). It holds ctx's end (errors.Is) only where
+// err reports that end, so a failure of the connection's own that came after ctx ended is no
+// cancellation and no deadline of ctx's.
 func AppFailure(ctx context.Context, class error, request AppRequest, err error) error {
 	failure := fmt.Errorf("%w: %s %s %s", class, request.Method, request.Path, TransportFailure(ctx, err))
-	if ended := ctx.Err(); ended != nil {
+	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
 		return fmt.Errorf("%w: %w", failure, ended)
 	}
 	return failure

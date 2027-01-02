@@ -29,9 +29,6 @@ func unrecordedCommit(edge RowSecurityParent, repository string) string {
 		select h.repo, h.number from public.pull_request_heads h where lower(h.repo) = named.repo and h.head_sha = named.sha
 		union all select h.repo, h.number from public.pull_request_heads h
 			where h.read_via is not null and h.head_sha = named.sha and lower(h.read_via) = named.repo
-		union all select h.repo, h.number from public.pull_request_former_heads f
-			join public.pull_request_heads h on h.repo = f.repo and h.number = f.number
-			where f.head_sha = named.sha and (lower(h.repo) = named.repo or lower(h.read_via) = named.repo)
 		) stored where not exists (select from public.pull_request_item_heads p where (` + edge.On + `)
 			and p.repo = regexp_replace(lower(stored.repo), '\.git$', '') and p.number = stored.number))`
 }

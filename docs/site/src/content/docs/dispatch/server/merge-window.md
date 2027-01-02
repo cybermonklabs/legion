@@ -258,6 +258,8 @@ Times whose last judgement is more than 30 minutes old are dropped, as after a t
 A pass that cannot read those times counts each fact and each head from then, a pass that cannot write them counts each new fact and head from then, and both have the repository judged again within a minute.
 A hold is posted at once, also while another fact of the verdict is missing, where Dispatch can tell that no missing fact of the pull request, its stack or its head would lift it.
 That is so where the hold is the same for each value that the missing facts could have, which a pass tries for up to four facts and up to 64 readings of them, or where the pull request is alone at its head and every fact of it, of its lower layers and of the layers above it is read.
+A draft at the head does not count where the window has read its GitHub facts and its stack, can trace its stack to the branch it lands on, and owes no overdue read of it: the window then lacks no fact of the draft that could make it ready or a layer of the holder's stack.
+Such a draft holds nobody, and its line in the summary shows the same hold, unless its own landing conflicts with the default branch, which its line then says.
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.
 Any other hold waits with the missing facts.
 A posted nonpassing result stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.

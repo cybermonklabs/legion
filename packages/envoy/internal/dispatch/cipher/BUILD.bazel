@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "cipher",
-    srcs = ["client.go"],
+    srcs = [
+        "broker_without_pages.go",
+        "client.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cipher",
     visibility = [
         "//dispatch:__subpackages__",
@@ -11,6 +14,7 @@ go_library(
     deps = [
         "//packages/envoy/ciphercontrol",
         "//packages/envoy/ciphertoken",
+        "//packages/envoy/cipherwire",
     ],
 )
 

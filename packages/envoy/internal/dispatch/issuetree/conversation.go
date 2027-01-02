@@ -115,11 +115,11 @@ func conversationPost(kind, id, of string) string {
 func ConversationParentSQL(kind, id string) string {
 	return `select above.kind, above.id, above.placed from (
 		select 'comment'::text as kind, coalesce(c.answers, c.reply_to)::text as id, false as placed, null::bigint as seq
-		from comments c where c.id = ` + conversationPost(kind, id, "comment") + ` and coalesce(c.answers, c.reply_to) is not null
+		from ` + store.RowByKey(`comments`, `c`, `id`, conversationPost(kind, id, "comment")) + ` where coalesce(c.answers, c.reply_to) is not null
 		union all
 		select 'ask', c.ask_id::text, false, null
-		from comments c where c.id = ` + conversationPost(kind, id, "comment") + `
-			and c.answers is null and c.reply_to is null and c.ask_id is not null
+		from ` + store.RowByKey(`comments`, `c`, `id`, conversationPost(kind, id, "comment")) + `
+			where c.answers is null and c.reply_to is null and c.ask_id is not null
 		union all
 		select ` + graphstore.PostKindSQL("placed.to_kind") + `, placed.to_id, true, placed.seq from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,

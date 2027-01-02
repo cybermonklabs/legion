@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdispatchstep"
 )
 
 const (
@@ -2036,6 +2037,9 @@ func startIssueListDispatch(t *testing.T, databaseURL string, env ...string) str
 		"DISPATCH_NATS_DISABLED=1",
 	}
 	cmd.Env = append(cmd.Env, env...)
+	if err := testdispatchstep.Run(testwait.Context(t), binary, cmd); err != nil {
+		t.Fatal(err)
+	}
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	process := cmdtest.Start(t, "Dispatch", cmd)
 	base := "http://127.0.0.1:" + strconv.Itoa(held.Port)

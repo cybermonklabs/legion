@@ -141,18 +141,25 @@ func TestCodexTakesItsKeyFromTheProjectedTokenWithoutACommand(t *testing.T) {
 
 func TestCodexStartsOnlyWhereEnvoysProgramBringsItsMessages(t *testing.T) {
 	t.Parallel()
-	for name, able := range map[string]bool{"a launcher that runs Envoy's program": true, "a launcher that does not": false} {
+	for name, tc := range map[string]struct{ able, native bool }{
+		"a launcher that runs Envoy's program":                                      {able: true},
+		"a launcher that runs Envoy's program, with the servers of the native path": {able: true, native: true},
+		"a launcher that does not":                                                  {},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			g := newRig(t, nil, func(g *rig, opts *Options) {
-				g.agentPrograms, g.envoyProgram = []string{shimwire.AgentProgramCodex}, able
+				g.agentPrograms, g.envoyProgram = []string{shimwire.AgentProgramCodex}, tc.able
 				codexByLauncher(opts)
+				if tc.native {
+					opts.NativeNATSURLs = []string{"wss://native.internal.example"}
+				}
 			})
 			g.r.launchers.AgentRuns = orderedTaskAgentRuns{}
 			spec := codexAgentSpec(t, claim.RolePlanner)
 			g.launcher(spec.Claim)
 			_, err := g.r.Spawn(g.ctx, spec)
-			if able {
+			if tc.able {
 				if starts := startsSent(g, spec.Claim, 0); err != nil || len(starts) != 1 || starts[0].Agent == nil {
 					t.Fatalf("the spawn sent %#v and ended with %v, want one order of Codex", starts, err)
 				}

@@ -35,8 +35,8 @@ func consumerNamesVars(env map[string]any) []string {
 
 func withoutCreatorsConsumerNames(objects map[string]any, creators ...string) map[string]any {
 	for _, name := range creators {
-		deployment := objects[deploymentType+"::"+name].(map[string]any)
-		template := deployment["spec"].(map[string]any)["template"].(map[string]any)
+		workload := objects[name].(map[string]any)
+		template := workload["spec"].(map[string]any)["template"].(map[string]any)
 		for _, item := range template["spec"].(map[string]any)["containers"].([]any) {
 			container := item.(map[string]any)
 			env, ok := container["env"].([]any)
@@ -105,7 +105,7 @@ func TestClusteredNatsHubListenerConsumerNames(t *testing.T) {
 				m := runClusteredHub(t, args)
 				template := deploymentPodTemplate(t, m, clusteredListenerName)
 				require.Equal(t, row.want, consumerNamesVars(containerEnv(t, podContainer(t, template, "listener"))))
-				require.Equal(t, base, withoutCreatorsConsumerNames(renderedObjects(m), clusteredListenerName),
+				require.Equal(t, base, withoutCreatorsConsumerNames(renderedObjects(m), deploymentType+"::"+clusteredListenerName),
 					"the setting reaches no other container and changes nothing else")
 			})
 		}
@@ -141,7 +141,8 @@ func TestDispatchConsumerNames(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, row.want, consumerNamesVars(appEnv(t, m)), "the app")
 			require.Equal(t, row.want, consumerNamesVars(listenerEnv(t, m)), "the listener")
-			require.Equal(t, base, withoutCreatorsConsumerNames(renderedObjects(m), "example-dispatch", "example-dispatch-listener"),
+			require.Equal(t, base, withoutCreatorsConsumerNames(renderedObjects(m),
+				deploymentType+"::example-dispatch", deploymentType+"::example-dispatch-listener", dispatchMigrateJobType+"::"+dispatchMigrateJobName),
 				"the setting reaches no other container and changes nothing else")
 		})
 	}

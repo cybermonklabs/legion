@@ -1402,7 +1402,7 @@ func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 				}
 			}
 			for _, former := range row.droppedFormer {
-				if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+				if _, err := pool.Exec(ctx, `select pull_request_commit_left($1, $2, $3, $4, now())`,
 					dropped, number, former, t1); err != nil {
 					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
 				}
@@ -1452,7 +1452,7 @@ func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			const number = 541
 			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
-			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
+			if _, err := pool.Exec(ctx, `select pull_request_commit_left($1, $2, $3, null, now())`,
 				dropped, number, formerH0); err != nil {
 				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
 			}
@@ -1497,8 +1497,8 @@ func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
 	write(push)
 
 	if _, err := pool.Exec(ctx, `
-		insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, $2, $3, $4), ($1, $2, $5, $6)
+		select pull_request_commit_left($1, $2, head, event_at, now())
+		from (values ($3::text, $4::timestamptz), ($5, $6)) former(head, event_at)
 	`, dropped, number, formerH0, pushed, formerH3, t0); err != nil {
 		t.Fatalf("store former heads under %s#%d: %v", dropped, number, err)
 	}
@@ -1530,7 +1530,7 @@ func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
 	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
 	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
 
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+	if _, err := pool.Exec(ctx, `select pull_request_commit_left($1, $2, $3, $4, now())`,
 		dropped, number, formerH0, pushed); err != nil {
 		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)
 	}
@@ -1551,7 +1551,9 @@ func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
 func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
-		select repo || '@' || head_sha from pull_request_former_heads where number = $1 order by repo, head_sha`, number)
+		select distinct h.repo || '@' || i.head_sha from pull_request_item_heads i
+		join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number
+		where i.number = $1 and i.left_at is not null order by 1`, number)
 	if err != nil {
 		t.Fatalf("read the former heads of #%d: %v", number, err)
 	}

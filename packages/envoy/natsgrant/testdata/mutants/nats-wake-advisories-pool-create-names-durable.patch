@@ -1,0 +1,16 @@
+# nats-wake-advisories-pool-create-names-durable: the wake-advisories subscriber's create of each consumer of its pool names that consumer as a durable, so the subscriber leaves twelve durables on wake subjects, none of them an enrolled reader.
+# package: ./infra/core/
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/default
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/first-hold
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/containment
+--- a/packages/envoy/infra/core/layout_wake_advisories_live_test.go
++++ b/packages/envoy/infra/core/layout_wake_advisories_live_test.go
+@@ -70,7 +70,7 @@
+ func wakeCreate(t *testing.T, consumer natsgrant.WakeAdvisoriesConsumer, deliver string) []byte {
+ 	t.Helper()
+ 	body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "action": "create", "config": map[string]any{
+-		"name": consumer.Name, "deliver_subject": deliver, "filter_subject": consumer.Filter, "deliver_policy": "new", "ack_policy": "none",
++		"name": consumer.Name, "durable_name": consumer.Name, "deliver_subject": deliver, "filter_subject": consumer.Filter, "deliver_policy": "new", "ack_policy": "none",
+ 		"headers_only": true, "flow_control": true, "idle_heartbeat": int64(5 * time.Second), "inactive_threshold": int64(60 * time.Second),
+ 		"mem_storage": true, "num_replicas": 1,
+ 	}})

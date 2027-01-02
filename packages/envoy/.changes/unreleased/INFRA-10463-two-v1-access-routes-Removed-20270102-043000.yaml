@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves the two reads of `/api/v1` that the secrets broker made. Each answers `410 API_V1_ENDED`. Call each at `/api/v2`, where the answer is the same:
+  - `GET /api/v1/access/person`: `GET /api/v2/access/person`.
+  - `GET /api/v1/projects/{key}/membership`: `GET /api/v2/projects/{key}/membership`.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10463

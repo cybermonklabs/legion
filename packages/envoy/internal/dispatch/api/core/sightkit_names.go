@@ -129,7 +129,6 @@ var (
 	ErrNoAdmittedCaller           = sightkit.ErrNoAdmittedCaller
 	ErrServiceTokenOffItsRoute    = sightkit.ErrServiceTokenOffItsRoute
 	ErrStaleResolution            = sightkit.ErrStaleResolution
-	OwnMessageMarkAtStart         = sightkit.OwnMessageMarkAtStart
 	OwnMessageMarkPrior           = sightkit.OwnMessageMarkPrior
 	PersonCredential              = sightkit.PersonCredential
 	PersonNodeKindsBesideComments = sightkit.PersonNodeKindsBesideComments

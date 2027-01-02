@@ -23,6 +23,7 @@ import (
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -74,7 +75,7 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 
 var ServerMountBrokerReplaysForTest = (*server).mountBrokerReplays
 
-var ServerRelayBrokerRefusalV2ForTest = func(s *server, w http.ResponseWriter, r *http.Request, err error, call apiaccess.BrokerCall) {
+var ServerRelayBrokerRefusalV2ForTest = func(s *server, w http.ResponseWriter, r *http.Request, err error, call brokercall.Call) {
 	apiaccess.Of(s.Server).RelayBrokerRefusalV2(w, r, err, call)
 }
 

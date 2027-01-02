@@ -56,6 +56,9 @@ var ownerRunFunctions = []string{
 	"event_recipients_kept",
 	"events_session_projects_inserted",
 	"file_text_search_items_queue",
+	"github_repository_decision_from_old",
+	"github_repository_decision_to_old",
+	"github_repository_files_clear",
 	"going_request_guard",
 	"going_requests_fill",
 	"going_requests_guard",
@@ -86,6 +89,10 @@ var ownerRunFunctions = []string{
 	"person_nodes_note_tie",
 	"person_nodes_settle",
 	"priority_members_recompute",
+	"pull_request_former_heads_to_items",
+	"pull_request_heads_left_commits",
+	"pull_request_item_heads_same_commit",
+	"pull_request_item_heads_to_former",
 	"refs_grammar_owe_ask_scope",
 	"search_upkeep_artifact_versions_mark",
 	"search_upkeep_artifacts_mark",
@@ -97,6 +104,10 @@ var ownerRunFunctions = []string{
 	"search_upkeep_queue_truncate_refused",
 	"search_upkeep_touch_slots",
 	"search_upkeep_truncated",
+	"user_agents_from_old_table",
+	"user_agents_to_old_tables",
+	"user_ask_snooze_moves_to_threads",
+	"user_threads_snooze_states_old",
 }
 
 var (
