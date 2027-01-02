@@ -6,6 +6,7 @@ work=$(mktemp -d)
 export TMPDIR=$work PYTHONPATH=$here PYTHONDONTWRITEBYTECODE=1
 echo "cpus: $(nproc); kernel: $(uname -r)"; psql "$LEGION_TEST_PG_DSN" -XqAtc 'select version()'
 build() {
+  git cat-file -e "$2^{commit}" 2>/dev/null || git fetch --quiet --depth 1 origin "$2"
   git worktree add --quiet --detach "$work/src-$1" "$2"
   (cd "$work/src-$1/packages/envoy" && go build -ldflags "-X main.buildCommit=$2" -o "$work/$1" ./cmd/dispatch)
   git worktree remove --force "$work/src-$1"
