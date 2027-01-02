@@ -1,5 +1,5 @@
 Fault: a task's working copy is opened at another revision (the clone's default branch head) instead of the revision assigned to that task, so the two tasks no longer run at their distinct assigned revisions.
-Expect: native worktree heads A=.* B=.*, want A=.* B=.*
+Expect: (native worktree heads A=.* B=.*, want A=.* B=.*|the new copy starts at .*, want the named revision)
 diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
 index f3af268c5b0..3f6dc0c3b7e 100644
 --- a/packages/daemon/internal/workspace/provision.go
