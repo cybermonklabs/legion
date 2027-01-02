@@ -6,4 +6,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 5cc2a7f12dabff98b2bbc1018b7eb6aed7723f891bf0d872b4c2beab4fc42592	bazel	//packages/daemon/internal/daemon:composed_review_pass_ci_ok_test	TestComposedWorkflowsLive	review-pass-ci-ok	treatment	-	-
 5cc2a7f12dabff98b2bbc1018b7eb6aed7723f891bf0d872b4c2beab4fc42592	bazel	//packages/daemon/internal/daemon:composed_review_pass_ci_ok_after_merge_test	TestComposedWorkflowsLive	review-pass-ci-ok-after-merge	treatment	-	-
 5cc2a7f12dabff98b2bbc1018b7eb6aed7723f891bf0d872b4c2beab4fc42592	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskReviewerReportDecidesAtBoundHead	-	treatment	-	-
-5cc2a7f12dabff98b2bbc1018b7eb6aed7723f891bf0d872b4c2beab4fc42592	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest	-	treatment	-	-
+5cc2a7f12dabff98b2bbc1018b7eb6aed7723f891bf0d872b4c2beab4fc42592	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest	-	treatment	-	-

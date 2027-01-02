@@ -1,5 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-302732b8bbe420ab2f81981d88bb1d029bed3b727a8fe1f7b1c6a7fdc2cc535d	bazel	//packages/envoy/cmd/dispatch:dispatch_test_shard_24	TestMergeGroupCIAndDispatchResultsAreIndependent	-	treatment	-	-
+302732b8bbe420ab2f81981d88bb1d029bed3b727a8fe1f7b1c6a7fdc2cc535d	bazel	//packages/envoy/cmd/dispatch:dispatch_merge_bot_group_ci_green_test	TestMergeGroupCIAndDispatchResultsAreIndependent	-	treatment	-	-
 302732b8bbe420ab2f81981d88bb1d029bed3b727a8fe1f7b1c6a7fdc2cc535d	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestLegionCIRunAloneDoesNotPassACheck	-	treatment	-	-
 302732b8bbe420ab2f81981d88bb1d029bed3b727a8fe1f7b1c6a7fdc2cc535d	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesAFailedCheck	-	treatment	-	-
 302732b8bbe420ab2f81981d88bb1d029bed3b727a8fe1f7b1c6a7fdc2cc535d	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesACheckWithNoStandingPass	-	treatment	-	-

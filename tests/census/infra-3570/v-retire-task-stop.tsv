@@ -5,8 +5,8 @@ acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//package
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskReleaseRequiresExactPostCloseLaunchProof	-	treatment	-	-
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_3	TestRetiredTaskStopLeavesNativeAttemptRunning	-	treatment	-	-
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_2	TestRetiredTaskStopLeavesFallbackAttemptRunning	-	treatment	-	-
-acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test	TestRetiredTaskStopRefusesWithoutReadingTheBody	-	treatment	-	-
-acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_9	TestTaskStopRemovalKeepsEarlierContractRequests	-	treatment	-	-
+acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_7	TestRetiredTaskStopRefusesWithoutReadingTheBody	-	treatment	-	-
+acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_7	TestTaskStopRemovalKeepsEarlierContractRequests	-	treatment	-	-
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/api:api_test_shard_2	TestRetiredTaskStopLeavesAnIssueWaitingOnAPerson	-	treatment	-	-
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/daemon:daemon_test_shard_61	TestTheFormerStopLeavesTheSelectedDispatchTaskUnchangedBeforeLaunch	-	treatment	-	-
 acc45e87a29ea54bf5ff5205c0aee80ee7d86561fd76b592662b260902f59ab7	bazel	//packages/daemon/internal/daemon:daemon_test_shard_61	TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch	-	treatment	-	-

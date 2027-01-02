@@ -1,7 +1,7 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 ee134d0b36ffe18223073da30ebee5cbed6628bc6b4e9fded6bd08e4172800c1	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject	-	treatment	-	-
 ee134d0b36ffe18223073da30ebee5cbed6628bc6b4e9fded6bd08e4172800c1	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal	-	treatment	-	-
-ee134d0b36ffe18223073da30ebee5cbed6628bc6b4e9fded6bd08e4172800c1	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
+ee134d0b36ffe18223073da30ebee5cbed6628bc6b4e9fded6bd08e4172800c1	bazel	//packages/envoy/internal/dispatch/api/tests/asks:child_views_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
 ee134d0b36ffe18223073da30ebee5cbed6628bc6b4e9fded6bd08e4172800c1	bazel	//packages/daemon/internal/daemon:daemon_test_shard_31	TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession	-	treatment	-	-
 ee134d0b36ffe18223073da30ebee5cbed6628bc6b4e9fded6bd08e4172800c1	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test	TestComposedWorkflowsLive	child-wait-defaults	treatment	-	-
 ee134d0b36ffe18223073da30ebee5cbed6628bc6b4e9fded6bd08e4172800c1	bazel	//packages/daemon/internal/daemon:daemon_test_shard_31	TestAParentKeepsItsOnlySlotAndGrantAcrossItsArchitectsChildWait	-	treatment	-	-
