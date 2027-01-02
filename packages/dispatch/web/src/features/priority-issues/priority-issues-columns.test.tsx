@@ -33,7 +33,7 @@ function actions(canReorder: boolean): PriorityIssueRowActions {
   };
 }
 
-test("the drag handle tells, on hover and to a screen reader, what a new order changes", () => {
+test("the drag handle says, on hover, that the order is the board rank", () => {
   render(
     <PriorityIssueRowActionsContext.Provider value={actions(true)}>
       <OrderCell item={ITEM} />
@@ -43,7 +43,5 @@ test("the drag handle tells, on hover and to a screen reader, what a new order c
   const handle = screen.getByRole("button", {
     name: "Move #1 CORE-1 First priority: drag it, or press the up and down arrows",
   });
-  expect(handle.getAttribute("title")).toBe(
-    "The order steers the agents only for the issues that block a priority."
-  );
+  expect(handle.getAttribute("title")).toBe("Board rank");
 });

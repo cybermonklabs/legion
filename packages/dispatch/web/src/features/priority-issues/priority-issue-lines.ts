@@ -304,8 +304,8 @@ export const PRIORITY_ISSUE_WORDS = {
   members_more: (count: number) => `and ${count} more`,
   no_members: "No issue does this yet",
   title: "Priority issues",
-  /** The drag handle's tooltip: what a new order changes. */
-  steers: "The order steers the agents only for the issues that block a priority.",
+  /** The drag handle's tooltip: the order it sets. */
+  handle_title: "Board rank",
   holder_since: (at: string) => `Has it since ${at}`,
   not_offered:
     "This Dispatch does not know milestones yet, so the list shows the issues without them.",

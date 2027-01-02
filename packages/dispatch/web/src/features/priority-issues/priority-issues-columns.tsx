@@ -60,7 +60,7 @@ export function OrderCell({ item }: { item: PriorityIssueItem }): ReactNode {
       {actions.canWrite && actions.canReorder ? (
         <DragHandle
           label={`Move ${name}: drag it, or press the up and down arrows`}
-          title={PRIORITY_ISSUE_WORDS.steers}
+          title={PRIORITY_ISSUE_WORDS.handle_title}
           onDragEnd={actions.onDragEnd}
           onDragStart={(event) => {
             event.dataTransfer.setData("text/plain", item.issue.key);
