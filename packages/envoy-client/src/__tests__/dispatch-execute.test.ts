@@ -952,7 +952,7 @@ describe("executeDispatchTool", () => {
         ops: [{ op: "replace", find: "old line", with: "new line" }],
       })
     ).toEqual([
-      `ref ${ask} names an ask on DSP-42; dispatch doc-edit would act on DSP-42 and drop the ask: read it with dispatch read, or name DSP-42 with issue DSP-42`,
+      `ref ${ask} names an ask on DSP-42; dispatch artifact edit would act on DSP-42 and drop the ask: read it with dispatch read, or name DSP-42 with issue DSP-42`,
     ]);
   });
 
