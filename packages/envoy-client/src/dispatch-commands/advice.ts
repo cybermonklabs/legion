@@ -189,7 +189,7 @@ export function renderAdvice(
     const opening = `Stored version ${superseded.version}, superseding version ${superseded.approved_version}, which ${superseded.approved_by} approved.`;
     const parts = [
       superseded.kind === "parent_owner"
-        ? `${opening} That approval is the parent's architect naming the exact versions it covers, so Dispatch never carries it to a later one, whatever this version's text: version ${superseded.version} needs an approval of its own.`
+        ? `${opening} That approval is the parent's architect naming the exact versions it covers, so Dispatch carries it to a later version only over a changed check \`run\` or moved prose, never over restored text: version ${superseded.version} needs an approval of its own.`
         : `${opening} That approval is stale until someone approves version ${superseded.version} or a later write stores ${approvedText} again exactly, with the document still meeting its approval checks. Such a write carries this document's approval alone: another document of the same approval request does not carry with it.`,
     ];
     if (gates.length > 0) {

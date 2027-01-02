@@ -19,6 +19,14 @@
       },
       "type": "array"
     },
+    "kind": {
+      "enum": [
+        "person",
+        "plan_review",
+        "parent_owner"
+      ],
+      "type": "string"
+    },
     "version": {
       "type": "integer"
     }

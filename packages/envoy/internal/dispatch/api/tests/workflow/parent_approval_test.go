@@ -526,9 +526,9 @@ func TestAParentApprovalCarriesOverMovedSpecProseAndNotAChangedRequirement(t *te
 	}
 }
 
-// A parent architect's approval names the versions it covers, so no later version carries it,
-// whatever its text. The write advice says so instead of offering the restore, and it tells the
-// kinds apart by this field.
+// A parent architect's approval names the versions it covers, so a later version carries it only
+// over a changed check run or moved prose, never over restored text. The write advice says so
+// instead of offering the restore, and it tells the kinds apart by this field.
 func TestTheAdviceOfAWriteOverAParentApprovalNamesTheParentOwnerKind(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)

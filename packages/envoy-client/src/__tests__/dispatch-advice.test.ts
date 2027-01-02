@@ -1477,7 +1477,7 @@ describe("a document write that superseded a person's approval", () => {
     );
   });
 
-  test("a parent architect's approval is never carried, so the line offers no restore", async () => {
+  test("a parent architect's approval never carries over restored text, so the line offers no restore", async () => {
     const result = await executeWrite(
       "dispatch_doc_edit",
       editArgs,
@@ -1485,7 +1485,7 @@ describe("a document write that superseded a person's approval", () => {
     );
 
     expect(result.text).toContain(
-      "That approval is the parent's architect naming the exact versions it covers, so Dispatch never carries it to a later one, whatever this version's text: version 15 needs an approval of its own."
+      "That approval is the parent's architect naming the exact versions it covers, so Dispatch carries it to a later version only over a changed check `run` or moved prose, never over restored text: version 15 needs an approval of its own."
     );
     expect(result.text).toEndWith(
       "That architect records it again with `dispatch parent-approve --issue DSP-42 --spec-version 15`, naming every version the approval covers. A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: `dispatch request-approval`."
