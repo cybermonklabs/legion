@@ -340,6 +340,19 @@ func (f *ListFollowers) reach(ctx context.Context, reading *listReading) (first 
 	if !f.await(ctx, func() bool { return reading.reached >= newest.Seq }) {
 		return state.FirstSeq, fmt.Errorf("%w, at %d", errListReaderBehind, newest.Seq)
 	}
+	session := strings.TrimPrefix(newest.Subject, native.SessionListPrefix)
+	var passed bool
+	f.change(func() {
+		if passed = f.reading == reading && f.lists[session].place < newest.Seq; passed {
+			f.forget(session)
+			f.unread[session] = struct{}{}
+			f.lists[session] = keptList{place: newest.Seq, reading: reading}
+		}
+	})
+	if passed {
+		f.logger.Warn("listener did not get the newest list of a session, so it takes each CI event as followed",
+			slog.String("session_id", session), slog.Uint64("log_seq", newest.Seq))
+	}
 	return state.FirstSeq, nil
 }
 
