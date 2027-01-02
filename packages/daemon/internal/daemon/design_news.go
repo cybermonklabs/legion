@@ -330,9 +330,7 @@ func taskClaimBindingTx(ctx context.Context, tx pgx.Tx, token claim.Token) (task
 // legacy start, and for no architect and no merger: a merger's gate-opening notice rides its legacy news-only start
 // (workflow/gate.go openingDelivery). The task workflow owns the worker's step, so a legacy start would duplicate it.
 // The seam queues no start and no message and takes no delivery credit, so the holder's told row stays owed: the worker
-// hears the news at its claim's next start that carries news (a supervise start; a task launch carries none), or when
-// the approval-only sender (INFRA-3570) drains what is still owed. The seam runs before the legacy filters, so a sender
-// behind it judges for itself whether the agent is at rest, stopped or ended.
+// hears the news at its claim's next start that carries news (a supervise start; a task launch carries none).
 func (r *outbox) QueueTaskClaimApprovalNews(ctx context.Context, tx pgx.Tx, holder record.OwedHolder) error {
 	pg.OnCommit(ctx, func() {
 		r.log.Info(newsTaskClaimApprovalLine, "tree", holder.Issue.Tree, "issue", holder.Issue.Key, "role", holder.Role,
