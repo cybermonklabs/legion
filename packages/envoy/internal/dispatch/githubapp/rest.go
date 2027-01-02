@@ -127,13 +127,13 @@ type RequestAttempt struct {
 // turn. A permit that leaves held out lets that wait come after it, before the send, and
 // WithRESTSendBy bounds it. The transport checks each admitted REST attempt against the holds this
 // process has learned since its own reading, and asks the App holds again before the send (the
-// wait above). A refused attempt sends nothing. An
-// admitted attempt may carry the CI repair's charge for it (githubrate.Counter.Admit), its ticket,
-// nil for an unguarded attempt: the transport puts the ticket on that attempt's request context
-// alone (githubrate.WithRepairTicket), so the Counter settles it as it counts the attempt's answer,
-// and each redirect hop takes a permit and a ticket of its own. The transport calls done once for
-// each admitted attempt, when the attempt has ended, after the Counter (WithRateCounter) counted its
-// answer: sent is whether the attempt went out.
+// wait above). A refused attempt sends nothing. An admitted attempt may carry the CI repair's
+// charge for it (githubrate.Counter.Admit), its ticket, nil for an unguarded attempt: the transport
+// puts the ticket on that attempt's request context alone (githubrate.WithRepairTicket), so the
+// Counter settles it as it counts the attempt's answer, and each redirect hop takes a permit and a
+// ticket of its own. The transport calls done once for each admitted attempt, when the attempt has
+// ended, after the Counter (WithRateCounter) counted its answer: sent is whether the attempt went
+// out.
 type RequestPermit func(ctx context.Context, attempt RequestAttempt, held func() error) (done func(sent bool), ticket *githubrate.Ticket, err error)
 
 // WithRESTRequestPermit asks permit to admit each transport attempt on ctx (RequestPermit). The call
