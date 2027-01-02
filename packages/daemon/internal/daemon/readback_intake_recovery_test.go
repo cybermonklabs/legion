@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -126,9 +125,8 @@ func readbackRecovery(t *testing.T, block string) {
 	testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return held.Load() >= 2 || acknowledged() })
 	before := readbackConsumer(t, r)
 	if before.Delivered.Stream < stream || before.AckFloor.Stream >= stream || r.processed(stored.ID) || record.GateOpen(r.gate(key)) {
-		t.Fatalf("while the %s read was held, event %d was acknowledged or applied after %d held reads and %d empty lookups: delivered %d, ack floor %d, notice %d, receipt %t, gate %s, kept lines %d",
-			block, stored.ID, held.Load(), emptyLookups.Load(), before.Delivered.Stream, before.AckFloor.Stream, stream, r.processed(stored.ID), gateShown(r.gate(key)),
-			len(r.lines(intake.DispatchNoticeOwedLine, nil)))
+		t.Fatalf("while the %s read was held, event %d was acknowledged or applied after %d held reads and %d empty lookups: delivered %d, ack floor %d, notice %d, receipt %t, gate %s",
+			block, stored.ID, held.Load(), emptyLookups.Load(), before.Delivered.Stream, before.AckFloor.Stream, stream, r.processed(stored.ID), gateShown(r.gate(key)))
 	}
 	if held.Load() < 2 {
 		t.Fatalf("the %s read of event %d was held %d times, want the notice tried at least twice while it was held", block, stored.ID, held.Load())
