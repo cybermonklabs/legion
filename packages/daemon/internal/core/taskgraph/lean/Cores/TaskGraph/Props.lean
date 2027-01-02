@@ -107,15 +107,14 @@ def LaunchNeedsTheIssue (dec : Issue → List Action) : Prop :=
 def ReleaseOnlyWhenEnded (dec : Issue → List Action) : Prop :=
   ∀ i, Distinct i → ∀ s ∈ i.slots, release s ∈ dec i → Ended i s
 
-/-- A close request only for a runnable issue with a selected plan, in no pass that returns work, and
-only when a selected task finished and none is unfinished, or when the caller says that the plan
+/-- A close request only for a runnable issue with a selected plan and no unfinished selected work, in no
+pass that returns work, and only when a selected task finished or the caller says that the plan
 cancelled every task. -/
 def CloseOnlyWhenSettled (dec : Issue → List Action) : Prop :=
   ∀ i, requestClose ∈ dec i →
     i.runnable = true ∧ i.selected = true ∧
-      (i.allTasksCancelled = true ∨
-        (∀ t ∈ i.selectedWork, t.cancelled = true ∨ t.finished = true) ∧
-          ∃ t ∈ i.selectedWork, t.cancelled = false ∧ t.finished = true) ∧
+      ((∀ t ∈ i.selectedWork, t.cancelled = true ∨ t.finished = true) ∧
+        (i.allTasksCancelled = true ∨ ∃ t ∈ i.selectedWork, t.cancelled = false ∧ t.finished = true)) ∧
       ∀ s r, giveBack s r ∉ dec i
 
 /-- At most one action for each slot, and at most one default selection or close request. -/
@@ -136,8 +135,7 @@ inductive SlotWaits (i : Issue) (s : Slot) : Prop where
 inductive CloseWaits (i : Issue) : Prop where
   | notRunnable : i.runnable = false → CloseWaits i
   | notSelected : i.selected = false → CloseWaits i
-  | taskUnfinished : i.allTasksCancelled = false →
-      (∃ t ∈ i.selectedWork, t.cancelled = false ∧ t.finished = false) → CloseWaits i
+  | taskUnfinished : (∃ t ∈ i.selectedWork, t.cancelled = false ∧ t.finished = false) → CloseWaits i
   | noTaskFinished : i.allTasksCancelled = false →
       (∀ t ∈ i.selectedWork, t.cancelled = true) → CloseWaits i
   | workReturns : (∃ s ∈ i.slots, ∃ r, ReturnDue i s r) → CloseWaits i

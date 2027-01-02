@@ -242,16 +242,15 @@ private theorem selectsDefault_iff (i : Issue) :
 
 private def closeDue (i : Issue) : Bool :=
   i.runnable && i.selected && !(i.slots.flatMap (slotActions i)).any (·.kind == .giveBack) &&
-    (i.allTasksCancelled || selectedWorkFinished i.selectedWork)
+    selectedWorkSettled i.selectedWork i.allTasksCancelled
 
 private theorem closeDue_iff (i : Issue) : closeDue i = true ↔
     i.runnable = true ∧ i.selected = true ∧
-      (i.allTasksCancelled = true ∨
-        (∀ t ∈ i.selectedWork, t.cancelled = true ∨ t.finished = true) ∧
-          ∃ t ∈ i.selectedWork, t.cancelled = false ∧ t.finished = true) ∧
+      ((∀ t ∈ i.selectedWork, t.cancelled = true ∨ t.finished = true) ∧
+        (i.allTasksCancelled = true ∨ ∃ t ∈ i.selectedWork, t.cancelled = false ∧ t.finished = true)) ∧
       ¬ ∃ s ∈ i.slots, ∃ r, ReturnDue i s r := by
   rw [← returns_iff]
-  simp only [closeDue, selectedWorkFinished, Bool.and_eq_true, Bool.or_eq_true, List.all_eq_true,
+  simp only [closeDue, selectedWorkSettled, Bool.and_eq_true, Bool.or_eq_true, List.all_eq_true,
     List.any_eq_true (l := i.selectedWork), Bool.not_eq_true', and_assoc]
   grind
 
@@ -438,10 +437,9 @@ private theorem closeWaits_iff (i : Issue) : ¬ closeDue i = true ↔ CloseWaits
     · exact .notSelected hs
     by_cases hb : ∃ s ∈ i.slots, ∃ r, ReturnDue i s r
     · exact .workReturns hb
-    have hc : i.allTasksCancelled = false := by grind
     by_cases hu : ∃ t ∈ i.selectedWork, t.cancelled = false ∧ t.finished = false
-    · exact .taskUnfinished hc hu
-    · exact .noTaskFinished hc (by grind)
+    · exact .taskUnfinished hu
+    · exact .noTaskFinished (by grind) (by grind)
   · intro h
     cases h with
     | workReturns h => exact fun h' => h'.2.2.2 h

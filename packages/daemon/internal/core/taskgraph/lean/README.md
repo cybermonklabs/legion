@@ -48,7 +48,8 @@ A failed CI check waits for no member.
 - `releaseOnlyWhenEnded`: a slot is released only when its work is over.
 
 - `closeOnlyWhenSettled`: a close request needs a runnable issue with a selected plan.
-  It also needs the caller's word that the plan cancelled every task, or a finished task that is not cancelled and no task that is neither finished nor cancelled.
+  It also needs each selected task, and each merger still at work, to be finished or cancelled.
+  At least one of them must be finished and not cancelled, or the caller must say that the plan cancelled every task.
   A pass that gives failed work back requests no close.
 
 - `slotActsOrWaits`: unless the default selection is due, each slot is launched, is released, gets its failed work back, or waits for a reason in `SlotWaits`, which names the fields that hold it.

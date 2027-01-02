@@ -1,6 +1,6 @@
 import Cores.TaskGraph.Faults.Loop
 
-/-! Planted fault: `selectedWorkFinished` starts from `finished := true`, so a plan in which nothing finished
+/-! Planted fault: `selectedWorkSettled` starts from `settled := true`, so a plan in which nothing finished
 closes its issue. -/
 
 namespace TaskGraph.Faults.ClosesWithNoResult

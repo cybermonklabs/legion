@@ -1,6 +1,6 @@
 import Cores.TaskGraph.Faults.Loop
 
-/-! Planted fault: `selectedWorkFinished` passes over an unfinished task with `continue` in place of
+/-! Planted fault: `selectedWorkSettled` passes over an unfinished task with `continue` in place of
 `return false`, so the first finished task closes the issue. -/
 
 namespace TaskGraph.Faults.ClosesUnfinished

@@ -143,8 +143,8 @@ def slotActions (issue : Issue) (slot : Slot) : List Action :=
         [{ kind := .launch, task := slot.key, attempt := slot.attempt }]
       else []
 
-def selectedWorkFinished (tasks : List TaskSettlement) : Bool :=
-  tasks.all (fun task => task.cancelled || task.finished) && tasks.any (!·.cancelled)
+def selectedWorkSettled (tasks : List TaskSettlement) (allCancelled : Bool) : Bool :=
+  tasks.all (fun task => task.cancelled || task.finished) && (allCancelled || tasks.any (!·.cancelled))
 
 def Decide (issue : Issue) : List Action :=
   if issue.runnable && issue.admitted && !issue.selected && !issue.defaultBlocked then
@@ -153,7 +153,7 @@ def Decide (issue : Issue) : List Action :=
     let actions := issue.slots.flatMap (slotActions issue)
     actions ++
       if issue.runnable && issue.selected && !actions.any (·.kind == .giveBack) &&
-          (issue.allTasksCancelled || selectedWorkFinished issue.selectedWork) then
+          selectedWorkSettled issue.selectedWork issue.allTasksCancelled then
         [{ kind := .requestClose }]
       else []
 

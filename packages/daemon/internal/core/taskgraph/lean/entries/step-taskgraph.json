@@ -7,6 +7,7 @@
   "lean": {
     "modules": [
       "Cores.TaskGraph.Proofs",
+      "Cores.TaskGraph.Faults.ClosesCancelledPlanEarly",
       "Cores.TaskGraph.Faults.ClosesOnlyAlone",
       "Cores.TaskGraph.Faults.ClosesUnfinished",
       "Cores.TaskGraph.Faults.ClosesWhileReturning",
@@ -101,6 +102,16 @@
     }
   ],
   "faults": [
+    {
+      "id": "lean-closes-cancelled-plan-early",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ClosesCancelledPlanEarly",
+      "refutes": "TaskGraph.closeOnlyWhenSettled",
+      "witness": "TaskGraph.Faults.ClosesCancelledPlanEarly.breaks_closeOnlyWhenSettled",
+      "test": "TestLean/Faults.ClosesCancelledPlanEarly.breaks_closeOnlyWhenSettled",
+      "valid": "TaskGraph.Faults.ClosesCancelledPlanEarly.valid",
+      "valid_test": "TestLean/Faults.ClosesCancelledPlanEarly.valid"
+    },
     {
       "id": "lean-closes-only-alone",
       "kind": "lean",
