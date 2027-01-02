@@ -18,6 +18,7 @@ Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. St
 - It has: the setting; `ENVOY_LOGIN_DATABASE_ID` may be missing with it, and the copy then warns with the id that it found; look 2 passes where the answer names no database; a log line at the start; two rows and a section in the guide; the fragment; one live test with the real program, `TestTheProgramJoinsWithoutCipher`.
 - The program waits for its tables and starts after `envoy-login migrate`: that half of `TestTheCommandMakesTheTables` is in the live test, since only the whole program shows it.
 - Red variants: `wip-alone-nocipher-red1` (the setting does nothing) and `wip-alone-nocipher-red2` (look 2 lets a broker without an id pass, and does not compare with the copy's own database; a wrong word in the setting is taken; the guide lacks the row).
+- Red at the base `81c4b37fbe2a` without this change, for part 6's builder: `TestTheGuideListsEachSettingOfTheProgram` (`BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` is in neither list of the guide) and `//docs/site:broker_reference_test` (`broker-refgen` doesn't look for a setting's name in `settingsfields`, where `BROKER_NATS_PATH_POOL_SIZE` is now).
 - To move it to another base: `alone/p13/a.py <unpacked base> <new directory>` writes every file anew, and stops where a text is not there once.
 
 ## Left for when part 7 B has a branch
@@ -30,7 +31,7 @@ Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. St
 
 ## Four review points of part 2, for its next join
 
-- Branch `legion/INFRA-9351.wip-p2next`: the merge of `d30a11a749cb` and `e0e1af54f6bd` is `fc4f3dbca9d424faf52b215445f829fcec2630e2`, the four points are `251de3f676891581a3e33dd65d5dd14e7ddbc188`, and the three points of the approval are `e569947f2a1af10a970494b6f271b0d6874681ff`.
+- Branch `legion/INFRA-9351.wip-p2next`: the merge of `d30a11a749cb` and `e0e1af54f6bd` is `fc4f3dbca9d424faf52b215445f829fcec2630e2`, the four points are `251de3f676891581a3e33dd65d5dd14e7ddbc188`, and the three points of the approval are `e569947f2a1af10a970494b6f271b0d6874681ff`. The newest head is `3a54e28e38bbced3278106e06d41a847918181b1`: without it the live tests of `cmd/cipherd` don't compile. Its run on 2 January has the title "part 2, what waits for the next join".
 - Red variant: `legion/INFRA-9351.wip-p2redC` (the broker's old text).
 - `NewLoginReader` then needs a `ciphertoken.ContextAccount`. `*AccountToken` and `*GoogleAccount` are one, so `internal/envoylogin` compiles as it is.
 
