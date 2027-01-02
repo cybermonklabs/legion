@@ -620,7 +620,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 		w.brief.twin + "/" + w.brief.slug,
 	}}.Encode()
 	several := "the references to " + w.chain.name + ", its targets, the spec's questions and " + w.brief.name + ", read together"
-	add(several, "GET /api/v1/reference-reads", "/api/v1/reference-reads?"+members, true)
 	add(several, "GET /api/v2/reference-reads", "/api/v2/reference-reads?"+members, true)
 	add("the spec's asks", "GET /api/v2/asks", "/api/v2/asks?"+url.Values{"source": {"artifact:" + w.spec.id}}.Encode(), false)
 	for _, word := range []string{readBackEarlierWord, readBackLaterWord} {

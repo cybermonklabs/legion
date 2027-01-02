@@ -213,7 +213,7 @@ func TestARealReadWaitingOnALockEndsAtTheDefault(t *testing.T) {
 	}{
 		{"the v2 references read of an issue", "/api/v2/issues/" + key + "/references"},
 		{"the messages read at a past time", "/api/v1/issues/" + key + "/messages?as_of=" + url.QueryEscape(asOf)},
-		{"a read of several records", apitest.ReferenceReadsOf("v2", "/api/v1/issues/"+key+"/summary")},
+		{"a read of several records", apitest.ReferenceReadsOf("/api/v1/issues/" + key + "/summary")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holdReadLocks(t, database)

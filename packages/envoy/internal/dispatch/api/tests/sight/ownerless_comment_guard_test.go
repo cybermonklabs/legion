@@ -722,29 +722,27 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T, readers 
 		for _, control := range thread.controls {
 			reads, words = append(reads, "/api/v1/comments/"+control.id), append(words, control.marker)
 		}
-		for _, version := range []string{"v1", "v2"} {
-			step := "the read of several records on /api/" + version + " as " + reader.name
-			several := readTreesAs(thread.handler, apitest.ReferenceReadsOf(version, reads...), reader.request)
-			requireNoOwnerlessText(t, step, several)
-			members := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, several).Items
-			statuses := make([]int, len(members))
-			for index, member := range members {
-				statuses[index] = member.Status
+		step := "the read of several records as " + reader.name
+		several := readTreesAs(thread.handler, apitest.ReferenceReadsOf(reads...), reader.request)
+		requireNoOwnerlessText(t, step, several)
+		members := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, several).Items
+		statuses := make([]int, len(members))
+		for index, member := range members {
+			statuses[index] = member.Status
+		}
+		want := []int{http.StatusForbidden, http.StatusNotFound, http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK}
+		if several.Code != http.StatusOK || !slices.Equal(statuses, want) {
+			t.Errorf("%s: status=%d body=%s, want its members answered %v", step, several.Code, several.Body.String(), want)
+			continue
+		}
+		for index, word := range words {
+			if !strings.Contains(string(members[index].Body), word) {
+				t.Errorf("%s: the member %s answered %s, want it holding %s", step, reads[index], members[index].Body, word)
 			}
-			want := []int{http.StatusForbidden, http.StatusNotFound, http.StatusOK, http.StatusOK, http.StatusOK, http.StatusOK}
-			if several.Code != http.StatusOK || !slices.Equal(statuses, want) {
-				t.Errorf("%s: status=%d body=%s, want its members answered %v", step, several.Code, several.Body.String(), want)
-				continue
-			}
-			for index, word := range words {
-				if !strings.Contains(string(members[index].Body), word) {
-					t.Errorf("%s: the member %s answered %s, want it holding %s", step, reads[index], members[index].Body, word)
-				}
-			}
-			var gone displaymodel.ReferenceTargets
-			if err := json.Unmarshal(members[2].Body, &gone); err != nil || len(gone.Targets) != 1 || !gone.Targets[0].Gone {
-				t.Errorf("%s: its names read answered %s (%v), want the post gone", step, members[2].Body, err)
-			}
+		}
+		var gone displaymodel.ReferenceTargets
+		if err := json.Unmarshal(members[2].Body, &gone); err != nil || len(gone.Targets) != 1 || !gone.Targets[0].Gone {
+			t.Errorf("%s: its names read answered %s (%v), want the post gone", step, members[2].Body, err)
 		}
 	}
 }

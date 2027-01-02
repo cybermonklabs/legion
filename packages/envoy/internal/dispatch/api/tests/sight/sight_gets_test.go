@@ -399,7 +399,7 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	if taken(response) {
 		got = response.Body.String()
 	}
-	if strings.HasSuffix(route.Pattern, "/reference-reads") {
+	if route.Pattern == "/api/v2/reference-reads" {
 		whole, got = g.pastClosedReads(reader, whole, got)
 	}
 	held, lacks := g.missing(call, whole, got, reader.seesHidden())

@@ -92,7 +92,7 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken
 		case token.Cut != "" && read.AsOf != core.AsOfAnswersForTest && name != access.AsOfCallerRowForTest && name != requestkit.AsOfCallerV2RowForTest &&
-			name != requestkit.AsOfMemberReadsRowForTest && name != requestkit.AsOfMemberReadsV2RowForTest:
+			name != requestkit.AsOfMemberReadsRowForTest:
 			return contracts.DispatchAsOfTokenNotServed
 		case read.RefuseReadOnly:
 			return contracts.DispatchReadOnlyToken

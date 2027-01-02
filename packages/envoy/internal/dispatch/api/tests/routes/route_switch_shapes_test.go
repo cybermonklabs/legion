@@ -255,7 +255,7 @@ func (rig *switchRig) referenceReadsAnswerAsTheAddress(t *testing.T, handler htt
 	}
 	reads := map[string]int{open: http.StatusOK, hidden: http.StatusNotFound, "/api/v2/comments/" + uuid.NewString(): http.StatusNotFound}
 	targets := slices.Sorted(maps.Keys(reads))
-	several := read(apitest.ReferenceReadsOf("v2", targets...))
+	several := read(apitest.ReferenceReadsOf(targets...))
 	if several.Code != http.StatusOK {
 		t.Fatalf("the reads of several comments: answered %d %s", several.Code, several.Body.String())
 	}

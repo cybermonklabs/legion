@@ -57,7 +57,6 @@ var sightHeavyRows = map[string]int{
 	"GET /api/v1/messages/{id}":               8,
 	"GET /api/v1/messages/{id}/history":       1,
 	"GET /api/v1/openapi":                     10,
-	"GET /api/v1/reference-reads":             7,
 	"GET /api/v1/reference-rows":              1,
 	"GET /api/v1/references":                  9,
 }

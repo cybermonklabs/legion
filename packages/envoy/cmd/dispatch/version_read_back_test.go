@@ -1045,7 +1045,6 @@ func TestPastVersionTreesDifferAcrossBuildsOnlyByTheOrdinaryBlocksIDsAndTheCompr
 var gainedVary = map[string]string{
 	"GET /api/v1/issues/{key}/results": "Dispatch-Check-Applicability",
 	"GET /api/v2/issues/{key}/checks":  "Dispatch-Check-Applicability",
-	"GET /api/v1/reference-reads":      "Dispatch-Asks",
 	"GET /api/v2/reference-reads":      "Dispatch-Asks",
 }
 

@@ -130,7 +130,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		}
 		calls = append(calls, apitest.SightCall{Target: path + "?" + query, Sent: values})
 	}
-	if strings.HasSuffix(route.Pattern, "/reference-reads") && route.Version == core.ApiV2ForTest {
+	if route.Pattern == "/api/v2/reference-reads" {
 		for _, single := range []struct{ read, value string }{
 			{"/api/v2/asks/", of.Ask},
 			{"/api/v2/asks?source=ask:", of.Ask},
@@ -199,7 +199,7 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			return []string{"version_from=1&version_to=2"}
 		}
 		return []string{"version_from=1&version_to=2", "from=1&to=2"}
-	case strings.HasSuffix(pattern, "/reference-reads"):
+	case pattern == "/api/v2/reference-reads":
 		return []string{url.Values{"read": {"/api/v1/comments/" + of.Comment, "/api/v1/issues/" + of.Issue + "/summary"}}.Encode()}
 	case strings.HasSuffix(pattern, "/reference-rows"), strings.HasSuffix(pattern, "/reference-row-count"):
 		return []string{apitest.ReferenceRowsQuery("dispatch://"+of.Issue, "header").Encode()}

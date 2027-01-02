@@ -17,8 +17,6 @@ const AsOfCallerV2RowForTest = AsOfCallerV2Row
 
 const AsOfMemberReadsRowForTest = AsOfMemberReadsRow
 
-const AsOfMemberReadsV2RowForTest = AsOfMemberReadsV2Row
-
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
 	W        io.Writer

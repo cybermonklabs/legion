@@ -1025,8 +1025,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
  * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
- * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
- * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
+ * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`,
+ * `GET /api/v2/reference-reads` and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
  * `GET /api/v2/me` name the cut; the caller-introspection routes, `GET /api/v2/openapi` and
  * `GET /api/v2/me/invocations/{id}`, answer with no cut.

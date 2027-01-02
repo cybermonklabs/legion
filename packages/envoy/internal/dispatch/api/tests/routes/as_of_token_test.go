@@ -173,7 +173,7 @@ func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string
 		return cutLacksAScope
 	case entry.AsOf == core.AsOfAnswersForTest:
 		return cutAnswersAsOf
-	case name == requestkit.AsOfMemberReadsRowForTest || name == requestkit.AsOfMemberReadsV2RowForTest:
+	case name == requestkit.AsOfMemberReadsRowForTest:
 		return cutReadsOfAMember
 	case route.CallerIntrospection:
 		return cutAnswersThePresent

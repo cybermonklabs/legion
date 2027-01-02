@@ -89,16 +89,15 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	if got := core.V2AsOfForTest(entry); got != entry {
 		t.Errorf("v2AsOf(%+v) = %+v, want the member-reads class unchanged", entry, got)
 	}
-	for _, name := range []string{requestkit.AsOfMemberReadsRowForTest, requestkit.AsOfMemberReadsV2RowForTest} {
-		route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: strings.TrimPrefix(name, "GET "), Read: entry}})
-		if refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route}); len(refusals) != 0 {
-			t.Fatalf("%s without an AtACut was refused: %v", name, refusals)
-		}
-		route.Read.AtACut = "At a cut the route answers the present."
-		refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route})
-		if len(refusals) != 1 || !strings.Contains(refusals[0], name+": ") || !strings.Contains(refusals[0], "AtACut") {
-			t.Errorf("%s with an AtACut was refused %v, want one refusal naming the row and AtACut", name, refusals)
-		}
+	name := requestkit.AsOfMemberReadsRowForTest
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: strings.TrimPrefix(name, "GET "), Read: entry}})
+	if refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route}); len(refusals) != 0 {
+		t.Fatalf("%s without an AtACut was refused: %v", name, refusals)
+	}
+	route.Read.AtACut = "At a cut the route answers the present."
+	refusals := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route})
+	if len(refusals) != 1 || !strings.Contains(refusals[0], name+": ") || !strings.Contains(refusals[0], "AtACut") {
+		t.Errorf("%s with an AtACut was refused %v, want one refusal naming the row and AtACut", name, refusals)
 	}
 }
 

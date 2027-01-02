@@ -89,8 +89,8 @@ func readClassRefusals(routes []core.ApiRoute) []string {
 				refused = append(refused, name+": its read class's AsOf is asOfCaller, which only "+apiaccess.AsOfCallerRow+" and "+apirequestkit.AsOfCallerV2Row+" may hold: the route would answer a read-only token's cut with the present")
 			}
 		case routing.AsOfMemberReads:
-			if !apirequestkit.AsOfMemberReadsRows(name) {
-				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+apirequestkit.AsOfMemberReadsRow+" and "+apirequestkit.AsOfMemberReadsV2Row+" may hold: the route must leave each single read to answer a read-only token's cut")
+			if name != apirequestkit.AsOfMemberReadsRow {
+				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+apirequestkit.AsOfMemberReadsRow+" may hold: the route must leave each single read to answer a read-only token's cut")
 			}
 		case routing.AsOfUnset:
 			refused = append(refused, name+": a GET route whose read class leaves AsOf unset")

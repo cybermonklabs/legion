@@ -214,7 +214,7 @@ func TestTheMapOfADocumentReadsTheAccessAndTheRowsInOneStatement(t *testing.T) {
 			for _, document := range documents {
 				reads.Add("read", questionMapTarget("artifact", document))
 			}
-			return "/api/v1/reference-reads?" + reads.Encode()
+			return "/api/v2/reference-reads?" + reads.Encode()
 		}},
 	} {
 		t.Run(read.name, func(t *testing.T) {

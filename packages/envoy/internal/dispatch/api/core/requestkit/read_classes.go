@@ -2,12 +2,7 @@ package requestkit
 
 const AsOfCallerV2Row = "GET /api/v2/me"
 
-const AsOfMemberReadsRow = "GET /api/v1/reference-reads"
-const AsOfMemberReadsV2Row = "GET /api/v2/reference-reads"
-
-func AsOfMemberReadsRows(name string) bool {
-	return name == AsOfMemberReadsRow || name == AsOfMemberReadsV2Row
-}
+const AsOfMemberReadsRow = "GET /api/v2/reference-reads"
 
 func CallerIntrospectionRoutes(name string) bool {
 	switch name {

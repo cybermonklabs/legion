@@ -6,6 +6,6 @@ import (
 	"net/url"
 )
 
-func ReferenceReadsOf(version string, reads ...string) string {
-	return "/api/" + version + "/reference-reads?" + url.Values{"read": reads}.Encode()
+func ReferenceReadsOf(reads ...string) string {
+	return "/api/v2/reference-reads?" + url.Values{"read": reads}.Encode()
 }

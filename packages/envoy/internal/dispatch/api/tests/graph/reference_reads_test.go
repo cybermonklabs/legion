@@ -93,7 +93,7 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		return "/api/v1/reference-targets?" + url.Values{"ref": {address}}.Encode()
 	}
 
-	v1Reads := []string{
+	reads := []string{
 		"/api/v1/agents/" + apitest.AgentSession + "/artifacts/" + agentFile,
 		"/api/v1/projects/CORE/architecture",
 		"/api/v1/asks/" + ask,
@@ -133,42 +133,39 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		{"/api/v2/issues/CORE-999999", http.StatusNotFound},
 		{"/api/v2/comments/" + comment.ID + "?undeclared=1", http.StatusBadRequest},
 	}
-	bothReads := slices.Clone(v1Reads)
 	for _, v2 := range v2Reads {
 		if single := testserver.ListRead(t, handler, v2.read, apitest.ListReadOptions{Trees: true}); single.Code != v2.status {
 			t.Fatalf("%s alone answered status=%d body=%s, want %d", v2.read, single.Code, single.Body.String(), v2.status)
 		}
-		bothReads = append(bothReads, v2.read)
+		reads = append(reads, v2.read)
 	}
-	for version, reads := range map[string][]string{"v1": v1Reads, "v2": bothReads} {
-		response := testserver.ListRead(t, handler, apitest.ReferenceReadsOf(version, reads...), apitest.ListReadOptions{Trees: true})
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: the read of several records answered status=%d body=%s", version, response.Code, response.Body.String())
+	response := testserver.ListRead(t, handler, apitest.ReferenceReadsOf(reads...), apitest.ListReadOptions{Trees: true})
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read of several records answered status=%d body=%s", response.Code, response.Body.String())
+	}
+	for _, withdrawn := range []string{deletedCommentText, deletedMessageText} {
+		if strings.Contains(response.Body.String(), withdrawn) {
+			t.Errorf("the answer holds %q, the text of a deleted post", withdrawn)
 		}
-		for _, withdrawn := range []string{deletedCommentText, deletedMessageText} {
-			if strings.Contains(response.Body.String(), withdrawn) {
-				t.Errorf("%s: the answer holds %q, the text of a deleted post", version, withdrawn)
-			}
+	}
+	answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
+	if answer.Total != len(reads) || len(answer.Items) != len(reads) {
+		t.Fatalf("the answer holds %d of %d members, want one per read: %s", len(answer.Items), answer.Total, response.Body.String())
+	}
+	for index, read := range reads {
+		member := answer.Items[index]
+		single := testserver.ListRead(t, handler, read, apitest.ListReadOptions{Trees: true})
+		if member.Read != read {
+			t.Errorf("member %d names %q, want the read as it was written, %q", index, member.Read, read)
 		}
-		answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
-		if answer.Total != len(reads) || len(answer.Items) != len(reads) {
-			t.Fatalf("%s: the answer holds %d of %d members, want one per read: %s", version, len(answer.Items), answer.Total, response.Body.String())
+		if member.Status != single.Code {
+			t.Errorf("%s answered status %d in the read of several, and %d alone", read, member.Status, single.Code)
 		}
-		for index, read := range reads {
-			member := answer.Items[index]
-			single := testserver.ListRead(t, handler, read, apitest.ListReadOptions{Trees: true})
-			if member.Read != read {
-				t.Errorf("%s: member %d names %q, want the read as it was written, %q", version, index, member.Read, read)
-			}
-			if member.Status != single.Code {
-				t.Errorf("%s: %s answered status %d in the read of several, and %d alone", version, read, member.Status, single.Code)
-			}
-			if got, want := withoutStatementTime(compactJSON(t, member.Body)), withoutStatementTime(compactJSON(t, single.Body.Bytes())); got != want {
-				t.Errorf("%s: %s answered\n%s\nin the read of several, and alone\n%s", version, read, got, want)
-			}
-			if got, want := member.RetryAfter, single.Header().Get("Retry-After"); got != want {
-				t.Errorf("%s: %s carried Retry-After %q in the read of several, and %q alone", version, read, got, want)
-			}
+		if got, want := withoutStatementTime(compactJSON(t, member.Body)), withoutStatementTime(compactJSON(t, single.Body.Bytes())); got != want {
+			t.Errorf("%s answered\n%s\nin the read of several, and alone\n%s", read, got, want)
+		}
+		if got, want := member.RetryAfter, single.Header().Get("Retry-After"); got != want {
+			t.Errorf("%s carried Retry-After %q in the read of several, and %q alone", read, got, want)
 		}
 	}
 }
@@ -183,75 +180,56 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		"/api/v1/issues/" + issue.Key,
 		"/api/v2/issues/" + issue.Key + "/summary",
 		"/api/v1/issues/../issues/" + issue.Key + "/summary",
+		strings.TrimPrefix(summary, "/"),
 		"https://dispatch.internal.example" + summary,
-		apitest.ReferenceReadsOf("v1", summary),
-		apitest.ReferenceReadsOf("v2", summary),
-	}
-	refusedByV2 := append(slices.Clone(refused),
+		apitest.ReferenceReadsOf(summary),
 		"/api/v2/issues",
-		"/api/v2/issues/../issues/"+issue.Key,
-		"https://dispatch.internal.example/api/v2/issues/"+issue.Key,
+		"/api/v2/issues/../issues/" + issue.Key,
+		"https://dispatch.internal.example/api/v2/issues/" + issue.Key,
 		"/api/v2/asks",
 		"/api/v2/asks?state=open",
 		"/api/v2/asks?source=",
-		"/api/v2/agents/"+apitest.AgentSession+"/artifacts",
-		"/api/v2/agents/"+apitest.AgentSession+"/artifacts?slug=",
+		"/api/v2/agents/" + apitest.AgentSession + "/artifacts",
+		"/api/v2/agents/" + apitest.AgentSession + "/artifacts?slug=",
 		"/api/v2/projects/CORE/artifacts",
 		"/api/v2/projects/CORE/artifacts?slug=design-notes",
 		"/api/v2/projects/CORE/artifacts?issue=none",
 		"/api/v2/projects/CORE/artifacts?issue=none&slug=",
-		"/api/v2/projects/CORE/artifacts?issue="+issue.Key+"&slug=spec",
-		"/api/v2/projects/CORE/artifacts?issue=none&issue="+issue.Key+"&slug=spec",
-	)
-	for _, mount := range []struct {
-		version string
-		taken   string
-		refused []string
-		named   []string
-	}{
-		{"v1", summary, append(slices.Clone(refused), "/api/v2/issues/"+issue.Key), graph.ReferenceReadRoutes},
-		{"v2", "/api/v2/issues/" + issue.Key, refusedByV2, slices.Concat(graph.ReferenceReadRoutes, graph.ReferenceReadNames())},
-	} {
-		response := testserver.ListRead(t, handler, apitest.ReferenceReadsOf(mount.version, append([]string{mount.taken}, mount.refused...)...), apitest.ListReadOptions{})
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: the read answered status=%d body=%s", mount.version, response.Code, response.Body.String())
+		"/api/v2/projects/CORE/artifacts?issue=" + issue.Key + "&slug=spec",
+		"/api/v2/projects/CORE/artifacts?issue=none&issue=" + issue.Key + "&slug=spec",
+	}
+	taken := "/api/v2/issues/" + issue.Key
+	response := testserver.ListRead(t, handler, apitest.ReferenceReadsOf(append([]string{taken}, refused...)...), apitest.ListReadOptions{})
+	if response.Code != http.StatusOK {
+		t.Fatalf("the read answered status=%d body=%s", response.Code, response.Body.String())
+	}
+	answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
+	if len(answer.Items) != len(refused)+1 {
+		t.Fatalf("the answer holds %d members, want %d: %s", len(answer.Items), len(refused)+1, response.Body.String())
+	}
+	if answer.Items[0].Status != http.StatusOK {
+		t.Errorf("%s beside the refused reads answered %d %s, want 200", taken, answer.Items[0].Status, answer.Items[0].Body)
+	}
+	for index, read := range refused {
+		member := answer.Items[index+1]
+		var body struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
 		}
-		answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
-		if len(answer.Items) != len(mount.refused)+1 {
-			t.Fatalf("%s: the answer holds %d members, want %d: %s", mount.version, len(answer.Items), len(mount.refused)+1, response.Body.String())
+		if err := json.Unmarshal(member.Body, &body); err != nil {
+			t.Fatalf("%q answered no error body: %s", read, member.Body)
 		}
-		if answer.Items[0].Status != http.StatusOK {
-			t.Errorf("%s: %s beside the refused reads answered %d %s, want 200", mount.version, mount.taken, answer.Items[0].Status, answer.Items[0].Body)
+		if member.Status != http.StatusBadRequest || body.Code != "INVALID_QUERY" {
+			t.Errorf("%q answered %d %s, want 400 INVALID_QUERY", read, member.Status, member.Body)
 		}
-		for index, read := range mount.refused {
-			member := answer.Items[index+1]
-			var body struct {
-				Code   string `json:"code"`
-				Error  string `json:"error"`
-				Detail string `json:"detail"`
-			}
-			if err := json.Unmarshal(member.Body, &body); err != nil {
-				t.Fatalf("%s: %q answered no error body: %s", mount.version, read, member.Body)
-			}
-			if member.Status != http.StatusBadRequest || body.Code != "INVALID_QUERY" {
-				t.Errorf("%s: %q answered %d %s, want 400 INVALID_QUERY", mount.version, read, member.Status, member.Body)
-			}
-			said := body.Error
-			if mount.version == "v2" {
-				said = body.Detail
-			}
-			for _, name := range mount.named {
-				if !strings.Contains(said, name) {
-					t.Errorf("%s: the refusal of %q does not name %s: %s", mount.version, read, name, member.Body)
-				}
-			}
-			if mount.version == "v1" && !strings.HasSuffix(said, ", by its path under /api/v1 and its query") {
-				t.Errorf("v1: the refusal of %q reads %q, want the reads under /api/v1 alone", read, said)
+		for _, name := range slices.Concat(graph.ReferenceReadRoutes, graph.ReferenceReadNames()) {
+			if !strings.Contains(body.Detail, name) {
+				t.Errorf("the refusal of %q does not name %s: %s", read, name, member.Body)
 			}
 		}
 	}
 
-	if none := testserver.ListRead(t, handler, "/api/v1/reference-reads", apitest.ListReadOptions{}); none.Code != http.StatusBadRequest ||
+	if none := testserver.ListRead(t, handler, "/api/v2/reference-reads", apitest.ListReadOptions{}); none.Code != http.StatusBadRequest ||
 		apitest.DecodeBody[apitest.RefusalAnswer](t, none).Code != "INVALID_QUERY" {
 		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
 	}
@@ -259,7 +237,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	for index := range past {
 		past[index] = summary
 	}
-	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf("v1", past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
+	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf(past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
 		apitest.DecodeBody[apitest.RefusalAnswer](t, over).Code != "CAP_EXCEEDED" {
 		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
 	}
@@ -288,32 +266,29 @@ func TestAReadOfSeveralRecordsNamesTheRoutesOfItsReadsOnItsLine(t *testing.T) {
 		return apitest.RequestLineSince(t, logged, before, http.MethodGet, route), response
 	}
 	for _, outer := range []struct {
-		version  string
 		page     string
 		statuses []int
 		routes   string
 	}{
-		{"v1", "", []int{http.StatusOK, http.StatusBadRequest, http.StatusBadRequest, http.StatusOK},
-			"/api/v1/comments/{id}=2,unmatched=2"},
-		{"v2", "", []int{http.StatusOK, http.StatusOK, http.StatusBadRequest, http.StatusOK},
+		{"", []int{http.StatusOK, http.StatusOK, http.StatusBadRequest, http.StatusOK},
 			"/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1"},
-		{"v2", "&limit=2&offset=2", []int{http.StatusBadRequest, http.StatusOK},
+		{"&limit=2&offset=2", []int{http.StatusBadRequest, http.StatusOK},
 			"/api/v1/comments/{id}=1,unmatched=1"},
 	} {
-		line, response := lineOf(apitest.ReferenceReadsOf(outer.version, reads...)+outer.page, "/api/"+outer.version+"/reference-reads")
+		line, response := lineOf(apitest.ReferenceReadsOf(reads...)+outer.page, "/api/v2/reference-reads")
 		var statuses []int
 		for _, member := range apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response).Items {
 			statuses = append(statuses, member.Status)
 		}
 		if !slices.Equal(statuses, outer.statuses) {
-			t.Errorf("%s%s: the reads answered %v, want %v: %s", outer.version, outer.page, statuses, outer.statuses, response.Body.String())
+			t.Errorf("%q: the reads answered %v, want %v: %s", outer.page, statuses, outer.statuses, response.Body.String())
 		}
 		if named := apitest.MembersNamed(line, "member_routes"); !slices.Equal(named, []string{outer.routes}) {
-			t.Errorf("%s%s: the line names member_routes %q, want %q once: %s", outer.version, outer.page, named, outer.routes, line)
+			t.Errorf("%q: the line names member_routes %q, want %q once: %s", outer.page, named, outer.routes, line)
 		}
 		for _, sent := range []string{first.ID, second.ID, issue.Key, "no-such-route", "marker", "of-the-query"} {
 			if strings.Contains(line, sent) {
-				t.Errorf("%s%s: the line holds %q, text of the request: %s", outer.version, outer.page, sent, line)
+				t.Errorf("%q: the line holds %q, text of the request: %s", outer.page, sent, line)
 			}
 		}
 	}
@@ -389,7 +364,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 		api.ServerListReferenceReadsForTest(s, w, decoded)
 	}, nil)
 	caller := context.WithValue(ctx, core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}))
-	request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf("v2", "/api/v1/comments/first", "/api/v1/comments/second"), nil).WithContext(caller)
+	request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf("/api/v1/comments/first", "/api/v1/comments/second"), nil).WithContext(caller)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
@@ -471,26 +446,24 @@ func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
 			contracts.DispatchAsOfTokenNotServed)
 	}
 
-	for version, reads := range map[string][]string{"v1": reads, "v2": append(slices.Clone(reads), v2Comment)} {
-		got := rig.Read(t, token, apitest.ReferenceReadsOf(version, reads...), false)
-		if got.Status != http.StatusOK {
-			t.Errorf("%s: the read of several records answered the cut token %d %s, want 200 with each member as its single read answers",
-				version, got.Status, apitest.AbbreviateAnswer(got.Body))
-			continue
+	reads = append(reads, v2Comment)
+	got := rig.Read(t, token, apitest.ReferenceReadsOf(reads...), false)
+	if got.Status != http.StatusOK {
+		t.Fatalf("the read of several records answered the cut token %d %s, want 200 with each member as its single read answers",
+			got.Status, apitest.AbbreviateAnswer(got.Body))
+	}
+	var answer core.PageForTest[graph.ReferenceReadForTest]
+	if err := json.Unmarshal(got.Body, &answer); err != nil || len(answer.Items) != len(reads) {
+		t.Fatalf("the answer %s holds no member per read (%v)", apitest.AbbreviateAnswer(got.Body), err)
+	}
+	for index, read := range reads {
+		member := answer.Items[index]
+		single := rig.Read(t, token, read, false)
+		if member.Status != single.Status {
+			t.Errorf("%s answered the cut token status %d in the read of several, and %d alone", read, member.Status, single.Status)
 		}
-		var answer core.PageForTest[graph.ReferenceReadForTest]
-		if err := json.Unmarshal(got.Body, &answer); err != nil || len(answer.Items) != len(reads) {
-			t.Fatalf("%s: the answer %s holds no member per read (%v)", version, apitest.AbbreviateAnswer(got.Body), err)
-		}
-		for index, read := range reads {
-			member := answer.Items[index]
-			single := rig.Read(t, token, read, false)
-			if member.Status != single.Status {
-				t.Errorf("%s: %s answered the cut token status %d in the read of several, and %d alone", version, read, member.Status, single.Status)
-			}
-			if got, want := compactJSON(t, member.Body), compactJSON(t, single.Body); got != want {
-				t.Errorf("%s: %s answered the cut token\n%s\nin the read of several, and alone\n%s", version, read, got, want)
-			}
+		if got, want := compactJSON(t, member.Body), compactJSON(t, single.Body); got != want {
+			t.Errorf("%s answered the cut token\n%s\nin the read of several, and alone\n%s", read, got, want)
 		}
 	}
 }
@@ -541,7 +514,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			reads = append(reads, fmt.Sprintf("/api/v1/comments/aborts-%d", index))
 		}
 		reads = append(reads, "/api/v1/comments/panics?as_of=query-marker", "/api/v1/comments/calm")
-		request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf("v2", reads...), nil).WithContext(caller)
+		request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf(reads...), nil).WithContext(caller)
 		response := httptest.NewRecorder()
 		recovered := func() (value any) {
 			defer func() { value = recover() }()
@@ -634,7 +607,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 		api.ServerListReferenceReadsForTest(s, w, decoded)
 	}, nil)
 	caller := context.WithValue(context.Background(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}))
-	request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf("v2", "/api/v1/comments/busy?view=full", "/api/v1/comments/fine"), nil).WithContext(caller)
+	request := httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf("/api/v1/comments/busy?view=full", "/api/v1/comments/fine"), nil).WithContext(caller)
 	request.Header.Set("User-Agent", "reference-reads-test/1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

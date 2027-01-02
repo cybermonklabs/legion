@@ -12,8 +12,8 @@ const referenceRowsQuery = "?to=$issueRef&surface=header&kind=mentions,child_of,
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
 	"GET /api/v2/definitions": {Target: "/api/v2/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
-	"GET /api/v1/reference-reads": {
-		Target: "/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2F$issue%2Fsummary" +
+	"GET /api/v2/reference-reads": {
+		Target: "/api/v2/reference-reads?read=%2Fapi%2Fv1%2Fissues%2F$issue%2Fsummary" +
 			"&read=%2Fapi%2Fv1%2Fasks%2F$ask" +
 			"&read=%2Fapi%2Fv1%2Fcomments%2F$comment" +
 			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dartifact%26id%3D$spec",
@@ -30,7 +30,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/block-links":               {From: "GET /api/v1/block-links"},
 	"GET /api/v2/issues/{key}/coverage":     {From: "GET /api/v1/issues/{key}/coverage"},
-	"GET /api/v2/reference-reads":           {From: "GET /api/v1/reference-reads"},
 	"GET /api/v2/issues/{key}/constraints":  {From: "GET /api/v1/issues/{key}/constraints"},
 	"GET /api/v2/issues/{key}/decisions":    {From: "GET /api/v1/issues/{key}/decisions"},
 	"GET /api/v2/issues/{key}/references":   {From: "GET /api/v1/issues/{key}/references"},

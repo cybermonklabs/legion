@@ -78,8 +78,7 @@ func TestARefusalsAccessLogLineNamesTheCodeItsBodyCarries(t *testing.T) {
 			change := apitest.StatusChangeOf(parent, map[string]any{})
 			return apitest.DispatchRequest(t, handler, change.Method, change.Path, change.Body, "alice")
 		}, http.StatusBadRequest, "STATUS_CHANGE_INPUT"},
-		{"several reads on /api/v1, two of them refused", read(apitest.ReferenceReadsOf("v1", reads...)), http.StatusOK, ""},
-		{"several reads on /api/v2, two of them refused", read(apitest.ReferenceReadsOf("v2", reads...)), http.StatusOK, ""},
+		{"several reads, two of them refused", read(apitest.ReferenceReadsOf(reads...)), http.StatusOK, ""},
 	} {
 		before := len(apitest.AccessLines(t, logged))
 		response := row.send()

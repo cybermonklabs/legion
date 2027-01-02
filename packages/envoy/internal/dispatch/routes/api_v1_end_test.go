@@ -109,6 +109,7 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related"},
 		{"a broadcast's send", http.MethodPost, "/api/v1/broadcasts"},
 		{"the people and sessions who worked an issue", http.MethodGet, "/api/v1/issues/CORE-1/collaborators"},
+		{"the read of several records", http.MethodGet, "/api/v1/reference-reads"},
 	} {
 		response := serveAt(handler, request.method, request.path)
 		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")

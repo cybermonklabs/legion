@@ -469,7 +469,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		"/api/v1/references/questions?" + url.Values{"kind": {"artifact"}, "id": {w.spec}}.Encode(),
 		w.brief.twin + "/" + w.brief.slug,
 	}}.Encode()
-	add(chain.row, "/api/v1/reference-reads?"+members, true, "")
 	add(chain.row, "/api/v2/reference-reads?"+members, true, "")
 	add("the issue's spec", "/api/v2/asks?"+url.Values{"source": {"artifact:" + w.spec}}.Encode(), false, "")
 	for _, word := range []string{deltaEarlierWord, deltaLaterWord} {

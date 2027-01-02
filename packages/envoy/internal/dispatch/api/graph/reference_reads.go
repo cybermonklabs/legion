@@ -192,8 +192,8 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, string, error) {
 	target, err := url.Parse(read)
 	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil || target.Fragment != "" ||
-		!servesReadVersion(r, target.Path) || path.Clean(target.Path) != target.Path {
-		return nil, "", referenceReadRefusal(r, read)
+		!path.IsAbs(target.Path) || path.Clean(target.Path) != target.Path {
+		return nil, "", referenceReadRefusal(read)
 	}
 	sub := r.Clone(apirefusal.WithRoutePolicy(ctx, nil))
 	sub.Method = http.MethodGet
@@ -206,23 +206,18 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 	}
 	_, pattern := mux.Handler(sub)
 	if single, taken := singleReadOf(pattern); !taken || !single.carriedBy(target.Query()) {
-		return nil, "", referenceReadRefusal(r, read)
+		return nil, "", referenceReadRefusal(read)
 	}
 	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
 }
 
-func servesReadVersion(r *http.Request, readPath string) bool {
-	return strings.HasPrefix(readPath, "/api/v1/") ||
-		core.RequestAPIVersion(r) == core.ApiV2 && strings.HasPrefix(readPath, "/api/v2/")
+func referenceReadsTaken() string {
+	return strings.Join(slices.Concat(ReferenceReadRoutes, ReferenceReadNames()), ", ")
 }
 
-func referenceReadRefusal(r *http.Request, read string) error {
-	if core.RequestAPIVersion(r) == core.ApiV2 {
-		return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path and its query",
-			read, strings.Join(slices.Concat(ReferenceReadRoutes, ReferenceReadNames()), ", "))
-	}
-	return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path under /api/v1 and its query",
-		read, strings.Join(ReferenceReadRoutes, ", "))
+func referenceReadRefusal(read string) error {
+	return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path and its query",
+		read, referenceReadsTaken())
 }
 
 type readAnswer struct {

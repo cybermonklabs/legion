@@ -78,7 +78,7 @@ The same holds for Dispatch's other lines: a page in a CSP report, the path in t
 The handler of each of Dispatch's loggers but the access line's, which forms its path itself, puts the slug's placeholder there (`internal/dispatch/text/logform`), so a new line needs no call of its own.
 It knows a slug only by the address or the topic around it: name a document by its id, and log no title, file name or bare slug.
 
-The line of `GET /api/v1/reference-reads` and of `GET /api/v2/reference-reads`, which each take other reads in one request, names the routes of those reads in `member_routes`.
+The line of `GET /api/v2/reference-reads`, which takes other reads in one request, names the routes of those reads in `member_routes`.
 It counts only the reads of the page that `limit` and `offset` choose, since the request does not run the others.
 It names each route once, in the form of `route`, with the number of its reads: `/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1`.
 `unmatched` counts the reads that the request took no route for, and the line never holds their text.

@@ -422,10 +422,6 @@ var v1AnswerPathParts = map[string]string{
 
 var v1Binding = regexp.MustCompile(`^\$([A-Za-z][A-Za-z0-9]*)$`)
 
-var v1AnswerNestedReads = map[string]string{"/api/v1/reference-reads": "read"}
-
-var v1NestedBinding = regexp.MustCompile(`\$([A-Za-z][A-Za-z0-9]*)`)
-
 type v1Target struct {
 	path, person, object string
 }
@@ -470,12 +466,7 @@ func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerS
 	}
 	for _, name := range slices.Sorted(maps.Keys(query)) {
 		for _, value := range query[name] {
-			switch {
-			case v1AnswerNestedReads[pattern] == name:
-				for _, match := range v1NestedBinding.FindAllStringSubmatch(value, -1) {
-					selectors = append(selectors, match[1])
-				}
-			case v1AnswerQueryFilters[pattern][name] == "" || ((name == "approver" || name == "assignee") && value != "me"):
+			if v1AnswerQueryFilters[pattern][name] == "" || ((name == "approver" || name == "assignee") && value != "me") {
 				bind(name, value)
 			}
 		}

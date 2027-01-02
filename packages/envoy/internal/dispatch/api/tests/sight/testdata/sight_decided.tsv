@@ -128,17 +128,6 @@ agent	GET /api/v1/messages/{id}/blocks	item.made_by[].id
 agent	GET /api/v1/messages/{id}/history	deleted_by.id
 agent	GET /api/v1/messages/{id}/history	entries[].edited_by.id
 agent	GET /api/v1/priorities	work_under_no_priority.issues[].claim.actor.id
-agent	GET /api/v1/reference-reads	items[].body.answers[].act.session
-agent	GET /api/v1/reference-reads	items[].body.ask.answer.act.session
-agent	GET /api/v1/reference-reads	items[].body.ask.author.id
-agent	GET /api/v1/reference-reads	items[].body.ask.resolution.actor.id
-agent	GET /api/v1/reference-reads	items[].body.claimant
-agent	GET /api/v1/reference-reads	items[].body.comment.author.id
-agent	GET /api/v1/reference-reads	items[].body.comment.deleted_by.id
-agent	GET /api/v1/reference-reads	items[].body.comment.resolved_by.id
-agent	GET /api/v1/reference-reads	items[].body.edits[].edited_by.id
-agent	GET /api/v1/reference-reads	items[].body.followers[].session_id
-agent	GET /api/v1/reference-reads	items[].body.replies[].author.id
 agent	GET /api/v1/reference-targets	targets[].author.id
 agent	GET /api/v1/reference-targets	targets[].deleted_by.id
 agent	GET /api/v1/references	edges[].node.changed_by[].id
