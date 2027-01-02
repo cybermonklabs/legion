@@ -331,13 +331,11 @@ func (o *object) outside(b []byte, r ref) []byte {
 	return binary.LittleEndian.AppendUint32(append(append(b, o.packages[r.pkg]...), 0), r.i)
 }
 
-// at finds the file of a symbol.
+// at finds the file of a symbol. A file that holds none, such as that of a package of constants, begins at the same number as the next one.
 func (p *Program) at(node int) (*object, int) {
-	i, found := slices.BinarySearchFunc(p.objects, node, func(o *object, node int) int { return cmp.Compare(o.first, node) })
-	if !found {
-		i--
-	}
-	return p.objects[i], node - p.objects[i].first
+	behind, _ := slices.BinarySearchFunc(p.objects, node+1, func(o *object, node int) int { return cmp.Compare(o.first, node) })
+	o := p.objects[behind-1]
+	return o, node - o.first
 }
 
 // link numbers all symbols and finds the functions.

@@ -13,6 +13,21 @@ func (p *Program) Check(program string) (seen, wrong, other int, example string,
 	if err != nil {
 		return 0, 0, 0, "", err
 	}
+	bare, missed := 0, 0
+	for k, o := range p.objects {
+		if o.defined() == 0 {
+			bare++
+		} else if k > 0 && p.objects[k-1].defined() == 0 {
+			missed++
+			example += "TAKEN FOR ANOTHER BEFORE THE REPAIR: symbol 0 of " + o.pkg + ", " + o.name(0) + "; "
+		}
+		for i := range o.defined() {
+			if q, j := p.at(o.first + i); q != o || i != j {
+				return 0, 0, 0, "", fmt.Errorf("symbol %d of %s is not found", i, o.pkg)
+			}
+		}
+	}
+	example += fmt.Sprintf("files without a symbol: %d, before others: %d; ", bare, missed)
 	first, ours := map[string]bool{}, map[string]bool{}
 	for _, o := range p.objects {
 		for i := o.starts[3]; i < o.defined(); i++ {
