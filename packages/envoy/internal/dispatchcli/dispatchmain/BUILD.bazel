@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "dispatchmain_lib",
@@ -21,4 +22,71 @@ go_binary(
     pure = "on",
     race = "off",
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "dispatch_test_natsprobe",
+    testonly = True,
+    srcs = ["testdata/natsprobe/main.go"],
+    pure = "on",
+    race = "off",
+    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+)
+
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [":dispatchmain"],
+)
+
+_TEST_BINARIES = json.encode([
+    {
+        "command": "dispatch",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :dispatchmain)",
+        }],
+    },
+    {
+        "command": "natsprobe",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :dispatch_test_natsprobe)",
+        }],
+    },
+])
+
+go_test(
+    name = "dispatchmain_test",
+    size = "medium",
+    srcs = [
+        "closure_test.go",
+        "docfiles_test.go",
+        "main_test.go",
+        "wiretypes_test.go",
+    ],
+    data = [
+        ":all_files",
+        ":dispatch_test_natsprobe",
+        ":dispatchmain",
+        ":listed_go_srcs",
+        "//packages/envoy/dispatchclient:all_files",
+        "//packages/envoy/internal/dispatchcli:all_files",
+        "//packages/envoy/internal/dispatchcli/cmdtest:all_files",
+        "//packages/envoy/internal/dispatchcli/corecmd:all_files",
+        "//packages/envoy/internal/dispatchcli/docref:all_files",
+        "//packages/envoy/internal/dispatchcli/issuetext:all_files",
+        "//packages/envoy/internal/dispatchcli/launchercmd:all_files",
+    ],  # keep
+    embed = [":dispatchmain_lib"],
+    env = {"ENVOY_TEST_BINARIES": _TEST_BINARIES},  # keep
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/testcheckout",
+    ],
 )
