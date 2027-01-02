@@ -482,11 +482,40 @@ func TestOnlyItsOwnDrainAnswerDischargesAConsumedRight(t *testing.T) {
 			t.Fatalf("the right is %s/%s; want closed/%s", state, reason, want)
 		}
 	}
+	// ticketSeq is the log sequence the right was reserved at.
+	ticketSeq := func(t *testing.T, attempt uuid.UUID) int64 {
+		t.Helper()
+		var seq int64
+		if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+			return tx.QueryRow(ctx, pg.Read(`select seq from public.launch_tickets where attempt_id = $1`,
+				attempt)).Scan(&seq)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	// coverThrough sets, as the log's owner, the sequence a drain challenge covers.
+	coverThrough := func(t *testing.T, drain uuid.UUID, seq int64) {
+		t.Helper()
+		if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(`update public.stop_drains set covers_seq = $2 where drain_id = $1`,
+				drain, seq))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	t.Run("its_own_drain_answer", func(t *testing.T) {
 		h := consumed(t, "own-answer")
 		stop(t, h)
-		seq, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 1, 0)))
+		drain := challenge(t, h, h.holder, 1, 0)
+		// The boundary the discharge reads: the right is the generation's last, so the challenge
+		// covers exactly its sequence, and equality discharges it.
+		if at := ticketSeq(t, h.right.AttemptID); drain.CoversSeq != at {
+			t.Fatalf("the challenge covers through %d; want the right's own sequence %d", drain.CoversSeq, at)
+		}
+		seq, err := report(t, h, h.holder, answer(h, drain))
 		if err != nil || seq <= 0 {
 			t.Fatalf("the right's own report: %d, %v", seq, err)
 		}
@@ -642,6 +671,61 @@ func TestOnlyItsOwnDrainAnswerDischargesAConsumedRight(t *testing.T) {
 		seq, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 1, h.right.CgroupID)))
 		recorded(t, seq, err)
 		stillOwed(t, h)
+	})
+
+	// The challenge did not cover the right: its sequence is past the one the drain covers. The
+	// log never issues such a challenge today, because no right is reserved while the stop is
+	// pending, so the drain row is lowered here as the owner to one below the right. The report
+	// still goes through the executor's login, answers its challenge exactly and is written.
+	t.Run("a_challenge_that_did_not_cover_the_right", func(t *testing.T) {
+		h := consumed(t, "uncovered")
+		stop(t, h)
+		drain := challenge(t, h, h.holder, 1, 0)
+		coverThrough(t, drain.DrainID, ticketSeq(t, h.right.AttemptID)-1)
+		seq, err := report(t, h, h.holder, answer(h, drain))
+		recorded(t, seq, err)
+		stillOwed(t, h)
+	})
+	// The right's instance is retired for the stop. From then on the group evidence of that
+	// retirement answers for the instance, so the generation's own answer, which still matches its
+	// challenge, is refused and discharges nothing.
+	t.Run("its_own_answer_for_a_retired_instance", func(t *testing.T) {
+		h := consumed(t, "retired-instance")
+		stop(t, h)
+		retire(t, h)
+		_, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 1, 0)))
+		refused(t, err, ErrCgroupRetired, "cgroup_retired: generation 1 ran in cgroup 77, which is retired")
+		stillOwed(t, h)
+	})
+	// Control: another executor on the same host retires an instance it also numbers 77. That is
+	// its own instance, not the right's, so the right's own answer still discharges it.
+	t.Run("its_own_answer_beside_another_executors_retired_instance", func(t *testing.T) {
+		h := consumed(t, "retired-elsewhere")
+		other := registerOn(t, l, h.name+"-other", "host:test:b1")
+		reapGeneration(t, l, h.sid, other, h.epoch, 1, 77)
+		stop(t, h)
+		if _, err := l.AppendEvidence(ctx, h.sid, other, mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor,
+			event.CgroupRetired{Incarnation: event.Incarnation{ExecutorID: other.ExecutorID, Incarnation: other.Incarnation},
+				CgroupID: 77, RequestSeq: h.request})); err != nil {
+			t.Fatalf("the other executor's retirement: %v", err)
+		}
+		seq, err := report(t, h, h.holder, answer(h, challenge(t, h, h.holder, 1, 0)))
+		if err != nil || seq <= 0 {
+			t.Fatalf("the right's own report beside the other retirement: %d, %v", seq, err)
+		}
+		closedAs(t, h.right.AttemptID, "discharged")
+	})
+	// Control: a fence of the right's incarnation after the retirement still discharges it.
+	t.Run("a_fence_after_the_retirement", func(t *testing.T) {
+		h := consumed(t, "retired-fence")
+		stop(t, h)
+		retire(t, h)
+		reboot := registerOn(t, l, h.holder.ExecutorID, "host:test:b2")
+		if _, fenced, err := l.FenceExecutor(ctx, Fence{ExecutorID: h.holder.ExecutorID, Incarnation: h.holder.Incarnation,
+			HostRef: "host:test:b1", Method: "host_rebooted", Proof: reboot.Token}); err != nil || !slices.Contains(fenced, h.sid) {
+			t.Fatalf("the fence after the retirement: %v, %v; want it to name the session", fenced, err)
+		}
+		closedAs(t, h.right.AttemptID, "discharged")
 	})
 
 	// (d) An exec_failed close whose leaf the log cannot take as the clone's own empty call leaf.
