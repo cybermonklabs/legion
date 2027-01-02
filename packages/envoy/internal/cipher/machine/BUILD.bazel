@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/reasoncheck",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wire",
