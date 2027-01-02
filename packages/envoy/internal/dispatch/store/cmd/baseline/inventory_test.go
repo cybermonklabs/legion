@@ -71,8 +71,10 @@ func TestANullOfARowIsNoText(t *testing.T) {
 func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
+	const firstText = "create table inv_a (id integer primary key);\n"
+	first := pgmigrate.Checksum([]byte(firstText))
 	ordinary := crafted{
-		"0001_a.up.sql": "create table inv_a (id integer primary key);\n",
+		"0001_a.up.sql": "-- replaces: 0001_a.up.sql sha256:" + first + "\n" + firstText,
 		"0002_b.up.sql": "create table inv_b (id integer primary key);\n",
 		"0003_c.up.sql": "create table inv_c (id integer primary key);\n",
 	}
@@ -122,7 +124,8 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	if len(lines) < 5 {
 		t.Fatalf("the version table's COPY text holds %d lines; want a row of each of 4 versions:\n%s", len(lines), recorded)
 	}
-	b := migration(t, loaded, "0002_b.up.sql")
+	a, b, foreign := migration(t, loaded, "0001_a.up.sql"), migration(t, loaded, "0002_b.up.sql"), strings.Repeat("0", 64)
+	beforeTheEdit := strings.Replace(recorded, a.Checksum, first, 1)
 
 	inventory := func(t *testing.T, migrations, text string) (int, string, string) {
 		t.Helper()
@@ -157,8 +160,36 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
 		}, []string{"the next run applies", "the next run records", "the next run runs"}, withoutCovered},
-		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, strings.Repeat("0", 64), 1), exitFinding, []string{
-			"inventory crafted: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + strings.Repeat("0", 64),
+		{"a covered version missing before the baseline is recorded, whose file the set lacks", lines[0], exitFinding, []string{
+			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
+			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
+			"inventory crafted: NOT ELIGIBLE\n",
+		}, []string{"the next run records", "the next run applies"}, withoutCovered},
+		{"a covered version missing before the baseline is recorded", lines[0], exitFinding, []string{
+			"inventory crafted: the next run applies 2 files: 0002_b.up.sql, 0003_c.up.sql\n",
+			"inventory crafted: the next run records baseline 0004_baseline.up.sql\n",
+			"inventory crafted: NOT ELIGIBLE\n",
+		}, nil, ""},
+		{"every version recorded, in a set without the covered files", recorded, exitDone, []string{
+			"inventory crafted: 2 rows have no file in this set, and baseline 0004_baseline.up.sql names each as it is recorded\n",
+			"inventory crafted: eligible\n",
+		}, []string{"has no file in this set; the next run leaves its row"}, withoutCovered},
+		{"a checksum that the baseline does not name, in a set without the file", strings.Replace(recorded, b.Checksum, foreign, 1), exitDone, []string{
+			"inventory crafted: version 2 is recorded as 0002_b.up.sql sha256:" + foreign + " applied sha256:" + b.Checksum + ", and baseline 0004_baseline.up.sql names 0002_b.up.sql sha256:" + b.Checksum,
+			"inventory crafted: 1 rows have no file in this set",
+			"inventory crafted: the next run applies no file\n",
+			"inventory crafted: eligible\n",
+		}, []string{"REFUSED"}, withoutCovered},
+		{"a checksum that the baseline does not name and no applied one, in a set without the file", strings.Replace(recorded, b.Checksum+"\t"+b.Checksum, foreign+"\t"+copyNull, 1), exitDone, []string{
+			"inventory crafted: version 2 is recorded as 0002_b.up.sql sha256:" + foreign + " with no applied checksum, and baseline 0004_baseline.up.sql names 0002_b.up.sql sha256:" + b.Checksum,
+		}, nil, withoutCovered},
+		{"the text from before an edit of the file", beforeTheEdit, exitDone, []string{"inventory crafted: eligible\n"}, []string{"REFUSED", "is recorded as"}, ""},
+		{"the text from before an edit of the file, in a set without the file", beforeTheEdit, exitDone, []string{
+			"inventory crafted: version 1 is recorded as 0001_a.up.sql sha256:" + first + " applied sha256:" + first + ", and baseline 0004_baseline.up.sql names 0001_a.up.sql sha256:" + first + " applied sha256:" + a.Checksum,
+			"inventory crafted: eligible\n",
+		}, []string{"REFUSED"}, withoutCovered},
+		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, foreign, 1), exitFinding, []string{
+			"inventory crafted: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + foreign,
 			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
 		}, []string{"the next run applies", "the next run records", "the next run runs"}, ""},

@@ -55,6 +55,12 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 			or f.github_readiness->>'base_behind_read' = 'true'
 			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
 
+const wakeReadinessRepairOfOpenedHead = `select pg_notify('` + MergeWindowRefreshChannel + `', '') where exists (
+	select from merge_window_repositories w
+	join pull_request_window_facts f on f.repo = w.repo and f.number = $2
+	join pull_request_heads h on h.repo = $1 and h.number = $2 and h.state = 'open'
+	where lower(w.repo) = lower($1) and f.github_readiness_fence->>'retry' = 'true')`
+
 // splitReadinessWake gives each wake of wake to the ordinary loop, which it answers, and to the
 // readiness repair it starts under leases, and each wake of evidence (cievents.WindowEvidenceChannel)
 // to the readiness repair alone. A nil evidence gives none.

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -234,6 +235,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 		mark         string
 		cancellation *record.NoticeCancellation
 		at           *time.Time
+		attempt      string
 	}
 	var ends []taskEnd
 	var unidentified []dispatch.WorkflowTaskSlot
@@ -266,7 +268,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 			// Dispatch does not read the pass as the task's end yet: a task of the plan has still to
 			// attest it, or Dispatch holds the slot for a release.
 		case selected.Finished:
-			ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: doneEndAt(snapshot, selected),
+			ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: doneEndAt(snapshot, selected), attempt: selected.attempt,
 				mark: settledEndMark(snapshot.Issue, "done", selected.slot.Key, doneEndMarkSuffix(selected))})
 		case selected.slot.ClosedAt == nil:
 		default:
@@ -289,7 +291,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 				continue
 			}
 			if result := closedResultAttempt(passes, selected.slot); result != nil && taskWorkDone(selected.task, selected.slot, result) {
-				ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: selected.slot.ClosedAt,
+				ends = append(ends, taskEnd{slot: selected.slot, ended: "done", at: selected.slot.ClosedAt, attempt: result.ID,
 					mark: settledEndMark(snapshot.Issue, "done", selected.slot.Key, result.ID)})
 				continue
 			}
@@ -302,7 +304,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 	}
 	var queued, recorded bool
 	var silenced, namedLate int
-	var toldFrom *time.Time
+	var firstRead *taskEndsFirstRead
 	var warn []dispatch.WorkflowTaskSlot
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A task end is queued also where the root is done: an end outlives its root's close, and
@@ -312,7 +314,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 			return err
 		}
 		recorded = true
-		if toldFrom, err = w.firstReadOfTaskEnds(ctx, tx, snapshot.Issue); err != nil {
+		if firstRead, err = w.firstReadOfTaskEnds(ctx, tx, snapshot.Issue); err != nil {
 			return err
 		}
 		for _, slot := range unidentified {
@@ -362,7 +364,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 					continue
 				}
 			}
-			if toldFrom != nil && (end.at == nil || !end.at.After(*toldFrom)) {
+			if firstRead.silences(end.ended, end.slot, end.attempt, end.at) {
 				silenced++
 				continue
 			}
@@ -392,7 +394,7 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 		w.wakeOutbox(snapshot.Issue, record.OutboxKindNotice)
 	}
 	if err == nil && silenced != 0 {
-		w.log.Info(taskEndsBeforeTakeOverLine, "issue", snapshot.Issue, "ends", silenced, "told_from", *toldFrom)
+		w.log.Info(taskEndsBeforeTakeOverLine, "issue", snapshot.Issue, "ends", silenced, "told_from", firstRead.toldFrom)
 	}
 	if err == nil && namedLate != 0 {
 		w.log.Info(taskCancellationNamedLateLine, "issue", snapshot.Issue, "ends", namedLate)
@@ -464,10 +466,41 @@ func (w *workflowRuntime) recordTaskEndsRead(ctx context.Context, issue string) 
 	return err
 }
 
-func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, issue string) (*time.Time, error) {
-	var toldFrom time.Time
+type taskEndsFirstRead struct {
+	toldFrom time.Time
+	imported *dispatch.TaskWorkflowImport
+}
+
+func (r *taskEndsFirstRead) silences(ended string, slot dispatch.WorkflowTaskSlot, attempt string, at *time.Time) bool {
+	switch carried := r.importedEnds(); {
+	case r == nil:
+		return false
+	case at == nil || !at.After(r.toldFrom):
+		return true
+	case carried == nil:
+		return false
+	case ended == "stopped":
+		return slices.Contains(carried.Stopped, slot.ID)
+	case attempt != "":
+		return slices.ContainsFunc(carried.Attempts, func(a dispatch.TaskImportAttempt) bool {
+			return strings.EqualFold(a.ID, attempt) && a.Report != nil
+		})
+	default:
+		return slot.CompletedWithoutCommit && slices.Contains(carried.CompletedWithoutCommit, slot.ID)
+	}
+}
+
+func (r *taskEndsFirstRead) importedEnds() *dispatch.TaskWorkflowImport {
+	if r == nil || r.imported == nil || r.imported.Plan == nil || r.imported.Plan.ID == "" {
+		return nil
+	}
+	return r.imported
+}
+
+func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, issue string) (*taskEndsFirstRead, error) {
+	var read taskEndsFirstRead
 	err := tx.QueryRow(ctx, `select processed_at from processed_events where source = $1 and event_id = $2`,
-		taskEndsToldFromSource, w.dispatchProject).Scan(&toldFrom)
+		taskEndsToldFromSource, w.dispatchProject).Scan(&read.toldFrom)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -478,7 +511,22 @@ func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, is
 	if err != nil || !first {
 		return nil, err
 	}
-	return &toldFrom, nil
+	var payload []byte
+	err = tx.QueryRow(ctx, `select payload from task_workflow_imports
+		where issue = $1 and imported_at is not null and receipt is not null`, issue).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &read, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the task import of %s: %w", issue, err)
+	}
+	if payload != nil {
+		read.imported = &dispatch.TaskWorkflowImport{}
+		if err := json.Unmarshal(payload, read.imported); err != nil {
+			return nil, fmt.Errorf("decode the task import of %s: %w", issue, err)
+		}
+	}
+	return &read, nil
 }
 
 func recordTaskEndsToldFrom(ctx context.Context, tx pgx.Tx, project string, startedAt time.Time) error {

@@ -42,6 +42,7 @@ type ciRigOptions struct {
 	noDurable     bool
 	clientLogs    bool
 	pool          *store.Pool
+	window        CIWindow
 }
 
 type ciRig struct {
@@ -202,7 +203,6 @@ func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *stor
 	lane := dedicatedCILanes[0]
 	intake := newCILane(tuning, client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
 	intake.metrics = registerCIIntakeMetrics(met, intake.replayer.Attempts)
-	intake.windowFailures = ciIntakeWindowFailures(met)
 	return intake
 }
 
@@ -234,7 +234,9 @@ func (r *ciRig) openLane(durable string) (*CIIntake, *envoybustest.Client) {
 		intake := newCILane(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, lane.stream, lane.durable, lane.positionKey)
 		met := metrics.New()
 		intake.metrics = registerCIIntakeMetrics(met, func() map[string]int { return nil })
-		intake.windowFailures = ciIntakeWindowFailures(met)
+		if len(r.options.window.Repos) > 0 {
+			r.runViews(intake, r.options.window, met)
+		}
 		return intake, client
 	}
 	r.t.Fatalf("no dedicated CI lane binds %s", durable)

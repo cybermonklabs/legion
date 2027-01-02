@@ -86,6 +86,28 @@ export function drawnTree(doc: ProseMirrorNode, scope: TaskCommentScope): ProseM
   return drawn(doc, null, 0);
 }
 
+function titleOf(node: ProseMirrorNode): string {
+  const title: unknown = node.attrs.title;
+  return node.isLeaf || node.isTextblock || typeof title !== "string" ? "" : title.trim();
+}
+
+export function withTitles(doc: ProseMirrorNode): ProseMirrorNode {
+  const { schema } = doc.type;
+  const titled = (node: ProseMirrorNode): ProseMirrorNode => {
+    if (node.isLeaf || node.isTextblock) return node;
+    let content = node.content;
+    node.forEach((child, _offset, at) => {
+      const shown = titled(child);
+      if (shown !== child) content = content.replaceChild(at, shown);
+    });
+    const title = titleOf(node);
+    if (title !== "")
+      content = content.addToStart(schema.node("paragraph", null, schema.text(title)));
+    return content === node.content ? node : node.copy(content);
+  };
+  return titled(doc);
+}
+
 export function taskFormOrdinals(whole: ProseMirrorNode): number[] {
   const ordinals: number[] = [];
   let seen = 0;
