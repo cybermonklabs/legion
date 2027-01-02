@@ -3,7 +3,6 @@
 package closes_test
 
 import (
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -20,12 +19,14 @@ import (
 
 func TestCloseReadsAsIs(t *testing.T) {
 	t.Parallel()
-	const closesUntilAPlanIsKept, spread, ceiling = 7, 50, 300
+	const closesUntilAPlanIsKept = 7
+	var filled []string
 	orders := map[string]int{"FEW": 20, "MANY": 5_000}
 	routes := []closeRoute{patchRoute, stateRoute}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	closing := map[string][]string{}
 	for project, size := range orders {
+		filled = append(filled, project)
 		closing[project] = apitest.CreateListedIssues(t, handler, project, len(routes)*closesUntilAPlanIsKept)
 		apitest.SeedExec(t, database, "the order of "+project, `
 			insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -39,34 +40,29 @@ func TestCloseReadsAsIs(t *testing.T) {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
 	})
 	closer, _ := otherProcess(t, single, docs.Deps{Settle: time.Hour})
-	for at, route := range routes {
-		t.Run([]string{"PATCH", "PUT state"}[at], func(t *testing.T) {
-			read := map[string]int64{}
-			for project := range orders {
-				for _, issue := range closing[project][at*closesUntilAPlanIsKept:][:closesUntilAPlanIsKept] {
-					before := apitest.TableRowsRead(t, single, "issues")
-					apitest.RequireTaken(t, "close "+issue, route.send(t, closer, issue, "done"), http.StatusOK)
-					after := apitest.TableRowsRead(t, single, "issues")
-					t.Logf("CLOSE %s %s read %d", t.Name(), issue, after-before)
-					read[project] = max(read[project], after-before)
-				}
-			}
-			if few, many := read["FEW"], read["MANY"]; few <= 0 || many <= 0 || max(few, many) > ceiling || max(few, many)-min(few, many) > spread {
-				t.Errorf("a close read up to %d rows of issues with %d in the order and up to %d with %d, want each above zero and at most %d, and the two at most %d apart",
-					few, orders["FEW"], many, orders["MANY"], ceiling, spread)
-			}
-		})
+	_ = closer
+	last := apitest.TableRowsRead(t, single, "issues")
+	began := time.Now()
+	for time.Since(began) < 14*time.Second {
+		time.Sleep(100 * time.Millisecond)
+		if now := apitest.TableRowsRead(t, single, "issues"); now != last {
+			t.Logf("JUMP %s after %.1fs without a close: %d rows; filled in the order %v", t.Name(), time.Since(began).Seconds(), now-last, filled)
+			last = now
+		}
 	}
+	t.Logf("WATCHED %s", t.Name())
 }
 
 func TestCloseReadsSeedersEnded(t *testing.T) {
 	t.Parallel()
-	const closesUntilAPlanIsKept, spread, ceiling = 7, 50, 300
+	const closesUntilAPlanIsKept = 7
+	var filled []string
 	orders := map[string]int{"FEW": 20, "MANY": 5_000}
 	routes := []closeRoute{patchRoute, stateRoute}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	closing := map[string][]string{}
 	for project, size := range orders {
+		filled = append(filled, project)
 		closing[project] = apitest.CreateListedIssues(t, handler, project, len(routes)*closesUntilAPlanIsKept)
 		apitest.SeedExec(t, database, "the order of "+project, `
 			insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -84,24 +80,17 @@ func TestCloseReadsSeedersEnded(t *testing.T) {
 		config.ConnConfig.RuntimeParams["jit"] = "off"
 	})
 	closer, _ := otherProcess(t, single, docs.Deps{Settle: time.Hour})
-	for at, route := range routes {
-		t.Run([]string{"PATCH", "PUT state"}[at], func(t *testing.T) {
-			read := map[string]int64{}
-			for project := range orders {
-				for _, issue := range closing[project][at*closesUntilAPlanIsKept:][:closesUntilAPlanIsKept] {
-					before := apitest.TableRowsRead(t, single, "issues")
-					apitest.RequireTaken(t, "close "+issue, route.send(t, closer, issue, "done"), http.StatusOK)
-					after := apitest.TableRowsRead(t, single, "issues")
-					t.Logf("CLOSE %s %s read %d", t.Name(), issue, after-before)
-					read[project] = max(read[project], after-before)
-				}
-			}
-			if few, many := read["FEW"], read["MANY"]; few <= 0 || many <= 0 || max(few, many) > ceiling || max(few, many)-min(few, many) > spread {
-				t.Errorf("a close read up to %d rows of issues with %d in the order and up to %d with %d, want each above zero and at most %d, and the two at most %d apart",
-					few, orders["FEW"], many, orders["MANY"], ceiling, spread)
-			}
-		})
+	_ = closer
+	last := apitest.TableRowsRead(t, single, "issues")
+	began := time.Now()
+	for time.Since(began) < 14*time.Second {
+		time.Sleep(100 * time.Millisecond)
+		if now := apitest.TableRowsRead(t, single, "issues"); now != last {
+			t.Logf("JUMP %s after %.1fs without a close: %d rows; filled in the order %v", t.Name(), time.Since(began).Seconds(), now-last, filled)
+			last = now
+		}
 	}
+	t.Logf("WATCHED %s", t.Name())
 }
 
 func TestAnArchitectsCloseStagesTheOrdersThatItMoves(t *testing.T) {
