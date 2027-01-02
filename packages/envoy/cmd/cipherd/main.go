@@ -541,9 +541,11 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
-		NATSEnds:     endRoutes(cfg.NATS, login),
-		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.readID},
+		NATSHold: holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
+		NATSEnds: endRoutes(cfg.NATS, login),
+		NATSLogin: &api.NATSLogin{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			return provider.IntrospectReading(ctx, token, cfg.NATSLoginAccount, func(error) {})
+		}, Database: login.readID},
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
@@ -630,7 +632,7 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: introspect, ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
+			Paths:          paths.atTheHub, NativeGrant: natsgrant.RoleSession, Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,

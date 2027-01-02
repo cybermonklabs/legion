@@ -267,7 +267,7 @@ func (s *server) accountAddressAllows(r *http.Request) bool {
 // and write their own HTML refusal, while public sign-in status writes address-only JSON.
 func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
 	limiter := s.accountLimiter
-	if needs == readsTokensBack || needs == readsForTheHubsLogin {
+	if needs == readsTokensBack {
 		limiter = s.introspectionLimiter
 	}
 	if limiter.AllowAt(s.address(r), time.Now()) {
