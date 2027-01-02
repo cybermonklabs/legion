@@ -202,7 +202,7 @@ test("a milestone past its due day is red after it, solid up to now and outlined
   }
 });
 
-test("a milestone heads its tasks: a band with the sign a task has, an ink bar with no range line under it, and its tasks a step in under it that a phone draws in one card with it", async () => {
+test("a milestone heads its tasks: a band whose day lines and edge stay seen, the sign a task has as close to its title, a muted bar with no range line under it, and its tasks a step in under it that a phone draws in one card with it", async () => {
   const user = userEvent.setup();
   const tasks = [
     timelineTask("a", { estimate_minutes: 10 * 60, runs: [timelineRun("implement", -2, null)] }),
@@ -227,8 +227,21 @@ test("a milestone heads its tasks: a band with the sign a task has, an ink bar w
     ).toBe("under_way");
     expect(row?.querySelector(".sr-only")?.textContent).toBe("Under way: ");
     expect(row?.querySelector('[data-timeline-milestone-part="worked"]')?.className).toContain(
-      "bg-page-ink"
+      "bg-page-muted"
     );
+    const lines = (key: string) =>
+      [
+        ...(view.container
+          .querySelector(`[data-timeline-task="${key}"] [data-plan-track]`)
+          ?.querySelectorAll(":scope > span > i") ?? []),
+      ].map((line) => line.className.includes("bg-page-hair"));
+    expect(lines("milestone:m1").length).toBeGreaterThan(0);
+    expect(lines("milestone:m1").every(Boolean)).toBe(true);
+    expect(lines("x").some(Boolean)).toBe(false);
+    expect(row?.className).toContain("border-page-hair");
+    const ring = row?.querySelector("[data-timeline-milestone-state]");
+    expect(ring?.parentElement?.tagName).toBe("SPAN");
+    expect(ring?.parentElement?.textContent).toBe("Under way: First part");
     const member = (key: string) => view.container.querySelector(`[data-timeline-task="${key}"]`);
     expect(
       ["a", "b", "x"].map((key) => member(key)?.getAttribute("data-plan-member") ?? null)

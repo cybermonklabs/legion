@@ -13,6 +13,7 @@ import {
   pageGanttLink,
   pageGanttLinkFocused,
   pageGanttPlanned,
+  pageHairBorder,
   pagePaperBg,
   pageTimelineLate,
 } from "../../../theme/classes";
@@ -567,9 +568,9 @@ function BarRow({
         heading
           ? HEADING_ROW
           : `${CARD_ROW} ${CARD_PLACE[summary === "open" ? "head" : (member ?? "alone")]}`
-      } ${summary === undefined || focused ? "" : "bg-page-mark"} ${pageLineBorder} ${
-        focused ? pageFocusedRow : ""
-      }`}
+      } ${summary === undefined || focused ? "" : "bg-page-mark"} ${
+        summary === undefined ? pageLineBorder : pageHairBorder
+      } ${focused ? pageFocusedRow : ""}`}
       {...marks}
       data-plan-member={member}
       data-plan-summary={summary}
@@ -641,7 +642,7 @@ function BarRow({
           }`}
           data-plan-track=""
         >
-          <AxisGrid axis={axis} />
+          <AxisGrid axis={axis} strong={summary !== undefined} />
           {planned === undefined || plannedStyle === undefined ? null : (
             <span
               aria-hidden="true"

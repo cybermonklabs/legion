@@ -16,9 +16,9 @@ import { TIMELINE_WORDS } from "./timeline-words";
 const FACTS = "block text-xs text-page-muted";
 const INK = "text-page-ink";
 const BAR = "absolute top-[13px] block h-3 rounded-xs max-[761px]:top-[3px]";
-export const MILESTONE_WORKED_LOOK = "bg-page-ink forced-colors:bg-[CanvasText]";
+export const MILESTONE_WORKED_LOOK = "bg-page-muted forced-colors:bg-[CanvasText]";
 export const MILESTONE_EXPECTED_LOOK =
-  "border-[1.5px] border-solid border-page-ink bg-page-paper forced-colors:border-[CanvasText]";
+  "border-[1.5px] border-solid border-page-muted bg-page-paper forced-colors:border-[CanvasText]";
 export const MILESTONE_LATE_WORKED_LOOK = pageTimelineLate;
 export const MILESTONE_LATE_EXPECTED_LOOK =
   "border-[1.5px] border-solid border-page-failed bg-page-paper forced-colors:border-[Highlight]";
@@ -271,16 +271,18 @@ export function milestoneParts({
         {...pageChrome}
       >
         <DisclosureButton dense onClick={onToggle} open={open} tabIndex={-1}>
-          <svg
-            aria-hidden="true"
-            className={`mr-2 inline-block size-[15px] align-[-2px] ${tone}`}
-            data-timeline-milestone-state={sign}
-            viewBox="0 0 16 16"
-          >
-            {issueRing(ring)}
-          </svg>
-          <span className="sr-only">{`${TIMELINE_WORDS.states[sign]}: `}</span>
-          {milestone.name}
+          <span className="min-w-0">
+            <svg
+              aria-hidden="true"
+              className={`mr-2 inline-block size-[15px] align-[-2px] ${tone}`}
+              data-timeline-milestone-state={sign}
+              viewBox="0 0 16 16"
+            >
+              {issueRing(ring)}
+            </svg>
+            <span className="sr-only">{`${TIMELINE_WORDS.states[sign]}: `}</span>
+            {milestone.name}
+          </span>
         </DisclosureButton>
       </span>
     ),
