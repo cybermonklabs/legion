@@ -1,0 +1,7 @@
+feat(broker): each decision of the NATS hub's login stands as one line in the log (INFRA-9351)
+
+A second program will judge the same sign-ins before it answers any, and somebody has to see whether the two agree. So the auth service writes one line for each connection that it answered: who asked, yes or why not, the account, a hash of the rights and one of the labels, the path, and the longest that the login can last. It holds no token, proof or password.
+
+The hashes leave out what only signing and storing add, since a program that only judges does neither. The lines wait in a bounded list for the next report, so a log that stands still holds up no sign-in, and what finds no room is counted.
+
+No answer changes. The longest that a login can last is now a function of its own, so six stored faults are written anew for the same faults.

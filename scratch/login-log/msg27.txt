@@ -1,0 +1,7 @@
+fix(broker): a sign-in's log line is undecided only where the missing answer counts (INFRA-9351)
+
+- `rights` stays empty where the labels' key was not read for the decision, even if the key arrives before the line is made.
+- While the writer hold cannot be read, an operator's user whose account the layout does not declare is refused as decided, since the hold would not let it in either.
+- A test holds the hashes of the rights and of the labels to fixed values. Else two releases could hash one answer in two ways, and the comparison would show a difference on every line.
+- `budget` in one program and `broker_unreachable` in the other are no difference: two rows of the comparison's test show it.
+- The prefix of a label is written in one place, and two checks that repeated rows of another test are gone.

@@ -1,0 +1,7 @@
+feat(envoy-admin): one command ends a pod or an account at the broker and at the hub (INFRA-9351)
+
+The end of a pod or an account has two halves, one for the broker's routes and one for the hub. A second program will soon store the hub's half, and then one request no longer shows whether both stand. `envoy-admin hub end` sends the end once to each address of its flags and says "out" only where the answers prove both halves. Else it names the missing half, and whether the same command, one more flag or neither can bring it.
+
+With `--without-cipher` the hub's half alone is the whole end, for a stack that has the login and no secrets broker. If the login's answer names another program for the broker's half, the command does not say "out" and asks for that address.
+
+A 200 counts only as the answer to this very end, since a sign-in page of a proxy answers 200 too. The operator's token goes to the addresses of the flags alone: no redirect is followed, and an address in an answer is printed and never called.

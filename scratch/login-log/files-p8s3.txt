@@ -1,0 +1,13 @@
+docs/site/src/content/docs/broker/operate.md
+packages/envoy/.changes/unreleased/INFRA-9351-Added-20270102-054000.yaml
+packages/envoy/ARCHITECTURE.md
+packages/envoy/README.md
+packages/envoy/cmd/envoy-admin/BUILD.bazel
+packages/envoy/cmd/envoy-admin/hub.go
+packages/envoy/cmd/envoy-admin/hub_test.go
+packages/envoy/cmd/envoy-admin/main.go
+packages/envoy/deploy/hub-end.md
+packages/envoy/infra/docs/nats-hub.md
+packages/envoy/internal/hubend/BUILD.bazel
+packages/envoy/internal/hubend/hubend.go
+packages/envoy/internal/hubend/hubend_test.go

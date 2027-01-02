@@ -1,0 +1,13 @@
+packages/envoy/internal/cipher/signinlog/signinlog.go
+packages/envoy/internal/cipher/signinlog/compare.go
+packages/envoy/internal/cipher/signinlog/compare_test.go
+packages/envoy/internal/cipher/signinlog/BUILD.bazel
+packages/envoy/internal/cipher/natscallout/decision_log.go
+packages/envoy/cmd/envoy-admin/hub.go
+packages/envoy/cmd/envoy-admin/hub_test.go
+packages/envoy/cmd/envoy-admin/main.go
+packages/envoy/cmd/envoy-admin/BUILD.bazel
+packages/envoy/README.md
+packages/envoy/ARCHITECTURE.md
+packages/envoy/.changes/unreleased/INFRA-9351-Added-20270102-041000.yaml
+docs/site/src/content/docs/broker/operate.md

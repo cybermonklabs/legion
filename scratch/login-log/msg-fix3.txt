@@ -1,0 +1,7 @@
+fix(broker): a sign-in's line keys the hash of its rights and says when the writer hold was not read (INFRA-9351)
+
+A session's rights hold a plain hash of its projects and its person, and the line names the session. So a reader of the log could try out whom and what the rights name. The hash now has the key of the connection's labels, which both programs read.
+
+A failed read of the writer hold looked like a decision. The operator and the login that cuts are let in without it, which the line now says in `unread`, and a user that stands for the hold alone is refused without a decision then.
+
+The guide says that a pod waits five seconds at most for its last lines when it stops.

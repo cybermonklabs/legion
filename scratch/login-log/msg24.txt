@@ -1,0 +1,3 @@
+test(envoy-admin): two logins that stall for different reasons are no difference (INFRA-9351)
+
+The same stall is `budget` where the broker reads its own database, and `broker_unreachable` where another program asks the broker for it. Neither program decided then, so the comparison counts the sign-in as undecided, whichever of the two has which label.

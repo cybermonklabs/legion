@@ -1,0 +1,6 @@
+packages/envoy/internal/cipher/natscallout/decide.go
+packages/envoy/internal/cipher/natscallout/decision_log.go
+packages/envoy/internal/cipher/natscallout/decision_log_test.go
+packages/envoy/internal/cipher/natscallout/labels.go
+packages/envoy/internal/cipher/natscallout/testdata/mutants/nats-session-path-label-without-a-key.patch
+packages/envoy/internal/cipher/signinlog/compare_test.go

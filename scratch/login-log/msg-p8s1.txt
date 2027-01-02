@@ -1,0 +1,7 @@
+feat(broker): the answer to an end names the halves of it that stand (INFRA-9351)
+
+The end of a pod or an account is stored twice, for the broker's routes and for the hub, and each half can fail alone. So far an answer said in words which one was missing. A command that asks two programs cannot add that up, so each answer now names in `confirms` the halves that stand: both on a 200, `broker` on the 409 `cut_off`, and the half that stands or none on a 503.
+
+The log line of an end came for a 200 alone, though a restore goes through these lines to end everything again. It now comes for each end of which a half stands, and names the halves.
+
+What the routes of an end and of a session's path take and answer moves to a package of its own, `loginroutes`, so that a second program can answer them in one form. The handlers stay, and name those types by aliases.

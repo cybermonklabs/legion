@@ -1,0 +1,5 @@
+feat(envoy-admin): a command compares what two logins decided at the NATS hub (INFRA-9351)
+
+Before a second program answers any sign-in, somebody has to see that it decides as the broker does, and that everybody was seen. `envoy-admin hub compare` reads the two logs, pairs the lines of each connection and says where they differ.
+
+What could not be decided, or has a line in one log alone, is no agreement: it is counted, and too much of it ends with a code of its own. A label that the broker has only just stored is no difference, since a program that stores nothing cannot have it.
