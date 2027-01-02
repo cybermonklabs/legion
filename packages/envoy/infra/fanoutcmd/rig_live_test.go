@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -192,16 +193,30 @@ func (r *rig) outsideKubernetes(servers ...string) *rig {
 	return &rig{clusters: r.clusters, env: r.env, args: []string{r.args[0], r.args[1], "--servers", strings.Join(servers, ",")}}
 }
 
-// behindOn is the hub of r, which has one set of servers, for a run whose next times reads of slice's note are
-// answered by a server that has no such note yet.
-func (r *rig) behindOn(t *testing.T, slice, times int) *rig {
+// behindOn is the hub of r, which has one set of servers, for a run whose reads of slice's note are answered by a
+// server that has no such note: times reads, after the first pass of them.
+func (r *rig) behindOn(t *testing.T, slice, pass, times int) *rig {
 	t.Helper()
 	const direct = "$JS.API.DIRECT.GET." + notesStream + "."
-	relay := testnats.StartUnansweredRelayOn(t, r.on(notesStream).Servers[0].URL(), direct+noteSubject(slice))
-	relay.Misdirect(0, times, direct+noteSubject(native.FanoutSlices))
-	behind := *r
-	behind.env = map[string]string{logURLsSetting: relay.URL()}
-	return &behind
+	return r.misdirected(t, direct+noteSubject(slice), direct+noteSubject(native.FanoutSlices), pass, times)
+}
+
+// lostToLeader is the hub of r, which has one set of servers, for a run to which the leader says of slice that it
+// has no such note.
+func (r *rig) lostToLeader(t *testing.T, slice int) *rig {
+	t.Helper()
+	return r.misdirected(t, noteSubject(slice), noteSubject(native.FanoutSlices), 0, math.MaxInt)
+}
+
+func (r *rig) misdirected(t *testing.T, subject, target string, pass, times int) *rig {
+	t.Helper()
+	url, _, _ := strings.Cut(r.env[logURLsSetting], ",")
+	relay := testnats.StartUnansweredRelayOn(t, url, subject)
+	relay.Misdirect(pass, times, target)
+	t.Cleanup(func() { require.Greater(t, relay.Sent(), pass, "no request on %s went astray", subject) })
+	astray := *r
+	astray.env = map[string]string{logURLsSetting: relay.URL()}
+	return &astray
 }
 
 func startRig(t *testing.T, statefulSets ...string) *rig {
