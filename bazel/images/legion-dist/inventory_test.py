@@ -1,10 +1,26 @@
 import io
+import json
+import re
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 from inventory import check_layer
+
+HERE = Path(__file__).absolute().parent
+LISTING = HERE.parents[2] / ".github" / "legion-cli.json"
+
+
+def layer_of(path, mode):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        member = tarfile.TarInfo("./" + path)
+        member.mode = mode
+        member.size = 1
+        archive.addfile(member, io.BytesIO(b"x"))
+    stream.seek(0)
+    return stream
 
 
 class InventoryTest(unittest.TestCase):
@@ -63,6 +79,23 @@ class InventoryTest(unittest.TestCase):
                             check_layer(stream, expected)
                     else:
                         self.assertEqual(check_layer(stream, expected), sorted(expected))
+
+    def test_fixed_list_holds_each_listed_command_where_the_image_installs_it(self):
+        fixed = set((HERE / "inventory.txt").read_text().splitlines())
+        plugins = {path.split("/")[2] for path in fixed if path.startswith("opt/legion/")}
+        want = set()
+        for name, entry in json.loads(LISTING.read_text())["binaries"].items():
+            if entry["image"]:
+                want.add(f"opt/legion/bin/{name}")
+            want |= {f"opt/legion/{plugin}/bin/{name}" for plugin in entry["plugins"] if plugin in plugins}
+        self.assertIn("opt/legion/bin/dispatch", want)
+        self.assertEqual(sorted(want - fixed), [])
+        self.assertEqual(sorted(path for path in fixed if path.endswith("/dist/dispatch.js")), [])
+        for path in sorted(want):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, f"not executable: {re.escape(path)}$"):
+                    check_layer(layer_of(path, 0o644), {path})
+                self.assertEqual(check_layer(layer_of(path, 0o755), {path}), [path])
 
 
 if __name__ == "__main__":

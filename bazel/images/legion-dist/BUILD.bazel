@@ -14,7 +14,9 @@ harness_test(
     ],
     data = [
         "inventory.py",
+        "inventory.txt",
         "inventory_test.py",
+        "//:.github/legion-cli.json",
     ],
     tags = ["block-network"],
 )

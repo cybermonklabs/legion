@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The worker image's `/opt/legion/bin/dispatch` is the Go `dispatch` that the Legion CLI release installs, not a shell script that ran the TypeScript `dispatch`.
+  The plugins in the image carry the Legion CLI launcher at `bin/dispatch` and no `dist/dispatch.js`.
+time: 2027-01-02T14:10:04Z
+custom:
+  Issue: INFRA-3469
