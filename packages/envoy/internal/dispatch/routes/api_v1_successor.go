@@ -24,7 +24,7 @@ func (r *router) successorOfV1(req *http.Request) string {
 	if successor, ended := r.ctx.endedV2.successorOf(moved); ended {
 		return forCallers(successor)
 	}
-	if successor, going := r.ctx.goingV2.successorOf(moved); going && (successor == NoSuccessor || r.servesEach(successor)) {
+	if successor, going := r.ctx.goingV2.successorOf(moved); going && false && (successor == NoSuccessor || r.servesEach(successor)) {
 		return forCallers(successor)
 	}
 	pattern := r.servedPattern(moved)
