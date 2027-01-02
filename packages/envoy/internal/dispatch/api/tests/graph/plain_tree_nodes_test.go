@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -337,6 +338,11 @@ func TestThePlainTreePagesTheRequirementsUnderAPost(t *testing.T) {
 		t.Errorf("the two pages list %v, want each requirement written once, %v", listed, written)
 	}
 }
+func plainBranchStatus(t *testing.T, rig nodeOperationsRig, id, login string) int {
+	t.Helper()
+	return apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/tree?branch="+id, nil, login).Code
+}
+
 // TestACheckNamesOnlyTheRequirementsItsReaderSees: a check that serves a requirement every reader
 // sees and one alice keeps for herself names both in serves for alice, and only the first for bob,
 // who sees the check, in the plain tree read and in the conversation read. Production change that
@@ -365,6 +371,60 @@ func TestACheckNamesOnlyTheRequirementsItsReaderSees(t *testing.T) {
 			if !found || !slices.Equal(node.Serves, reader.serves) {
 				t.Errorf("%s's %s lists the check %t serving %v, want it serving %v", reader.login, name, found, node.Serves, reader.serves)
 			}
+		}
+	}
+}
+
+// TestAWithdrawnCheckStaysWhileAPostStandsUnderIt: a check its writer withdrew stands in the plain
+// tree read, withdrawn, while a comment or an ask its reader sees stands under it, as in the
+// conversation read; one whose only post under it the reader may not see is no row for that
+// reader, and one with nothing under it is no row. The posts stand where the plain read puts
+// them. Production change that fails it: a plain read that counts only nodes as what keeps a
+// withdrawn check.
+func TestAWithdrawnCheckStaysWhileAPostStandsUnderIt(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	requirement := rig.requirement("alice", comment)
+	withComment, withAsk, withHidden, bare := rig.check("alice", requirement.Address), rig.check("alice", requirement.Address),
+		rig.check("alice", requirement.Address), rig.check("alice", requirement.Address)
+	id := func(node nodeOperationAnswer) string { return addressedNode(node.Address).ID }
+	commentUnderOnRig(t, rig, withComment.Address)
+	if response := postUnderOnRig(t, rig, graphstore.KindAsk, withAsk.Address); response.Code != http.StatusCreated {
+		t.Fatalf("an ask under a check: status=%d body=%s", response.Code, response.Body.String())
+	}
+	hidden := testserver.SeedAuthorOnlyComment(t, rig.database, rig.issue, model.Actor{Kind: "user", ID: "alice"}, "A note alice keeps for herself.")
+	apitest.SeedExec(t, rig.database, "stand alice's own comment under a check", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('comment', $1, 'part_of', 'check', $2, statement_timestamp(), '{"kind":"user","id":"alice"}', 0, true)`, hidden, id(withHidden))
+	rig.write("alice withdraws her checks", "alice", nodeOp("delete", withComment), nodeOp("delete", withAsk), nodeOp("delete", withHidden), nodeOp("delete", bare))
+	req := id(requirement)
+	row := func(check nodeOperationAnswer) string {
+		return fmt.Sprintf("check %s withdrawn under requirement %s", id(check), req)
+	}
+	for _, reader := range []struct {
+		login string
+		kept  []nodeOperationAnswer
+	}{
+		{"alice", []nodeOperationAnswer{withComment, withAsk, withHidden}},
+		{"bob", []nodeOperationAnswer{withComment, withAsk}},
+	} {
+		want := []string{fmt.Sprintf("requirement %s settled under comment %s", req, addressedNode(comment).ID)}
+		for _, check := range reader.kept {
+			want = append(want, row(check))
+		}
+		slices.Sort(want)
+		read, _ := plainTreeOf(t, rig.handler, rig.issue, nil, reader.login)
+		if got := specRowsOf(read.Nodes); !slices.Equal(got, want) {
+			t.Errorf("%s's plain read lists\n  %v\nwant\n  %v", reader.login, got, want)
+		}
+		if got, conversation := specRowsOf(read.Nodes), specRowsOf(conversationOf(t, rig.handler, rig.issue, reader.login)); !slices.Equal(got, conversation) {
+			t.Errorf("%s's plain read lists\n  %v\nand the conversation read\n  %v", reader.login, got, conversation)
+		}
+		if node, _ := treeNodeOf(read.Nodes, graphstore.KindRequirement, req); node.ChildCount != len(reader.kept) {
+			t.Errorf("%s's plain read counts %d children of the requirement, want %d", reader.login, node.ChildCount, len(reader.kept))
+		}
+		if status := plainBranchStatus(t, rig, id(bare), reader.login); status == http.StatusOK {
+			t.Errorf("%s's branch read of a withdrawn check with nothing under it answers 200", reader.login)
 		}
 	}
 }

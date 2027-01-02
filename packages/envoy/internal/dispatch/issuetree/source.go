@@ -331,11 +331,27 @@ func treeNodeBelow(parent, alias, actor, viewer, test string) string {
 		and ` + access.ProjectClause(alias+".project_key", viewer) + ` and ` + test + `)`
 }
 
+func treePostBelow(parent, actor string) string {
+	post := parent + `_post`
+	return `exists (
+		select from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
+		`t.to_kind=`+parent+`.kind and t.to_id=`+parent+`.id and t.kind='part_of' and t.to_kind<>'value' and t.from_kind in ('ask','comment','message')`) + `) ` + post + `
+		where ` + post + `.asserted and case when ` + post + `.from_kind='ask' then exists (
+			select from ` + askrows.Judged(askrows.ID, askrows.Resolution) + ` ` + post + `_ask where ` + post + `_ask.id=` + store.CanonicalUUID(post+".from_id") + `
+			and ` + refs.VisibleKind("ask", post+"_ask.id::text", actor) + ` and not ` + conversationRetracted(post+"_ask.resolution") + `)
+		else exists (
+			select from comments ` + post + `_comment where ` + post + `_comment.id=` + store.CanonicalUUID(post+".from_id") + `
+			and ` + post + `_comment.deleted_at is null and ` + post + `_comment.answers is null and ` + post + `_comment.reply_to is null and ` + post + `_comment.ask_id is null
+			and ` + refs.VisibleKind("comment", post+"_comment.id::text", actor) + `) end)`
+}
+
 func treeNodeShown(alias, actor, viewer string) string {
 	withdrawnHolding := alias + `_below.kind in ` + treeSpecKinds + ` and ` + alias + `_below.state='` + graphstore.StateGone + `' and ` +
-		conversationWithdrawn(alias+`_below`) + ` and ` + treeNodeBelow(alias+`_below`, alias+`_held`, actor, viewer, treeNodeListedAlone(alias+`_held`))
+		conversationWithdrawn(alias+`_below`) + ` and (` + treeNodeBelow(alias+`_below`, alias+`_held`, actor, viewer, treeNodeListedAlone(alias+`_held`)) +
+		` or ` + treePostBelow(alias+`_below`, actor) + `)`
 	return `(` + alias + `.state<>'` + graphstore.StateGone + `' or ` + alias + `.kind in ` + treeSpecKinds + ` and (not ` + conversationWithdrawn(alias) +
-		` or ` + treeNodeBelow(alias, alias+`_below`, actor, viewer, `(`+treeNodeListedAlone(alias+`_below`)+` or `+withdrawnHolding+`)`) + `))`
+		` or ` + treeNodeBelow(alias, alias+`_below`, actor, viewer, `(`+treeNodeListedAlone(alias+`_below`)+` or `+withdrawnHolding+`)`) +
+		` or ` + treePostBelow(alias, actor) + `))`
 }
 
 func visiblePlacement(kind, id, issue, actor, viewer string) string {
