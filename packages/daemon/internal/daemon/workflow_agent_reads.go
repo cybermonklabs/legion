@@ -6,11 +6,13 @@ import (
 	"maps"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -287,6 +289,27 @@ type factTotalsObserver struct {
 	only        record.LaunchKey
 }
 
+var pendingTotalsReads atomic.Int64
+
+var omittedIssueEvents sync.Map
+
+func init() {
+	intake.OmitWhileRead = func(fact intake.Fact) bool {
+		issue, ok := fact.(intake.DispatchIssue)
+		if !ok {
+			return false
+		}
+		if seq, seen := omittedIssueEvents.Load(issue.Key); seen {
+			return seq.(int64) == issue.Seq
+		}
+		if pendingTotalsReads.Load() == 0 {
+			return false
+		}
+		seq, _ := omittedIssueEvents.LoadOrStore(issue.Key, issue.Seq)
+		return seq.(int64) == issue.Seq
+	}
+}
+
 func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock supervise.Clock, token claim.Token, conn runtime.Conn, boundary time.Time) (modelTotalsObservation, bool) {
 	stream := modelTotalsStream{claim: token, sequence: conn.Sequence()}
 	for {
@@ -297,7 +320,9 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
 		flight := current.(*modelTotalsFlight)
 		if !joined {
 			flight.requestedAt = clock.Now()
+			pendingTotalsReads.Add(1)
 			totals, err := conn.ModelTotals(ctx)
+			pendingTotalsReads.Add(-1)
 			flight.modelTotalsObservation = modelTotalsObservation{totals: totals, err: err, at: clock.Now()}
 			flight.canceled = err != nil && (errors.Is(err, context.Cause(ctx)) || errors.Is(err, ctx.Err()))
 			w.modelTotalsStreams.Delete(stream)

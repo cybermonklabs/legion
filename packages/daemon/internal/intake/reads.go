@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
+var OmitWhileRead func(Fact) bool
+
 type Reader interface {
 	ReadFact(ctx context.Context, pool store.TxPool, fact Fact) context.Context
 }

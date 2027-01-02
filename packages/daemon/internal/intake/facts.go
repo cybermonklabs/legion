@@ -1573,6 +1573,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return Result{}, err
 		}
 	}
+	if omit := OmitWhileRead; omit != nil && omit(fact) {
+		return Result{}, nil
+	}
 	joins := pg.CommitScoped(ctx)
 	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
