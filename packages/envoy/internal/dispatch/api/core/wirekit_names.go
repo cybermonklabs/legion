@@ -525,10 +525,6 @@ func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return wirekit.SelectedPlanRefusals(more...)
 }
 
-func SentQuery(r *http.Request) url.Values {
-	return wirekit.SentQuery(r)
-}
-
 func StoredVersionRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return wirekit.StoredVersionRefusals(more...)
 }
@@ -592,20 +588,12 @@ func V2Query[T any](r *http.Request) T {
 	return wirekit.V2Query[T](r)
 }
 
-func V2QuerySchemaFor(typ reflect.Type) (routing.QuerySchema, error) {
-	return wirekit.V2QuerySchemaFor(typ)
-}
-
 func VersionPrefix(version wirekit.ApiVersion) string {
 	return wirekit.VersionPrefix(version)
 }
 
 func WholeDurationUnits(d time.Duration, unit time.Duration) int {
 	return wirekit.WholeDurationUnits(d, unit)
-}
-
-func WithCutParameters(r *http.Request, cut url.Values) *http.Request {
-	return wirekit.WithCutParameters(r, cut)
 }
 
 func WithTransactionBound(ctx context.Context) (context.Context, *wirekit.TransactionBound) {

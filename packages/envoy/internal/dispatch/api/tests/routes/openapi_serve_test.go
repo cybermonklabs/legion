@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
@@ -62,7 +64,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	var documents [2]map[string]any
 	for index, declared := range []bool{false, true} {
 		mux := http.NewServeMux()
-		api.Register(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared})
+		testcleanup.Add(t, app.MountAPI(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared}).Wait)
 		for coding, encoding := range encodings {
 			response := testserver.ReadServedOpenAPI(t, mux, "", encoding)
 			answers[index][coding] = response
@@ -138,7 +140,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	if !reflect.DeepEqual(documents[0], documents[1]) {
 		t.Error("the declaration changed a document member other than x-dispatch-invocations")
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,21 +581,19 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			publicRead := func(route core.ApiRouteForTest) bool {
 				return route.Method == http.MethodGet && route.Caller.Kind == routing.CallerNone
 			}
-			visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(served).TestHooks.Enabled, publicRead)
+			visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, publicRead)
 			var reads []cachedPublicRead
-			table := testserver.ServedRoutes(served)
-			for _, route := range core.RoutesAndEntries(table) {
+			for _, route := range testserver.ServedRoutes(served) {
 				if !publicRead(route) {
 					continue
 				}
-				path := testserver.AtPublicAddress(t, table, route, route.Pattern, nil).Target
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {
-					first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "")
+					first := apitest.DispatchRequest(t, handler, http.MethodGet, route.Pattern, nil, "")
 					if first.Code != http.StatusOK || first.Header().Get(callerheadertest.Header) != "" {
 						t.Fatalf("anonymous read answered %d with caller %q", first.Code, first.Header().Get(callerheadertest.Header))
 					}
 					if tag := first.Header().Get("ETag"); tag != "" {
-						request := httptest.NewRequest(http.MethodGet, path, nil)
+						request := httptest.NewRequest(http.MethodGet, route.Pattern, nil)
 						request.Header.Set("If-None-Match", tag)
 						again := httptest.NewRecorder()
 						handler.ServeHTTP(again, request)
@@ -603,7 +603,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 						}
 					}
 				})
-				read := cachedPublicRead{route: route, path: path}
+				read := cachedPublicRead{route: route, path: route.Pattern}
 				request := httptest.NewRequest(http.MethodGet, read.path, nil)
 				request.Header = apitest.WithBearer(token)
 				first, origin := readThroughPrivateCache(handler, &read.held, request)

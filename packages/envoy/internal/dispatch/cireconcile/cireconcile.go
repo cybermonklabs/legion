@@ -79,7 +79,7 @@
 // they read of a check from the same field, and the typed ones write an id in decimal
 // (restGitHubID) and a time in RFC 3339 (restGitHubTime), which for GitHub's ids and its
 // whole-second UTC times is the text the webhook's mapping writes. Reads write with a cistore
-// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
+// writer, which binds the listener's bucket and creates none (cirecord.OpenWriter), so one record
 // per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
@@ -124,8 +124,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -187,12 +187,12 @@ type Reconciler struct {
 	// shares none: the pass then stops only at GitHub's own answers, which is what a test that is
 	// not about limits wants.
 	Limits *ratelimit.Store
-	// Open binds the CI record writer (cistore.OpenWriter), as redeliver.Sweeper.Open binds its
+	// Open binds the CI record writer (cirecord.OpenWriter), as redeliver.Sweeper.Open binds its
 	// bucket. Every pass calls it and writes through the writer it answers with, binding afresh
 	// rather than keeping one. It fails while NATS is not connected, and while the listener has
 	// not made the bucket; a pass it fails for reads GitHub nothing and leaves the binding to a
 	// later one. Every writer it binds lists the verify requests from one watch of them that its
-	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
+	// caller keeps for the process's life (cirecord.VerifyWatch), so a verify pass makes no watch
 	// of its own.
 	Open         func() (Writer, error)
 	VerdictAppID string
@@ -270,7 +270,7 @@ type Reconciler struct {
 	// them.
 	headWaits     map[headKey]headWait
 	markedAt      time.Time
-	markCursor    cistore.MarksCursor
+	markCursor    cirecord.MarksCursor
 	marksUnreadAt time.Time
 	servedAt      time.Time
 	servingSince  time.Time

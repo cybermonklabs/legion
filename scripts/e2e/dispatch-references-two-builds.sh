@@ -336,7 +336,7 @@ compare_all() {
 
 head_build_stage() {
   begin head-build
-  start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h
+  start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_SETTLE_DELAY=1h
   await_start head "$head_pid" "$head_start_seconds" "this build to answer /healthz" \
     curl -fsS --max-time 2 "$head_url/healthz"
   kill -0 "$base_pid" 2>/dev/null || fail "the base build exited when this build migrated the schema"

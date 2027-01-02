@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/frameprojects"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 type EventCut struct {
@@ -196,17 +196,12 @@ func (cut EventCut) hideResults(sees func(project string) bool, results map[stri
 			return role, readable
 		})
 	}
-	hidden := false
-	switch {
-	case kind == resultSuperseded:
+	if kind == resultSuperseded {
 		_, later := results[cut.text("result_id")]
 		_, earlier := results[cut.text("supersedes")]
-		hidden = !later || !earlier
-	case contracts.IsDispatchResultEvent(kind):
-		project, named := contracts.IssueProject(cut.text(contracts.DispatchSecondIssueField(kind)))
-		hidden = named && !sees(project)
+		return (!later || !earlier) && contracts.HideDispatchResult(cut.payload), nil
 	}
-	return hidden && contracts.HideDispatchResult(cut.payload), nil
+	return contracts.IsDispatchResultEvent(kind) && contracts.HideDispatchResultOfHiddenIssue(kind, cut.payload, sees), nil
 }
 
 // DirectConversationEvent reports whether event is of a direct conversation: a message event of no issue, or a comment event of no

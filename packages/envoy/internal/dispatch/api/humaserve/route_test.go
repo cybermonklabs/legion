@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package humaserve_test
 
 import (
@@ -6,10 +8,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
@@ -62,6 +66,12 @@ func TestARouteStatesItsOperation(t *testing.T) {
 		if undecoded := route.Policy().Undecoded; undecoded != (test.reader == routing.ReadByModule) || route.HumaReads != (test.reader == routing.ReadByHuma) {
 			t.Errorf("the route of %s is undecoded: %t, and read by Huma: %t, want the reader %d", test.why, undecoded, route.HumaReads, test.reader)
 		}
+		for _, refusal := range []apicode.Refusal{core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal} {
+			stated := slices.Contains(test.facts.Policy.Refusals, refusal) || test.reader == routing.ReadByHuma
+			if got := slices.Contains(route.Refusals, refusal); got != stated {
+				t.Errorf("the route of %s declares %v: %t, want %t", test.why, refusal, got, stated)
+			}
+		}
 		if shape := route.ShapeForAPI(); shape.Status != test.facts.Answers.Status || !reflect.DeepEqual(shape.Response, test.facts.Answers.Response) ||
 			!reflect.DeepEqual(shape.Params, test.facts.Query) || route.Description != test.facts.Huma.Description {
 			t.Errorf("the route of %s states %+v and describes it as %q, want what its operation states", test.why, shape, route.Description)
@@ -69,6 +79,15 @@ func TestARouteStatesItsOperation(t *testing.T) {
 	}
 	if route, served := humaserve.RouteAt(declared[struct{}](routing.Policy{Versions: routing.OnlyV2}, http.MethodGet, "/things"), core.ApiV1); served {
 		t.Errorf("an operation of /api/v2 alone has the /api/v1 route %s %s", route.Method, route.Pattern)
+	}
+	internal, _ := humaserve.RouteAt(declared[thingByID](routing.Policy{Versions: routing.OnlyInternal, Programs: []routing.Program{routing.LegionDaemon}}, http.MethodGet, "/things/{id}"), core.ApiV2)
+	if want := (core.RowAddress{Method: http.MethodGet, Pattern: "/things/{id}"}); !internal.AtInternal() || internal.RowAddress() != want || !slices.Equal(internal.Internal.Programs, []core.Program{routing.LegionDaemon}) {
+		t.Errorf("the route of an operation under /api/internal is %s %s of %+v for %q, want it there, of %+v and for the Legion daemon",
+			internal.Method, internal.Pattern, internal.RowAddress(), internal.Internal.Programs, want)
+	}
+	root, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{Versions: routing.OnlyInternal, Programs: []routing.Program{routing.LegionDaemon}}, http.MethodGet, ""), core.ApiV2)
+	if !root.AtInternal() || root.Version != core.ApiV2 {
+		t.Errorf("the route of an operation at the root of /api/internal is %s %s of version %d, want it there and of version 2", root.Method, root.Pattern, root.Version)
 	}
 	computation, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{Kind: routing.KindComputation}, http.MethodPost, "/things/count"), core.ApiV2)
 	write, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{}, http.MethodPost, "/things"), core.ApiV2)
@@ -160,12 +179,11 @@ func TestATypedWriteIsHandedOverWhole(t *testing.T) {
 		{"a typed write whose answer did not encode", scratchops.CreatePaint.Facts(), inParts("application/json", http.StatusCreated), http.StatusCreated, "", true},
 		{"a typed write of bytes", scratchops.CreatePaint.Facts(), inParts("text/plain", http.StatusCreated, "red ", "paint"), http.StatusCreated, "red paint", false},
 		{"a typed write that answers no body", scratchops.CreatePaint.Facts(), inParts("", http.StatusNoContent), http.StatusNoContent, "", false},
-		{"a generated write", scratchops.CreateVarnish.Facts(), inParts("application/json", http.StatusCreated, `{"name":"red"}`), http.StatusCreated, `{"name":"red"}`, false},
 		{"a typed read", scratchops.ReadPaint.Facts(), inParts("application/json", http.StatusOK, `{"name":"red"}`), http.StatusOK, `{"name":"red"}`, false},
 	} {
 		route, _ := humaserve.RouteAt(test.facts, core.ApiV2)
 		w := &namingWriter{ResponseRecorder: httptest.NewRecorder()}
-		humaserve.Handler(route, test.facts, test.answer)(w, httptest.NewRequest(route.Method, "/api/v2/things", nil))
+		humaserve.Handler(route, test.answer)(w, httptest.NewRequest(route.Method, "/api/v2/things", nil))
 		status, body, passed := w.Code, w.Body.String(), w.Body.Len()
 		if test.handed {
 			status, body = w.status, w.body

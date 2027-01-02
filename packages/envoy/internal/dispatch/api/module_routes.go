@@ -15,18 +15,14 @@ import (
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version
 // they are served at and, with Deps.TestHooks on, its test hooks.
-func Bindings(deps core.Deps) []core.Route {
-	return registryRoutes(deps, core.PackageRegistries(), core.ModuleAPI)
-}
+func Bindings(deps core.Deps) []core.Route { return registryRoutes(deps, core.ModuleAPI) }
 
 // V1LegacyBindings is the routes module v1legacy serves: the frozen /api/v1 route files.
-func V1LegacyBindings(deps core.Deps) []core.Route {
-	return registryRoutes(deps, core.PackageRegistries(), core.ModuleV1Legacy)
-}
+func V1LegacyBindings(deps core.Deps) []core.Route { return registryRoutes(deps, core.ModuleV1Legacy) }
 
-func registryRoutes(deps core.Deps, registries core.RouteRegistries, module string) []core.Route {
-	served := &server{Server: &core.Server{Deps: deps, ServerRouteState: core.ServerRouteState{RouteRegistries: registries}}}
-	defaults := registries.Of(module).Defaults
+func registryRoutes(deps core.Deps, module string) []core.Route {
+	served := &server{Server: &core.Server{Deps: deps}}
+	defaults := served.Registries().Of(module).Defaults
 	var routes []core.Route
 	for _, route := range served.tableRoutes() {
 		if route.Ref.Module == module {
@@ -62,7 +58,6 @@ func composedOperations(composed []core.Route) []core.ApiRoute {
 			continue
 		}
 		operation, _ := operationRoute(*route.Binding, route.Route.Version)
-		operation.Handler = route.Route.Handler
 		operations = append(operations, operation)
 	}
 	return operations
@@ -73,18 +68,15 @@ func composedOperations(composed []core.Route) []core.ApiRoute {
 // computation. It answers each grant to a limited token that the token's gate cannot enforce, and each
 // policy field that a module's defaults state and may not.
 func StampRoutes(routes []core.Route) []string {
-	stamped := composedRoutes(routes, nil)
-	faults := slices.Concat(operationDefaultRefusals(routes), stampRoutes(stamped))
+	stamped := composedRoutes(routes)
+	faults := slices.Concat(operationRefusals(routes), stampRoutes(stamped))
 	for index := range routes {
 		routes[index].Route = stamped[index]
 	}
 	return faults
 }
 
-func composedRoutes(composed []core.Route, table []core.ApiRoute) []core.ApiRoute {
-	if composed == nil {
-		return table
-	}
+func composedRoutes(composed []core.Route) []core.ApiRoute {
 	routes := make([]core.ApiRoute, len(composed))
 	for index, route := range composed {
 		routes[index] = route.Route
@@ -115,7 +107,7 @@ func composedRows(composed []core.Route, table []core.ApiRoute) (rows []core.Api
 // /api/v2's, and any other is refused. `envoy-dispatch routes` prints it, and the docs site's API
 // reference is generated from that output.
 func WriteRouteIndexOf(w io.Writer, version int, routes []core.Route) error {
-	composed := composedRoutes(routes, nil)
+	composed := composedRoutes(routes)
 	switch core.ApiVersion(version) {
 	case core.ApiV1:
 		return json.NewEncoder(w).Encode(routeIndexBody(routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))))
