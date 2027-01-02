@@ -1,0 +1,160 @@
+{
+	"internal/dispatch/docs/ask_text.go": {
+		"Service.askedFrom": [
+			"docs.renderDocumentTree",
+			"docs.renderTokenTree"
+		]
+	},
+	"internal/dispatch/docs/close_prepare.go": {
+		"Service.stageCloseVersion": [
+			"docs.renderTreeWithLayout"
+		],
+		"renderBeforeClose": [
+			"docs.renderTreeWithOffsets"
+		]
+	},
+	"internal/dispatch/docs/document_reads.go": {
+		"Service.TextWithBlocks": [
+			"docs.renderDocumentTree"
+		],
+		"Service.TextWithTokenAndBlocks": [
+			"docs.renderDocumentTree"
+		],
+		"Service.indexedDocument": [
+			"docs.renderDocumentTree"
+		],
+		"Service.latestTextUnder": [
+			"docs.renderTokenTree"
+		],
+		"documentBlocks": [
+			"docs.renderDocumentTree"
+		]
+	},
+	"internal/dispatch/docs/edit_batches.go": {
+		"batchWrite.readChanges": [
+			"pmdoc.RenderedDocument.ReadChanges"
+		],
+		"renderedAfter": [
+			"pmdoc.RenderedDocument.RunsTo"
+		],
+		"splicedRendering": [
+			"pmdoc.Layout.Splice"
+		]
+	},
+	"internal/dispatch/docs/growth.go": {
+		"renderingOf": [
+			"pmdoc.MeasureDocument"
+		]
+	},
+	"internal/dispatch/docs/mutation.go": {
+		"Service.runLiveOperation": [
+			"pmdoc.Layout.Reading",
+			"pmdoc.Layout.WithReading"
+		],
+		"writtenRendering": [
+			"pmdoc.Layout.Reading",
+			"pmdoc.Layout.WithReading",
+			"pmdoc.Node.RendersAs"
+		]
+	},
+	"internal/dispatch/docs/preloaded_edit.go": {
+		"Service.readPreloaded": [
+			"pmdoc.Layout.WithReading",
+			"pmdoc.ReadingRecord.Of"
+		],
+		"preloadedEdit.bringForward": [
+			"pmdoc.Layout.WithReading",
+			"pmdoc.RenderedDocument.ReadChanges"
+		]
+	},
+	"internal/dispatch/docs/rebuild.go": {
+		"Service.RebuildDocument": [
+			"docs.renderTreeWithOffsets",
+			"pmdoc.ParseWrittenOver"
+		]
+	},
+	"internal/dispatch/docs/rebuild_source.go": {
+		"storedText": [
+			"docs.renderTreeWithOffsets"
+		]
+	},
+	"internal/dispatch/docs/reference_excerpts.go": {
+		"versionTree": [
+			"pmdoc.ParseRendering"
+		]
+	},
+	"internal/dispatch/docs/replica.go": {
+		"roomRendering.splice": [
+			"pmdoc.Layout.Splice"
+		],
+		"roomRendering.withSettledReading": [
+			"pmdoc.Layout.WithReading"
+		]
+	},
+	"internal/dispatch/docs/settlement_read.go": {
+		"settlement.readLocked": [
+			"docs.renderTreeWithLayout"
+		]
+	},
+	"internal/dispatch/docs/settlement_version.go": {
+		"settlement.commitVersion": [
+			"docs.renderTreeWithLayout"
+		],
+		"settlement.storeReading": [
+			"pmdoc.Layout.ReadingRecord",
+			"pmdoc.Layout.WithReading",
+			"pmdoc.ReadWhole",
+			"pmdoc.TextReading.Known"
+		],
+		"settlement.versionAgain": [
+			"docs.renderTreeWithLayout"
+		]
+	},
+	"internal/dispatch/docs/shadow.go": {
+		"roomShadow.renderLocked": [
+			"docs.renderFragmentMarkdown"
+		]
+	},
+	"internal/dispatch/docs/tree.go": {
+		"askRefusalInstead": [
+			"pmdoc.Parse"
+		],
+		"documentMarkdownValidWithOffsets": [
+			"pmdoc.ValidDocument.RenderWithBlockOffsets"
+		],
+		"documentMarkdownWithOffsets": [
+			"pmdoc.RenderWithBlockOffsets"
+		],
+		"documentRenderingValidWithLayout": [
+			"pmdoc.ValidDocument.RenderWithLayout"
+		],
+		"documentRenderingWithLayout": [
+			"pmdoc.RenderWithLayout"
+		],
+		"renderTree": [
+			"docs.renderTreeWithOffsets"
+		],
+		"renderTreeWithLayout": [
+			"pmdoc.RenderWithLayout"
+		],
+		"renderTreeWithOffsets": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
+	"internal/dispatch/docs/version_writes.go": {
+		"Service.snapshotVersion": [
+			"pmdoc.OtherRenderer"
+		],
+		"queueVersionInsert": [
+			"pmdoc.Layout.ReadingRecord"
+		]
+	},
+	"internal/dispatch/versions/versions.go": {
+		"Stored.Admit": [
+			"pmdoc.AdmitDeclared"
+		],
+		"Stored.Tree": [
+			"pmdoc.ParseRendering"
+		]
+	}
+}

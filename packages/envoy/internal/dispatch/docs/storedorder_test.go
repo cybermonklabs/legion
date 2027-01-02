@@ -22,6 +22,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -136,7 +137,7 @@ func (h *craftedHistory) compactThrough(version int64) {
 
 func (h *craftedHistory) check(since time.Time) StoredOrderReport {
 	h.t.Helper()
-	report, err := CheckStoredOrder(context.Background(), h.database.Pool, h.artifactID, since)
+	report, err := CheckStoredOrder(context.Background(), h.database.Pool, doctext.Go(), h.artifactID, since)
 	if err != nil {
 		h.t.Fatalf("check the stored order: %v", err)
 	}
@@ -461,7 +462,7 @@ func TestStoredOrderPagesVersionTextReadsBy128(t *testing.T) {
 
 	recorder := &storedOrderQueryRecorder{}
 	traced := storetest.Traced(t, history.database.Pool, recorder, nil)
-	report, err := CheckStoredOrder(context.Background(), traced, history.artifactID, time.Time{})
+	report, err := CheckStoredOrder(context.Background(), traced, doctext.Go(), history.artifactID, time.Time{})
 	if err != nil {
 		t.Fatalf("CheckStoredOrder: %v", err)
 	}
@@ -504,7 +505,7 @@ func TestStoredOrderPagesVersionTextReadsBy128(t *testing.T) {
 func assertStoredOrder(t *testing.T, service *Service, artifactID string) StoredOrderReport {
 	t.Helper()
 	waitForLandedAppends(t, service, artifactID)
-	report, err := CheckStoredOrder(context.Background(), service.store.Pool, artifactID, time.Time{})
+	report, err := CheckStoredOrder(context.Background(), service.store.Pool, doctext.Go(), artifactID, time.Time{})
 	if err != nil {
 		t.Fatalf("check the stored order: %v", err)
 	}
@@ -814,7 +815,7 @@ func TestStoredOrderSoak(t *testing.T) {
 		t.Helper()
 		found := false
 		for _, document := range documents {
-			report, err := CheckStoredOrder(context.Background(), database.Pool, document.id, since)
+			report, err := CheckStoredOrder(context.Background(), database.Pool, doctext.Go(), document.id, since)
 			if err != nil {
 				t.Fatalf("check the stored order: %v", err)
 			}

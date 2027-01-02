@@ -85,7 +85,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.Subject)
+	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, s.Deps.Text, where.Subject)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

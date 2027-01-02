@@ -119,7 +119,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 		t.Fatal(err)
 	}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{repo: mergebot.ModePrint}}, database.Pool, nil,
-		core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor(), StagedCI: true, CIRecords: records}, nil, mergeBotWriter{}, nil)
+		core.Deps{Store: database, Docs: documents, Text: documents.Codec(), Attributor: delivery.NewAttributor(), StagedCI: true, CIRecords: records}, nil, mergeBotWriter{}, nil)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
 		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Rank:             mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue}}

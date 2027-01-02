@@ -328,7 +328,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			if !held.taskSlots {
 				return nil
 			}
-			return taskApprovalRequestChanged(ctx, tx, previous, current)
+			return taskApprovalRequestChanged(ctx, tx, s.Deps.Text, previous, current)
 		},
 	}, actor, readBack)
 	if err != nil {

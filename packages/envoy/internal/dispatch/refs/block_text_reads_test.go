@@ -14,12 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -155,20 +153,17 @@ func blockTextReads(document, deleted, owing refstest.SeededDocument, latest int
 			Takes: []string{refstest.TakeText(kept, 3)},
 		},
 		{
-			Name: "respelledBlocks",
+			Name: "recordedTexts",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				respelled, err := respelledBlocks(ctx, tx, versions.HeadForm, document.ID, []respellCandidate{
-					{block: pmdoc.BlockOffset{ID: kept}, body: document.Item(3, 3), storedAt: 3},
-					{block: pmdoc.BlockOffset{ID: refstest.SeededList}, body: "Another text.", storedAt: 3},
-					{block: pmdoc.BlockOffset{ID: dropped}, body: "Another text.", storedAt: pin},
+				recorded, err := recordedTexts(ctx, tx, document.ID, []respelling{
+					{was: []outlined{{id: kept, changed: 3}}},
+					{was: []outlined{{id: refstest.SeededList, changed: 3}}},
+					{was: []outlined{{id: dropped, changed: pin}}},
 				})
-				var ids []string
-				for _, candidate := range respelled {
-					ids = append(ids, candidate.block.ID)
-				}
-				return strings.Join(ids, ", "), err
+				_, held := recorded[dropped]
+				return fmt.Sprintf("%s, and of the dropped block: %t", recorded[kept], held), err
 			},
-			Want:  kept,
+			Want:  document.Item(3, 3) + ", and of the dropped block: false",
 			Takes: []string{refstest.TakeText(kept, 3), refstest.TakeText(refstest.SeededList, 3)},
 		},
 		{

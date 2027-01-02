@@ -5,10 +5,18 @@ go_library(
     srcs = [
         "doctext.go",
         "gocopy.go",
+        "other_writer.go",
+        "parts.go",
+        "same_document.go",
+        "stored.go",
+        "unanswered.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+    ],
 )
 
 go_test(
@@ -17,7 +25,9 @@ go_test(
     timeout = "short",
     srcs = [
         "gocopy_test.go",
+        "same_document_test.go",
         "server_fixtures_test.go",
+        "stored_test.go",
     ],
     data = [
         "testdata/server-text.json",
@@ -26,6 +36,7 @@ go_test(
     ],
     deps = [
         ":doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
 )

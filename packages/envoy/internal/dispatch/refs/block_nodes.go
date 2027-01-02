@@ -369,13 +369,21 @@ func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
 	return parents, positions
 }
 
-// numberHeld gives the rows of held the numbers that the plan writes.
+// numberHeld gives the rows of held the parents and the numbers that the plan writes.
 func (b *BlockIndexing) numberHeld(held map[string]storedBlock) {
 	for position, id := range b.placedIDs {
-		if row, stored := held[id]; stored && b.placedPositions[position] != nil {
-			row.number = b.placedPositions[position]
-			held[id] = row
+		row, stored := held[id]
+		if !stored {
+			continue
 		}
+		row.parent = ""
+		if parent := b.placedParents[position]; parent != nil {
+			row.parent = *parent
+		}
+		if number := b.placedPositions[position]; number != nil {
+			row.number = number
+		}
+		held[id] = row
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,7 +47,7 @@ type estimateTaskClocks struct {
 	ended []estimateInterval
 }
 
-func readEstimateRatio(ctx context.Context, q store.Queryer, project string, viewer model.Viewer, asOf time.Time) (*timelineEstimateRatio, error) {
+func readEstimateRatio(ctx context.Context, q store.Queryer, codec doctext.Codec, project string, viewer model.Viewer, asOf time.Time) (*timelineEstimateRatio, error) {
 	window, err := core.ReadFinishedTaskWindow(ctx, q, viewer, project, asOf)
 	if err != nil || len(window) < timelineEstimateMinimum {
 		return nil, err
@@ -71,7 +72,7 @@ func readEstimateRatio(ctx context.Context, q store.Queryer, project string, vie
 	if len(starts) < timelineEstimateMinimum {
 		return nil, nil
 	}
-	estimates, err := readEstimatesAtStart(ctx, q, viewer, starts)
+	estimates, err := readEstimatesAtStart(ctx, q, codec, viewer, starts)
 	if err != nil || len(estimates) < timelineEstimateMinimum {
 		return nil, err
 	}
@@ -235,7 +236,7 @@ var estimateAtStartSQL = `
 	from matched m join artifact_versions v on (v.artifact_id, v.number) = (m.id, m.number)
 	where ` + versions.IsDocument("v")
 
-func readEstimatesAtStart(ctx context.Context, q store.Queryer, viewer model.Viewer, starts []estimateStart) (map[estimateTask]int, error) {
+func readEstimatesAtStart(ctx context.Context, q store.Queryer, codec doctext.Codec, viewer model.Viewer, starts []estimateStart) (map[estimateTask]int, error) {
 	reader, _, _ := core.AdmittedCallerIn(ctx)
 	rows, err := q.Query(ctx, estimateAtStartSQL, starts, access.VisibilityArgument(viewer), refs.VisibilityArg(reader))
 	if err != nil {
@@ -250,7 +251,10 @@ func readEstimatesAtStart(ctx context.Context, q store.Queryer, viewer model.Vie
 		if err := rows.Scan(&issue, &tasks, &document, &stored.Text, &stored.SchemaVersion); err != nil {
 			return nil, fmt.Errorf("read plan versions at first task start: %w", err)
 		}
-		_, blocks, err := docs.VersionBlocks(document, stored)
+		_, blocks, err := docs.VersionBlocks(ctx, codec, document, stored)
+		if failed := doctext.Unanswered(ctx, err); failed != nil {
+			return nil, failed
+		}
 		if err != nil {
 			continue
 		}

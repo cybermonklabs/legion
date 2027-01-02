@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -230,7 +231,7 @@ func TestTheFormJudgesEachBlockThatTheApplicationLists(t *testing.T) {
 						t.Errorf("%s: the rules of a sentence judge %q, and the page shows %q with its code in code font", finding.Node, finding.Excerpt, shown)
 					}
 				}
-				extracted, err := specform.ExtractDocument(read.Name, read.Version, markdown)
+				extracted, err := specform.ExtractDocument(t.Context(), doctext.Go(), read.Name, read.Version, markdown)
 				if err != nil {
 					t.Fatalf("read %s version %d: %v", read.Name, read.Version, err)
 				}

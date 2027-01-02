@@ -1,6 +1,7 @@
 package specform
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"reflect"
@@ -10,8 +11,13 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+func extractDocument(document string, version int, markdown string) (Extracted, error) {
+	return ExtractDocument(context.Background(), doctext.Go(), document, version, markdown)
+}
 
 const everyForm = "# Fixture\n" +
 	"\n" +
@@ -49,7 +55,7 @@ const everyForm = "# Fixture\n" +
 const fixtureWhere = "spec.md version 4"
 
 func TestExtractReadsEachFormOfText(t *testing.T) {
-	got, err := ExtractDocument("spec.md", 4, everyForm)
+	got, err := extractDocument("spec.md", 4, everyForm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +92,7 @@ func TestExtractReadsEachFormOfText(t *testing.T) {
 }
 
 func TestExtractCountsWhatItRead(t *testing.T) {
-	got, err := ExtractDocument("spec.md", 4, everyForm)
+	got, err := extractDocument("spec.md", 4, everyForm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +100,7 @@ func TestExtractCountsWhatItRead(t *testing.T) {
 	if !reflect.DeepEqual(got.Counts, want) {
 		t.Errorf("Counts = %v, want %v", got.Counts, want)
 	}
-	none, err := ExtractDocument("notes.md", 1, "# Notes\n\nProse with no text of The Spec.\n")
+	none, err := extractDocument("notes.md", 1, "# Notes\n\nProse with no text of The Spec.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +115,7 @@ func TestExtractReadsLevelOneShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := ExtractDocument("spec.md", 10, string(markdown))
+	got, err := extractDocument("spec.md", 10, string(markdown))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +137,7 @@ func TestExtractReadsLevelOneShape(t *testing.T) {
 
 func TestExtractNamesARepeatedID(t *testing.T) {
 	markdown := ":::requirement{#a}\nLegion lands a change.\n:::\n\n:::requirement{#a}\nOne. Two. Three.\n:::\n"
-	got, err := ExtractDocument("spec.md", 1, markdown)
+	got, err := extractDocument("spec.md", 1, markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +149,7 @@ func TestExtractNamesARepeatedID(t *testing.T) {
 	}
 	component := "## Records (component `r`)\n\nIt holds each record.\n\n" +
 		"| Id | Kind | Name | Purpose |\n| --- | --- | --- | --- |\n| `r` | component | Records | It keeps each record. |\n"
-	twice, err := ExtractDocument("spec.md", 1, component)
+	twice, err := extractDocument("spec.md", 1, component)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +166,7 @@ func TestExtractNamesARepeatedID(t *testing.T) {
 
 func TestExtractSkipsCodeFences(t *testing.T) {
 	markdown := "```\n:::requirement{#example}\nOne. Two. Three.\n:::\n- **<statement>** `<id>` · under: `<parent id>` · check: `none`\n```\n\n~~~\nPurpose of x: One. Two.\n~~~\n"
-	got, err := ExtractDocument("the-spec.md", 2, markdown)
+	got, err := extractDocument("the-spec.md", 2, markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +178,7 @@ func TestExtractSkipsCodeFences(t *testing.T) {
 //nolint:paralleltest // it changes no process-wide state: it only reads pmdoc's installed manifest, which no test of this package installs; it stays serial as the other tests of this file are.
 func TestExtractHoldsALinkedImagesAddressAndTitles(t *testing.T) {
 	markdown := requirement("badge", "Dispatch shows [![the badge](https://example.com/badge.png \"Image title\")](https://example.com/page \"Link title\").")
-	got, err := ExtractDocument("spec.md", 1, markdown)
+	got, err := extractDocument("spec.md", 1, markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +242,7 @@ func TestALineUnderTermsThatIsNoTermLineIsNotDroppedInSilence(t *testing.T) {
 		"1. **drift**: The slow change of the clock of one machine.",
 	} {
 		markdown := "# Terms\n\n" + line + "\n"
-		extracted, err := ExtractDocument("terms.md", 4, markdown)
+		extracted, err := extractDocument("terms.md", 4, markdown)
 		if err != nil {
 			t.Fatalf("ExtractDocument(%q): %v", line, err)
 		}
@@ -251,7 +257,7 @@ func TestALineUnderTermsThatIsNoTermLineIsNotDroppedInSilence(t *testing.T) {
 			t.Errorf("%q under # Terms: the extractor read terms %#v and Check found nothing, so the definition is dropped in silence", line, extracted.Terms)
 		}
 	}
-	extracted, err := ExtractDocument("terms.md", 4, "# Terms\n\n- **drift**: The slow change of the clock of one machine.\n")
+	extracted, err := extractDocument("terms.md", 4, "# Terms\n\n- **drift**: The slow change of the clock of one machine.\n")
 	if err != nil || len(extracted.Terms) != 1 || extracted.Terms[0].Name != "drift" {
 		t.Fatalf("control, the plan's form: ExtractDocument = %#v, %v, want the one term drift", extracted.Terms, err)
 	}
@@ -264,7 +270,7 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 		"### Dispatch\n\n" +
 		"- **session**: One conversation of an agent.\n\n" +
 		"## Notes\n\nThis paragraph is under Notes.\n"
-	got, err := ExtractDocument("spec.md", 12, markdown)
+	got, err := extractDocument("spec.md", 12, markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +307,7 @@ func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 		{"## terms", "terms"}, {"## TERMS", "TERMS"}, {"## **TERMS**", "TERMS"}, {"## Terms:", "Terms:"},
 		{"### __terms__ :", "terms :"}, {"# *Terms*:", "Terms:"},
 	} {
-		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+c.heading+"\n\n- **heartbeat**: A pulse of a pump.\n\nEach term has one definition.\n")
+		got, err := extractDocument("spec.md", 12, "# Spec\n\n"+c.heading+"\n\n- **heartbeat**: A pulse of a pump.\n\nEach term has one definition.\n")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +322,7 @@ func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 		}
 	}
 	for _, heading := range []string{"# Terms", "#### Terms", "## Glossary", "## Definitions", "## Terms of use", "## The terms"} {
-		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n")
+		got, err := extractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -328,7 +334,7 @@ func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 
 func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTerms(t *testing.T) {
 	for _, heading := range []string{"## **Terms**", "## *Terms*", "### __Terms__", "## Terms ##", "Terms\n-----"} {
-		got, err := ExtractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n")
+		got, err := extractDocument("spec.md", 12, "# Spec\n\n"+heading+"\n\n- **heartbeat**: A pulse of a pump.\n")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -340,7 +346,7 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTerms(t *testing.T) {
 			t.Errorf("Check under %q = %#v, want no finding", heading, findings)
 		}
 	}
-	got, err := ExtractDocument("spec.md", 12, "# Spec\n\n## **Terms:**\n\n- **heartbeat**: A pulse of a pump.\n")
+	got, err := extractDocument("spec.md", 12, "# Spec\n\n## **Terms:**\n\n- **heartbeat**: A pulse of a pump.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +356,7 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTerms(t *testing.T) {
 }
 
 func TestATermsHeadingInCodeFontIsReadAsThePageShowsIt(t *testing.T) {
-	got, err := ExtractDocument("spec.md", 12, "# Spec\n\n## `Terms`\n\n- **heartbeat**: A pulse of a pump.\n")
+	got, err := extractDocument("spec.md", 12, "# Spec\n\n## `Terms`\n\n- **heartbeat**: A pulse of a pump.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +364,7 @@ func TestATermsHeadingInCodeFontIsReadAsThePageShowsIt(t *testing.T) {
 	if !reflect.DeepEqual(got.Terms, want) || len(got.Texts) != 0 {
 		t.Errorf("under ## `Terms`: Terms = %#v, Texts = %#v; want the term heartbeat and no text", got.Terms, got.Texts)
 	}
-	got, err = ExtractDocument("spec.md", 12, "# Spec\n\n## `TERMS`\n\n- **heartbeat**: A pulse of a pump.\n")
+	got, err = extractDocument("spec.md", 12, "# Spec\n\n## `TERMS`\n\n- **heartbeat**: A pulse of a pump.\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +390,7 @@ func TestADecisionBlockUnderTermsIsAFindingThatNamesWhereItGoes(t *testing.T) {
 		}},
 		{"above the heading", "# Spec\n\n" + block + "\n## Terms\n\n" + term, nil},
 	} {
-		got, err := ExtractDocument("spec.md", 12, test.markdown)
+		got, err := extractDocument("spec.md", 12, test.markdown)
 		if err != nil {
 			t.Fatal(err)
 		}

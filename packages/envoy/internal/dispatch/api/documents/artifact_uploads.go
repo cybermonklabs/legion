@@ -434,13 +434,13 @@ func (s *Server) storeArtifact(
 	var diff *string
 	if !created && kind == "doc" {
 		if err := docs.MoveApprovalAsk(
-			documentCtx, tx, s.Deps.Events, artifact.ID, version, documentMarkdown, actor, false,
+			documentCtx, tx, s.Deps.Text, s.Deps.Events, artifact.ID, version, documentMarkdown, actor, false,
 		); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, version, documentMarkdown, documentReadBack,
+			documentCtx, tx, s.Deps.Text, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, version, documentMarkdown, documentReadBack,
 		); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

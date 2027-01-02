@@ -14,18 +14,25 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
-	tree, err := stored.Tree()
+func ReadStoredVersion(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (*pmdoc.Node, error) {
+	tree, _, err := readVersionAndPlaces(ctx, codec, artifactID, stored)
+	return tree, err
+}
+
+func readVersionAndPlaces(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (*pmdoc.Node, []pmdoc.SourceBlock, error) {
+	tree, reading, err := stored.ReadWith(ctx, codec)
 	if err != nil {
-		return nil, StoredVersionError(err)
+		return nil, nil, StoredVersionError(NoAnswer(artifactID, err))
 	}
-	return tree, nil
+	pmdoc.EnsureBlockIDs(tree)
+	return tree, reading.Source, nil
 }
 
 // StoredVersionError is why a stored version does not read back. Where a newer build wrote the version, that is
@@ -52,76 +59,83 @@ func repeatableBlockIDs(namespace uuid.UUID, sum [sha256.Size]byte) func() strin
 	}
 }
 
-func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
-	if err := stored.Admit(); err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored.Text),
-		repeatableBlockIDs(versionBlockIDNamespace, sha256.Sum256([]byte(stored.Text))))
-	if err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	return documentBlocks(tree)
+func VersionRenderingBlocks(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error) {
+	mint := repeatableBlockIDs(versionBlockIDNamespace, sha256.Sum256([]byte(stored.Text)))
+	return storedBlocks(ctx, codec, artifactID, stored, func(tree *pmdoc.Node) error {
+		pmdoc.EnsureBlockIDsWith(tree, mint)
+		return nil
+	})
 }
 
-func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error) {
-	if err := stored.Admit(); err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	tree, err := pmdoc.ParseVersionRendering(pmdoc.LineFeeds(stored.Text), artifactID)
-	if err != nil {
-		return "", nil, documentSchemaError(err)
-	}
-	markdown, blocks, err := documentBlocks(tree)
-	if err != nil {
-		return "", nil, err
-	}
+func VersionBlocks(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored) (string, []model.ArtifactBlock, error) {
+	markdown, blocks, err := storedBlocks(ctx, codec, artifactID, stored, func(tree *pmdoc.Node) error {
+		return pmdoc.StampVersionBlockIDs(artifactID, tree)
+	})
 	typed := slices.DeleteFunc(blocks, func(block model.ArtifactBlock) bool {
 		return !pmdoc.IsTypedBlock(block.Type)
 	})
-	return markdown, typed, nil
+	return markdown, typed, err
+}
+
+func storedBlocks(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored, stamp func(tree *pmdoc.Node) error) (string, []model.ArtifactBlock, error) {
+	stored.Text = pmdoc.LineFeeds(stored.Text)
+	tree, reading, err := stored.ReadWith(ctx, codec)
+	if err == nil {
+		err = stamp(tree)
+	}
+	if err != nil {
+		return "", nil, documentSchemaError(NoAnswer(artifactID, err))
+	}
+	blocks, err := blocksInPlace(tree, stored.Text, func() ([]pmdoc.BlockOffset, error) { return pmdoc.StoredOffsets(tree, reading.Source) })
+	return stored.Text, blocks, err
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
-	if pmdoc.AdmitDeclared(declared, stored) != nil {
-		return false
+	return versionHoldsInGo(versions.Stored{Text: stored, SchemaVersion: declared}, markdown)
+}
+
+func holdsRenderingUnder(_ pmdoc.Schema, stored string, stamp *int, declared int, _, rendering string) bool {
+	return versionHoldsInGo(versions.Stored{Text: stored, RendererVersion: stamp, SchemaVersion: declared}, rendering)
+}
+
+func versionHoldsInGo(stored versions.Stored, markdown string) bool {
+	holds, err := versionHolds(context.Background(), doctext.Go(), stored, markdown)
+	return holds && err == nil
+}
+
+func versionHolds(ctx context.Context, codec doctext.Codec, stored versions.Stored, markdown string) (bool, error) {
+	switch {
+	case stored.Text == markdown:
+		return true, nil
+	case codec.Writer() == doctext.Go().Writer() && !pmdoc.MayHold(stored.RendererVersion, stored.Text, markdown):
+		return false, nil
 	}
-	again, rendered := renderAgain(stored)
-	return rendered && pmdoc.SameRendering(again, markdown)
-}
-
-func renderAgain(stored string) (string, bool) {
-	again, read, err := pmdoc.RenderingOf(stored)
-	if read {
-		countDocumentRender(again)
+	if err := stored.AdmitWith(ctx, codec); err != nil {
+		return false, doctext.Unanswered(ctx, err)
 	}
-	return again, err == nil
+	writer := codec.Writer()
+	return doctext.SameDocument(ctx, codec, doctext.Text{Markdown: stored.Text, Writer: stored.RendererVersion}, doctext.Text{Markdown: markdown, Writer: &writer})
 }
 
-func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
-	return stored == rendering || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, stored, rendering) && readsAs(stored, declared, rendering)
-}
-
-func holdsRenderingUnder(schema pmdoc.Schema, stored string, stamp *int, declared int, digest, rendering string) bool {
-	return holdsRendering(stored, stamp, declared, rendering) ||
-		!pmdoc.OtherRenderer(stamp) && digest != schema.Digest() && readsAs(stored, declared, rendering)
+func versionReadsBack(ctx context.Context, codec doctext.Codec, stored versions.Stored) (bool, error) {
+	if err := stored.AdmitWith(ctx, codec); err != nil {
+		return false, doctext.Unanswered(ctx, err)
+	}
+	_, reading, err := doctext.ReadStored(ctx, codec, stored.Text, nil)
+	if reading.Refused != nil {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 var versionTextRead = `
-		select case when $3::integer is null then ''
-		            when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4
-		                 or ` + versions.SchemaDigestOf("v") + ` <> $5
-		            then ` + versions.TextOf("v") + ` end,
+		select case when $3 then ` + versions.TextOf("v") + ` else '' end,
 		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0), ` + versions.SchemaDigestOf("v") + `
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
 func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, declared int, digest string, err error) {
-	var size any
-	if rendering != nil {
-		size = len(*rendering)
-	}
-	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion, pmdoc.ServedSchema().Digest()).
+	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, rendering != nil).
 		Scan(&stored, &stamp, &declared, &digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, 0, "", nil
@@ -142,7 +156,7 @@ type latestVersionRow struct {
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
+	return versionHoldsInGo(v.stored(), rendering)
 }
 
 func (v latestVersionRow) stored() versions.Stored {
@@ -232,7 +246,8 @@ func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown 
 	if err != nil {
 		return false, err
 	}
-	return !latest.holds(markdown), nil
+	holds, err := versionHolds(ctx, s.codec, latest.stored(), markdown)
+	return !holds && err == nil, err
 }
 
 func (s *Service) editedSinceVersion(ctx context.Context, artifactID string) (bool, error) {

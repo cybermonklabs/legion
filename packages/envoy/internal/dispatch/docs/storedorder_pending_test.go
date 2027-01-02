@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 type storedOrderReplayTx struct {
@@ -56,21 +58,30 @@ func (r *storedOrderReplayRows) Scan(dest ...any) error {
 	return nil
 }
 
+func foldRender(t *testing.T, doc *crdt.Doc) storedRender {
+	t.Helper()
+	render, err := renderStoredFold(context.Background(), doctext.Go(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return render
+}
+
 func replayStoredOrder(t *testing.T, since time.Time, updates ...[]byte) StoredOrderReport {
 	t.Helper()
 	tx := &storedOrderReplayTx{updates: updates}
 	doc := newDocumentCopy()
-	before := renderStoredFold(doc)
+	before := foldRender(t, doc)
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
 			t.Fatal(err)
 		}
-		after := renderStoredFold(doc)
+		after := foldRender(t, doc)
 		tx.classes = append(tx.classes, !before.renders || !after.renders || before.markdown != after.markdown)
 		before = after
 	}
 	var report StoredOrderReport
-	if err := foldStoredOrder(context.Background(), tx, "replay", since, nil, nil, &report); err != nil {
+	if err := foldStoredOrder(context.Background(), tx, doctext.Go(), "replay", since, nil, nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	return report
@@ -184,7 +195,7 @@ func TestStoredOrderReusesThePrefixBeforeParkedRows(t *testing.T) {
 	updates = append(append([][]byte{updates[0]}, slices.Repeat([][]byte{{0, 0}}, prefix)...), updates[1:]...)
 	tx := &storedOrderReplayTx{updates: updates, classes: make([]bool, len(updates))}
 	var report StoredOrderReport
-	if err := foldStoredOrder(context.Background(), tx, "replay", time.Time{}, nil, nil, &report); err != nil {
+	if err := foldStoredOrder(context.Background(), tx, doctext.Go(), "replay", time.Time{}, nil, nil, &report); err != nil {
 		t.Fatal(err)
 	}
 	if tx.scanned > 2*len(updates)+16 {

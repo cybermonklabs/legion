@@ -137,6 +137,7 @@ func withoutChildren(n *Node) *Node {
 type tokenEncoder struct {
 	out        io.Writer
 	blocks     *[]TokenSpan
+	shown      bool
 	entries    []attrEntry
 	marks      []byte
 	markRanges []tokenRange
@@ -256,7 +257,7 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 	start := len(e.entries)
 	e.entries = mark.Attrs.appendEntries(e.entries, mark.Type, tokenAttrsOnly)
 	e.filterEntries(start, func(entry attrEntry) bool {
-		return entry.kind != tokenBoxed || entry.value != nil
+		return (entry.kind != tokenBoxed || entry.value != nil) && !(e.shown && unwritten(mark.Type, entry))
 	})
 	if len(e.entries) > start {
 		dst = append(dst, `,"attrs":`...)
@@ -273,14 +274,17 @@ func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int)
 	server := typedAttributesOf(nodeType)
 	e.entries = attrs.appendCoreEntries(e.entries, nodeType, tokenAttrsOnly, false)
 	e.filterEntries(start, func(entry attrEntry) bool {
-		return tokenAttrKept(server, entry.name, entry.kind != tokenBoxed || entry.value != nil)
+		return e.keeps(nodeType, server, entry)
 	})
 	for _, values := range [...]map[string]any{attrs.Block, attrs.carried} {
 		for name, value := range values {
-			if tokenAttrKept(server, name, value != nil) {
-				e.entries = append(e.entries, attrEntry{name: name, value: value})
+			if entry := (attrEntry{name: name, value: value}); e.keeps(nodeType, server, entry) {
+				e.entries = append(e.entries, entry)
 			}
 		}
+	}
+	if id := attrs.BlockID.Value(); e.shown && id != "" && IsTypedBlock(nodeType) {
+		e.entries = append(e.entries, attrEntry{name: BlockIDAttr, value: id})
 	}
 	return start
 }

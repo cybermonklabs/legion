@@ -8,12 +8,14 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type growth struct {
 	before, after string
 	measured      func() pmdoc.DocumentSize
+	count         func(markdown string) (pmdoc.DocumentSize, error)
 	unchanged     bool
 	margin        *marginWatch
 	anchors       anchorWatch
@@ -32,6 +34,9 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	if !g.unchanged && !g.serverState() {
+		if g.count != nil {
+			return g.weighCounted()
+		}
 		after := renderingOf(g.after)
 		if g.measured != nil {
 			after.measured = g.measured
@@ -41,6 +46,39 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	return nil
+}
+
+func (g growth) weighCounted() error {
+	var failed error
+	counted := func(markdown string) rendering {
+		return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize {
+			size, err := g.count(markdown)
+			if err != nil {
+				failed = err
+			}
+			return size
+		})}
+	}
+	refused := weigh(counted(g.before), counted(g.after))
+	switch {
+	case failed != nil:
+		return failed
+	case refused != nil:
+		return &renderingRefusal{refused}
+	}
+	return nil
+}
+
+func storedSize(ctx context.Context, codec doctext.Codec) func(markdown string) (pmdoc.DocumentSize, error) {
+	return func(markdown string) (pmdoc.DocumentSize, error) {
+		readings, err := codec.Read(ctx, []doctext.Piece{{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole}})
+		if err != nil {
+			return pmdoc.DocumentSize{}, fmt.Errorf("count the elements of the document: %w", err)
+		}
+		return pmdoc.DocumentSize{
+			Bytes: len(markdown), Elements: readings[0].Counts.Elements, Counted: !errors.Is(readings[0].Refused, pmdoc.ErrTooManyElements),
+		}, nil
+	}
 }
 
 func weighRendering(before, after string) error {

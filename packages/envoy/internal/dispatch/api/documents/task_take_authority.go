@@ -9,10 +9,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func taskApprovalRequestChanged(ctx context.Context, tx pgx.Tx, previous, current []model.AskApprovalDocument) error {
+func taskApprovalRequestChanged(ctx context.Context, tx pgx.Tx, codec doctext.Codec, previous, current []model.AskApprovalDocument) error {
 	for _, document := range current {
 		if slices.ContainsFunc(previous, func(before model.AskApprovalDocument) bool {
 			return before.ArtifactID == document.ArtifactID && before.RequestedVersion == document.RequestedVersion
@@ -24,7 +25,7 @@ func taskApprovalRequestChanged(ctx context.Context, tx pgx.Tx, previous, curren
 			return err
 		}
 		if document.RequestedVersion > basis.Version {
-			if err := core.AdvanceTaskApprovalBasis(ctx, tx, document.ArtifactID, core.TaskApprovalReadinessChange{Standing: true}); err != nil {
+			if err := core.AdvanceTaskApprovalBasis(ctx, tx, codec, document.ArtifactID, core.TaskApprovalReadinessChange{Standing: true}); err != nil {
 				return err
 			}
 		}

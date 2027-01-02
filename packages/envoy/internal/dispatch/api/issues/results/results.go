@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -425,7 +426,7 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 				return checkResolution{}, err
 			}
 			if basis.approvalCandidate != 0 {
-				approved, found, err := approvedCheckResolution(ctx, pool, check, basis.approvalCandidate)
+				approved, found, err := approvedCheckResolution(ctx, pool, s.Deps.Text, check, basis.approvalCandidate)
 				if err != nil {
 					return checkResolution{}, err
 				}
@@ -553,7 +554,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
 		resolved.commitRepositoryID = 0
 	} else {
-		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
+		err = refuseCheckProvedByCI(ctx, tx, s.Deps.Text, current, input.Commit)
 	}
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -811,7 +812,7 @@ func IsCIResultCheck(ctx context.Context, q core.Queryer, check ResolvedCheck) (
 	}
 	var rule string
 	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
-		rule, err = docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
+		rule, err = docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes, func() string { return check.SHA256 })
 		return err
 	})
 	return rule == "" && err == nil, err
@@ -825,12 +826,12 @@ func refuseStagingTargetResult(check ResolvedCheck) error {
 	return nil
 }
 
-func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) error {
+func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, codec doctext.Codec, check ResolvedCheck, sha string) error {
 	if err := refuseStagingTargetResult(check); err != nil {
 		return err
 	}
 	if check.ciAbsent {
-		return RefuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
+		return RefuseSupersededCIResult(ctx, q, codec, check, *check.commitRepo, sha)
 	}
 	if ci, err := IsCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err

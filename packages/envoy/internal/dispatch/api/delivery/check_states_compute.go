@@ -105,7 +105,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	computed.offCI = c.checksOffCI(ctx, issue, read, checks)
+	if computed.offCI, err = c.checksOffCI(ctx, issue, read, checks); err != nil {
+		return computed, err
+	}
 	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err
@@ -125,7 +127,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 
 	var words checkkit.CheckWordsMemo
 	for index := range checks {
-		if err := words.Annotate(ctx, c.pool, &checks[index]); err != nil {
+		if err := words.Annotate(ctx, c.pool, c.docs.Codec(), &checks[index]); err != nil {
 			return computed, err
 		}
 	}
@@ -191,7 +193,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		head := checkkit.CheckStateHead{Repo: subject.Repo, Sha: subject.Head, Checks: reads[index].ciChecks,
 			PullRequests: subject.PullRequests, CiMap: ciMaps[refs.RepoKey(subject.Repo)],
-			KeepExpired: !subject.Current, ResultStore: c.pool}
+			KeepExpired: !subject.Current, ResultStore: c.pool, Codec: c.docs.Codec()}
 		var cis map[string]checkkit.CheckStateCI
 		err := mapFailed
 		switch {
@@ -393,7 +395,7 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 		return nil, checkapply.Doc{}, err
 	}
 	doc := checkapply.DocOf(checkkit.CheckapplyChecks(all))
-	recorded, err := checkkit.LoadCheckResults(ctx, c.pool, artifact.ID)
+	recorded, err := checkkit.LoadCheckResults(ctx, c.pool, c.docs.Codec(), artifact.ID)
 	if err != nil {
 		return nil, checkapply.Doc{}, err
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -229,7 +230,7 @@ func TestALoadClearsAnEarlierLoadersValueOfAVersionThatDoesNotParse(t *testing.T
 		t.Errorf("starts after the load of version 3 = %s, want %s: the load clears the earlier loader's empty value of version 2, which does not parse", got, want)
 	}
 	blocks := []model.ArtifactBlock{{Type: "plan_task", ID: "review"}}
-	if err := docs.AddVersionTaskIdentities(testwait.Context(t), db.Pool, document, "CARD-1/spec-md", 3, blocks); err != nil || !strings.HasSuffix(blocks[0].BlockID, "#review@3") {
+	if err := docs.AddVersionTaskIdentities(testwait.Context(t), db.Pool, doctext.Go(), document, "CARD-1/spec-md", 3, blocks); err != nil || !strings.HasSuffix(blocks[0].BlockID, "#review@3") {
 		t.Errorf("version 3's task identity is %q, %v; want the run that starts at version 3", blocks[0].BlockID, err)
 	}
 }

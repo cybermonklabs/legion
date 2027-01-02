@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -89,7 +90,7 @@ func NewCiRunForTest(f CiRunFieldsForTest) *CiRun {
 }
 
 func NewSpecFormForTest(f SpecFormFieldsForTest) *SpecForm {
-	return &SpecForm{Origins: f.Origins, Roots: f.Roots}
+	return &SpecForm{Codec: f.Codec, Origins: f.Origins, Roots: f.Roots}
 }
 
 type RepositoryAnswerForTest = RepositoryAnswer
@@ -109,6 +110,7 @@ func SpecFormCarryBreaksFormFuncForTest(v SpecForm) func(ctx context.Context, tx
 }
 
 type SpecFormFieldsForTest struct {
+	Codec   doctext.Codec
 	Origins text.Origins
 	Roots   []string
 }

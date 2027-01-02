@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const spelled = "# Heading [x]\n\n[a b] first, then [c] and [d](https://example.com).\n\nCode `[x]` stays.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside [x].\n:::\n\nLast [e].\n"
+const spelled = "# Heading [x]\n\n[a b] first, then [c].\n\nA link [a [b] c](/x) stays.\n\nCode `[x]` stays.\n\nhi <span title=\"a [b] c\">ok</span> there\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside [x].\n:::\n\nLast [e].\n"
 
-const respelled = "# Heading [x]\n\n\\[a b] first, then \\[c] and [d](https://example.com).\n\nCode `[x]` stays.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside [x].\n:::\n\nLast \\[e].\n"
+const respelled = "# Heading [x]\n\n\\[a b] first, then \\[c].\n\nA link [a [b] c](/x) stays.\n\nCode `[x]` stays.\n\nhi <span title=\"a [b] c\">ok</span> there\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside [x].\n:::\n\nLast \\[e].\n"
 
 func TestRespelledWritesOtherBytesThatReadTheSame(t *testing.T) {
 	t.Parallel()
@@ -47,6 +47,9 @@ func TestRespelledWritesOtherBytesThatReadTheSame(t *testing.T) {
 		}
 	}
 	back := read(writings[0].Markdown)
+	if writings[0].Counts != back.Counts || back.Counts == byGo[0].Counts {
+		t.Errorf("the text counts %+v, want the %+v of its reading, and other than the Go code's %+v", writings[0].Counts, back.Counts, byGo[0].Counts)
+	}
 	for index, start := range writings[0].Starts {
 		if start != back.Starts[index] {
 			t.Errorf("block %d starts at %d, want %d", index, start, back.Starts[index])

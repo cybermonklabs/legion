@@ -4,12 +4,12 @@ package doctexttest
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Codec answers with the functions that a test sets. Each that it leaves nil is the server's Go code.
@@ -31,7 +31,6 @@ func (c Codec) Writer() int {
 	return c.WriterNumber
 }
 
-// Read calls ReadFunc.
 func (c Codec) Read(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
 	if c.ReadFunc == nil {
 		return doctext.Go().Read(ctx, pieces)
@@ -39,7 +38,6 @@ func (c Codec) Read(ctx context.Context, pieces []doctext.Piece) ([]doctext.Read
 	return c.ReadFunc(ctx, pieces)
 }
 
-// Write calls WriteFunc.
 func (c Codec) Write(ctx context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
 	if c.WriteFunc == nil {
 		return doctext.Go().Write(ctx, runs)
@@ -74,8 +72,8 @@ func Failing(err error) Codec {
 }
 
 // Respelled writes as the document editor does in one respect: a word in bare brackets in a
-// paragraph, which the Go code writes as [x], it writes as \[x]. It reads both spellings, and its
-// Writer is the editor's.
+// paragraph, which the Go code writes as [x], it writes as \[x]. A paragraph with code, HTML or a link
+// keeps its spelling. It reads both spellings, and its Writer is the editor's.
 func Respelled() Codec {
 	return Codec{
 		WriterNumber: doctext.EditorWriter,
@@ -83,7 +81,10 @@ func Respelled() Codec {
 			readings, err := doctext.Go().Read(ctx, pieces)
 			for index := range readings {
 				if written := readings[index].Written; written != nil {
-					respell(written, readings[index].Blocks)
+					piece := pieces[index]
+					err = errors.Join(err, respell(ctx, written, doctext.Run{
+						Blocks: readings[index].Blocks, Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes,
+					}))
 				}
 			}
 			return readings, err
@@ -91,7 +92,7 @@ func Respelled() Codec {
 		WriteFunc: func(ctx context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
 			writings, err := doctext.Go().Write(ctx, runs)
 			for index := range writings {
-				respell(&writings[index], runs[index].Blocks)
+				err = errors.Join(err, respell(ctx, &writings[index], runs[index]))
 			}
 			return writings, err
 		},
@@ -100,10 +101,10 @@ func Respelled() Codec {
 
 var bareBracket = regexp.MustCompile(`(?:^|[\s(])(\[[\w -]+\])(?:[\s.,;)]|$)`)
 
-func respell(writing *doctext.Writing, blocks []*pmdoc.Node) {
+func respell(ctx context.Context, writing *doctext.Writing, run doctext.Run) error {
 	var at []int
 	for index, start := range writing.Starts {
-		if blocks[index].Type != "paragraph" {
+		if run.Blocks[index].Type != "paragraph" {
 			continue
 		}
 		end := len(writing.Markdown)
@@ -111,7 +112,7 @@ func respell(writing *doctext.Writing, blocks []*pmdoc.Node) {
 			end = writing.Starts[index+1]
 		}
 		text := writing.Markdown[start:end]
-		if strings.Contains(text, "`") {
+		if strings.ContainsAny(text, "`<") || strings.Contains(text, "](") {
 			continue
 		}
 		for _, found := range bareBracket.FindAllStringSubmatchIndex(text, -1) {
@@ -119,7 +120,7 @@ func respell(writing *doctext.Writing, blocks []*pmdoc.Node) {
 		}
 	}
 	if len(at) == 0 {
-		return
+		return nil
 	}
 	var out strings.Builder
 	from := 0
@@ -140,4 +141,12 @@ func respell(writing *doctext.Writing, blocks []*pmdoc.Node) {
 	for index, offset := range writing.Offsets {
 		writing.Offsets[index].From, writing.Offsets[index].To = moved(offset.From), moved(offset.To)
 	}
+	back, err := doctext.Go().Read(ctx, []doctext.Piece{{
+		Markdown: writing.Markdown, Source: doctext.Stored, Place: run.Place, Parent: run.Parent, Footnotes: run.Footnotes,
+	}})
+	if err != nil {
+		return err
+	}
+	writing.Counts = back[0].Counts
+	return nil
 }

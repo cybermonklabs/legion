@@ -10,6 +10,7 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,10 +53,7 @@ type Document struct {
 	SchemaVersion  int
 	Holds          bool
 	BlockID, Quote string
-}
-
-func (d Document) admit() error {
-	return versions.Stored{SchemaVersion: d.SchemaVersion, Text: d.Markdown}.Admit()
+	refused        error
 }
 
 type Record struct {
@@ -131,7 +129,7 @@ func Author(actor model.Actor, writer string) string {
 	return actor.Kind
 }
 
-func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (Record, error) {
+func BuildRecord(ctx context.Context, database *store.Store, codec doctext.Codec, subject Subject) (Record, error) {
 	q := database.Pool
 	record := Record{Text: subject.Text, Reader: subject.Reader}
 	at := timeBound(subject.At)
@@ -150,6 +148,13 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 			return Record{}, err
 		}
 		document.Holds, document.BlockID, document.Quote = true, subject.BlockID, subject.Quote
+		if subject.Text.Kind == KindDecisionBlock && subject.BlockID != "" {
+			err := versions.Stored{SchemaVersion: document.SchemaVersion, Text: document.Markdown}.AdmitWith(ctx, codec)
+			if failed := doctext.Unanswered(ctx, err); failed != nil {
+				return Record{}, docs.NoAnswer(subject.DocumentID, failed)
+			}
+			document.refused = err
+		}
 		record.Document = &document
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
@@ -285,7 +290,7 @@ func blockQuestion(text *Text, document Document) {
 	if text.Kind != KindDecisionBlock || document.BlockID == "" {
 		return
 	}
-	if document.admit() != nil {
+	if document.refused != nil {
 		return
 	}
 	question, err := docs.AskBlockQuestionMarkdown(document.Markdown, document.BlockID)

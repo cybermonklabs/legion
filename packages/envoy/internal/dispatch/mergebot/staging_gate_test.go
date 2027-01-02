@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -518,7 +519,7 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, members int) (*staging
 	}
 	evidence := &failingGateCIRead{store: cievents.StoreReader{Queryer: r.p}}
 	r.b.Results = apidelivery.NewGateReader(core.Deps{
-		Store: db, Docs: documents, Attributor: delivery.NewAttributor(),
+		Store: db, Docs: documents, Text: doctext.Go(), Attributor: delivery.NewAttributor(),
 		StagedCI: true, CIEvidence: evidence, CIRecords: evidence,
 	}, nil).ResultsAt
 	return r, evidence

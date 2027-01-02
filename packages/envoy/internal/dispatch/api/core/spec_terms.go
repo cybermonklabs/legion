@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -163,13 +164,13 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 		if each.stored == nil {
 			return approvedSpec{}, Errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
 		}
-		extracted, err := specform.ExtractStoredDocument(document.name, document.version, each.markdown, each.declared)
+		extracted, err := specform.ExtractStoredDocument(ctx, f.Codec, document.name, document.version, each.markdown, each.declared)
 		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 			approved.unread = append(approved.unread, unreadApproved(document, document.version, err, false))
 			continue
 		}
 		if err != nil {
-			return approvedSpec{}, err
+			return approvedSpec{}, docs.NoAnswer(document.id, err)
 		}
 		for _, text := range extracted.Texts {
 			if text.Kind == specform.KindName {
@@ -180,7 +181,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root s
 		documents = append(documents, document)
 	}
 	definers, keys := definersOf(documents)
-	joins, older, err := definitionJoins(ctx, q, root, f.Roots, documents, contestedOf(documents, definers, keys))
+	joins, older, err := definitionJoins(ctx, q, f.Codec, root, f.Roots, documents, contestedOf(documents, definers, keys))
 	if err != nil {
 		return approvedSpec{}, err
 	}
@@ -328,7 +329,7 @@ var definitionJoinsQuery = `
 	order by ap.artifact_id, ap.newest
 `
 
-func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
+func definitionJoins(ctx context.Context, q store.Queryer, codec doctext.Codec, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
 		return joins, nil, nil
@@ -376,13 +377,13 @@ func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []
 		}
 		approvals[id] = append(approvals[id], one)
 		if markdown != nil {
-			extracted, err := specform.ExtractStoredDocument(byID[id].name, one.version, *markdown, declared)
+			extracted, err := specform.ExtractStoredDocument(ctx, codec, byID[id].name, one.version, *markdown, declared)
 			if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 				unread = append(unread, unreadApproved(byID[id], one.version, err, true))
 				return nil
 			}
 			if err != nil {
-				return err
+				return docs.NoAnswer(id, err)
 			}
 			if held[id] == nil {
 				held[id] = map[int]map[string]bool{}

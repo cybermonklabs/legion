@@ -79,7 +79,7 @@ func (s *Server) QueueApprovalReviews(
 			}
 			review = new(model.ArtifactReview)
 		}
-		if err := core.TaskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
+		if err := core.TaskApprovalReviewChanged(ctx, tx, s.Deps.Text, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
 			return nil, nil, err
 		}
 		reviewEvent := new(model.Event)

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -195,7 +196,11 @@ func storeLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string)
 		}
 		previous = number
 		var stored any
-		if ids, err := loadedTaskIDs(version); err != nil {
+		ids, err := loadedTaskIDs(ctx, version)
+		if failed := doctext.Unanswered(ctx, err); failed != nil {
+			return fmt.Errorf("read the tasks of version %d: %w", number, failed)
+		}
+		if err != nil {
 			starts = map[string]int{}
 		} else {
 			starts, err = dispatchversions.TaskRunStartsForWrite(ctx, tx, artifactID, number, ids, &starts)
@@ -215,15 +220,15 @@ func storeLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string)
 	return nil
 }
 
-func loadedTaskIDs(version dispatchversions.Stored) ([]string, error) {
-	if err := version.Admit(); err != nil {
+func loadedTaskIDs(ctx context.Context, version dispatchversions.Stored) ([]string, error) {
+	if err := version.AdmitWith(ctx, doctext.Go()); err != nil {
 		return nil, err
 	}
 	if !strings.Contains(version.Text, dispatchversions.PlanTaskBlockType) {
 		_, err := pmdoc.VersionSource(version.Text)
 		return nil, err
 	}
-	return dispatchversions.StoredPlanTaskIDs(version.Text)
+	return dispatchversions.StoredPlanTaskIDs(ctx, doctext.Go(), version.Text)
 }
 
 func stepFailed(err error) error {

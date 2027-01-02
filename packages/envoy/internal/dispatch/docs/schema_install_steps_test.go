@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -126,26 +127,13 @@ func requireRowsOfTheWriteMadeAfterTheInstall(t *testing.T, write func(t *testin
 	}
 }
 
-func formChecksOf(carries bool) int {
-	if carries {
-		return 1
-	}
-	return 0
-}
-
-func requireCarryDecided(t *testing.T, database *store.Store, id string, carries bool) {
+func requireCarried(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	wantReviews, wantApprovals := 1, 0
-	if carries {
-		wantReviews, wantApprovals = 2, 1
-	}
-	if reviews, approvals := carriedReviews(t, database, id); reviews != wantReviews || approvals != wantApprovals {
-		t.Errorf("the carry left %d reviews and %d artifact.approved events, want the %d and %d that the installed schema decides", reviews, approvals, wantReviews, wantApprovals)
+	if reviews, approvals := carriedReviews(t, database, id); reviews != 2 || approvals != 1 {
+		t.Errorf("the carry left %d reviews and %d artifact.approved events, want 2 and 1: the approved text holds the same document in the spelling of either schema", reviews, approvals)
 		return
 	}
-	if carries {
-		requireCarriesVersion(t, database, id, 3, 2)
-	}
+	requireCarriesVersion(t, database, id, 3, 2)
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
@@ -222,13 +210,13 @@ func editAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, re
 	}); err != nil {
 		t.Fatalf("the edit answered %v, want it taken", err)
 	}
-	requireLanded(formChecksOf(approvedUnderInstalled))
+	requireLanded(1)
 
 	want := withMarksGained(approved, approvedCreatable, creatable != overtaken)
 	if number, stored := newestVersion(t, service, id); number != 3 || stored != want {
 		t.Errorf("version %d holds %q, want version 3 with the text that its own step stored %q", number, stored, want)
 	}
-	requireCarryDecided(t, database, id, approvedUnderInstalled)
+	requireCarried(t, database, id)
 	return readWriteRecord(t, service, id)
 }
 
@@ -277,11 +265,11 @@ func uploadAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, 
 		`, id, uploaded); err != nil {
 			t.Fatalf("write the uploaded version: %v", err)
 		}
-		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: 3}, uploaded, read)
+		return CarryUploadedApproval(ctx, tx, doctext.Go(), service.events, formKept, id, model.Version{Number: 3}, uploaded, read)
 	}); err != nil {
 		t.Fatalf("the upload answered %v, want it taken", err)
 	}
-	requireLanded(formChecksOf(approvedUnderInstalled))
+	requireLanded(1)
 
 	if service.roomHeld(id) {
 		t.Error("the upload's carry loaded the document's room")
@@ -289,7 +277,7 @@ func uploadAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled, 
 	if number, stored := newestVersion(t, service, id); number != 3 || stored != uploaded {
 		t.Errorf("version %d holds %q, want version 3 with the uploaded text %q", number, stored, uploaded)
 	}
-	requireCarryDecided(t, database, id, approvedUnderInstalled)
+	requireCarried(t, database, id)
 	return readWriteRecord(t, service, id)
 }
 

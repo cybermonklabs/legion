@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
@@ -159,7 +160,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		if status == "done" {
 			issueDoneAt = answer.ClosedAt
 		}
-		if err := answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos, title, issueDoneAt); err != nil {
+		if err := answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, s.Deps.Text, viewer, s.Deps.MergeWindowRepos, title, issueDoneAt); err != nil {
 			return err
 		}
 		factsRead = true
@@ -169,7 +170,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		deadline := time.Now().Add(issueTimelineOptionalBudget)
 		var ratio *timelineEstimateRatio
 		complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
-			estimate, readErr := readEstimateRatio(ctx, q, project, viewer, answer.AsOf)
+			estimate, readErr := readEstimateRatio(ctx, q, s.Deps.Text, project, viewer, answer.AsOf)
 			ratio = estimate
 			return readErr
 		})
@@ -309,7 +310,7 @@ func (q timelineOwnerQueryer) QueryRow(ctx context.Context, sql string, args ...
 	return q.owner.QueryRow(ctx, sql, args...)
 }
 
-func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer model.Viewer, reviewRepos []string, title string, issueDoneAt *time.Time) error {
+func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, codec doctext.Codec, viewer model.Viewer, reviewRepos []string, title string, issueDoneAt *time.Time) error {
 	key := answer.IssueKey
 	facts, err := issueStepFacts(ctx, q, key, true)
 	if err != nil {
@@ -327,7 +328,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	if facts.selectedPlan != nil {
 		selected = *facts.selectedPlan
 	}
-	planDocument, overtaken, err := answer.readPlan(ctx, q, selected, labels, title)
+	planDocument, overtaken, err := answer.readPlan(ctx, q, codec, selected, labels, title)
 	if err != nil {
 		return err
 	}
@@ -379,21 +380,21 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 	answer.Tasks = slices.DeleteFunc(answer.Tasks, func(task timelineTask) bool {
 		return overtaken[task.Key] && len(task.Runs) == 0 && len(task.Outputs) == 0
 	})
-	if err := answer.readDescendantTasks(ctx, q, viewer); err != nil {
+	if err := answer.readDescendantTasks(ctx, q, codec, viewer); err != nil {
 		return err
 	}
 	answer.finishTaskRoster()
 	return nil
 }
 
-func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.MadePlan, labels map[string]string, title string) (string, map[string]bool, error) {
+func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, codec doctext.Codec, selected workflowstore.MadePlan, labels map[string]string, title string) (string, map[string]bool, error) {
 	var selectedID string
 	var selectedVersion int
 	plan := selected.Plan
 	if plan.Document != nil {
 		selectedID, selectedVersion = plan.Document.ArtifactID, plan.Document.Version
 	}
-	doc, err := documentkit.ReadIssuePlanDocument(ctx, q, answer.IssueKey, selectedID)
+	doc, err := documentkit.ReadIssuePlanDocument(ctx, q, codec, answer.IssueKey, selectedID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -413,7 +414,7 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected wo
 				missing[task.ID] = true
 			}
 		}
-		unmarked, err = docs.UnmarkedPlanTaskIDs(ctx, q, doc.ID, selectedVersion, selected.Made, missing)
+		unmarked, err = docs.UnmarkedPlanTaskIDs(ctx, q, codec, doc.ID, selectedVersion, selected.Made, missing)
 		if err != nil {
 			return "", nil, err
 		}

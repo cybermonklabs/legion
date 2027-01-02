@@ -7,17 +7,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 const PlanTaskBlockType = "plan_task"
 
-// StoredPlanTaskIDs reads the saved identities of typed plan tasks from Markdown.
-func StoredPlanTaskIDs(markdown string) ([]string, error) {
+// StoredPlanTaskIDs is the saved identities of the typed plan tasks that codec reads in the Markdown of
+// a stored version.
+func StoredPlanTaskIDs(ctx context.Context, codec doctext.Codec, markdown string) ([]string, error) {
 	if !strings.Contains(markdown, PlanTaskBlockType) {
 		return nil, nil
 	}
-	blocks, err := pmdoc.VersionSource(markdown)
+	blocks, err := doctext.ReadSource(ctx, codec, markdown)
 	if err != nil {
 		return nil, err
 	}

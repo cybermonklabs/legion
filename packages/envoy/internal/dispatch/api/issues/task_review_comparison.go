@@ -85,7 +85,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, a); err != nil {
 			return err
 		}
-		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, a); err != nil {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, s.Deps.Text, workflow, slot, a); err != nil {
 			return err
 		}
 		turn, err := workflow.LaunchTurn(ctx, tx, a, number)

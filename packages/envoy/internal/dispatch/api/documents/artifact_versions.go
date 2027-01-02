@@ -169,9 +169,9 @@ func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifa
 	markdown := stored.Text
 	var blocks *[]model.ArtifactBlock
 	if options.Blocks {
-		rendered, listed, err := docs.VersionBlocks(artifact.ID, *stored)
+		text, listed, err := docs.VersionBlocks(ctx, s.Deps.Text, artifact.ID, *stored)
 		if err == nil && options.TaskIdentities {
-			err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
+			err = docs.AddVersionTaskIdentities(ctx, q, s.Deps.Text, artifact.ID, artifact.RefKey, number, listed)
 		}
 		if err != nil {
 			return ArtifactVersionText{}, false, err
@@ -179,7 +179,7 @@ func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifa
 		if listed == nil {
 			listed = []model.ArtifactBlock{}
 		}
-		markdown, blocks = rendered, &listed
+		markdown, blocks = text, &listed
 		size := len(markdown)
 		version.Size = &size
 	}

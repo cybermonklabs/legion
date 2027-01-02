@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
@@ -77,7 +78,11 @@ func CalledFootnotes[K comparable](ctx context.Context, s *core.Server, keys []K
 			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
 		}
-		if err := stored.Admit(); err != nil {
+		err = stored.AdmitWith(ctx, s.Deps.Text)
+		if failed := doctext.Unanswered(ctx, err); failed != nil {
+			return nil, nil, docs.NoAnswer(artifactID, failed)
+		}
+		if err != nil {
 			slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
 		}
@@ -103,8 +108,8 @@ func (s *Server) DocumentVersionAt(ctx context.Context, artifactID string, versi
 	return core.DocumentVersionIn(ctx, s.Deps.Store.Pool, artifactID, version)
 }
 
-func DocumentFootnoteContext[K comparable](ctx context.Context, stored versions.Stored, texts map[K]DrawnText, ranged bool) (map[K]core.BlockTreeSource, map[K]string, error) {
-	if err := stored.Admit(); err != nil {
+func DocumentFootnoteContext[K comparable](ctx context.Context, codec doctext.Codec, stored versions.Stored, texts map[K]DrawnText, ranged bool) (map[K]core.BlockTreeSource, map[K]string, error) {
+	if err := stored.AdmitWith(ctx, codec); err != nil {
 		return nil, nil, docs.StoredTextError(err)
 	}
 	parse, err := readFootnoteParse(ctx, stored.Text, ranged, true)

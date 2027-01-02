@@ -184,7 +184,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 			return err
 		}
-		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, s.Deps.Text, workflow, slot, attempt); err != nil {
 			return err
 		}
 		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
@@ -249,7 +249,7 @@ func (s *Server) prepareTaskReviewBase(write *runReportWrite) {
 		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, a); err != nil {
 			return err
 		}
-		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, a); err != nil {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, s.Deps.Text, workflow, slot, a); err != nil {
 			return err
 		}
 		turn, err := workflow.LaunchTurn(ctx, tx, a, number)

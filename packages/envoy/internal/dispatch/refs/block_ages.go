@@ -2,26 +2,28 @@ package refs
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// TextAges is, for each block text of the versions of a document after Before and below Version,
-// the version it has stood since. Nothing writes into the map of one that ReadTextAges answered,
-// so two passes may read it at once.
+// TextAges is, for what each block of the versions of a document after Before and below Version shows,
+// the version it has stood since, and what each block of Version itself shows. Nothing writes into the
+// maps of one that ReadTextAges answered, so two passes may read it at once.
 type TextAges struct {
 	Before, Version int
-	// Schema is the block schema that spelled the texts.
-	Schema pmdoc.Schema
-	since  map[[sha256.Size]byte]textAge
+	Schema          pmdoc.Schema
+	writer          int
+	since           map[string]textAge
+	text            string
+	sums            map[blockPlace]string
 }
 
 type textAge struct {
@@ -45,14 +47,15 @@ func LatestIndexedBelow(ctx context.Context, q store.Queryer, artifactID string,
 }
 
 // ReadTextAges answers what textSince answers of the same versions, read from the lowest up, so
-// that a later pass goes on from the ages of an earlier one. Ages of another Before or Schema, or of a
-// later version than the one asked for, say nothing of it, and it reads from before again. It reads one
-// version for each statement, because the time to parse one would count toward the bound of a
-// statement that streams them.
-func ReadTextAges(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, before, version int, earlier TextAges) (TextAges, error) {
-	ages := TextAges{Before: before, Version: version, Schema: pmdoc.ServedSchema()}
+// that a later pass goes on from the ages of an earlier one. markdown is the text of version. Ages of
+// another Before or Schema, of another codec, or of a later version than the one asked for, say nothing
+// of it, and it reads from before again. It reads one version for each statement, because the time to
+// parse one would count toward the bound of a statement that streams them.
+func ReadTextAges(ctx context.Context, q store.Queryer, codec doctext.Codec, form versions.Form, artifactID string, before, version int, markdown string, earlier TextAges) (TextAges, error) {
+	ages := TextAges{Before: before, Version: version, Schema: pmdoc.ServedSchema(), writer: codec.Writer(), text: markdown}
+	sameReader := earlier.Schema == ages.Schema && earlier.writer == ages.writer
 	last := before
-	if earlier.Schema == ages.Schema && earlier.Before == before && earlier.Version > before && earlier.Version <= version {
+	if sameReader && earlier.Before == before && earlier.Version > before && earlier.Version <= version {
 		ages.since, last = earlier.since, earlier.Version-1
 	}
 	read := `
@@ -73,10 +76,12 @@ func ReadTextAges(ctx context.Context, q store.Queryer, form versions.Form, arti
 		if err != nil {
 			return TextAges{}, fmt.Errorf("read a version of %s no pass indexed before %d: %w", artifactID, version, err)
 		}
-		held := versionBlockTexts(stored)
-		since := make(map[[sha256.Size]byte]textAge, len(held))
-		for body := range held {
-			sum := sha256.Sum256([]byte(body))
+		held, err := blockSums(ctx, codec, stored)
+		if err != nil {
+			return TextAges{}, fmt.Errorf("read the blocks of version %d of %s: %w", number, artifactID, err)
+		}
+		since := make(map[string]textAge, len(held))
+		for _, sum := range held {
 			age, stood := ages.since[sum]
 			if !stood {
 				age = textAge{version: number, at: created}
@@ -88,15 +93,25 @@ func ReadTextAges(ctx context.Context, q store.Queryer, form versions.Form, arti
 			return TextAges{}, err
 		}
 	}
+	switch {
+	case len(ages.since) == 0:
+	case sameReader && earlier.sums != nil && earlier.text == markdown:
+		ages.sums = earlier.sums
+	default:
+		var err error
+		if ages.sums, err = blockSums(ctx, codec, versions.Stored{Text: markdown}); err != nil {
+			return TextAges{}, fmt.Errorf("read the blocks of version %d of %s: %w", version, artifactID, err)
+		}
+	}
 	return ages, nil
 }
 
-func (a TextAges) textSince(version int, versionAt time.Time, bodies []*string) ([]int32, []time.Time) {
-	since := make([]int32, len(bodies))
-	at := make([]time.Time, len(bodies))
-	for index, body := range bodies {
+func (a TextAges) textSince(version int, versionAt time.Time, places []blockPlace) ([]int32, []time.Time) {
+	since := make([]int32, len(places))
+	at := make([]time.Time, len(places))
+	for index, place := range places {
 		since[index], at[index] = int32(version), versionAt
-		if age, stood := a.since[sha256.Sum256([]byte(*body))]; stood {
+		if age, stood := a.since[a.sums[place]]; stood {
 			since[index], at[index] = age.version, age.at
 		}
 	}

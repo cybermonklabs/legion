@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/editorengine"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -81,19 +82,21 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	editorCode       *editorengine.Engine
-	natsTries        bus.StartTries
-	natsLog          *slog.Logger
-	natsClient       *bus.Client
-	replyPath        *bus.ReplyPath
-	outboxLaneWindow int
-	outboxRoundTrips *outbox.RoundTrips
-	presence         *streamPresence
-	agentStream      agentstream.Source
-	agentRelay       acpview.Dial
-	agentPublisher   core.AgentPublisher
-	natsAccess       natsAccesses
-	roleSender       rolesend.Sender
+	editorCode         *editorengine.Engine
+	natsTries          bus.StartTries
+	natsLog            *slog.Logger
+	natsClient         *bus.Client
+	replyPath          *bus.ReplyPath
+	outboxLaneWindow   int
+	outboxRoundTrips   *outbox.RoundTrips
+	presence           *streamPresence
+	agentStream        agentstream.Source
+	agentRelay         acpview.Dial
+	agentPublisher     core.AgentPublisher
+	natsAccess         natsAccesses
+	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
+	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
+	roleSender         rolesend.Sender
 
 	database, requests        *store.Store
 	mergeWindow               []string

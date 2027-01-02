@@ -20,6 +20,7 @@ import (
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -538,7 +539,7 @@ func wirePostRuleGate(t *testing.T, r *stagingRig, g *landingGitHub, markdown st
 	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
 		t.Fatal(err)
 	}
-	r.b.Results = apidelivery.NewGateReader(core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+	r.b.Results = apidelivery.NewGateReader(core.Deps{Store: database, Docs: documents, Text: doctext.Go(), Attributor: delivery.NewAttributor()}, nil).ResultsAt
 	r.b.GroupTargets = r.s.GroupTargetReports
 	return head, verification.ID
 }

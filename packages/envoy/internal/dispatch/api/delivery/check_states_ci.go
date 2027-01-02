@@ -119,9 +119,9 @@ func (r checkStatesRead) answers(ctx context.Context, head checkkit.CheckStateHe
 		if hasFallback || cichecks.IsWholeSuiteJob(p.name) {
 			var err error
 			if bucket != nil {
-				answer, err = checkkit.BridgeCIAnswer(ctx, head.ResultStore, *bucket, p.check, p.name, r.at, head.CiMap, head.KeepExpired, true, nil, checkkit.CiCaseReadFailed)
+				answer, err = checkkit.BridgeCIAnswer(ctx, head.ResultStore, head.Codec, *bucket, p.check, p.name, r.at, head.CiMap, head.KeepExpired, true, nil, checkkit.CiCaseReadFailed)
 			} else {
-				answer, err = checkkit.EventBridgeCIAnswer(ctx, head.ResultStore, verified, selection, byID, p.check, p.name, r.at, true, nil, checkkit.CiCaseReadFailed)
+				answer, err = checkkit.EventBridgeCIAnswer(ctx, head.ResultStore, head.Codec, verified, selection, byID, p.check, p.name, r.at, true, nil, checkkit.CiCaseReadFailed)
 			}
 			if err != nil {
 				failed = append(failed, fmt.Errorf("read the authority of job %s at %s %s: %w", p.name, r.subject, head.Sha, err))

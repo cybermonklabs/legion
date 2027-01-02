@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -34,7 +36,7 @@ func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
 	return result.CIAbsent && (result.Role == "" || result.Role == workflowstore.RoleAcceptance)
 }
 
-func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[string][]displaymodel.CheckResult) error {
+func annotateCIAttesters(ctx context.Context, q store.Queryer, codec doctext.Codec, results map[string][]displaymodel.CheckResult) error {
 	_, atCut := asof.CutFrom(ctx)
 	var plans map[string]ciAttesterPlan
 	for _, block := range slices.Sorted(maps.Keys(results)) {
@@ -101,7 +103,7 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 					return err
 				}
 				if basis.plan != nil && basis.plan.Document != nil {
-					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, *basis.plan.Document)
+					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, codec, *basis.plan.Document)
 					if err != nil {
 						return err
 					}
@@ -138,14 +140,14 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 	return nil
 }
 
-func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
+func ciPlanRoleTypes(ctx context.Context, q store.Queryer, codec doctext.Codec, doc workflowstore.PlanDocument) (map[string]string, error) {
 	stored, err := versions.Text(ctx, q, doc.ArtifactID, doc.Version)
 	if err != nil {
 		return nil, fmt.Errorf("read the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
 	}
-	tree, err := stored.Tree()
+	tree, err := stored.TreeWith(ctx, codec)
 	if err != nil {
-		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
+		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, docs.NoAnswer(doc.ArtifactID, err))
 	}
 	var roles map[string]string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
