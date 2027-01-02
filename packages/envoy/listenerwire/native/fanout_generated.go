@@ -1031,7 +1031,7 @@ func readFanoutRequester(r *recordReader) *FanoutRequester {
 	v.Sees = r.word("sees", fanoutSeesWords)
 	if r.has("projects") {
 		v.Projects = readMany(r, "projects", func(r *recordReader) string {
-			return r.matching("projects", projectKeyPattern.MatchString, "a project key")
+			return r.matching("projects", projectKeyPattern().MatchString, "a project key")
 		})
 		if len(v.Projects) == 0 {
 			r.fail("%s is empty", "projects")

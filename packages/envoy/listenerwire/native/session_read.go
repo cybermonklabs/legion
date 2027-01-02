@@ -51,7 +51,7 @@ type SessionReadOneResult struct {
 // is none, as the event itself or a body that is no envelope, and an error for a reference that cannot be read. It does
 // not check where the reference says that the event lies, since only the service reads that.
 func DecodeCIReference(subject, body string) (CIReference, bool, error) {
-	parts := ciReferenceSubjectPattern.FindStringSubmatch(subject)
+	parts := ciReferenceSubjectPattern().FindStringSubmatch(subject)
 	if parts == nil {
 		return CIReference{}, false, nil
 	}
@@ -77,8 +77,8 @@ func DecodeCIReference(subject, body string) (CIReference, bool, error) {
 	}
 	r := readRecord("CI reference", []byte(payload), 0)
 	c := CIReference{
-		Repository: r.object("repository", r.fields["repository"]).matching("full_name", ciReferenceRepositoryPattern.MatchString, "an owner and a name"),
-		HeadSHA:    r.matching("head_sha", commitIDPattern.MatchString, "a whole commit id"),
+		Repository: r.object("repository", r.fields["repository"]).matching("full_name", ciReferenceRepositoryPattern().MatchString, "an owner and a name"),
+		HeadSHA:    r.matching("head_sha", commitIDPattern().MatchString, "a whole commit id"),
 		Kind:       r.sessionWord("kind"),
 		Action:     parts[1],
 	}

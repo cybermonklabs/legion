@@ -25,7 +25,7 @@ func addSessionBroadcast(program *clikit.Program, parent *cobra.Command) {
 		Authority:    "Uses the configured listener bearer or broker credential. Managed calls use their owner session and cannot fall back to another session. A standalone call with no available credential requires a listener that accepts unauthenticated calls.",
 		Examples:     []clikit.Example{{Command: "envoy session broadcast --dry-run --all-machines --title example", Class: "fake"}},
 		Marks:        clikit.Marks{Writes: true, Idempotent: true},
-		ExitCodes:    []clikit.Exit{{Code: outcomeUnknown, Meaning: "A write may have landed. Rerun with the original --invocation-id and inputs."}},
+		ExitCodes:    []clikit.Exit{{Code: outcomeUnknown, Meaning: "A send's outcome is unknown. The problem lists each recipient whose outcome is unknown with that send's key; send to each again with envoy session send RECIPIENT --idempotency-key KEY and the same message."}},
 		Flags:        messageFlagDetails(),
 		Steps:        []clikit.WriteStep{{Name: "send to each recipient", Role: "main", Condition: "--dry-run is false", BuiltFromRead: true}},
 		RefusedFlags: map[string]string{"subagents": "session list"},

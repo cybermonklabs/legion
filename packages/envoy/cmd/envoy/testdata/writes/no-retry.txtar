@@ -14,25 +14,25 @@ env ENVOY_MACHINE_ID=machine-1
 fake-start listener ENVOY_URL
 fake-route listener POST /v1/messages/send limited.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1 --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"RATE_LIMITED"'
 fake-count listener POST /v1/messages/send 1
 
 fake-route listener POST /v1/messages/send refused.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-2 --json
-! stdout .
+! stdout '(?s).'
 stderr '"applied":"no"'
 fake-count listener POST /v1/messages/send 2
 
 fake-route listener POST /v1/messages/send later.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-3 --json
-! stdout .
+! stdout '(?s).'
 stderr '"applied":"no"'
 fake-count listener POST /v1/messages/send 3
 
 fake-route listener POST /v1/messages/send cut.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-4 --json
-! stdout .
+! stdout '(?s).'
 stderr '"applied":"answer_lost"'
 stderr '"idempotency_key":"key-4"'
 fake-count listener POST /v1/messages/send 4
@@ -40,7 +40,7 @@ fake-count listener POST /v1/messages/send 4
 fake-start twice ENVOY_URL
 fake-route twice POST /v1/messages/send dropped.route
 envoy-exit 75 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-5 --json
-! stdout .
+! stdout '(?s).'
 stderr '"applied":"unknown"'
 stderr '"idempotency_key":"key-5"'
 fake-count twice POST /v1/messages/send 2
@@ -48,7 +48,7 @@ fake-count twice POST /v1/messages/send 2
 fake-start then-refused ENVOY_URL
 fake-route then-refused POST /v1/messages/send dropped-then-refused.route
 envoy-exit 75 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-6
-! stdout .
+! stdout '(?s).'
 stderr 'Applied: unknown'
 ! stderr 'Applied: no'
 stderr 'Idempotency key: key-6'

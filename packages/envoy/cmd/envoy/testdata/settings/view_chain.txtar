@@ -66,15 +66,15 @@ env OPENCODE_CONFIG_DIR=
 # leaf: config view stderr
 env XDG_CONFIG_HOME=rel
 exits 1 $CLI_BINARY config view --fields path
-! stdout .
+! stdout '(?s).'
 stderr '^SETTINGS_INVALID: XDG_CONFIG_HOME: is not an absolute path$'
 env XDG_CONFIG_HOME=
 env ENVOY_CONFIG_FILE=envoy.json
 exits 1 $CLI_BINARY config view
-! stdout .
+! stdout '(?s).'
 stderr 'ENVOY_CONFIG_FILE: is not an absolute path'
 exits 1 $CLI_BINARY config view --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"SETTINGS_INVALID"'
 stderr '"applied":"no"'
 

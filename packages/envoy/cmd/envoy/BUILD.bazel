@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:build_tags envoyrefgen
 # gazelle:build_tags testhooks
@@ -58,6 +57,7 @@ go_library(
         "//packages/envoy/envoyops/envoyopstest/seam",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
@@ -290,10 +290,21 @@ _STRACE = [
     "TestContractReadsHelpRights",
 ]
 
+# keep
+_LINT = [
+    "TestContractReadsForbidigoLinux",
+    "TestContractReadsForbidigoLinuxTesthooks",
+    "TestContractReadsForbidigoDarwin",
+    "TestContractReadsForbidigoDarwinTesthooks",
+    "TestTestFilesOfTheLinkedPackagesStayShort",
+]
+
 go_test(
     name = "envoy_test",
     size = "small",  # keep
     srcs = [
+        "args_rig_test.go",
+        "args_table_test.go",
         "authstate_test.go",
         "broadcast_socket_test.go",
         "closure_test.go",
@@ -311,12 +322,15 @@ go_test(
         "helpreads_test.go",
         "helprights_linux_test.go",
         "helprights_test.go",
+        "lint_test.go",
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
+        "noterminal_test.go",
         "ops_test.go",
         "reference_test.go",
         "scenarios_test.go",
+        "schema_members_test.go",
         "seam_release_test.go",
         "session_broadcast_test.go",
         "session_list_test.go",
@@ -330,7 +344,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_STRACE),
+        anchored(_STRACE + _LINT),
     ],  # keep
     data = _ENVOY_TEST_DATA,  # keep
     embed = [":envoy_lib"],
@@ -381,54 +395,51 @@ go_test_part(
         anchored(_STRACE),
     ],
     tags = [
+        "requires-userns",
         "x86_64",
     ],
-    tools = ["envoy_strace"],
+    tools = ["strace"],
 )
 
 # keep
-with_tools_test(
-    name = "envoy_forbidigo_test",
+[go_test_part(
+    name = "envoy_forbidigo_%s_test" % part,
     size = "small",
+    of = "envoy_test",
     args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "bash",
-        "cmd/envoy/testdata/lint/forbidigo.sh",
+        "-test.run",
+        anchored([test]),
     ],
-    data = [
-        "testdata/lint/forbidigo.sh",
+    data = _ENVOY_TEST_DATA + [
         "//:.golangci.yml",
         "//:go_work",
         "//packages/envoy:go_tree",
     ],
-    test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "golangci_lint",
         "source_tree",
     ],
-)
+) for part, test in [
+    ("linux", "TestContractReadsForbidigoLinux"),
+    ("linux_testhooks", "TestContractReadsForbidigoLinuxTesthooks"),
+    ("darwin", "TestContractReadsForbidigoDarwin"),
+    ("darwin_testhooks", "TestContractReadsForbidigoDarwinTesthooks"),
+]]
 
 # keep
-with_tools_test(
+go_test_part(
     name = "envoy_testlines_test",
     size = "small",
+    of = "envoy_test",
     args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "bash",
-        "cmd/envoy/testdata/lint/testlines.sh",
+        "-test.run",
+        anchored(["TestTestFilesOfTheLinkedPackagesStayShort"]),
     ],
-    data = [
-        "testdata/lint/testlines.sh",
+    data = _ENVOY_TEST_DATA + [
         "//:go_work",
-        "//packages/envoy:go_import_tree",
         "//packages/envoy:go_tree",
     ],
-    test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "source_tree",

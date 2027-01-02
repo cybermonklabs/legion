@@ -10,27 +10,27 @@ cp off.json $XDG_CONFIG_HOME/legion/envoy.json
 
 exec $CLI_BINARY config view --config none.json --fields bearer
 stdout '^none$'
-! stderr .
+! stderr '(?s).'
 exec $CLI_BINARY config view --config none.json --json
 stdout '"bearer":"none"'
 stdout '"reason":\{.*"bearer":\{"source":null,"kind":"none"\}\}'
-! stderr .
+! stderr '(?s).'
 
 cp literal.json selected.json
 exec $CLI_BINARY config view --config selected.json --fields bearer
 stdout '^bearer$'
 ! stdout secret-
-! stderr .
+! stderr '(?s).'
 exec $CLI_BINARY config view --config selected.json --fields seed,bearer
 stdout '^seed: none$'
 stdout '^bearer: bearer$'
 ! stdout secret-
-! stderr .
+! stderr '(?s).'
 cp command.json selected.json
 exec $CLI_BINARY config view --config selected.json --fields bearer
 stdout '^bearer$'
 ! stdout secret-
-! stderr .
+! stderr '(?s).'
 cp none.json selected.json
 env ENVOY_TOKEN=secret-variable
 exec $CLI_BINARY config view --config selected.json --fields bearer
@@ -51,7 +51,7 @@ env ENVOY_TOKEN_FILE=
 cp literal-listener.json selected.json
 env ENVOY_TOKEN_FILE=$WORK/secret-path-marker
 exits 1 $CLI_BINARY config view --config selected.json --fields bearer
-! stdout .
+! stdout '(?s).'
 stderr '^BEARER_UNUSABLE: ENVOY_TOKEN_FILE: names a file that could not be read$'
 ! stderr 'secret-literal'
 env ENVOY_TOKEN_FILE=
@@ -62,7 +62,7 @@ stderr '^BEARER_UNUSABLE: ENVOY_TOKEN: holds whitespace or a control character$'
 env ENVOY_TOKEN=
 env ENVOY_URL=$OTHER
 exits 1 $CLI_BINARY config view --config selected.json --json --fields bearer
-! stdout .
+! stdout '(?s).'
 stderr '"code":"BEARER_UNUSABLE"'
 stderr 'envoy\.token: is for '$LISTENER', but ENVOY_URL names '$OTHER': set ENVOY_TOKEN or ENVOY_TOKEN_FILE for it'
 ! stderr 'secret-'
@@ -91,12 +91,12 @@ stdout '^none$'
 exec $CLI_BINARY config view --help
 stdout '^  1  .*BEARER_UNUSABLE'
 stdout '^  1  .*SEED_UNUSABLE'
-! stderr .
+! stderr '(?s).'
 # A relative --config from another directory runs the command beside the file.
 ! exists tok
 exec $CLI_BINARY config view --config sub/selected.json --fields bearer
 stdout '^bearer$'
-! stderr .
+! stderr '(?s).'
 
 rm $XDG_CONFIG_HOME/legion
 fake-idle listener

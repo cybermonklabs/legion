@@ -72,6 +72,27 @@ func (k Key) String() string {
 	return text
 }
 
+// ParseKey reads a key in the form String gives it, as a migration row of a catalogue names it.
+func ParseKey(text string) (Key, error) {
+	kind, rest, ok := strings.Cut(text, " ")
+	quoted, err := strconv.QuotedPrefix(rest)
+	if !ok || err != nil {
+		return Key{}, fmt.Errorf("the change key %q has no quoted path", text)
+	}
+	path, _ := strconv.Unquote(quoted)
+	subject, spaced := strings.CutPrefix(rest[len(quoted):], " ")
+	if !spaced && subject != "" {
+		return Key{}, fmt.Errorf("the change key %q has no space after its path", text)
+	}
+	return Key{Kind(kind), path, subject}, nil
+}
+
+var kinds = []Kind{
+	PathRemoved, ArgumentRemoved, ArgumentRequired, FlagRemoved, FlagTypeChanged, FlagDefaultChanged, FlagRequired,
+	ValuesNarrowed, OutputFieldRemoved, OutputFieldRetyped, ExitCodeChanged, OperationChanged,
+	PathAdded, ArgumentAdded, FlagAdded, ValuesAdded, OutputFieldAdded, Relaxed,
+}
+
 // Change is one difference that the diff found.
 type Change struct {
 	Key

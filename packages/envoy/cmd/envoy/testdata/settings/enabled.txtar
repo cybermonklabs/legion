@@ -18,7 +18,7 @@ stdout '"enabled":false'
 stdout '"url":null'
 stdout '"bearer":"none"'
 [testhooks] exits 1 $CLI_BINARY session list --json
-[testhooks] ! stdout .
+[testhooks] ! stdout '(?s).'
 [testhooks] stderr '"code":"ENVOY_OFF"'
 [testhooks] stderr 'Envoy is off'
 ! stderr 'secret-'
@@ -45,7 +45,7 @@ exec $CLI_BINARY config view --json --fields enabled
 stdout '"enabled":false'
 [testhooks] fake-mark listener
 [testhooks] exits 1 $CLI_BINARY session list --json
-[testhooks] ! stdout .
+[testhooks] ! stdout '(?s).'
 [testhooks] stderr '"code":"ENVOY_OFF"'
 [testhooks] stderr 'Envoy is off'
 fake-idle listener
@@ -93,6 +93,6 @@ env ENVOY_URL=
 {"envoy":{"enabled":true,"token":"file-token-default"}}
 -- expect.json --
 [
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"authorization":false},
-  {"method":"GET","path":"/v1/sessions","query":{"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-url"]}}
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["100"],"subagents":["false"]},"authorization":false},
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-url"]}}
 ]

@@ -44,5 +44,5 @@ func onPublisherLane(lane, subject string) bool {
 	}
 	rest, under := strings.CutPrefix(subject, before)
 	project, rest, _ := strings.Cut(rest, ".")
-	return under && projectKeyPattern.MatchString(project) && strings.HasPrefix(rest, after)
+	return under && projectKeyPattern().MatchString(project) && strings.HasPrefix(rest, after)
 }

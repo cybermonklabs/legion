@@ -13,31 +13,31 @@ env ENVOY_MACHINE_ID=machine-1
 fake-start listener ENVOY_URL
 fake-route listener POST /v1/messages/send kept.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1
-! stdout .
+! stdout '(?s).'
 stderr '^KEPT: '
 stderr 'Applied: yes'
 
 fake-route listener POST /v1/messages/send refused.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-2
-! stdout .
+! stdout '(?s).'
 stderr 'Applied: no'
 
 fake-route listener POST /v1/messages/send taken.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-3 --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"KEY_TAKEN"'
 stderr '"status":409'
 
 fake-route listener POST /v1/messages/send duplicate.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-4 --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"KEY_TAKEN"'
 stderr '"applied":"conflict"'
 fake-count listener POST /v1/messages/send 4
 
 fake-route listener GET /v1/roles/example-lead vacant.route
 envoy-exit 1 role view example-lead
-! stdout .
+! stdout '(?s).'
 stderr '^ROLE_NOT_HELD: '
 stderr 'The role example-lead has no live holder'
 

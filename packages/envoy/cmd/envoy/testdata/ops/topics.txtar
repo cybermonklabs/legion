@@ -36,12 +36,12 @@ fake-route socket POST /subscribe added-then-invalid.route
 envoy-exit 0 topic follow notifications.team.a
 stdout '^Added: notifications.team.a$'
 envoy-exit 1 topic follow notifications.role.example-lead
-! stdout .
+! stdout '(?s).'
 stderr '^invalid: '
 
 fake-mark socket
 envoy-exit 2 topic follow notifications.team.a notifications.role.example-lead
-! stdout .
+! stdout '(?s).'
 stderr 'Name one TOPIC\.'
 fake-idle socket
 
@@ -71,11 +71,11 @@ fake-expect socket expect.json
 {"code":"invalid","error":"notifications.role.example-lead is not a topic this session may follow: its mail goes to the role's holder"}
 -- expect.json --
 [
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.own"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.role.example-lead"]}}
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.own"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.role.example-lead"]}}
 ]

@@ -48,6 +48,12 @@ Output:
   NO_COLOR                          Not empty: no color on a terminal.
   XDG_CACHE_HOME                    Holds legion/envoy/output, the rest of a cut answer; unset, HOME's .cache.
 
+Network and temporary files, read by Go's standard library:
+  HTTP_PROXY                        Proxy of listener and broker calls over http; http_proxy too.
+  HTTPS_PROXY                       Proxy of listener and broker calls over https; https_proxy too.
+  NO_PROXY                          Hosts that skip the proxy; no_proxy too. A loopback listener never uses one.
+  TMPDIR                            Directory of the file that holds a !command bearer's output; unset, /tmp.
+
 ENVOY_CREDENTIAL_COMMAND and ENVOY_MAX_TIME, settings of the shell script, are not read.`
 
 const outputHelp = `Output

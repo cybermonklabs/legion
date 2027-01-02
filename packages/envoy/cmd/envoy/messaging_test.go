@@ -215,17 +215,12 @@ func TestCommandSessionChange(t *testing.T) {
 	}
 }
 
-// Each local operation reads GET /session once (spec R17 P1): the socket's next answer would show
+// Each local read reads GET /session once (spec R17 P1): the socket's next answer would show
 // another session, and the command still sees only the first.
-func TestCommandLocalOperationReadsTheSessionOnce(t *testing.T) {
-	calls := map[string][]string{"/session": {"topic", "list", "--json"}, "/inbox": {"inbox", "view", "--json"}}
-	for route, args := range localWriteCalls {
-		calls[route] = args
-	}
-	for route, args := range calls {
+func TestCommandLocalReadReadsTheSessionOnce(t *testing.T) {
+	for route, args := range map[string][]string{"/session": {"topic", "list", "--json"}, "/inbox": {"inbox", "view", "--json"}} {
 		t.Run(route, func(t *testing.T) {
 			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
-			r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{"added":[],"already":[],"refused":[],"warnings":[],"removed":[],"kept":[],"role":"example-lead"}`})
 			r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
 			if c := rigEnvoy(t, r, "omp", "", args...); c.exit != 0 {
 				t.Fatalf("exit %d, %q", c.exit, c.stderr)
@@ -233,16 +228,46 @@ func TestCommandLocalOperationReadsTheSessionOnce(t *testing.T) {
 			if got := r.SocketRequests("/session"); len(got) != 1 {
 				t.Errorf("%d session reads; want one", len(got))
 			}
-			if got := r.SocketRequests(route); route != "/session" && len(got) != 1 {
-				t.Errorf("%d requests to %s; want one", len(got), route)
-			}
 			expectNothingSent(t, r)
 		})
 	}
 }
 
+// Each local write pins the session with one GET /session and reads it again before its Unix POST
+// (B02): GET A, GET A gives one local request; GET A, GET B gives SESSION_CHANGED and no write (B09).
+func TestCommandLocalWriteReadsTheSessionAgain(t *testing.T) {
+	for route, args := range localWriteCalls {
+		for _, tc := range []struct {
+			name   string
+			second string
+		}{{"same session", sessionA}, {"another session", sessionB}} {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
+				r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(tc.second, ""))
+				r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{"added":[],"already":[],"refused":[],"warnings":[],"removed":[],"kept":[],"role":"example-lead"}`})
+				c := rigEnvoy(t, r, "omp", "", args...)
+				writes := 1
+				if tc.second == sessionA {
+					if c.exit != 0 {
+						t.Fatalf("exit %d, %q", c.exit, c.stderr)
+					}
+				} else {
+					expectFailure(t, c, 1, "SESSION_CHANGED")
+					writes = 0
+				}
+				if got := r.SocketRequests("/session"); len(got) != 2 {
+					t.Errorf("%d session reads; want two, the pin and the write's own", len(got))
+				}
+				if got := r.SocketRequests(route); len(got) != writes {
+					t.Errorf("%d requests to %s; want %d", len(got), route, writes)
+				}
+				expectNothingSent(t, r)
+			})
+		}
+	}
+}
+
 func TestCommandFirstBinding(t *testing.T) {
-	r := envoyopstest.New(t).WithSocket(t, "", agentsockettest.FirstBindingStarts()[0], envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+	r := envoyopstest.New(t).WithSocket(t, "", agentsockettest.FirstBindingStarts()[0], envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""))
 	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["` + topic + `"],"already":[],"refused":[],"warnings":[]}`})
 	expectFailure(t, rigEnvoy(t, r, "omp", "", localWriteCalls["/subscribe"]...), 1, "no_session")
 	if got := r.SocketRequests("/subscribe"); len(got) != 0 {
@@ -405,13 +430,16 @@ func TestCommandGrant(t *testing.T) {
 			t.Errorf("send body %v; want the grant's key %s", sent, want)
 		}
 	})
-	t.Run("an unknown outcome is sent once more with the grant's key", func(t *testing.T) {
+	t.Run("an unknown outcome is sent once more with the grant's key, and the caller gets no rerun", func(t *testing.T) {
 		r := envoyopstest.New(t).WithSocket(t, "go-harness", envoyopstest.SocketSession(sessionA, grant))
 		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
 		problem := expectFailure(t, rigEnvoy(t, r, "omp", "hello", "session", "send", sessionB, "--message-file", "-", "--json"), outcomeUnknown, "SERVER_REFUSED")
 		sends := r.Requests("/v1/messages/send")
-		if problem["idempotency_key"] != want || len(sends) != 2 {
-			t.Fatalf("problem %v after %d sends; want the grant's key after two", problem, len(sends))
+		if len(sends) != 2 {
+			t.Fatalf("%d sends; want two, the second after a fresh session read", len(sends))
+		}
+		if hint, _ := problem["hint"].(string); problem["idempotency_key"] != nil || strings.Contains(hint, want) || strings.Contains(hint, "--idempotency-key") {
+			t.Errorf("problem %v offers the grant's key for a rerun; want no key and no rerun (A43, T13)", problem)
 		}
 		for i, request := range sends {
 			if got := requestBody(t, request.Body)["idempotency_key"]; got != want {
@@ -721,6 +749,7 @@ func TestCommandSocketBound(t *testing.T) {
 
 func TestSessionCompletion(t *testing.T) {
 	r := envoyopstest.New(t)
+	r.Env["ENVOY_TOKEN"] = "completion-tok"
 	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionA + `"},{"session_id":"` + sessionB + `"}]`})
 	for name, value := range r.Env {
 		t.Setenv(name, value)
@@ -735,8 +764,8 @@ func TestSessionCompletion(t *testing.T) {
 				t.Errorf("envoy __complete session %s printed %q; want both sessions", leaf, got)
 			}
 			requests := r.Requests("/v1/sessions")
-			if len(requests) != i+1 || requests[i].Query.Get("limit") != "20" {
-				t.Errorf("completion reads %+v; want one more read with limit 20", requests)
+			if len(requests) != i+1 || requests[i].Query.Get("limit") != "20" || requests[i].Header.Get("Authorization") != "Bearer completion-tok" {
+				t.Errorf("completion reads %+v; want one more read with limit 20 and the literal ENVOY_TOKEN (C91)", requests)
 			}
 		})
 	}
@@ -1015,7 +1044,7 @@ var scenarioVariables = []string{
 	"ENVOY_URL", "ENVOY_TOKEN", "ENVOY_AGENT_SOCKET", "ENVOY_AGENT_SOCKET_KIND", "ENVOY_MACHINE_ID", "ENVOY_TEST_ANCESTRY",
 	"ENVOY_TEST_SOCKET_TIMEOUT", "ENVOY_TEST_DETECTION", "ENVOY_TEST_LISTENER_REFUSED_DIALS", "OMP_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "DISPATCH_SESSION_ID", "AGENT_SECRETS_SESSION",
 	"AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE", "AGENT_SECRETS_URL", "CODEX_THREAD_ID", "ENVOY_CONFIG_FILE",
-	"ENVOY_NATS_URL", "ENVOY_TOKEN_FILE",
+	"ENVOY_NATS_URL", "ENVOY_TOKEN_FILE", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY",
 }
 
 func envoyExit(ts *testscript.TestScript, neg bool, args []string) {

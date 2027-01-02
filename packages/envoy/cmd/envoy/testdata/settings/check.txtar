@@ -12,7 +12,7 @@ env ENVOY_NATS_URL=nats://nats.test
 # leaf: config check output
 exec $CLI_BINARY config check
 stdout '^\S*/XDG_CONFIG_HOME/legion/envoy\.json: passed$'
-! stderr .
+! stderr '(?s).'
 fake-idle listener
 
 # leaf: config check json
@@ -26,7 +26,7 @@ cmp stdout off-check.json
 
 # leaf: config check refused-field
 exits 2 $CLI_BINARY config check --config off.json --fields nope
-! stdout .
+! stdout '(?s).'
 stderr 'Available fields: passed, '
 fake-idle listener
 
@@ -44,7 +44,7 @@ stdout '^true$'
 # A failed check exits 1 with one problem that lists each failure.
 # leaf: config check stderr
 exits 1 $CLI_BINARY config check --config bad-url.json
-! stdout .
+! stdout '(?s).'
 stderr '^CONFIG_INVALID: bad-url\.json did not pass 1 check of envoy\.json$'
 stderr '^- envoy\.url: must be an http or https URL$'
 exits 1 $CLI_BINARY config check --config two-problems.json
@@ -52,7 +52,7 @@ stderr '^CONFIG_INVALID: two-problems\.json did not pass 2 checks of envoy\.json
 stderr '^- envoy\.extra: Unrecognized key$'
 stderr '^- envoy\.url: must be an http or https URL$'
 exits 1 $CLI_BINARY config check --config two-problems.json --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"CONFIG_INVALID"'
 stderr '"problems":\["envoy\.extra: Unrecognized key","envoy\.url: must be an http or https URL"\]'
 exits 1 $CLI_BINARY config check --config not-json.json
@@ -73,7 +73,7 @@ exits 2 $CLI_BINARY config check off.json
 
 # leaf: config check old-forms
 exits 2 $CLI_BINARY config-check off.json
-! stdout .
+! stdout '(?s).'
 stderr 'envoy config check --config FILE'
 
 # A file that names the fake listener passes and sends nothing, with ENVOY_URL naming another

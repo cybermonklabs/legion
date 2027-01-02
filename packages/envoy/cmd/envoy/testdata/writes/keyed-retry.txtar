@@ -30,7 +30,7 @@ fake-request-gaps failed POST /v1/messages/send 125 300
 fake-start timeout ENVOY_URL
 fake-route timeout POST /v1/messages/send timeout.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-408 --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"KEPT"'
 stderr '"applied":"yes"'
 fake-count timeout POST /v1/messages/send 2

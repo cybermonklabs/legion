@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func TestAKeyedSendBoundsRetainedWarningsAndRecoversLookup(t *testing.T) {
 	rig.limit(1, 2)
 	var first limitedAnswer
 	var lookupID string
-	for i, message := range []string{"stored after capture recovers", "a repeat must not replace the stored message"} {
+	for i, message := range []string{"stored after capture recovers", "stored after capture recovers", "a repeat must not replace the stored message"} {
 		before := len(rig.harness.logs.String())
 		answer := rig.sendFrom(t, recoverySender, target(0), map[string]any{"idempotency_key": key, "message": message})
 		answer.requireStatus(t, "the keyed send after capture recovers", http.StatusOK)
@@ -114,16 +115,22 @@ func TestAKeyedSendBoundsRetainedWarningsAndRecoversLookup(t *testing.T) {
 		if err := json.Unmarshal([]byte(answer.raw), &response); err != nil || response.Recipient != target(0) {
 			t.Fatalf("the recovered send answered %s (%v), want recipient %s", answer.raw, err, target(0))
 		}
-		if answer.Duplicate != (i == 1) {
-			t.Errorf("recovered send %d answered duplicate=%t, want %t", i, answer.Duplicate, i == 1)
+		if answer.Duplicate != (i > 0) {
+			t.Errorf("recovered send %d answered duplicate=%t, want %t", i, answer.Duplicate, i > 0)
 		}
-		if i == 0 {
+		switch i {
+		case 0:
 			answer.requireNamed(t, "the first recovered keyed send", recoverySender)
 			first = answer
-		} else {
+		case 1:
 			answer.requireUnnamed(t, "the recovered keyed duplicate")
 			if answer.EventID != first.EventID {
 				t.Errorf("the recovered keyed repeat answered event %s, want the stored event %s", answer.EventID, first.EventID)
+			}
+		default:
+			answer.requireUnnamed(t, "the recovered keyed repeat with other words")
+			if answer.EventID == first.EventID || strings.Contains(answer.raw, "stored after capture recovers") {
+				t.Errorf("the recovered keyed repeat with other words answered %s, want the key taken and nothing of the stored event %s", answer.raw, first.EventID)
 			}
 		}
 		if count := warningCount(rig.harness.logs.String()[before:], lane); count != 0 {

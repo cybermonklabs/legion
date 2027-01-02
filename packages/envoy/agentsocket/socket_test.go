@@ -441,7 +441,7 @@ func TestARefusalWithACutBodyIsThatRefusal(t *testing.T) {
 			{"a 429 whose cut body names its code", agentsockettest.Answer{Status: http.StatusTooManyRequests, Body: `{"code":"rate_limited","error":"slow down"}`, Cut: true}, "rate_limited", http.StatusTooManyRequests, "no", 0},
 			{"a 429 cut inside its body", agentsockettest.Answer{Status: http.StatusTooManyRequests, Body: `{"code":"rate_li`, Cut: true}, "failed", http.StatusTooManyRequests, "no", 0},
 			{"a 403 refused with a cut body", agentsockettest.Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"Envoy refuses it"}`, Cut: true}, "refused", http.StatusForbidden, "no", 0},
-			{"the control, a 2xx whose body is cut", agentsockettest.Answer{Body: `{"added":[]}`, Cut: true}, "OUTCOME_UNKNOWN", 0, "unknown", 1},
+			{"the control, a 2xx whose body is cut", agentsockettest.Answer{Body: `{"added":[]}`, Cut: true}, "OUTCOME_UNKNOWN", http.StatusOK, "unknown", 1},
 		} {
 			t.Run(route+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()

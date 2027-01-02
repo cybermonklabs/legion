@@ -21,12 +21,12 @@ cmp stdout removed.json
 stderr '^registration_error: fixture offline$'
 
 envoy-exit 1 topic unfollow --all --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"not_connected"'
 stderr '"applied":"no"'
 
 envoy-exit 1 role claim example-lead
-! stdout .
+! stdout '(?s).'
 stderr '^not_connected: '
 stderr 'Applied: no'
 
@@ -48,8 +48,8 @@ broker-trades none
 {"code":"not_connected","error":"Envoy does not answer"}
 -- expect.json --
 [
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
 ]
