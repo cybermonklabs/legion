@@ -488,7 +488,12 @@ func (s *Server) settleRelayIntentAttempt(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
+	other, err := s.Begin(ctx)
+	if err != nil {
+		return model.IntentOutcome{}, err
+	}
+	defer func() { _ = other.Rollback(ctx) }()
+	if err := lockIntentAttemptTx(ctx, other, intent); err != nil {
 		return model.IntentOutcome{}, err
 	}
 
