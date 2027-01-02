@@ -459,7 +459,7 @@ func (s *taskStart) tellLaunchEnd(ctx context.Context) (over bool, err error) {
 }
 
 // reserve saves the next launch of the attempt. A living process whose session was lost serves it from the
-// start. It answers false where a tree architect's slot turned out busy under the claim's lock.
+// start. It answers false where, under the claim's lock, a tree architect's slot turned out busy and runs no task.
 func (s *taskStart) reserve(ctx context.Context) (reserved bool, err error) {
 	w, number := s.w, uint64(1)
 	if s.found {
@@ -506,8 +506,8 @@ func (s *taskStart) reserve(ctx context.Context) (reserved bool, err error) {
 
 // reserveUnderClaim saves a launch with bind. A tree architect's reservation holds its claim's lock
 // (supervise.Machine.ReserveTaskClaim), so that it and a release restart of the same claim go one after the
-// other, and it asks there again whether another team's busy slot holds tasks (slotAvailable). It answers
-// false where that slot turned out busy, and then saves nothing.
+// other, and it asks there again whether another team's busy slot runs tasks (slotAvailable). It answers
+// false where that slot is busy and runs no task, and then saves nothing.
 func (s *taskStart) reserveUnderClaim(ctx context.Context, bind func() error) (bool, error) {
 	if s.facts.Left.Exists {
 		if c := s.m.Claim(); claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
@@ -528,7 +528,7 @@ func (s *taskStart) reserveUnderClaim(ctx context.Context, bind func() error) (b
 }
 
 // slotAvailable says whether the worker may take the first launch of a task, where it is the pod slot of another
-// team and does something now: only where it runs no task at all (taskgraph's ReadSlotTasks, asked again).
+// team and does something now: only where it already runs tasks (taskgraph's ReadSlotTasks, asked again).
 func (s *taskStart) slotAvailable(ctx context.Context, c supervise.Claim) (bool, error) {
 	if !s.found && s.podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 		c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
