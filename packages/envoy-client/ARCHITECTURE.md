@@ -549,6 +549,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).
   The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.
+  An open unfollow does not count either where a later open change of the topic is a follow, also where the same news answers that follow.
+  That unfollow can still reach Envoy afterwards, and Envoy's next list without the topic then makes a new follow of it.
 
 - The place of Envoy's list (`at` in `native.list`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Only a `bigint` needs one, since JSON has none: `listSeq` and `cameBy` are saved as digits (`session-mail-news.ts`).

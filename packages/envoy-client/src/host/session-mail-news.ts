@@ -358,11 +358,11 @@ export function stepOfNews(
   const { leftSinceAsked } = savedBefore;
   const isLeft = (topic: string): boolean => isLeftSinceAsked(view, savedBefore, topic);
   const open = [...native.changes.values()];
-  const standing = open.filter(
-    ({ topic, kind }) =>
-      (kind === "unfollow" || !isLeft(topic)) &&
-      (newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic)))
-  );
+  const standing = open.filter(({ topic, kind }) => {
+    const isAsked = newest.get(topic)?.kind === "follow";
+    const isSaved = isFollowed.has(normalizeSubscriptionTopic(topic));
+    return kind === "follow" ? !isLeft(topic) && (isAsked || !isSaved) : !isAsked && !isSaved;
+  });
   const unanswered = [...byLibrary, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
   const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);

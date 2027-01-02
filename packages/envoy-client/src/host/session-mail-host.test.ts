@@ -5081,6 +5081,40 @@ describe("what a start gives back", () => {
       });
     });
 
+    test.each([
+      { whose: "the host's", left: "on the relay" },
+      { whose: "the agent's", left: "on the native path" },
+    ] as const)(
+      "stays, and Envoy is asked for it again, where it was left $left, and Envoy answers a later follow of another process before $whose open unfollow",
+      async ({ left }) => {
+        const { world, handed, mail, other, asked } = await askedBy("the agent");
+        if (left === "on the relay") await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: asked }));
+        const unfollowed =
+          left === "on the relay" ? handed.splice(0) : await handedOn(mail, UNFOLLOW);
+        const before = await topicsOf(world);
+        const again = idsOf(await handedOn(other, FOLLOW));
+        await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: again }));
+        const between = await topicsOf(world);
+        await mail.host.save(news({ list: later(3n, "alerts"), answered: idsOf(unfollowed) }));
+        expect({
+          unfollowed: named(unfollowed),
+          before,
+          between,
+          saved: await topicsOf(world),
+          sent: named([...handed, ...world.handed]),
+          told: await toldIn(world),
+        }).toEqual({
+          unfollowed: ["unfollow deploys"],
+          before: ["alerts"],
+          between: ["alerts", "deploys"],
+          saved: ["alerts", "deploys"],
+          sent: ["follow deploys"],
+          told: [],
+        });
+      }
+    );
+
     test("is not ended where the agent follows it again while the unfollow for it is being saved", async () => {
       const { world, handed, mail, other, asked } = await askedBy("the agent");
       await world.relayRecords().saveFollows({ topics: ["alerts"] });
