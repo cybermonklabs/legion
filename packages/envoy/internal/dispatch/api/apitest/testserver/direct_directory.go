@@ -3,6 +3,9 @@
 package testserver
 
 import (
+	"strings"
+	"testing"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
@@ -13,29 +16,35 @@ func Direct(sessions envoy.SessionsClient, publisher envoy.PublisherClient) func
 	return func(client *envoy.Client) envoy.Directory { return envoy.NewDirect(client, sessions, publisher) }
 }
 
-func directoryOf(options TestServerOptions, clk clock.Clock) func(*envoy.Client) envoy.Directory {
-	if options.EnvoyDirectory != nil {
+func directoryOf(t testing.TB, options TestServerOptions, clk clock.Clock) func(*envoy.Client) envoy.Directory {
+	t.Helper()
+	if options.EnvoyDirectory != nil || options.SessionsAtListener {
 		return options.EnvoyDirectory
 	}
-	if options.SessionsAtListener {
-		return nil
-	}
-	return directoryAt(options.EnvoyURL, clk)
+	return directoryAt(t, options.EnvoyURL, clk)
 }
 
 // DirectoryAt is the directory of a server whose EnvoyURL is envoyURL, for a test that builds its own
 // dependencies.
-func DirectoryAt(envoyURL string) envoy.Directory {
+func DirectoryAt(t testing.TB, envoyURL string) envoy.Directory {
+	t.Helper()
 	client := envoy.New(envoyURL)
-	if direct := directoryAt(envoyURL, nil); direct != nil {
+	if direct := directoryAt(t, envoyURL, nil); direct != nil {
 		return direct(client)
 	}
 	return client
 }
 
-func directoryAt(envoyURL string, clk clock.Clock) func(*envoy.Client) envoy.Directory {
-	if stand, found := envoytest.At(envoyURL); found {
-		return stand.Directory(clk)
+// directoryAt refuses a URL that is no envoytest.Envoy: a server of it would ask the listener's HTTP routes of
+// sessions, which SessionsAtListener has to say.
+func directoryAt(t testing.TB, envoyURL string, clk clock.Clock) func(*envoy.Client) envoy.Directory {
+	t.Helper()
+	if strings.TrimSpace(envoyURL) == "" {
+		return nil
 	}
-	return nil
+	stand, found := envoytest.At(envoyURL)
+	if !found {
+		t.Fatalf("no envoytest.Envoy is at the EnvoyURL %s, and the server has no EnvoyDirectory and no SessionsAtListener", envoyURL)
+	}
+	return stand.Directory(clk)
 }

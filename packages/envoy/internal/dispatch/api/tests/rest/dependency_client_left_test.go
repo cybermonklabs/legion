@@ -84,7 +84,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 	}
 	pods := func(bindings map[string]podview.Binding) serving {
 		return func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
-			deps.Envoy, deps.PodView = testserver.DirectoryAt(apitest.PodsListener(t)), podsReadFrom{held, bindings}
+			deps.Envoy, deps.PodView = testserver.DirectoryAt(t, apitest.PodsListener(t)), podsReadFrom{held, bindings}
 			return route(http.MethodGet, "/api/v2/agents/pods?id=pod", nil)(t, deps, held)
 		}
 	}

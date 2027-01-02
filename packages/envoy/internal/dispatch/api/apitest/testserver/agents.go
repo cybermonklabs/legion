@@ -29,7 +29,7 @@ func AgentsHandlerWithStore(t *testing.T, envoyURL string, database *store.Store
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       DirectoryAt(envoyURL),
+		Envoy:       DirectoryAt(t, envoyURL),
 	}
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), deps)

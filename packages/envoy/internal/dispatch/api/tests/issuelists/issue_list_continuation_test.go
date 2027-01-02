@@ -11,7 +11,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"slices"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1392,32 +1392,28 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 // stood before that write. One row closes an issue of the page of an open=true list on the project
 // route, one unpins an issue of the page of a pinned=true list and moves it to done; under one
 // snapshot the page answers each issue as it stood before, where a read by key of a later snapshot
-// would answer it done. A route_status row holds the fake listener's answer until the server has
+// would answer it done. A route_status row holds Envoy's answer until the server has
 // asked for it, while the server must have sent no BEGIN and no read of issues, and then holds the
 // roster read to once and before the transaction's first statement.
 func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	roster := &apitest.FakeRoster{}
-	upstream, err := url.Parse(newFakeListenerServer(t, roster))
-	if err != nil {
-		t.Fatalf("parse the fake listener's URL: %v", err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	var holding atomic.Bool
 	arrived, release := make(chan struct{}, 1), make(chan struct{})
-	held := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if holding.Load() {
-			arrived <- struct{}{}
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return
-			}
+	listener := roster.On(t)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskEverySession || !holding.Load() {
+			return nil
 		}
-		proxy.ServeHTTP(w, r)
-	}))
-	testcleanup.Add(t, held.Close)
+		arrived <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 
 	database := storetest.Open(t)
 	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
@@ -1436,7 +1432,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
 	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
-	rig := newContinuationRig(t, database, held.URL)
+	rig := newContinuationRig(t, database, listener.URL)
 	texts := apitest.BuiltV2IssueListTexts(rig.served)
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member
@@ -1553,10 +1549,10 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		go func() {
 			answered <- rig.serve(t, reader, fmt.Sprintf("/api/v2/issues?continuation=true&limit=%d&route_status=live", limit))
 		}()
-		testwait.Receive(t, "the roster read's call of the listener", arrived)
+		testwait.Receive(t, "the roster read's question of Envoy", arrived)
 		for _, statement := range rig.trace.Peek() {
 			if isBeginStatement(statement.Sent) || strings.Contains(statement.Sent, "issues") {
-				t.Errorf("while the listener held its answer the request sent %s: the roster is read before the transaction opens", abbreviatedStatement(statement.Sent))
+				t.Errorf("while Envoy held its answer the request sent %s: the roster is read before the transaction opens", abbreviatedStatement(statement.Sent))
 			}
 		}
 		holding.Store(false)
@@ -1565,7 +1561,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		statements, _ := rig.trace.Take()
 		rig.requireTraced(t, "route_status=live", before, statements)
 		if calls := roster.Lookups.Load() - lookups; calls != 1 {
-			t.Errorf("the first page called the listener %d times, want once", calls)
+			t.Errorf("the first page asked Envoy for the sessions %d times, want once", calls)
 		}
 		requireOneRead(t, "route_status=live", statements,
 			append(aroundKeyStatement(texts, "plain_routes_continued"), texts["route_status_continued"], byKeyText), true)
