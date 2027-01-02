@@ -64,6 +64,14 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
+- `DISPATCH_MERGE_BOT_MIGRATIONS` accepts a JSON object of `owner/name` to
+  `{"dir": "<directory>", "number": "<pattern>"}`, such as Legion's
+  `{"cybermonklabs/legion": {"dir": "packages/envoy/internal/dispatch/store/migrations", "number": "^\\d{14}_"}}`.
+  Names are trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; `dir` is a
+  clean path relative to the repository root, and `number` is a Go regular expression that does not
+  match an empty name. Any other value refuses startup, naming the setting and the entry. A blank
+  setting names none. In land mode the bot compares a named repository's migration numbers just
+  before each merge (see step 3 of "Landing a passed group").
 - `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
   trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is capital
   letters and digits in words joined by single underscores, from a letter, as the secrets
@@ -949,6 +957,17 @@ each unit not merged yet it:
    merge made.
    If the observed facts use an older base or the recorded window input changed, the bot waits
    for a new evaluation. It posts no success in that step.
+   In a repository that `DISPATCH_MERGE_BOT_MIGRATIONS` names, the bot then asks the conflict
+   worker to merge the unit's tested heads onto that commit, with no push, and to compare the
+   numbers of the files each layer adds in the repository's migration directory with the numbers
+   of the files that the commit and the layers below already hold there. The group's test cannot
+   see two migrations of one number that git merges cleanly, because their paths differ, where one
+   reached the default branch after the test or merged earlier in the same landing. A layer that
+   adds a number that another file holds under another name (the name up to its first dot differs)
+   leaves the landing as `conflict`, with the layers above it as `layer_below_left`. Its departure
+   names both files and says to take a new number, later groups leave its head out until the head
+   changes, and the bot merges the others. A worker error, or a worker that answers without the
+   comparison, makes the landing wait; a unit that git cannot merge stops the landing.
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a

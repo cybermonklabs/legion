@@ -4,8 +4,11 @@ package dispatchsettings
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -47,4 +50,33 @@ func ParseRepo(repo string) (string, error) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
+}
+
+// CheckNumberedDir is the reason why dir is no directory of numbered files, such as a repository's
+// database migrations, whose numbers the merge bot compares (the dir of DISPATCH_MERGE_BOT_MIGRATIONS):
+// a clean path relative to the repository root. The text follows the value in a message.
+func CheckNumberedDir(dir string) error {
+	if dir == "" || dir == "." || path.IsAbs(dir) || path.Clean(dir) != dir || strings.ContainsAny(dir, "\\\x00") ||
+		slices.Contains(strings.Split(dir, "/"), "..") {
+		return errors.New(`must be a clean path relative to the repository root: not empty or ".", with no leading, trailing or doubled slash, no "." or ".." element, and no backslash or NUL`)
+	}
+	return nil
+}
+
+// CompileNumberPattern is raw as the pattern of a numbered file's number (the number of
+// DISPATCH_MERGE_BOT_MIGRATIONS): a Go regular expression whose first match in a file's base name is
+// that file's number. A pattern that matches an empty name is refused, since every file would then
+// share one number. The text of a refusal follows the value in a message.
+func CompileNumberPattern(raw string) (*regexp.Regexp, error) {
+	if raw == "" {
+		return nil, errors.New("is empty: want a Go regular expression")
+	}
+	pattern, err := regexp.Compile(raw)
+	if err != nil {
+		return nil, fmt.Errorf("is not a Go regular expression: %w", err)
+	}
+	if pattern.MatchString("") {
+		return nil, errors.New("matches an empty name, so every file would share one number")
+	}
+	return pattern, nil
 }

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `envoy-infra:gcp:Dispatch` component has a `mergeBotMigrations` input, a map of a repository's `owner/name` to its migration directory, `dir`, and number pattern, `number`, which it renders in `DISPATCH_MERGE_BOT_MIGRATIONS` as a JSON object of the lowercased names. It checks the map as Dispatch checks the setting: each name is one of `mergeWindowRepos` and named once, `dir` is a clean path relative to the repository root, and `number` is a Go regular expression that does not match an empty name. A map that holds an nkey seed is refused without echo, and `clusterOnly` refuses the map.
+time: 2027-01-02T06:31:04Z
+custom:
+  Issue: INFRA-7182

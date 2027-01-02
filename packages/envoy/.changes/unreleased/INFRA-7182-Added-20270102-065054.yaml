@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  In land mode, just before each merge, the merge bot can compare the migration numbers of a
+  pull request with main's. `DISPATCH_MERGE_BOT_MIGRATIONS` names, for each repository, the
+  directory of its migration files and a Go regular expression that reads a file's number from
+  its name (Legion: `packages/envoy/internal/dispatch/store/migrations` and `^\d{14}_`). The bot
+  asks the conflict worker to merge the unit's tested heads onto main as it is at that time, with
+  no push. The worker compares the numbers of the files that each layer adds in that directory
+  with the numbers of the files that main and the layers below already hold there. A layer that
+  adds a number that a file of another name holds leaves the landing with the reason `conflict`:
+  its issue is told both file names and to take a new number, later groups leave its head out
+  until the head changes, and the others merge. The group's test cannot see such a clash: git
+  merges two files of one number cleanly, since their paths differ. It comes from a commit that
+  reached main after the test, or from a member that merged earlier in the same landing. A
+  worker that fails, or that answers without the comparison, makes the landing wait. The staging
+  request and answer of the conflict worker have a new `numbers` field; an older worker ignores
+  it. A repository the setting does not name is not compared.
+time: 2027-01-02T06:50:54Z
+custom:
+  Issue: INFRA-7182

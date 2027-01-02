@@ -663,6 +663,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", err
 		}
 	}
+	if left, err := l.landingNumbers(ctx, unit, mainAt, workflows); err != nil || left {
+		return false, "", err
+	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", nil
 	}

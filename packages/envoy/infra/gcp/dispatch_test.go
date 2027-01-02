@@ -816,6 +816,21 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotProfiles = map[string]string{"owner-a/repo-a": seed}
 		}},
+		{"a seed in a migration entry's repository", "mergeBotMigrations", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotMigrations = map[string]gcp.DispatchMergeBotMigrationArgs{"owner-a/" + lower: {Dir: "db/migrations", Number: `^\d{14}_`}}
+		}},
+		{"a seed in a migration directory", "mergeBotMigrations", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotMigrations = map[string]gcp.DispatchMergeBotMigrationArgs{"owner-a/repo-a": {Dir: "db/" + lower, Number: `^\d{14}_`}}
+		}},
+		{"a seed as a migration number pattern", "mergeBotMigrations", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotMigrations = map[string]gcp.DispatchMergeBotMigrationArgs{"owner-a/repo-a": {Dir: "db/migrations", Number: seed}}
+		}},
 		{"a seed in a CI gate repository", "mergeWindowCIGateRepos[0]", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

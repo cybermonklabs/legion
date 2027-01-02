@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"encoding/json"
 	"maps"
 	"math"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pulumi/pulumi-go-provider/infer"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -209,6 +211,68 @@ func dispatchMergeBotProfilePrefix(prefix string) bool {
 
 func dispatchMergeBotProfiles(profiles map[string]string) string {
 	return dispatchMergeBotModes(profiles)
+}
+
+// DispatchMergeBotMigrationArgs is where a repository's numbered database migrations are
+// (mergeBotMigrations): Dir, the directory of their files relative to the repository root, and
+// Number, a Go regular expression whose first match in a file's name is that migration's number.
+type DispatchMergeBotMigrationArgs struct {
+	Dir    string `pulumi:"dir"`
+	Number string `pulumi:"number"`
+}
+
+// Annotate names the type gcp:DispatchMergeBotMigration in the schema, for the reason
+// NATSUserArgs's gives, and describes its fields.
+func (m *DispatchMergeBotMigrationArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchMergeBotMigration")
+	a.Describe(&m.Dir, "The directory of the repository's migration files, a clean path relative to the repository root, such as packages/envoy/internal/dispatch/store/migrations.")
+	a.Describe(&m.Number, "A Go regular expression whose first match in a migration file's name is its number, such as ^\\d{14}_. It must not match an empty name.")
+}
+
+// refuseDispatchMergeBotMigrations refuses each entry of mergeBotMigrations that Dispatch refuses
+// in DISPATCH_MERGE_BOT_MIGRATIONS: a repository mergeWindowRepos does not name, one named twice
+// without regard to case, and a directory or pattern that dispatchsettings' rules, which the merge
+// window's worker applies too, refuse.
+func refuseDispatchMergeBotMigrations(migrations map[string]DispatchMergeBotMigrationArgs, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(migrations)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotMigrations", "mergeBotMigrations[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case named[lower]:
+			return core.InputErrorf("mergeBotMigrations", "mergeBotMigrations names %s twice", lower)
+		}
+		named[lower] = true
+		files := migrations[repo]
+		if err := dispatchsettings.CheckNumberedDir(files.Dir); err != nil {
+			return core.InputErrorf("mergeBotMigrations", "mergeBotMigrations[%q].dir %q %v", repo, files.Dir, err)
+		}
+		if _, err := dispatchsettings.CompileNumberPattern(files.Number); err != nil {
+			return core.InputErrorf("mergeBotMigrations", "mergeBotMigrations[%q].number %q %v", repo, files.Number, err)
+		}
+	}
+	return nil
+}
+
+// dispatchMergeBotMigrations is DISPATCH_MERGE_BOT_MIGRATIONS: a JSON object of each lowercased
+// repository, in the order of the names, to its {"dir": ..., "number": ...}, with no HTML escape, so a
+// pattern's '<', '>' and '&' stay as written.
+func dispatchMergeBotMigrations(migrations map[string]DispatchMergeBotMigrationArgs) string {
+	type files struct {
+		Dir    string `json:"dir"`
+		Number string `json:"number"`
+	}
+	entries := make(map[string]files, len(migrations))
+	for repo, m := range migrations {
+		entries[strings.ToLower(repo)] = files{Dir: m.Dir, Number: m.Number}
+	}
+	var value strings.Builder
+	encoder := json.NewEncoder(&value)
+	encoder.SetEscapeHTML(false)
+	// A map of strings to structs of strings always encodes.
+	_ = encoder.Encode(entries)
+	return strings.TrimSuffix(value.String(), "\n")
 }
 
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {

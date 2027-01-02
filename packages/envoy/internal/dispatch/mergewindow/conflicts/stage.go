@@ -189,6 +189,14 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 	defer r.returnComparison(dir)
 	g := &gitRunner{repo: r, dir: dir, via: req.remote(), shared: true}
 	answer := StageAnswer{Method: MethodVersion, Commits: make([]string, 0, len(req.Members))}
+	numbers, err := parseNumbers(req.Numbers)
+	if err != nil {
+		return StageAnswer{}, err
+	}
+	addedBy := map[string]int{}
+	if numbers != nil {
+		answer.Numbers = &StageNumbersAnswer{}
+	}
 	tip := req.Base
 	for _, member := range req.Members {
 		var options []string
@@ -210,6 +218,21 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			files, count := capFiles(normalNames(merged.paths))
 			answer.Conflict = &StageConflict{Number: member.Number, Files: files, FileCount: count}
 			return answer, nil
+		}
+		if numbers != nil {
+			clash, added, err := g.numberClash(ctx, numbers, tip, merged.tree)
+			if err != nil {
+				return StageAnswer{}, err
+			}
+			if clash != nil {
+				clash.Number, clash.HeldBy = member.Number, addedBy[clash.Held]
+				answer.Numbers.Clash = clash
+				return answer, nil
+			}
+			for _, file := range added {
+				addedBy[file] = member.Number
+			}
+			answer.Numbers.Compared++
 		}
 		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head, member.Number)
 		tip, err = g.squashMessage(ctx, tip, merged.tree, message)

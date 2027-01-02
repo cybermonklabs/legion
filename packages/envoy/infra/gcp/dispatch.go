@@ -115,20 +115,21 @@ type DispatchArgs struct {
 	TailnetAuthKey  pulumi.StringInput   `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 
-	EnvoyImage                         string            `pulumi:"envoyImage,optional"`
-	TailscaleImage                     string            `pulumi:"tailscaleImage,optional"`
-	CloudSqlProxyImage                 string            `pulumi:"cloudSqlProxyImage,optional"`
-	MergeWindowImage                   string            `pulumi:"mergeWindowImage,optional"`
-	MergeWindowRepos                   []string          `pulumi:"mergeWindowRepos,optional"`
-	MergeWindowQueueCaps               map[string]int    `pulumi:"mergeWindowQueueCaps,optional"`
-	MergeWindowRunningHolderLimits     map[string]string `pulumi:"mergeWindowRunningHolderLimits,optional"`
-	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
-	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
-	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
-	MergeBotProfiles                   map[string]string `pulumi:"mergeBotProfiles,optional"`
-	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
-	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
-	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
+	EnvoyImage                         string                                   `pulumi:"envoyImage,optional"`
+	TailscaleImage                     string                                   `pulumi:"tailscaleImage,optional"`
+	CloudSqlProxyImage                 string                                   `pulumi:"cloudSqlProxyImage,optional"`
+	MergeWindowImage                   string                                   `pulumi:"mergeWindowImage,optional"`
+	MergeWindowRepos                   []string                                 `pulumi:"mergeWindowRepos,optional"`
+	MergeWindowQueueCaps               map[string]int                           `pulumi:"mergeWindowQueueCaps,optional"`
+	MergeWindowRunningHolderLimits     map[string]string                        `pulumi:"mergeWindowRunningHolderLimits,optional"`
+	MergeBotModes                      map[string]string                        `pulumi:"mergeBotModes,optional"`
+	MergeBotGroupSizes                 map[string]int                           `pulumi:"mergeBotGroupSizes,optional"`
+	MergeBotStacks                     []string                                 `pulumi:"mergeBotStacks,optional"`
+	MergeBotProfiles                   map[string]string                        `pulumi:"mergeBotProfiles,optional"`
+	MergeBotMigrations                 map[string]DispatchMergeBotMigrationArgs `pulumi:"mergeBotMigrations,optional"`
+	MergeWindowCIGateRepos             []string                                 `pulumi:"mergeWindowCIGateRepos,optional"`
+	MergeBotRunnerGoogleServiceAccount string                                   `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
+	FrontDoorToolsImage                string                                   `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
 	NativeNatsUrls []string           `pulumi:"nativeNatsUrls,optional"`
@@ -574,6 +575,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for repo, prefix := range args.MergeBotProfiles {
 		if bus.HoldsSeed(repo) || bus.HoldsSeed(prefix) {
 			return "mergeBotProfiles", true
+		}
+	}
+	for repo, files := range args.MergeBotMigrations {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(files.Dir) || bus.HoldsSeed(files.Number) {
+			return "mergeBotMigrations", true
 		}
 	}
 	for i, repo := range args.MergeWindowCIGateRepos {
@@ -1290,6 +1296,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"mergeBotProfiles", len(args.MergeBotProfiles) > 0},
+		{"mergeBotMigrations", len(args.MergeBotMigrations) > 0},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
@@ -2122,6 +2129,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchMergeBotProfiles(args.MergeBotProfiles, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchMergeBotMigrations(args.MergeBotMigrations, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {

@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/dispatchsettings/settingstest"
+	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -478,6 +480,122 @@ func TestMergeBotProfilesRender(t *testing.T) {
 				require.ErrorContains(t, err, row.wantError)
 				require.NotContains(t, strings.ToUpper(err.Error()), seed)
 				require.Empty(t, m.Types(), "no resource registers with an invalid mergeBotProfiles")
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
+func TestMergeBotMigrationsRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_BOT_MIGRATIONS"
+	const legionDir, number = "packages/envoy/internal/dispatch/store/migrations", `^\d{14}_`
+	seed, _ := testnats.User(t)
+	withDir := func(dir string) map[string]gcp.DispatchMergeBotMigrationArgs {
+		return map[string]gcp.DispatchMergeBotMigrationArgs{"owner-a/repo-a": {Dir: dir, Number: number}}
+	}
+	withNumber := func(pattern string) map[string]gcp.DispatchMergeBotMigrationArgs {
+		return map[string]gcp.DispatchMergeBotMigrationArgs{"owner-a/repo-a": {Dir: "db/migrations", Number: pattern}}
+	}
+	dirRule := func(dir string) string {
+		return fmt.Sprintf(`mergeBotMigrations["owner-a/repo-a"].dir %q must be a clean path relative to the repository root`, dir)
+	}
+	numberRule := func(pattern, why string) string {
+		return fmt.Sprintf(`mergeBotMigrations["owner-a/repo-a"].number %q %s`, pattern, why)
+	}
+	const matchesEmpty = "matches an empty name, so every file would share one number"
+	for _, row := range []struct {
+		name       string
+		repos      []string
+		migrations map[string]gcp.DispatchMergeBotMigrationArgs
+		wantValue  string
+		wantError  string
+	}{
+		{name: "unset", repos: []string{"owner-a/repo-a"}},
+		{name: "empty", repos: []string{"owner-a/repo-a"}, migrations: map[string]gcp.DispatchMergeBotMigrationArgs{}},
+		{
+			name: "Legion's entry", repos: []string{"cybermonklabs/legion"},
+			migrations: map[string]gcp.DispatchMergeBotMigrationArgs{"cybermonklabs/legion": {Dir: legionDir, Number: number}},
+			wantValue:  `{"cybermonklabs/legion":{"dir":"packages/envoy/internal/dispatch/store/migrations","number":"^\\d{14}_"}}`,
+		},
+		{
+			name: "lowercased names in their order", repos: []string{"Owner-A/Repo-A", "owner-b/repo-b"},
+			migrations: map[string]gcp.DispatchMergeBotMigrationArgs{
+				"owner-b/repo-b": {Dir: "db/b", Number: `^\d+_`}, "Owner-A/Repo-A": {Dir: "db/a", Number: `^\d+_`},
+			},
+			wantValue: `{"owner-a/repo-a":{"dir":"db/a","number":"^\\d+_"},"owner-b/repo-b":{"dir":"db/b","number":"^\\d+_"}}`,
+		},
+		{
+			name: "a pattern with characters HTML escapes", repos: []string{"owner-a/repo-a"}, migrations: withNumber(`^(?P<n>\d+)&_`),
+			wantValue: `{"owner-a/repo-a":{"dir":"db/migrations","number":"^(?P<n>\\d+)&_"}}`,
+		},
+		{
+			name: "a repository the window does not serve", repos: []string{"owner-a/repo-a"},
+			migrations: map[string]gcp.DispatchMergeBotMigrationArgs{"owner-c/repo-c": {Dir: "db/migrations", Number: number}},
+			wantError:  `mergeBotMigrations["owner-c/repo-c"]: owner-c/repo-c is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "a repository with no merge window", migrations: withDir("db/migrations"),
+			wantError: `mergeBotMigrations["owner-a/repo-a"]: owner-a/repo-a is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "one repository in two cases", repos: []string{"owner-a/repo-a"},
+			migrations: map[string]gcp.DispatchMergeBotMigrationArgs{
+				"owner-a/repo-a": {Dir: "db/a", Number: number}, "Owner-A/Repo-A": {Dir: "db/b", Number: number},
+			},
+			wantError: `mergeBotMigrations names owner-a/repo-a twice`,
+		},
+		{name: "an empty directory", repos: []string{"owner-a/repo-a"}, migrations: withDir(""), wantError: dirRule("")},
+		{name: "the repository root", repos: []string{"owner-a/repo-a"}, migrations: withDir("."), wantError: dirRule(".")},
+		{name: "an absolute directory", repos: []string{"owner-a/repo-a"}, migrations: withDir("/db/migrations"), wantError: dirRule("/db/migrations")},
+		{name: "the parent directory", repos: []string{"owner-a/repo-a"}, migrations: withDir(".."), wantError: dirRule("..")},
+		{name: "a directory above the root", repos: []string{"owner-a/repo-a"}, migrations: withDir("../db"), wantError: dirRule("../db")},
+		{name: "a directory through its parent", repos: []string{"owner-a/repo-a"}, migrations: withDir("db/../migrations"), wantError: dirRule("db/../migrations")},
+		{name: "a doubled slash", repos: []string{"owner-a/repo-a"}, migrations: withDir("db//migrations"), wantError: dirRule("db//migrations")},
+		{name: "a trailing slash", repos: []string{"owner-a/repo-a"}, migrations: withDir("db/migrations/"), wantError: dirRule("db/migrations/")},
+		{name: "a leading dot element", repos: []string{"owner-a/repo-a"}, migrations: withDir("./db"), wantError: dirRule("./db")},
+		{name: "a backslash", repos: []string{"owner-a/repo-a"}, migrations: withDir(`db\migrations`), wantError: dirRule(`db\migrations`)},
+		{name: "a NUL", repos: []string{"owner-a/repo-a"}, migrations: withDir("db\x00migrations"), wantError: dirRule("db\x00migrations")},
+		{name: "an empty pattern", repos: []string{"owner-a/repo-a"}, migrations: withNumber(""), wantError: numberRule("", "is empty: want a Go regular expression")},
+		{
+			name: "a pattern that does not compile", repos: []string{"owner-a/repo-a"}, migrations: withNumber(`^(\d{14}_`),
+			wantError: numberRule(`^(\d{14}_`, "is not a Go regular expression: error parsing regexp: missing closing )"),
+		},
+		{name: "a pattern that matches an empty name", repos: []string{"owner-a/repo-a"}, migrations: withNumber(`\d*`), wantError: numberRule(`\d*`, matchesEmpty)},
+		{name: "an anchor alone", repos: []string{"owner-a/repo-a"}, migrations: withNumber("^"), wantError: numberRule("^", matchesEmpty)},
+		{name: "a seed as a pattern", repos: []string{"owner-a/repo-a"}, migrations: withNumber(seed), wantError: "mergeBotMigrations holds an nkey seed (not echoed)"},
+		{
+			name: "a seed in a directory", repos: []string{"owner-a/repo-a"}, migrations: withDir("db/" + strings.ToLower(seed)),
+			wantError: "mergeBotMigrations holds an nkey seed (not echoed)",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.repos != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+			}
+			if row.migrations != nil {
+				migrations := map[string]property.Value{}
+				for repo, files := range row.migrations {
+					migrations[repo] = property.New(property.NewMap(map[string]property.Value{
+						"dir": property.New(files.Dir), "number": property.New(files.Number),
+					}))
+				}
+				inputs["mergeBotMigrations"] = property.New(property.NewMap(migrations))
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				require.NotContains(t, strings.ToUpper(err.Error()), seed)
+				require.Empty(t, m.Types(), "no resource registers with an invalid mergeBotMigrations")
 				return
 			}
 			require.NoError(t, err)

@@ -31,7 +31,7 @@ func TestMergeBotMigrationsSetting(t *testing.T) {
 		{name: "unset"},
 		{name: "outside window", migrations: `{"acme/other": {"dir": "db", "number": "^\\d+_"}}`, refusal: `entry "acme/other": acme/other is not one of the merge window's repositories`},
 		{name: "repeated repository", migrations: `{"acme/widgets": {"dir": "db", "number": "^\\d+_"}, "ACME/Widgets": {"dir": "db", "number": "^\\d+_"}}`, refusal: `entry "ACME/Widgets": acme/widgets is named twice`},
-		{name: "a pattern that matches an empty name", migrations: `{"acme/widgets": {"dir": "db", "number": ".*"}}`, refusal: `entry "acme/widgets": the number pattern ".*": it matches an empty name`},
+		{name: "a pattern that matches an empty name", migrations: `{"acme/widgets": {"dir": "db", "number": ".*"}}`, refusal: `entry "acme/widgets": the number pattern ".*" matches an empty name`},
 		{name: "the entries form", migrations: `acme/widgets=db`, refusal: `want a JSON object`},
 	} {
 		t.Run(row.name, func(t *testing.T) {

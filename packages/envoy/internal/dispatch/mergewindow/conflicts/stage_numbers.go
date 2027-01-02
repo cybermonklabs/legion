@@ -3,13 +3,14 @@ package conflicts
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 // StageNumbers asks the worker to compare the numbers of numbered files, such as database
@@ -64,38 +65,14 @@ func parseNumbers(numbers *StageNumbers) (*numberRule, error) {
 	if numbers == nil {
 		return nil, nil
 	}
-	if err := checkNumbersDir(numbers.Dir); err != nil {
-		return nil, err
+	if err := dispatchsettings.CheckNumberedDir(numbers.Dir); err != nil {
+		return nil, fmt.Errorf("the directory %q %w", numbers.Dir, err)
 	}
-	pattern, err := compileNumberPattern(numbers.Pattern)
+	pattern, err := dispatchsettings.CompileNumberPattern(numbers.Pattern)
 	if err != nil {
-		return nil, fmt.Errorf("the number pattern %q: %w", numbers.Pattern, err)
+		return nil, fmt.Errorf("the number pattern %q %w", numbers.Pattern, err)
 	}
 	return &numberRule{dir: numbers.Dir, pattern: pattern}, nil
-}
-
-func checkNumbersDir(dir string) error {
-	if dir == "" || dir == "." || path.IsAbs(dir) || path.Clean(dir) != dir || strings.ContainsAny(dir, "\\\x00") ||
-		slices.Contains(strings.Split(dir, "/"), "..") {
-		return fmt.Errorf("the directory %q must be a clean path relative to the repository root", dir)
-	}
-	return nil
-}
-
-// compileNumberPattern compiles a number pattern as the worker reads StageNumbers.Pattern: RE2
-// syntax, and no match of the empty string.
-func compileNumberPattern(raw string) (*regexp.Regexp, error) {
-	if raw == "" {
-		return nil, errors.New("want a regular expression")
-	}
-	pattern, err := regexp.Compile(raw)
-	if err != nil {
-		return nil, err
-	}
-	if pattern.MatchString("") {
-		return nil, errors.New("it matches an empty name, so every file would share one number")
-	}
-	return pattern, nil
 }
 
 // numberClash compares the numbered files that the merge of a member onto tip adds directly under

@@ -41,6 +41,7 @@ type schemaProperty struct {
 	} `json:"items"`
 	AdditionalProperties struct {
 		Type string `json:"type"`
+		Ref  string `json:"$ref"`
 	} `json:"additionalProperties"`
 }
 
@@ -151,6 +152,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:gcp:DispatchConnectionBudget",
 		"envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:gcp:DispatchLegionStateToken",
+		"envoy-infra:gcp:DispatchMergeBotMigration",
 		"envoy-infra:gcp:DispatchPoolSizes",
 		"envoy-infra:gcp:DispatchProcess",
 		"envoy-infra:gcp:DispatchRole",
@@ -606,6 +608,19 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "integer", process.Properties["count"].Type)
 	require.Equal(t, "integer", process.Properties["connections"].Type)
 	require.ElementsMatch(t, []string{"kind", "count", "connections"}, process.Required)
+
+	migrations := dispatch.InputProperties["mergeBotMigrations"]
+	require.Equal(t, "object", migrations.Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchMergeBotMigration", migrations.AdditionalProperties.Ref)
+	require.False(t, migrations.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "mergeBotMigrations")
+	migration := s.Types["envoy-infra:gcp:DispatchMergeBotMigration"]
+	require.ElementsMatch(t, []string{"dir", "number"}, slices.Collect(maps.Keys(migration.Properties)))
+	require.ElementsMatch(t, []string{"dir", "number"}, migration.Required)
+	for field, spec := range migration.Properties {
+		require.Equal(t, "string", spec.Type, field)
+		require.False(t, spec.Secret, field)
+	}
 
 	existingDatabaseInstance := dispatch.InputProperties["existingDatabaseInstance"]
 	require.Equal(t, "string", existingDatabaseInstance.Type)

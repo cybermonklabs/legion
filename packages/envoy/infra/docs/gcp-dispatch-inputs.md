@@ -122,6 +122,13 @@ The bot of a named repository takes `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`
 An empty map is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case, and each prefix capital letters and digits in words joined by single underscores, from a letter, as the secrets broker's names are; the component refuses any other entry without echoing its prefix, and the map with `clusterOnly`.
 
+`mergeBotMigrations` is an optional map of a repository's `owner/name` to where its numbered database migrations are: `dir`, the directory of the migration files relative to the repository root, and `number`, a Go regular expression whose first match in a file's name is that migration's number.
+The component renders it in `DISPATCH_MERGE_BOT_MIGRATIONS` as a JSON object of each lowercased name, in the order of the names, to `{"dir": ..., "number": ...}`; Legion's entry renders as `{"cybermonklabs/legion":{"dir":"packages/envoy/internal/dispatch/store/migrations","number":"^\\d{14}_"}}`.
+In land mode, just before each merge, the bot asks the conflict worker to compare the numbers of the migration files that a pull request adds in `dir` with those the default branch already holds there; a pull request that adds a number another file holds under another name leaves the landing, and the others merge.
+An empty map is the default: the component omits the variable, and no repository's migration numbers are compared.
+Each name must be one of `mergeWindowRepos`, named once without regard to case; `dir` must be a clean path relative to the repository root, not empty or `.`, with no leading, trailing or doubled slash, no `.` or `..` element, and no backslash or NUL; `number` must compile as a Go regular expression and must not match an empty name.
+The component refuses any other entry, naming it, a map that holds an nkey seed without echoing it, and the map with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
