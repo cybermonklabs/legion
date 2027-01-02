@@ -1,14 +1,15 @@
 {
-  "label": "realhub-1481-remote-pack-compression",
+  "label": "realhub-1481-overlap",
   "brief": {
     "artifact": "twobuild-realhub-1481-remote-pack-brief@1",
     "sha256": "f8e37122010fe0db41c928ede585784ef2f9d106721b617dbae5b2b058d54507"
   },
   "record": [
-    "Second run of the brief, after run 53247285550 (driver commit c711723a) stopped before Bazel: packed-reader.py line 62 (full-margin-15272-packed-driver@1, sha256 70f3e0c0) raised 'unexpected remote configuration option'.",
-    "Cause: f0fcc5a2 contains cybermonklabs/legion #20506 (5da6e949, merged 2027-01-01T10:14:44Z), so build-service.sh sign-in prints an eighth option, --remote_cache_compression. The earlier packed runs used heads 7ce85629 and d86281b5, which predate #20506, so their seven options passed.",
-    "Control, run both ways on remote_config of 70f3e0c0: the seven options were accepted; the same seven plus --remote_cache_compression were refused with the same message. On the new driver (29fcd126) both sets are accepted, and an unknown ninth option, a second executor and an unpinned image are still refused.",
-    "Chosen by BUILDS (INFRA-9385 owner): keep the option CI passes at f0fcc5a2 and widen the driver by that one option, because removing the option would measure a configuration CI does not run. The two changed inputs below differ from the brief's by one line each; packed-helpers.py is the brief's."
+    "Third run for row 1481. Run 53247285550 stopped before Bazel: the driver's option allow-list refused --remote_cache_compression, which cybermonklabs/legion #20506 (5da6e949, merged 2027-01-01T10:14:44Z) added to build-service.sh sign-in. Run 53249660064, with the widened driver, ran all three labels remote, uncached and PASSED, but one after the other: testnats 04:59:36.749Z for 3.827 s, realhub 05:00:18.190Z for 42.012 s, listener 05:01:10.506Z for 45.035 s. measure.py ended with 'the realhub action overlapped no remote sibling'.",
+    "Cause, from upstream: Bazel runs a test tagged exclusive-if-local in its exclusive bucket even when the test executes remotely (bazelbuild/bazel#17834, fixed by #29758 and released in 9.4 and 10.0). This tested commit pins Bazel 8.9.0 in .bazelversion, so one invocation cannot place realhub_test beside a sibling. realhub_test carries cpu:16 and exclusive-if-local; listener_serverchange_test carries cpu:1 only.",
+    "So this run keeps the brief's command as its control and adds the arms that settle the question: a-single-three is the brief's invocation unchanged and must reproduce the serial placement; b-single-pair is the same invocation without realhub and must show this client overlapping two remote tests; then c1-realhub and c2-siblings start together in two Bazel servers after a warm-up build, which gives realhub's remote attempt a remote sibling with every tag and target setting intact.",
+    "Each invocation keeps its Build Event Protocol file with the progress events dropped and a count per event key, and Bazel's gRPC log where the client accepts the option. Run 53249660064 recorded 'worker': 'UNKNOWN' for every attempt because Bazel's remote runner never sets the BEP's executionInfo.hostname; ActionResult.execution_metadata.worker in the gRPC log is the only place the worker's name appears.",
+    "Chosen by BUILDS (INFRA-9385 owner). The heap for the concurrent pair is -Xmx4g each, not CI's -Xmx8g, so two Bazel servers fit the 16 GiB client; every other option is the brief's."
   ],
   "head": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
   "second_ref": "0abe9deb01e1f82d73beea3edaf17ac0d1b21833",
@@ -20,11 +21,11 @@
   },
   "inputs": [
     {
-      "artifact": "twobuild-realhub-1481-remote-pack-compression-py@1",
-      "file": "twobuild-realhub-1481-remote-pack-compression-py",
+      "artifact": "realhub-1481-overlap-py@1",
+      "file": "realhub-1481-overlap-py",
       "as": "measure.py",
-      "sha256": "26ab121e8a43cf5be4814eb74168b605c3a679cca6e1432f874562fe4316d4e6",
-      "derived_from": "twobuild-realhub-1481-remote-pack-py@1 sha256 4fd9389f8282bcec2fb758ae8560631aa208866451ed61e1ec1c215087fd059a; only DRIVER_PINS['packed-reader.py'] differs"
+      "sha256": "3f9e838184d068e085ae538fbc26c7353f84283cde866ef69a795686483e2bc4",
+      "derived_from": "twobuild-realhub-1481-remote-pack-compression-py@1 sha256 26ab121e8a43cf5be4814eb74168b605c3a679cca6e1432f874562fe4316d4e6, which is the brief's twobuild-realhub-1481-remote-pack-py@1 with one pin changed; this file keeps the same checkout check, driver pins, labels and command, and adds the arms and the kept evidence"
     },
     {
       "artifact": "realhub-1481-packed-driver-compression-py@1",
@@ -45,9 +46,14 @@
     "--inputs",
     "/work/in",
     "--out",
-    "/work/tmp/art/realhub-1481-remote-pack"
+    "/work/tmp/art/realhub-1481-overlap"
   ],
-  "out": "/work/tmp/art/realhub-1481-remote-pack",
-  "arms": [],
+  "out": "/work/tmp/art/realhub-1481-overlap",
+  "arms": [
+    "a-single-three",
+    "b-single-pair",
+    "c1-realhub",
+    "c2-siblings"
+  ],
   "deadline_seconds": 7200
 }

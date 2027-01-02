@@ -19,6 +19,7 @@ on:
       - infra-9347/fml-15272-forward
       - infra-9347/realhub-1481-remote-pack
       - infra-9347/realhub-1481-remote-pack-compression
+      - infra-9347/realhub-1481-overlap
 
 permissions:
   contents: read

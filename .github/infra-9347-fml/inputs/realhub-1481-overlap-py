@@ -1,0 +1,389 @@
+"""INFRA-9347 row 1481: get one real overlapping remote reading of f0fcc5a2, and say what serializes it.
+
+Run 53249660064 ran the brief's single `bazel test` of the three labels on rocq/legion-ci. Every attempt was
+remote, uncached and PASSED, but the three ran one after the other, so measure.py ended with "the realhub
+action overlapped no remote sibling". This script keeps the brief's command and adds the arms that settle
+why, and one arm that produces the overlapping reading with every tag and target setting intact.
+
+  a-single-three   The brief's command, unchanged: the three labels in one invocation. Control: it must
+                   reproduce the serial placement of run 53249660064.
+  b-single-pair    The same invocation with the realhub label left out. Control: it must show that this
+                   client does overlap two remote test actions, so the serializer belongs to realhub.
+  c1-realhub       realhub alone, and
+  c2-siblings      the two siblings, started together in two Bazel servers after a warm-up build. The
+                   reading: realhub's remote attempt against a sibling's remote attempt, same route, same
+                   flags, tags and target settings untouched.
+
+Every invocation keeps its Build Event Protocol file (progress events dropped, everything else kept, with a
+count per event key) so a reader can check the attempt clocks and see for themselves whether the BEP names
+the worker that ran each action. Bazel's gRPC log is also kept when the client accepts the option, because
+ActionResult.execution_metadata.worker is the only place the worker's name appears.
+
+  realhub-1481-overlap.py --inputs /work/in --out /work/tmp/art/realhub-1481-overlap
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from uuid import uuid4
+
+HEAD = 'f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016'
+BASE = '0abe9deb01e1f82d73beea3edaf17ac0d1b21833'
+REALHUB = '//packages/envoy/internal/topology/realhub:realhub_test'
+SIBLINGS = ('//packages/envoy/internal/testnats:testnats_test_shard_1',
+            '//packages/envoy/cmd/listener:listener_serverchange_test')
+LABELS = (REALHUB, *SIBLINGS)
+DRIVER_PINS = {
+    'packed-reader.py': '29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4',
+    'packed-helpers.py': '76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90',
+}
+GRPC_LOG_OPTION = '--experimental_remote_grpc_log'
+DOWNLOAD_REGEX = (r'--remote_download_regex=.*testlogs/.*/'
+                  r'(test[.]log|test[.]xml|test[.]outputs/casecap/go-[^/]*[.]jsonl)$')
+# Each arm's share of the deadline, in seconds. The arms run in the order below; an arm that no longer fits
+# in the time left is recorded as SKIPPED rather than left to be killed halfway.
+BUDGET = {'a-single-three': 2400, 'b-single-pair': 600, 'warm-realhub': 900, 'warm-siblings': 900,
+          'c-pair': 1500}
+RESERVE = 240
+
+
+def verify_checkout():
+    sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True, timeout=25).strip()
+    commit = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD'], text=True, timeout=25)
+    parents = [line[7:] for line in commit.split('\n\n', 1)[0].splitlines() if line.startswith('parent ')]
+    if sha != HEAD or parents != [BASE]:
+        raise ValueError('unexpected candidate checkout or parent')
+
+
+def stage_snapshots(snapshots):
+    available = subprocess.run(['git', 'cat-file', '-e', f'{BASE}^{{commit}}'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    if available.returncode:
+        subprocess.run(['git', 'fetch', '--no-tags', '--no-write-fetch-head', '--filter=blob:none', 'origin',
+                        BASE], check=True, timeout=300)
+    subprocess.run(['python3', '-I', 'bazel/stage-change-base.py', '--fetch-missing-blobs', BASE,
+                    str(snapshots)], check=True, timeout=900)
+
+
+# ------------------------------------------------------------------ what the BEP and the gRPC log hold
+
+
+def keep_bep(source, dest):
+    """Keeps every Build Event Protocol event except `progress`, and counts what each file held."""
+    counts, kept = {}, 0
+    if not Path(source).exists():
+        return {'bep': 'MISSING', 'counts': counts}
+    with open(source) as stream, open(dest, 'w') as out:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                counts['unparsed'] = counts.get('unparsed', 0) + 1
+                continue
+            key = next((k for k in event.get('id', {})), 'unknown')
+            counts[key] = counts.get(key, 0) + 1
+            if key != 'progress':
+                out.write(line)
+                kept += 1
+    return {'bep': Path(dest).name, 'events_kept': kept, 'counts': counts}
+
+
+def walk_proto(blob, path=(), found=None):
+    """Yields (field path, string) for every length-delimited field that holds printable text.
+
+    A protobuf wire message does not name its fields, so this reads the structure alone: it recurses into
+    any length-delimited field whose bytes parse completely as a message, and records the rest as strings.
+    """
+    found = [] if found is None else found
+    index, end = 0, len(blob)
+    while index < end:
+        key, index = read_varint(blob, index)
+        if key is None:
+            return found
+        field, wire = key >> 3, key & 7
+        if field == 0 or wire in (6, 7):
+            return found
+        if wire == 0:
+            _, index = read_varint(blob, index)
+        elif wire == 1:
+            index += 8
+        elif wire == 5:
+            index += 4
+        elif wire == 2:
+            size, index = read_varint(blob, index)
+            if size is None or index + size > end:
+                return found
+            chunk, index = blob[index:index + size], index + size
+            inner = walk_proto(chunk, (*path, field), []) if chunk else []
+            if inner:
+                found.extend(inner)
+            else:
+                try:
+                    text = chunk.decode()
+                except UnicodeDecodeError:
+                    continue
+                if text and text.isprintable():
+                    found.append(((*path, field), text))
+        else:
+            return found
+    return found
+
+
+def read_varint(blob, index):
+    shift, value = 0, 0
+    while index < len(blob):
+        byte = blob[index]
+        index += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, index
+        shift += 7
+        if shift > 63:
+            return None, index
+    return None, index
+
+
+def workers_from_grpc_log(path):
+    """Reads ActionResult.execution_metadata.worker (field 9 then field 1) out of Bazel's gRPC log.
+
+    Returns UNKNOWN when the log is absent or holds no such field, never an empty answer as a fact.
+    """
+    if not path or not Path(path).exists():
+        return {'workers': 'UNKNOWN', 'why': 'the client wrote no gRPC log'}
+    blob = Path(path).read_bytes()
+    strings = walk_proto(blob)
+    workers = sorted({text for route, text in strings if route[-2:] == (9, 1)})
+    if not workers:
+        return {'workers': 'UNKNOWN', 'why': 'the gRPC log holds no ActionResult.execution_metadata.worker',
+                'log_bytes': len(blob), 'strings_read': len(strings)}
+    return {'workers': workers, 'log_bytes': len(blob), 'strings_read': len(strings)}
+
+
+def attempts_of(helper, bep, names):
+    receipt = helper['read_bep'](bep, HEAD, names, False)
+    rows = []
+    for test in receipt['tests']:
+        rows.append({k: v for k, v in test.items() if k != 'hostname'}
+                    | {'bep_hostname': test.get('hostname') or None})
+    return rows, receipt['problems'], receipt['elapsed']
+
+
+def overlaps(rows):
+    """Every pair of attempts that shared the wall clock, in milliseconds."""
+    pairs = {}
+    for i, one in enumerate(rows):
+        for other in rows[i + 1:]:
+            first, second = one['start_ms'], other['start_ms']
+            shared = min(first + one['duration_ms'], second + other['duration_ms']) - max(first, second)
+            if shared > 0:
+                pairs[f'{one["label"]} | {other["label"]}'] = shared
+    return pairs
+
+
+def copy_reports(output_base, dest, label):
+    path = label.removeprefix('//').replace(':', '/')
+    logs = sorted((output_base / 'execroot/_main/bazel-out').glob(f'*/testlogs/{path}/test.log'))
+    if len(logs) != 1:
+        return f'expected one {label} log under the output base, got {len(logs)}'
+    source, copied = logs[0].parent, []
+    for name in ('test.log', 'test.xml', 'test.outputs/casecap/go-cases.jsonl'):
+        original = source / name
+        if original.is_file():
+            target = dest / path / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(original, target)
+            copied.append(name)
+    return None if len(copied) == 3 else f'{label}: copied only {copied}'
+
+
+# ------------------------------------------------------------------------------------ running one arm
+
+
+class Run:
+    def __init__(self, helper, flags, private, out, snapshots, deadline):
+        self.helper, self.flags, self.private, self.out = helper, flags, private, out
+        self.snapshots, self.deadline = snapshots, deadline
+        self.bazel = shutil.which('bazel')
+        if not self.bazel:
+            raise ValueError('pinned Bazel is unavailable')
+        self.record = {}
+
+    def left(self):
+        return self.deadline - time.monotonic()
+
+    def command(self, arm, labels, output_base, repo_cache, extra, xmx):
+        files = self.private / arm
+        files.mkdir(parents=True, exist_ok=True)
+        command = [self.bazel, f'--output_base={output_base}', f'--host_jvm_args=-Xmx{xmx}']
+        command += self.helper['test_args'](
+            sha=HEAD, base=BASE, snapshots=self.snapshots, repo_cache=repo_cache, invocation=str(uuid4()),
+            bep=files / 'test.bep.json', exec_log=files / 'exec.pb', remote=self.flags, names=labels,
+            dry_run=False)
+        command.insert(command.index('--'), DOWNLOAD_REGEX)
+        command[command.index('--'):command.index('--')] = [*extra, f'{GRPC_LOG_OPTION}={files}/grpc.log']
+        return command, files
+
+    def invoke(self, arm, labels, output_base, repo_cache, *, extra=(), xmx='8g', timeout, start_at=None):
+        """Runs one Bazel invocation; drops the gRPC log option and retries once if the client refuses it."""
+        command, files = self.command(arm, labels, output_base, repo_cache, list(extra), xmx)
+        if start_at:
+            time.sleep(max(0.0, start_at - time.monotonic()))
+        started = time.time()
+        with (files / 'bazel.log').open('wb') as log:
+            completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+        text = (files / 'bazel.log').read_text(errors='replace')
+        if completed.returncode == 2 and GRPC_LOG_OPTION in text and 'nrecognized option' in text:
+            command = [part for part in command if not part.startswith(f'{GRPC_LOG_OPTION}=')]
+            self.record[f'{arm}.grpc_log'] = 'the client refused the option; the arm ran without it'
+            with (files / 'bazel.log').open('wb') as log:
+                completed = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+        return {'arm': arm, 'labels': list(labels), 'exit': completed.returncode, 'files': files,
+                'output_base': Path(output_base), 'started_unix': started,
+                'seconds': round(time.time() - started, 3),
+                'command_tail': command[command.index('--') - 12:]}
+
+    def finish(self, result, *, capture=()):
+        """Reads the arm's BEP and gRPC log, copies its test reports, and puts the arm in place whole."""
+        arm, files = result['arm'], result['files']
+        staging = self.out / '.staging' / arm
+        staging.mkdir(parents=True, exist_ok=True)
+        rows, problems, elapsed = attempts_of(self.helper, files / 'test.bep.json', result['labels'])
+        for label in capture:
+            trouble = copy_reports(result['output_base'], staging, label)
+            if trouble:
+                problems.append(trouble)
+        receipt = {'arm': arm, 'labels': result['labels'], 'bazel_exit': result['exit'],
+                   'wall_seconds': result['seconds'], 'elapsed_ms': elapsed, 'attempts': rows,
+                   'overlap_ms': overlaps(rows), 'problems': problems,
+                   'bep_hostnames': sorted({str(row['bep_hostname']) for row in rows}),
+                   'workers': workers_from_grpc_log(files / 'grpc.log'),
+                   'command_tail': result['command_tail'],
+                   **keep_bep(files / 'test.bep.json', staging / 'bep.events.jsonl')}
+        (staging / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        shutil.copyfile(files / 'bazel.log', staging / 'bazel.log')
+        os.replace(staging, self.out / arm)
+        print(f'{arm}: exit {result["exit"]}, {len(rows)} attempts, overlaps {receipt["overlap_ms"]}',
+              flush=True)
+        return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--inputs', type=Path, default=Path('/work/in'))
+    parser.add_argument('--out', type=Path, default=Path('/work/tmp/art/realhub-1481-overlap'))
+    args = parser.parse_args()
+
+    verify_checkout()
+    for name, digest in DRIVER_PINS.items():
+        if hashlib.sha256((args.inputs / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f'input {name} differs from the registered driver')
+    eligibility = runpy.run_path(str(args.inputs / 'packed-reader.py'))
+    helper = runpy.run_path(str(args.inputs / 'packed-helpers.py'))
+    flagsfile = Path(os.environ.get('LEGION_CI_REMOTE_FLAGS_FILE') or '/work/client/legion-ci.flags')
+    flags = eligibility['remote_config'](flagsfile)
+    deadline = time.monotonic() + int(os.environ.get('FML_ARMS_DEADLINE') or 6600)
+
+    args.out.mkdir(parents=True, exist_ok=False)
+    private = Path('/work/tmp') / f'realhub-1481-overlap-{uuid4().hex[:8]}'
+    private.mkdir(parents=True)
+    snapshots = private / 'snapshots'
+    stage_snapshots(snapshots)
+    print(f'Staged the change-base snapshots for {BASE}', flush=True)
+
+    run = Run(helper, flags, private, args.out, snapshots, deadline)
+    bases = {name: private / f'output-{name}' for name in ('ab', 'realhub', 'siblings')}
+    caches = {name: private / f'repo-cache-{name}' for name in ('ab', 'c')}
+    summary = {'head': HEAD, 'base': BASE, 'route': 'Buildbarn rocq/legion-ci', 'arms': {},
+               'skipped': [], 'record': run.record}
+
+    def afford(arm):
+        if run.left() - BUDGET[arm] < RESERVE:
+            summary['skipped'].append(f'{arm}: {int(run.left())} s left, it needs {BUDGET[arm]} s')
+            print(f'SKIPPED {arm}: {int(run.left())} s left', flush=True)
+            return False
+        return True
+
+    if afford('a-single-three'):
+        result = run.invoke('a-single-three', LABELS, bases['ab'], caches['ab'],
+                            timeout=BUDGET['a-single-three'])
+        summary['arms']['a-single-three'] = run.finish(result, capture=[REALHUB])
+    if afford('b-single-pair'):
+        result = run.invoke('b-single-pair', SIBLINGS, bases['ab'], caches['ab'],
+                            timeout=BUDGET['b-single-pair'])
+        summary['arms']['b-single-pair'] = run.finish(result)
+    subprocess.run([run.bazel, f'--output_base={bases["ab"]}', 'shutdown'], timeout=300, check=False)
+
+    warm = {'warm-realhub': (REALHUB,), 'warm-siblings': SIBLINGS}
+    ready = {}
+    for arm, labels in warm.items():
+        base = bases['realhub' if arm.endswith('realhub') else 'siblings']
+        if not afford(arm):
+            continue
+        result = run.invoke(arm, labels, base, caches['c'], xmx='4g', timeout=BUDGET[arm],
+                            extra=['--remote_accept_cached=true', '--cache_test_results=yes'])
+        ready[arm] = result['exit'] == 0
+        summary['arms'][arm] = {'exit': result['exit'], 'wall_seconds': result['seconds'],
+                                'note': 'warm-up build so the measured pair starts its tests together'}
+        shutil.rmtree(result['files'], ignore_errors=True)
+
+    if len(ready) == 2 and all(ready.values()) and afford('c-pair'):
+        import threading
+        start_at, results = time.monotonic() + 20, {}
+
+        def arm(name, labels, base):
+            try:
+                results[name] = run.invoke(name, labels, base, caches['c'], xmx='4g',
+                                           timeout=BUDGET['c-pair'], start_at=start_at)
+            except Exception as error:  # the other invocation must still be read
+                results[name] = error
+
+        threads = [threading.Thread(target=arm, args=cell) for cell in
+                   (('c1-realhub', (REALHUB,), bases['realhub']),
+                    ('c2-siblings', SIBLINGS, bases['siblings']))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for name in ('c1-realhub', 'c2-siblings'):
+            outcome = results.get(name)
+            if isinstance(outcome, Exception):
+                summary['arms'][name] = {'failed': f'{outcome.__class__.__name__}: {outcome}'}
+            elif outcome:
+                summary['arms'][name] = run.finish(outcome, capture=[REALHUB] if name.endswith('realhub')
+                                                   else [])
+    else:
+        summary['skipped'].append(f'c-pair: warm-ups {ready}, {int(run.left())} s left')
+
+    # The reading row 1481 asks for: realhub's own remote attempt, beside a sibling's, on the same route.
+    verdict, both = {}, [summary['arms'].get('c1-realhub'), summary['arms'].get('c2-siblings')]
+    if all(isinstance(part, dict) and 'attempts' in part for part in both):
+        rows = [row for part in both for row in part['attempts']]
+        shared = overlaps(rows)
+        real = [row for row in rows if row['label'] == REALHUB]
+        qualified = [row for row in rows if row['attempt'] == 1 and row['strategy'] == 'remote'
+                     and not row['cached_locally'] and not row['cached_remotely']
+                     and row['status'] == 'PASSED' and row['start_ms'] > 0 and row['duration_ms'] > 0]
+        with_realhub = {pair: ms for pair, ms in shared.items() if REALHUB in pair}
+        verdict = {'attempts': rows, 'overlap_ms': shared, 'realhub_overlap_ms': with_realhub,
+                   'all_attempts_remote_uncached_passed': len(qualified) == len(rows),
+                   'delivered': bool(with_realhub) and len(qualified) == len(rows) and len(real) == 1}
+    else:
+        verdict = {'delivered': False, 'why': 'UNKNOWN: the concurrent pair did not both report'}
+    summary['verdict'] = verdict
+    (args.out / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+    print(json.dumps({'delivered': verdict.get('delivered'),
+                      'realhub_overlap_ms': verdict.get('realhub_overlap_ms'),
+                      'skipped': summary['skipped']}), flush=True)
+    if not verdict.get('delivered'):
+        raise SystemExit('no overlapping realhub reading; see summary.json')
+
+
+if __name__ == '__main__':
+    main()
