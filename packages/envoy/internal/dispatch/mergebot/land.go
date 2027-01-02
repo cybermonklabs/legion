@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -40,21 +41,44 @@ func unreadyFact(m Member, err error) (string, error) {
 	return fmt.Sprintf("member #%d is not ready", m.Number), err
 }
 
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) (checks []GroupTargetCheck, named []int, err error) {
-	if pr.Number == 0 {
-		return nil, []int{}, unreadyf("member #%d is absent from the latest window read", member.Number)
+func landingHeadRefusal(member Member, pr mergewindow.PullRequest) error {
+	switch {
+	case pr.Number == 0:
+		return unreadyf("member #%d is absent from the latest window read", member.Number)
+	case pr.Head != member.Head:
+		return unreadyf("member #%d head changed", member.Number)
 	}
-	if pr.Head != member.Head {
-		return nil, []int{}, unreadyf("member #%d head changed", member.Number)
+	return nil
+}
+
+func landingNoAdmission(member Member) error {
+	return unreadyf("member #%d has no current window admission", member.Number)
+}
+
+func (b *Bot) landingRefusal(s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) error {
+	if err := landingHeadRefusal(member, pr); err != nil {
+		return err
 	}
-	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base)
+	if _, _, err := b.stagedBeforeIssue(&seen, pr, member, base, now, s.TestedAt); err == errNoWindowAdmission {
+		return landingNoAdmission(member)
+	}
+	return nil
+}
+
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) (checks []GroupTargetCheck, named []int, err error) {
+	if err := landingHeadRefusal(member, pr); err != nil {
+		return nil, []int{}, err
+	}
+	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base, now, s.TestedAt)
 	switch {
 	case err == errPeerReadPending:
 		return nil, nil, err
+	case err == errAwaitsAdmission:
+		return nil, nil, fmt.Errorf("member #%d has no current window admission yet: %w", member.Number, errLandingWaits)
 	case err == errOwnMergeUnanswered:
 		return nil, nil, fmt.Errorf("member #%d: %w: %w", member.Number, err, errLandingWaits)
 	case err == errNoWindowAdmission:
-		return nil, []int{}, unreadyf("member #%d has no current window admission", member.Number)
+		return nil, []int{}, landingNoAdmission(member)
 	case err != nil:
 		return nil, nil, &memberUnready{fact: fmt.Sprintf("member #%d issue facts are unreadable", member.Number), cause: err}
 	case !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:

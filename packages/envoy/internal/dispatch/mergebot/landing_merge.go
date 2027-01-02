@@ -50,6 +50,13 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", nil
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
+	for _, m := range rest {
+		pr := prs[m.Number]
+		if err := l.b.landingRefusal(l.s, seen, m, pr, bases[pr.BaseRef], l.dbNow); err != nil {
+			fact, cause := unreadyFact(m, err)
+			return false, "", l.failFor(ctx, m, pr.Head, fact, cause, []int{})
+		}
+	}
 	guard, err := l.captureLandingGuard(ctx, &seen, rest, prs)
 	if errors.Is(err, errLandingWaits) {
 		return false, "", nil
@@ -63,14 +70,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	var readinessErr error
 	for _, m := range rest {
 		pr := prs[m.Number]
-		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef], l.dbNow)
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
 			continue
 		}
 		if errors.Is(err, errLandingWaits) {
 			if readinessErr == nil {
-				readinessErr = errLandingWaits
+				readinessErr = err
 			}
 			continue
 		}
@@ -82,6 +89,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	if errors.Is(readinessErr, errPeerReadPending) {
 		return false, "", nil
+	}
+	if errors.Is(readinessErr, errLandingWaits) {
+		l.b.log().InfoContext(ctx, "dispatch: merge bot: the landing waits for a member", "repo", l.s.Repo, "staging", l.s.ID, "reason", readinessErr.Error())
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {

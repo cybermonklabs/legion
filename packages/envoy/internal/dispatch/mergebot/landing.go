@@ -32,6 +32,7 @@ type landing struct {
 	reads  LandReads
 	writes LandWrites
 	s      Staging
+	dbNow  time.Time
 	merged map[string]bool
 }
 
@@ -41,11 +42,11 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		return false, err
 	}
 	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
-		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
+		current, dbNow, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, dbNow: dbNow}).step(ctx)
 	})
 	return false, err
 }

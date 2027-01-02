@@ -717,8 +717,19 @@ Every other still-current staged head needs an admission and GitHub readiness at
 to land, a read at that base too. Linked issue acceptance and `before_merge` results are reread using the
 member's own base. If only conflict-worker answers are missing, or only another pull request's
 facts are missing within the window's read bound, the bot keeps the same staging and completed
-run for the next judgment. It starts no replacement and merges no member on the pending judgment.
-The peer-read bound does not apply to conflict-worker answers.
+run for the next judgment. A member whose GitHub readiness holds but for which the window's
+evaluation has no admission at that head is kept the same way, where the window's verdict of it
+there names no reason to leave it out (it has none, or it is free or not judged), for at most the
+window's read bound (15 minutes) after the run's completion, by the database's clock; each window
+pass in that time judges it again, and a member still without an admission then leaves with the
+fact `no merge window admission at this head`, 15 minutes before the stall bound from the same
+completion. A verdict that names a reason, such as a conflict with the default branch, a place
+in the merge queue, or a wait for the queue cap, makes it leave at once with the same fact; a read
+place in the merge queue at its head does so also while another fact of it is not read.
+It starts no replacement and merges no member on the pending judgment.
+The peer-read bound does not apply to conflict-worker answers. A member whose peer read passed
+its bound leaves with the fact `not_judged`, followed by the window's line for it, also where the
+window kept the member's admission and turned it not judged.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -973,8 +984,21 @@ each unit not merged yet it:
    base, GitHub readiness, issue claim, results, acceptance, design gate and CI records still
    match. GitHub refuses the squash if the tested head moves.
    If only conflict-worker answers are missing, or only another pull request's facts are missing
-   within the read bound, the passed staging stays intact for the next judgment. The bot posts
-   no success and starts no merge for that unit while it waits.
+   within the read bound, the passed staging stays intact for the next judgment. A member at its
+   unchanged head for which the window's evaluation has no admission, and whose verdict there names
+   no reason to leave it out, waits the same way, for at most the window's read bound (15 minutes)
+   after the staging's run passed, as the database stored it, by the database's clock. The server
+   log line `dispatch: merge bot: the landing waits for a member` names the member and the fact it
+   waits for. The bot posts no success and starts no merge for that unit while it waits.
+   Before it reads the stored observations of the remaining members, the bot refuses a member that
+   no later observation or window pass can admit at its tested head, on the newest evaluation it
+   has, also where the recorded window input changed since: a refusal posts no success and merges
+   nothing, and the member can join a later group. It refuses a member the window no longer reads,
+   such as a closed one (`member #N is absent from the latest window read`), a changed head, and a
+   member with no admission (`member #N has no current window admission`) where no pass time is
+   stored, where the read bound has passed, or where its verdict names a reason to leave it out. A
+   read place in the merge queue at the member's head is such a reason, also while another fact of
+   the member, such as its rank, is not read. The landing then fails.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
@@ -1118,6 +1142,9 @@ reason names the member and the fact, such as `member #N issue facts are unreada
 text of an error. GitHub's own message about the pull request can appear, in a refusal of its
 merge or a stack merge GitHub failed. Where an error caused the failure, the server's warning
 `dispatch: merge bot: landing failed; it merges nothing more` holds it in its `error` field.
+Its title gives the reason cut at GitHub's bound of 255 bytes, at a character's start, and its
+summary gives the whole reason up to the summary's bound of 60,000 bytes, where a longer one is
+cut the same way, so a long reason cannot make GitHub refuse the post that ends the landing.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
