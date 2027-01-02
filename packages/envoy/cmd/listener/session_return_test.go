@@ -81,7 +81,7 @@ func newReturnRig(t *testing.T, sessionID string) (*relayRig, *moveRecords) {
 func (rig *relayRig) followReturns(t *testing.T, sessionID string) *moveRecords {
 	t.Helper()
 	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
-	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

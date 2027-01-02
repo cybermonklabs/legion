@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,10 +20,13 @@ var ErrInvalidSend = errors.New("the send cannot be taken")
 
 const daemonNotices = "notifications.envoy.kept.daemon."
 
+var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
 type message struct {
 	id      string
 	eventID string
 	body    []byte
+	words   string
 	asks    rolelease.Delivery
 	record  rolelease.CopyRecord
 }
@@ -37,11 +41,11 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 		from = rolelease.Sender{Kind: by.Kind, Session: by.Session}
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
-	item, body, err := textOf(by, m.id, stated, ask.Envelope, now)
+	item, body, err := textOf(by, m.id, stated, ask, now)
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
-	m.eventID, m.body, m.asks = item.EventID, body, deliveryOf(item.Payload)
+	m.eventID, m.body, m.words, m.asks = item.EventID, body, wordsOf(role, body), deliveryOf(item.Payload)
 	lane := ""
 	if by.Kind == rolelease.CallerDaemon {
 		project := strings.ToUpper(by.Principal)
@@ -61,16 +65,16 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 	return m, nil
 }
 
-func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte, now time.Time) (contracts.Envelope, []byte, error) {
+func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, ask SendRequest, now time.Time) (contracts.Envelope, []byte, error) {
 	if by.Kind == rolelease.CallerDispatch {
-		return item, sent, item.Validate()
+		return item, ask.Envelope, item.Validate()
 	}
 	eventID := id.Keyed(copyID)
 	if by.Kind == rolelease.CallerSession || by.Kind == rolelease.CallerUnnamed {
 		if strings.HasPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix) || strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) {
 			return item, nil, fmt.Errorf("the dedupe key %q is a listener's", item.DedupeKey)
 		}
-		item = sessionText(by.Session, item, now)
+		item = sessionText(by.Session, item, ask.FromListener, now)
 		item.SourceEventID, item.TraceID = eventID, eventID
 	}
 	item.EventID = eventID
@@ -81,7 +85,7 @@ func textOf(by rolelease.Caller, copyID string, item contracts.Envelope, sent []
 	return item, body, err
 }
 
-func sessionText(session string, stated contracts.Envelope, now time.Time) contracts.Envelope {
+func sessionText(session string, stated contracts.Envelope, fromListener bool, now time.Time) contracts.Envelope {
 	said := contracts.Message{
 		Source: stated.Source, SourceSession: session, Text: stated.PayloadSummary, InReplyTo: stated.InReplyTo,
 		Supersedes: stated.Supersedes, Urgency: stated.Urgency, ExpectsReply: stated.ExpectsReply, ExpiresAt: stated.ExpiresAt,
@@ -91,10 +95,30 @@ func sessionText(session string, stated contracts.Envelope, now time.Time) contr
 	}
 	item := contracts.MessageEnvelope(said, stated.Topic, stated.DedupeKey)
 	item.IssuedAt = now.UnixMilli()
-	if session != "" {
+	switch {
+	case session == "":
+	case fromListener && stated.Sender != nil && stated.Sender.SessionID == session:
+		item.Sender = stated.Sender
+	default:
 		item.Sender = &contracts.EnvelopeSender{SessionID: session}
 	}
 	return item
+}
+
+func wordsOf(role rolelease.Role, text []byte) string {
+	var item contracts.Envelope
+	if json.Unmarshal(text, &item) != nil {
+		return ""
+	}
+	return rolelease.WordsOf(role, item.PayloadSummary, item.Payload)
+}
+
+func storedText(body []byte) (item contracts.Envelope, err error) {
+	text := native.StatedEnvelope(body)
+	if text == nil {
+		text = body
+	}
+	return item, json.Unmarshal(text, &item)
 }
 
 func deliveryOf(payload string) rolelease.Delivery {
@@ -105,5 +129,12 @@ func deliveryOf(payload string) rolelease.Delivery {
 func mentionsOf(origin string, text []byte) rolelease.Mentions {
 	read := frameprojects.Read(text)
 	named, err := read.Projects()
+	for _, project := range read.UndeliveredProjects(frameprojects.Reader{}) {
+		if !projectKey.MatchString(project) {
+			err = frameprojects.ErrDispatchProjectUnread
+			continue
+		}
+		named = append(named, project)
+	}
 	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
 }

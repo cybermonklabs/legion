@@ -321,13 +321,22 @@ func (k *keptServers) restore(path string) time.Time {
 	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	_, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
+	if _, err := k.database.Pool.Exec(k.t.Context(), `
+		drop schema public, by_hand cascade;
+		create schema public authorization pg_database_owner;
+		grant usage on schema public to public
+	`); err != nil {
+		k.t.Fatalf("clear the schemas before restoring the dump: %v", err)
+	}
+	if _, err := dbcompare.Client(k.t.Context(), dbcompare.Command{
 		Program:     "pg_restore",
-		Shown:       "--clean --if-exists",
+		Shown:       "--jobs=2 --exit-on-error",
 		DatabaseURL: k.database.Pool.Config().ConnString(),
-		Args:        []string{"--clean", "--if-exists", path},
-	})
-	k.t.Logf("pg_restore --clean --if-exists: %v", err)
+		Args:        []string{"--jobs=2", "--exit-on-error", path},
+	}); err != nil {
+		k.t.Fatal(err)
+	}
+	k.t.Log("pg_restore --jobs=2 --exit-on-error completed")
 	var restored time.Time
 	if err := k.database.Pool.QueryRow(k.t.Context(), `select now()`).Scan(&restored); err != nil {
 		k.t.Fatal(err)
@@ -411,7 +420,7 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	k.requireAsLive([]string{ask}, lists, "before the workers count a document citing the ask")
 	k.Settle()
 	k.requireAsLive([]string{ask}, lists, "after the workers count a document citing the ask")
-	write("the document's citation edited away", http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+	write("the document's citation edited away", http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Waiting on " + cited + ".", "with": "Waiting on nothing."}},
 	})
 	write("the comment deleted", http.MethodDelete, "/api/v1/comments/"+comment.ID, nil)
@@ -454,7 +463,7 @@ func TestTheInboxAnswersEachAsksStoredCountWhereItIsExact(t *testing.T) {
 	reserve := func(comment string) {
 		t.Helper()
 		apitest.SeedExec(t, k.database, "a comment's block reserved for its author", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('comment_block', 'comment/' || $1 || '#b1', 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, comment)
+			values ('comment_block', 'comment/' || $1 || '#b1', 'comment_block', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, comment)
 	}
 	k.cite(many, asks...)
 	reserve(k.cite(many, asks...))

@@ -1,5 +1,6 @@
-// Package beside is Envoy's program beside an agent that Legion's launcher runs: it joins the launcher's connection
-// as an ACP client and puts the messages of the agent's Envoy session into the conversation.
+// Package beside is Envoy's program beside an agent of Legion. It puts the messages of the agent's Envoy session into
+// the conversation: beside an agent that Legion's launcher runs, it joins the launcher's connection as an ACP client;
+// beside a conversation of Legion's harness, it submits them at the harness's gateway (Submitter).
 //
 // It relies on these rules of Envoy's listener:
 //   - The listener sends a message again after bus.SessionConsumerAckWait without a word about it. It can send as
@@ -96,6 +97,8 @@ type Conversation struct {
 	closed  time.Time
 	session string
 	sources json.RawMessage
+	forks   bool
+	shell   bool
 	ended   bool
 }
 
@@ -239,32 +242,18 @@ func (c *Conversation) Run(ctx context.Context) error {
 }
 
 func (c *Conversation) serve(ctx context.Context) error {
-	rw, err := c.dial(ctx)
-	if err != nil {
-		return err
-	}
-	lines := &handler{c}
+	lines := &handler{c: c}
 	c.mu.Lock()
 	c.current = lines
 	c.mu.Unlock()
-	conn, err := acpclient.Connect(ctx, rw, acpclient.Options{
-		Client: acp.Implementation{Name: "envoy", Version: "1"}, Handler: lines, Log: c.log,
-	})
+	conn, joined, err := attach(ctx, c.dial, lines, c.log)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if !conn.Steers() {
-		return fmt.Errorf("the agent gets no messages of Envoy and is not listed there: %w", acpclient.ErrNoSteering)
-	}
-	access, err := acp.NewMeta(map[string]any{legionacp.KeyAccess: legionacp.AccessWrite})
-	if err != nil {
-		return err
-	}
-	joined, err := conn.Attach(ctx, legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly, Meta: access})
-	if err != nil {
-		return err
-	}
+	c.mu.Lock()
+	c.forks, c.shell = conn.Forks(), conn.Offers(legionacp.MethodShell)
+	c.mu.Unlock()
 	c.began(joined.Meta)
 	if !c.joined(joined.SessionID) {
 		return ErrSessionEnded
@@ -289,6 +278,46 @@ func (c *Conversation) serve(ctx context.Context) error {
 		case <-again:
 		}
 	}
+}
+
+func attach(ctx context.Context, dial func(context.Context) (io.ReadWriteCloser, error), lines acpclient.Handler, log *slog.Logger) (*acpclient.Conn, legionacp.AttachResult, error) {
+	var none legionacp.AttachResult
+	rw, err := dial(ctx)
+	if err != nil {
+		return nil, none, err
+	}
+	conn, err := acpclient.Connect(ctx, rw, acpclient.Options{
+		Client: acp.Implementation{Name: "envoy", Version: "1"}, Handler: lines, Log: log,
+	})
+	if err != nil {
+		return nil, none, err
+	}
+	if !conn.Steers() {
+		return nil, none, errors.Join(fmt.Errorf("the agent gets no messages of Envoy and is not listed there: %w", acpclient.ErrNoSteering), conn.Close())
+	}
+	access, err := acp.NewMeta(map[string]any{legionacp.KeyAccess: legionacp.AccessWrite})
+	if err != nil {
+		return nil, none, errors.Join(err, conn.Close())
+	}
+	joined, err := conn.Attach(ctx, legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly, Meta: access})
+	if err != nil {
+		return nil, none, errors.Join(err, conn.Close())
+	}
+	return conn, joined, nil
+}
+
+// Forks reports whether the agent can answer a side question.
+func (c *Conversation) Forks() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.forks
+}
+
+// Shell reports whether the launcher runs a person's command.
+func (c *Conversation) Shell() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.shell
 }
 
 const keySources = legionacp.Namespace + "/sources"
@@ -424,16 +453,11 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-// again offers a message that a stop took out of its turn. The launcher can say "dropped" seconds after the stop, and
-// turns can have ended since then that this program did not see. So the launcher's answer says whether the stop still
-// holds the message.
 func (c *Conversation) again(e *entry) {
 	e.state = toSend
 	c.change()
 }
 
-// took notes that the launcher has the message. When the last turn ended by a stop, which this program saw after it sent
-// the message, the message waits for the next turn. After a turn that ended otherwise, the launcher's next word decides.
 func (c *Conversation) took(e *entry) {
 	e.state, e.had = sent, true
 	if !c.runs && c.stopped && c.at.stops != e.stops {
@@ -491,7 +515,13 @@ func (c *Conversation) settle(id, refused string) {
 	}
 }
 
-type handler struct{ c *Conversation }
+type handler struct {
+	refusing
+	c *Conversation
+}
+
+// refusing answers no request of the agent.
+type refusing struct{}
 
 func (h *handler) Update(u acpclient.Update) {
 	var line struct {
@@ -574,10 +604,10 @@ func holdsBack(reason acp.StopReason) bool {
 	return reason == acp.StopReasonCancelled || reason == acp.StopReasonRefusal || reason == legionacp.StopReasonInterrupted
 }
 
-func (h *handler) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+func (refusing) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
 }
 
-func (h *handler) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
+func (refusing) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
 	return nil, acp.NewMethodNotFound(method)
 }

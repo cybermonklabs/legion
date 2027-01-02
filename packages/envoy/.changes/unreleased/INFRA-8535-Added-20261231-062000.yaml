@@ -1,29 +1,32 @@
 kind: Added
 body: |-
-  The records that say which side serves a group of roles can lie in two buckets, `envoy_role_groups` and
+  The records that say which side serves a group of roles lie in two buckets, `envoy_role_groups` and
   `envoy_role_groups_copy`. If one of the two, or a record in it, is lost, spoiled or older,
-  `envoy-role-service` goes on with the other one. It writes neither of them, so a lost one stays empty, and
-  it no longer puts the last good record of a group back over a spoiled value. The new gauge
-  `envoy_role_service_group_stores_differ` is 1 while the two do not hold the same good record of each group, or
-  nobody serves a group.
+  `envoy-role-service` goes on with the other one, and its next minute pass copies the record that counts into the
+  lost one, also into a bucket that was made again. The new gauge `envoy_role_service_group_stores_differ` is 1
+  while the two do not hold the same good record of each group, or nobody serves a group, and the alert rule
+  `envoy_role_group_stores_differ` fires after 5 minutes. After a loss of both, nobody serves the group until a
+  person writes its record with `envoy-role-service change-group --side`.
 
   Make the bucket `envoy_role_groups_copy` before you run this release, with the settings of
-  `envoy_role_groups`. Write no record into it: no program fills it yet, so the gauge stays 1, and the loss of
-  `envoy_role_groups` still stops every role. Move no group before a release fills it.
+  `envoy_role_groups`. The service starts without it, and the
+  first minute pass that finds it fills it.
 
-  Each record of a group has a `number` now, the present time in seconds since 1970, or one more than the last
-  number if that is higher. It alone says which of two records is the newer one. A record without a number
-  counts as a spoiled one, so the roles of its group hear `unavailable` unless a good one lies under it. An earlier release does not read a
-  record with a number, and answers `unavailable` too. So stop the service, write both records in
-  `envoy_role_groups` again with a number, and then start this release. To go back, stop it and write them
-  again without the number.
+  Each record of a group has a `number` now: the present time in seconds since 1970, or one more than the last
+  number if that is higher. It alone says which of two records is the newer one. `rolestore.CreateGroup`,
+  `rolestore.ChangeGroup` and `rolestore.ReplaceGroup` write a record into both buckets and set its number. A
+  record without a number counts as a spoiled one, so the roles of its group hear `unavailable` unless a good
+  one lies under it. An earlier release does not read a record with a number, and answers `unavailable` too. So
+  stop the service, write both records again with `envoy-role-service change-group --side` of this release, and
+  then start it. To go back, stop it and write both in `envoy_role_groups` again without the number, with
+  `nats kv update`.
 
   The service does not start while the metadata of the stream `KV_envoy_role_groups` holds
   `envoy_group_keys` with the value `unwritten` (`topology.RoleGroupKeysMetadataKey`).
 
-  The NATS auth service gives the login `role-storage` its rights to the new bucket, so upgrade it before
-  this service. A hub needs no new level for this release: the login level of the writer families keeps every
-  login but the named writers of the groups' records from `envoy_role_groups_copy`.
+  A hub needs no new login level for this release. Below `loginLevel` 4, an auth service of an older release can
+  still answer a sign-in without the deny of `envoy_role_groups_copy`, so a deployment that relies on that deny
+  sets its hub to level 4.
 time: 2026-12-31T06:20:00Z
 custom:
   Issue: INFRA-8535
