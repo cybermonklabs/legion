@@ -12,8 +12,8 @@ import (
 func CountMessages(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from messages`).Scan(&count); err != nil {
-		t.Fatalf("count messages: %v", err)
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments`).Scan(&count); err != nil {
+		t.Fatalf("count posts: %v", err)
 	}
 	return count
 }

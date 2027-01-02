@@ -75,9 +75,9 @@ func readListenerAnswer(t *testing.T, path, row string) recordedListenerAnswer {
 	return answer
 }
 
-func serveRecordedSearchAnswer(t *testing.T, listener *readAsBeforeListener, answer recordedListenerAnswer, times int32) *atomic.Int32 {
+func serveRecordedSearchAnswer(t *testing.T, listener *apitest.ReadAsBeforeListener, answer recordedListenerAnswer, times int32) *atomic.Int32 {
 	t.Helper()
-	upstream, err := url.Parse(listener.url)
+	upstream, err := url.Parse(listener.Url)
 	if err != nil {
 		t.Fatalf("parse the listener's address: %v", err)
 	}
@@ -102,7 +102,7 @@ func serveRecordedSearchAnswer(t *testing.T, listener *readAsBeforeListener, ans
 		forward.ServeHTTP(w, r)
 	}))
 	testcleanup.Add(t, front.Close)
-	listener.url = front.URL
+	listener.Url = front.URL
 	return &served
 }
 
@@ -112,33 +112,33 @@ type searchIntentRest struct {
 	scheduled                                    bool
 }
 
-func searchIntentOf(t *testing.T, rig *intentRig, post string) searchIntentRest {
+func searchIntentOf(t *testing.T, rig *testserver.IntentRig, post string) searchIntentRest {
 	t.Helper()
 	var rest searchIntentRest
-	if err := rig.database.Pool.QueryRow(testwait.Context(t), `
+	if err := rig.Database.Pool.QueryRow(testwait.Context(t), `
 		select i.state, d.state, coalesce(d.envelope_id, ''), coalesce(i.last_error, ''), i.attempt_count,
 		       i.next_attempt_at is not null and i.attempt_count > 0
 		from delivery_intents i
-		join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
-		where i.post_kind = 'message' and i.post_id = $1`,
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		where i.post_kind = 'comment' and i.post_id = $1`,
 		post).Scan(&rest.intentState, &rest.attemptState, &rest.envelope, &rest.failure, &rest.attempts, &rest.scheduled); err != nil {
 		t.Fatalf("read the delivery intent of %s: %v", post, err)
 	}
 	return rest
 }
 
-func settledIntent(t *testing.T, rig *intentRig, post, reason, state string) model.DeliveryIntent {
+func settledIntent(t *testing.T, rig *testserver.IntentRig, post, reason, state string) model.DeliveryIntent {
 	t.Helper()
-	intents := testserver.AwaitIntentsSettled(t, rig.database, post)
+	intents := testserver.AwaitIntentsSettled(t, rig.Database, post)
 	if len(intents) != 1 || intents[0].Reason != reason || intents[0].State != state {
 		t.Fatalf("intents of %s = %+v, want one %s intent in state %s", post, intents, reason, state)
 	}
 	return intents[0]
 }
 
-func attemptEnvelope(t *testing.T, rig *intentRig, post string) string {
+func attemptEnvelope(t *testing.T, rig *testserver.IntentRig, post string) string {
 	t.Helper()
-	attempts := testserver.MessageAttempts(t, rig.database, post)
+	attempts := testserver.MessageAttempts(t, rig.Database, post)
 	if len(attempts) != 1 {
 		t.Fatalf("attempts of %s = %+v, want one", post, attempts)
 	}
@@ -174,35 +174,35 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			const automatic, deliberate = "Automatic Search capture before handover", "A deliberately addressed message before handover"
-			session := readAsBeforeSession{title: "Search recipient", capabilities: []string{"aside", "btw", "steer"}}
+			session := apitest.ReadAsBeforeSession{Title: "Search recipient", Capabilities: []string{"aside", "btw", "steer"}}
 			if !path.live {
 				session.registry = readAsBeforeGone
 			}
-			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{searchRecipient: session}, nil)
+			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{searchRecipient: session}, nil)
 			var gateOffAnswers *atomic.Int32
 			if path.gateOff && path.live {
 				gateOffAnswers = serveRecordedSearchAnswer(t, listener, readListenerAnswer(t, listenerGateOffSearchAnswer, ""), 0)
 			}
-			rig := newIntentRig(t, "HANDOVER", listener, nil, testserver.TestServerOptions{
+			rig := testserver.NewIntentRig(t, "HANDOVER", listener, nil, testserver.TestServerOptions{
 				IssuesTestOptions: apitest.IssuesTestOptions{
 					NewIssueSession:   searchRecipient,
 					ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
 				},
 			})
-			deps := api.ServerDepsForTest(rig.served)
+			deps := api.ServerDepsForTest(rig.Served)
 			deps.ControllerDeliveryGate = !path.gateOff
 			var broker *envoybustest.Client
 			if !path.live {
-				broker = newOfflineSearchPublisher(t, rig.database)
+				broker = newOfflineSearchPublisher(t, rig.Database)
 				deps.AgentPublisher = broker
 			}
-			testserver.RunRelayBeside(t, rig.served)
+			testserver.RunRelayBeside(t, rig.Served)
 			awaitSearchIntakeReader(t, rig)
 			subject := contracts.LegacyAgentSubject(searchRecipient)
 
-			response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 				map[string]string{"session": searchRecipient, "body": automatic}, "alice")
-			post := rig.createdMessage(t, automatic, response)
+			post := rig.CreatedMessage(t, automatic, response)
 			var searchSequence uint64
 			if path.gateOff {
 				rest := testwait.Until(t, "the classified Search refusal to be recorded", func() (searchIntentRest, bool) {
@@ -221,7 +221,7 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 						t.Fatal("Search did not reach the listener's guarded send route, which answered the recorded refusal")
 					}
 				} else {
-					if sends := rig.listened.sendsOf(automatic); len(sends) != 0 {
+					if sends := rig.Listened.SendsOf(automatic); len(sends) != 0 {
 						t.Fatalf("unresolved Search reached the listener: %v", sends)
 					}
 					if copies := storedOfflineSearchCopies(t, broker, searchRecipient); len(copies) != 0 {
@@ -239,8 +239,8 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 					t.Fatalf("the Search attempt of %s names no envelope", post)
 				}
 				if path.live {
-					sends := rig.listened.sendsOf(automatic)
-					if len(sends) != 1 || sends[0].path != listenerSearchSendRoute || sends[0].session != searchRecipient {
+					sends := rig.Listened.SendsOf(automatic)
+					if len(sends) != 1 || sends[0].Path != listenerSearchSendRoute || sends[0].Session != searchRecipient {
 						t.Fatalf("Search reached the listener as %v, want one guarded Search send to %s", sends, searchRecipient)
 					}
 					if want := "envelope-" + searchRecipient + "-1"; envelope != want {
@@ -257,20 +257,20 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 				}
 			}
 
-			posted := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
+			posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",
 				map[string]string{"target": "session:" + searchRecipient, "delivery": "aside", "body": deliberate}, "alice")
-			manual := rig.createdMessage(t, deliberate, posted)
+			manual := rig.CreatedMessage(t, deliberate, posted)
 			wantState := model.IntentSent
 			if !path.live {
 				wantState = model.IntentQueued
 			}
-			settledIntent(t, rig, manual, model.IntentReasonDirect, wantState)
+			settledIntent(t, rig, manual, model.IntentReasonMention, wantState)
 			envelope := attemptEnvelope(t, rig, manual)
 			if envelope == "" {
 				t.Fatalf("the deliberate attempt of %s names no envelope", manual)
 			}
 			if path.live {
-				if sends := rig.listened.sendsOf(deliberate); len(sends) != 1 || sends[0].path != "/v1/messages/send" || sends[0].session != searchRecipient {
+				if sends := rig.Listened.SendsOf(deliberate); len(sends) != 1 || sends[0].Path != "/v1/messages/send" || sends[0].Session != searchRecipient {
 					t.Fatalf("the deliberate message reached the listener as %v, want one send to %s", sends, searchRecipient)
 				}
 				return
@@ -288,23 +288,23 @@ func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
 
 func TestSearchIntakeLiveSendStopsAtControllerClaim(t *testing.T) {
 	const automatic, deliberate = "Automatic Search capture", "A deliberately addressed message"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		searchRecipient: {title: "Search recipient", capabilities: []string{"aside", "btw", "steer"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		searchRecipient: {Title: "Search recipient", Capabilities: []string{"aside", "btw", "steer"}},
 	}, nil)
 	claimed := serveRecordedSearchAnswer(t, listener, readListenerAnswer(t, listenerClaimedSearchAnswer, ""), 0)
-	rig := newIntentRig(t, "CLAIM", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "CLAIM", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   searchRecipient,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
 		},
 	})
-	api.ServerDepsForTest(rig.served).ControllerDeliveryGate = true
-	testserver.RunRelayBeside(t, rig.served)
+	api.ServerDepsForTest(rig.Served).ControllerDeliveryGate = true
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 
-	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 		map[string]string{"session": searchRecipient, "body": automatic}, "alice")
-	post := rig.createdMessage(t, automatic, response)
+	post := rig.CreatedMessage(t, automatic, response)
 	settledIntent(t, rig, post, model.IntentReasonSearchIntake, model.IntentRefused)
 	if envelope := attemptEnvelope(t, rig, post); envelope != "" {
 		t.Fatalf("the refused Search attempt records envelope %q, want none", envelope)
@@ -313,29 +313,29 @@ func TestSearchIntakeLiveSendStopsAtControllerClaim(t *testing.T) {
 		t.Fatalf("the listener answered %d Search sends with its recorded claim refusal, want one and no retry", claimed.Load())
 	}
 
-	posted := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
+	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",
 		map[string]string{"target": "session:" + searchRecipient, "delivery": "aside", "body": deliberate}, "alice")
-	manual := rig.createdMessage(t, deliberate, posted)
-	settledIntent(t, rig, manual, model.IntentReasonDirect, model.IntentSent)
+	manual := rig.CreatedMessage(t, deliberate, posted)
+	settledIntent(t, rig, manual, model.IntentReasonMention, model.IntentSent)
 	if envelope := attemptEnvelope(t, rig, manual); envelope != "envelope-"+searchRecipient+"-1" {
 		t.Fatalf("the deliberate attempt records envelope %q, want the listener's answer", envelope)
 	}
-	if sends := rig.listened.sendsOf(deliberate); len(sends) != 1 || sends[0].session != searchRecipient {
+	if sends := rig.Listened.SendsOf(deliberate); len(sends) != 1 || sends[0].Session != searchRecipient {
 		t.Fatalf("the deliberate message reached the listener as %v, want one send to %s", sends, searchRecipient)
 	}
 }
 
 func TestSearchIntakeRetainsAnUnconfirmedStoreAfterControllerClaim(t *testing.T) {
 	const automatic, deliberate = "Automatic Search capture", "A deliberately addressed message"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		searchRecipient: {title: "Search recipient", capabilities: []string{"aside", "btw", "steer"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		searchRecipient: {Title: "Search recipient", Capabilities: []string{"aside", "btw", "steer"}},
 	}, nil)
 	unconfirmed := serveRecordedSearchAnswer(t, listener, readListenerAnswer(t, listenerMaybeStoredAnswers, "maybe_stored"), 1)
 	var readsAfterStore atomic.Int32
 	claim := make(chan struct{})
 	claimedNow := sync.OnceFunc(func() { close(claim) })
 	testcleanup.Add(t, claimedNow)
-	rig := newIntentRig(t, "UNSURE", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "UNSURE", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession: searchRecipient,
 			ControllerHolders: func(ctx context.Context) (map[string]struct{}, error) {
@@ -356,13 +356,13 @@ func TestSearchIntakeRetainsAnUnconfirmedStoreAfterControllerClaim(t *testing.T)
 			},
 		},
 	})
-	api.ServerDepsForTest(rig.served).ControllerDeliveryGate = true
-	testserver.RunRelayBeside(t, rig.served)
+	api.ServerDepsForTest(rig.Served).ControllerDeliveryGate = true
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 
-	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 		map[string]string{"session": searchRecipient, "body": automatic}, "alice")
-	post := rig.createdMessage(t, automatic, response)
+	post := rig.CreatedMessage(t, automatic, response)
 	testwait.Until(t, "Dispatch to retry the unconfirmed store and then fail a controller read", func() (searchIntentRest, bool) {
 		rest := searchIntentOf(t, rig, post)
 		if rest.intentState != model.IntentPending {
@@ -385,15 +385,15 @@ func TestSearchIntakeRetainsAnUnconfirmedStoreAfterControllerClaim(t *testing.T)
 	if envelope := attemptEnvelope(t, rig, post); envelope != "" {
 		t.Fatalf("the unconfirmed Search attempt records envelope %q, want none", envelope)
 	}
-	if sends := rig.listened.sendsOf(automatic); len(sends) != 1 || unconfirmed.Load() != 1 {
+	if sends := rig.Listened.SendsOf(automatic); len(sends) != 1 || unconfirmed.Load() != 1 {
 		t.Fatalf("Search reached the listener as %v (%d answered unconfirmed), want one send and no second store after the claim", sends, unconfirmed.Load())
 	}
 
-	posted := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
+	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",
 		map[string]string{"target": "session:" + searchRecipient, "delivery": "aside", "body": deliberate}, "alice")
-	manual := rig.createdMessage(t, deliberate, posted)
-	settledIntent(t, rig, manual, model.IntentReasonDirect, model.IntentSent)
-	if sends := rig.listened.sendsOf(deliberate); len(sends) != 1 || sends[0].session != searchRecipient {
+	manual := rig.CreatedMessage(t, deliberate, posted)
+	settledIntent(t, rig, manual, model.IntentReasonMention, model.IntentSent)
+	if sends := rig.Listened.SendsOf(deliberate); len(sends) != 1 || sends[0].Session != searchRecipient {
 		t.Fatalf("the deliberate message reached the listener as %v, want one send to %s", sends, searchRecipient)
 	}
 }
@@ -427,10 +427,10 @@ func TestSearchIntakeOfflinePublishStopsAtControllerClaim(t *testing.T) {
 	ctx := testwait.Context(t)
 	const recipient, role = "ses_search_claim", "legion-test-controller"
 	const automatic, deliberate = "Automatic Search capture", "A deliberately addressed message"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		recipient: {title: "Search recipient", capabilities: []string{"aside", "btw", "steer"}, registry: readAsBeforeGone},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		recipient: {Title: "Search recipient", Capabilities: []string{"aside", "btw", "steer"}, Registry: readAsBeforeGone},
 	}, nil)
-	rig := newIntentRig(t, "OFFCLAIM", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "OFFCLAIM", listener, nil, testserver.TestServerOptions{
 		TakeoverWindow: time.Nanosecond,
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   recipient,
@@ -438,21 +438,21 @@ func TestSearchIntakeOfflinePublishStopsAtControllerClaim(t *testing.T) {
 		},
 	})
 	_, addr := testnats.Start(t)
-	served, gate := connectOfflineSearchGate(t, rig.database, addr)
+	served, gate := connectOfflineSearchGate(t, rig.Database, addr)
 	subject := contracts.LegacyAgentSubject(recipient)
 	blocked := testnats.StartUnansweredRelayOn(t, addr, subject)
 	publisher := connectOfflineSearchPublisher(t, blocked.URL())
-	deps := api.ServerDepsForTest(rig.served)
+	deps := api.ServerDepsForTest(rig.Served)
 	deps.ControllerDeliveryGate = true
 	deps.AgentPublisher = publisher
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 
 	release := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
 	blocked.HoldNext(release)
-	answered := rig.inBackground(t, http.MethodPost, searchIntakePath(rig.issue), map[string]string{"session": recipient, "body": automatic})
+	answered := rig.InBackground(t, http.MethodPost, searchIntakePath(rig.Issue), map[string]string{"session": recipient, "body": automatic})
 	testwait.Eventually(t, "Search's real write to the recipient subject to reach the hold", func() bool { return blocked.Sent() == 1 })
 	claimControllerRole(t, served, gate, role, recipient)
 	state, err := served.ControllerDeliveryState(ctx, recipient)
@@ -461,7 +461,7 @@ func TestSearchIntakeOfflinePublishStopsAtControllerClaim(t *testing.T) {
 	}
 	resume()
 
-	post := rig.createdMessage(t, automatic, testwait.Receive(t, "the Search submission response", answered))
+	post := rig.CreatedMessage(t, automatic, testwait.Receive(t, "the Search submission response", answered))
 	settledIntent(t, rig, post, model.IntentReasonSearchIntake, model.IntentFailed)
 	if envelope := attemptEnvelope(t, rig, post); envelope != "" {
 		t.Fatalf("the Search attempt records envelope %q after the claim, want none", envelope)
@@ -470,10 +470,10 @@ func TestSearchIntakeOfflinePublishStopsAtControllerClaim(t *testing.T) {
 		t.Errorf("Search stored one or more envelopes after the confirmed controller claim: %+v", copies)
 	}
 
-	posted := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
+	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages",
 		map[string]string{"target": "session:" + recipient, "delivery": "aside", "body": deliberate}, "alice")
-	manual := rig.createdMessage(t, deliberate, posted)
-	settledIntent(t, rig, manual, model.IntentReasonDirect, model.IntentQueued)
+	manual := rig.CreatedMessage(t, deliberate, posted)
+	settledIntent(t, rig, manual, model.IntentReasonMention, model.IntentQueued)
 	envelope := attemptEnvelope(t, rig, manual)
 	item, _, _, sequence := storedOfflineCopyAt(t, served, recipient, 1)
 	if sequence == 0 || envelope == "" || item.EventID != envelope || item.Topic != subject || item.PayloadSummary != deliberate {

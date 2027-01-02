@@ -1,28 +1,26 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, Chip, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
-
-import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { CONTROL } from "../../components/control-names";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { overPageBoxLimit } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { capabilityLabel, deliveryCapabilities, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
-import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   type BroadcastPlan,
   type BroadcastSendState,
@@ -227,7 +225,7 @@ export function BroadcastComposer({
           );
         })}
       </CappedGroup>
-      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:mt-0">
+      <div className="mt-2 flex flex-wrap items-center gap-2 xl:any-pointer-coarse:mt-4 narrow-or-short:order-2 narrow-or-short:mt-0">
         {}
         <MultiSelect
           ariaDisabled={held}
@@ -244,13 +242,13 @@ export function BroadcastComposer({
           optionLabel={capabilityLabel}
           options={DELIVERY_CAPABILITIES}
           searchLabel="Search delivery modes"
-          size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
           value={delivery}
         />
       </div>
       {issuePicker === undefined ? null : (
-        <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{issuePicker}</div>
+        <div className="mt-2 xl:any-pointer-coarse:mt-4 narrow-or-short:col-span-full narrow-or-short:mt-0">
+          {issuePicker}
+        </div>
       )}
       {}
       <MentionField

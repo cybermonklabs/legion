@@ -99,6 +99,7 @@ type windowTestGitHub struct {
 	spelling             string
 	base                 string
 	comparison           string
+	comparisonOf         map[string]string // by base...head, over comparison
 	comparisons          []string
 	lostCommits          bool
 	failListOf           string
@@ -456,7 +457,11 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.comparisons = append(state.comparisons, req.PathValue("basehead"))
-		answerWindowComparison(t, w, state.comparison)
+		status, named := state.comparisonOf[req.PathValue("basehead")]
+		if !named {
+			status = state.comparison
+		}
+		answerWindowComparison(t, w, status)
 	})
 	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
@@ -682,7 +687,7 @@ func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 
 func windowFactsOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	t.Helper()
-	got, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	got, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 	if err != nil {
 		t.Fatalf("ReadWindow: %v", err)
 	}
@@ -734,7 +739,7 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 	if err != nil || notification.Channel != mergewindow.MergeWindowChannel {
 		t.Fatalf("notification = %v, %v; want one on %s", notification, err, mergewindow.MergeWindowChannel)
 	}
-	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 	if err != nil || read.Repository == nil || read.Repository.BaseSHA != "base" || len(read.Repository.RequiredChecks) != 0 {
 		t.Fatalf("the repository after the pass = %+v, %v; want base, and no rules: the pass records none", read.Repository, err)
 	}
@@ -965,7 +970,7 @@ func TestTheDirectReadMarksOnlyThePullRequestGitHubRefused(t *testing.T) {
 	if got, want := factsRow(t, r, 21), "head=head-21 queued=false failed=[] checks=head-21 unread=[]"; got != want {
 		t.Fatalf("#21's facts = %s, want %s", got, want)
 	}
-	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil {
+	if read, err := readWindowOf(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil {
 		t.Fatalf("the repository after the pass = %+v, %v; want its complete read recorded", read.Repository, err)
 	}
 }
@@ -1138,7 +1143,7 @@ func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil || read.Repository.BaseSHA != "b2" {
+	if read, err := readWindowOf(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil || read.Repository.BaseSHA != "b2" {
 		t.Fatalf("the base after a pass that read base and a push to b2 during it = %+v, %v; want b2", read.Repository, err)
 	}
 }
@@ -1225,7 +1230,7 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || len(read.MergeGroups) != 0 {
+	if read, err := readWindowOf(t.Context(), r.pool, "acme/widgets"); err != nil || len(read.MergeGroups) != 0 {
 		t.Fatalf("the open merge groups after late checks_requested of a destroyed and a pruned group = %v, %v; want none", read.MergeGroups, err)
 	}
 	var ancient int
@@ -1279,7 +1284,7 @@ func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatalf("Pass: %v", err)
 			}
-			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 			if err != nil {
 				t.Fatalf("ReadWindow: %v", err)
 			}
@@ -1464,7 +1469,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			t.Fatalf("the queue entry #%d at %q: queued %t, a merge group %t (%v); want queued, and a merge group where it has a head commit", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
 		}
 	}
-	recorded, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
+	recorded, err := readWindowOf(ctx, pool, "cybermonklabs/legion")
 	if err != nil || len(recorded.Queue) != len(queued.Data.Repository.Queue.Entries.Nodes) {
 		t.Fatalf("the recorded queue = %+v, %v; want the %d captured entries", recorded.Queue, err, len(queued.Data.Repository.Queue.Entries.Nodes))
 	}

@@ -245,7 +245,7 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	unread := testserver.CreateProjectIssue(t, mux, "LINK", "Rotate database credentials", "")
 	under := (*api.ServerAgentReadsForTest(served))
 	(*api.ServerAgentReadsForTest(served)) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v2/limit-set" {
+		if r.URL.Path == "/api/v2/schema" {
 			panic("test route panic")
 		}
 		under.ServeHTTP(w, r)
@@ -311,6 +311,10 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 			`{"text":"Open work:\n\n- Ask Ana first.\nThen wait.","note":"as\r\nsent\r"}`},
 		{"reply", `{"text":"` + read + ` was returned.\r\n` + unread + ` was not.\r"}`,
 			`{"text":"[` + read + `](dispatch://` + read + `) was returned.\n` + unread + ` was not.\n"}`},
+		{"reply", `{"text":"---\n` + read + ` and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`,
+			`{"text":"\n---\n[` + read + `](dispatch://` + read + `) and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`},
+		{"reply", `{"text":"\ufeff---\n` + read + ` and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`,
+			`{"text":"\ufeff\n---\n[` + read + `](dispatch://` + read + `) and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`},
 		{"reply", toolReply, toolReply},
 		{"text", otherFrame, otherFrame},
 	}

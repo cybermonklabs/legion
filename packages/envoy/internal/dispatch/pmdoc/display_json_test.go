@@ -98,7 +98,7 @@ func TestTheDisplayCacheTakesItsShareOfTheLimitTheProcessStartedWith(t *testing.
 	if got := displayCacheBound(); got != 128<<20 {
 		t.Errorf("display cache bound = %d, want %d, the share of the 2 GiB that the process started with", got, 128<<20)
 	}
-	if held, ok := HeldDisplayTree(TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
+	if held, ok := HeldDisplayTreeUnder(ServedSchema(), TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
 		t.Error("the first display tree was not kept")
 	}
 }

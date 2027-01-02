@@ -5,10 +5,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -150,6 +153,137 @@ func TestAClaimsKnownScopeKeepsTheAuthorityOfTheRecordItsAdmissionJudged(t *test
 			if after.Principal != judged.Principal || after.KeyThumbprint != judged.KeyThumbprint || !after.ScopeRecorded() || !slices.Equal(after.ScopeProjects(), []string{"PUB"}) || registration != entry.AdmissionToken {
 				t.Errorf("the claim judged the record of %s (key %s), and a record of the same principal and key stood at its scope write: the record names %q, key %q, projects %v (recorded %t), registration %q; want the claim's scope [PUB] under its registration %q",
 					judged.Principal, judged.KeyThumbprint, after.Principal, after.KeyThumbprint, after.ScopeProjects(), after.ScopeRecorded(), registration, entry.AdmissionToken)
+			}
+		})
+	}
+}
+
+func TestAHeartbeatGivesTheRecordTheTopicThatTheSessionStillFollows(t *testing.T) {
+	t.Parallel()
+	const kept, left = "notifications.team.one", "notifications.team.two"
+	for _, row := range []struct{ keyed, lost bool }{{true, false}, {true, true}, {false, false}, {false, true}} {
+		t.Run(fmt.Sprintf("a registration with a key %t, the answer to the claim's write is lost %t", row.keyed, row.lost), func(t *testing.T) {
+			t.Parallel()
+			projects, newerStatus := []string{"PRIV"}, http.StatusServiceUnavailable
+			if !row.keyed {
+				projects, newerStatus = nil, http.StatusOK
+			}
+			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			var armed, entryHeld, landed, answered atomic.Bool
+			var writes atomic.Int64
+			var unsubscribe atomic.Pointer[httptest.ResponseRecorder]
+			newer := make(chan *httptest.ResponseRecorder, 1)
+			underWay, released := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(released) })
+			defer release()
+			hold := func() {
+				close(underWay)
+				<-released
+			}
+			entries, records := &bucketWriteProbe{}, &bucketWriteProbe{}
+			c.openBuckets(t, func(kv bus.KeyValue) bus.KeyValue { return kv }, entries.wrap, records.wrap)
+			call := func(path, body string) *httptest.ResponseRecorder {
+				if row.keyed {
+					return c.rig.call(t, http.MethodPost, c.token("PRIV"), path, body)
+				}
+				recorder := httptest.NewRecorder()
+				c.rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+				return recorder
+			}
+			registers := func(topics ...string) *httptest.ResponseRecorder {
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				return call("/v1/interests/subscribe", consumerRegistration(accessSession, "epoch-1", topics...))
+			}
+			startNewer := func() {
+				go func() { newer <- registers(kept) }()
+				select {
+				case <-underWay:
+				case answer := <-newer:
+					newer <- answer
+				}
+			}
+			topics := func() (followed, record []string) {
+				t.Helper()
+				interest, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
+				if err != nil {
+					t.Fatalf("read the session's row: %v", err)
+				}
+				known, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+				if err != nil || !found || !slices.Equal(known.ScopeProjects(), projects) {
+					t.Fatalf("the known-session record names %v (found %t, %v), want %v", known.ScopeProjects(), found, err, projects)
+				}
+				return slices.Sorted(slices.Values(interest.Topics)), slices.Sorted(slices.Values(known.Topics))
+			}
+			entries.set(func() {
+				entries.beforeSend = func(_, key string) error {
+					if !row.keyed && key == accessSession && armed.Load() && entryHeld.CompareAndSwap(false, true) {
+						hold()
+					}
+					return nil
+				}
+			})
+			records.set(func() {
+				records.beforeSend = func(_, key string) error {
+					if key != accessSession || !armed.Load() {
+						return nil
+					}
+					switch write := writes.Add(1); {
+					case write == 1 && row.keyed:
+						startNewer()
+					case write == 1:
+						release()
+						newer <- <-newer
+					case write == 2 && row.keyed:
+						hold()
+					}
+					return nil
+				}
+				records.answer = func(write observedBucketWrite) error {
+					if row.lost && write.key == accessSession && armed.Load() && answered.CompareAndSwap(false, true) {
+						return bus.ErrRequestLostWithConnection
+					}
+					return nil
+				}
+				records.after = func(write observedBucketWrite) {
+					if write.key == accessSession && armed.Load() && landed.CompareAndSwap(false, true) {
+						unsubscribe.Store(call("/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, accessSession, left)))
+					}
+				}
+			})
+			requireStatus(t, registers(kept, left), http.StatusOK, "setup: the session's first registration")
+			requireStatus(t, call("/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"_.late-claim"}`, accessSession)), http.StatusOK, "setup: the session's own role claim")
+			requireStatus(t, registers(kept, left), http.StatusOK, "setup: the session's second registration")
+			if followed, record := topics(); !slices.Contains(followed, kept) || !slices.Contains(followed, left) || !slices.Equal(record, followed) {
+				t.Fatalf("setup: the row holds topics %v and the record %v, want both topics on both", followed, record)
+			}
+
+			armed.Store(true)
+			if !row.keyed {
+				startNewer()
+			}
+			answer := c.rig.call(t, http.MethodPost, c.token("INFRA"), "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":"_.late-claim"}`, accessSession))
+			requireStatus(t, answer, http.StatusOK, "setup: the late role claim")
+			release()
+			if unsubscribe.Load() == nil || answered.Load() != row.lost {
+				t.Fatalf("setup: the session unsubscribed %t, and an answer was lost %t", unsubscribe.Load() != nil, answered.Load())
+			}
+			requireStatus(t, unsubscribe.Load(), http.StatusOK, "setup: the unsubscribe")
+			requireStatus(t, <-newer, newerStatus, "setup: the newer registration")
+			followed, record := topics()
+			if !slices.Contains(followed, kept) || slices.Contains(followed, left) {
+				t.Fatalf("setup: after the unsubscribe the row holds topics %v, want %s and not %s", followed, kept, left)
+			}
+			if len(record) != 0 {
+				t.Fatalf("after the claim the record holds topics %v, want none", record)
+			}
+
+			_, before := c.rig.deps.consumers.registrations.get(accessSession)
+			requireStatus(t, registers(kept), http.StatusOK, "the session's next request")
+			if _, after := c.rig.deps.consumers.registrations.get(accessSession); after == before {
+				t.Fatal("the heartbeat took the unchanged path, want the full one")
+			}
+			if followed, record = topics(); !slices.Contains(followed, kept) || slices.Contains(followed, left) || !slices.Equal(record, followed) {
+				t.Errorf("after the heartbeat the row holds topics %v and the record %v, want %s and not %s on both", followed, record, kept, left)
 			}
 		})
 	}

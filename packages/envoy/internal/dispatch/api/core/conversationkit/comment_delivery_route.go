@@ -39,6 +39,14 @@ type CommentResolution struct {
 	Mentions      []model.Mention `json:"-" dispatch:"private"`
 	route         commentRoute
 	DecidesRoutes bool `json:"-" dispatch:"private"`
+	// SearchIntake says the comment is a search intake's post to its one session
+	// (model.CommentEventPayload.SearchIntake).
+	SearchIntake bool `json:"-" dispatch:"private"`
+	// ReplyTarget, ReplyThreadTarget and InheritedTarget are a person's issue-message reply's
+	// (model.CommentEventPayload).
+	ReplyTarget       string `json:"-" dispatch:"private"`
+	ReplyThreadTarget string `json:"-" dispatch:"private"`
+	InheritedTarget   bool   `json:"-" dispatch:"private"`
 }
 
 func (resolved CommentResolution) routeSuppression() (suppressed bool, suppressedRoute string, suppressedSessionID *string) {

@@ -565,8 +565,8 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 				tc.name, len(got.malformed), got.outside, got.other, got.inWindow, tc.malformed, tc.outside, tc.other)
 		}
 	}
-	numbered, err := parseRequestLine(strings.Replace(jsonLine, `"user_agent":"loadgen test"`, `"user_agent":"loadgen/1 measured 7","db_wait_ms":140`, 1))
-	if err != nil || numbered.agent != "loadgen/1 measured 7" || !numbered.hasDBWait || numbered.dbWaitMs != 140 {
-		t.Errorf("a numbered JSON line reads as %+v, %v; want its user agent and its 140 ms of pool wait", numbered, err)
+	numbered, err := parseRequestLine(strings.Replace(jsonLine, `"user_agent":"loadgen test"`, `"user_agent":"loadgen/1 measured 7","db_wait_ms":140,"dry_run":true,"embed_ms":610,"search_ms":240,"model_ms":4100`, 1))
+	if err != nil || numbered.agent != "loadgen/1 measured 7" || !numbered.hasDBWait || numbered.dbWaitMs != 140 || !numbered.dryRun || *numbered.embedMs != 610 || *numbered.searchMs != 240 || *numbered.modelMs != 4100 {
+		t.Errorf("a numbered JSON line reads as %+v, %v; want its user agent, its 140 ms of pool wait, its mark of a try and the times of its embedder, its search and its model", numbered, err)
 	}
 }

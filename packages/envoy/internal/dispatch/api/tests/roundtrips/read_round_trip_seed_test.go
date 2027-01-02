@@ -98,7 +98,7 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 	testserver.AwaitBackgroundWrites(t, served)
 
 	personalThreads, agentThreads := &apitest.DismissedScaleShape{Database: database, Issue: heavy}, 0
-	apitest.DismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n-1, 2)
+	apitest.DismissedScaleCommentPairs(t, personalThreads, prefix+" personal", n, 2)
 	if n > 1 {
 		apitest.DismissedScaleMessagePairs(t, personalThreads, prefix+" direct", n, 2)
 		agentThreads = n
@@ -164,7 +164,7 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 			kinds["reply"]++
 		}
 	}
-	apitest.RequireSeedCount(t, "personal reply threads", kinds["reply"], n)
+	apitest.RequireSeedCount(t, "personal reply threads including the answered ask", kinds["reply"], n+1)
 	apitest.RequireSeedCount(t, "personal agent threads", kinds["agent"], agentThreads)
 	return c
 }
@@ -194,7 +194,7 @@ const failedRoundTripDeliveries = `
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts a on a.id = c.artifact_id
-		where c.ask_id is not null or c.reply_to is not null
+		where (c.ask_id is not null or c.reply_to is not null) and num_nonnulls(c.issue_key, c.artifact_id) > 0
 	), attempts as (
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, error)
 		select id, 'session:s-refuses', 1, 'btw', 'failed', 'The session refused it.' from replies
@@ -486,7 +486,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	unrecorded, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listener.URL})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = time.Hour
 	apitest.RoundTripSeedRead[askroutes.AskRead](t, unrecorded, "/api/v1/asks/"+askID)
-	testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's answer to end", served.Hooks.ReadWorkers.Wait)
 	emptyRig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	emptyResponse, emptySent := emptyRig.Request(t, "/api/v1/asks/"+askID, false)
 	if emptyResponse.Code != http.StatusOK {

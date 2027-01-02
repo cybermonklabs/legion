@@ -696,6 +696,14 @@ func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
 			verdictCase{frame + ", whose delivery line is aimed at another session", own, directPost(t, frame, deliverySet("target", "session:"+other)), unread},
 			verdictCase{frame + ", with a payload key no such frame carries", own, directPost(t, frame, payloadSet("thread_logins", []string{"alice"})), unread})
 	}
+	for _, kind := range []string{"message", "comment"} {
+		quoting := directPost(t, "a reply in the conversation", payloadSet("reply_block",
+			map[string]any{"node": kind + "/" + parentID + "#b1", "block_id": "b1", "text": "The words that it quotes.", "removed": false}))
+		cases = append(cases,
+			verdictCase{"a reply that quotes a block of the " + kind + " it answers", own, quoting, framePasses()},
+			verdictCase{"a reply that quotes a block of the " + kind + " it answers while the private project protects it", own,
+				protectedBy(t, quoting, `["PRIV"]`), frameDrops(withheldPrivateProject)})
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict := m.privateWithholds(payloadSession, bus.SessionMessage{Subject: tc.subject, Data: tc.data})

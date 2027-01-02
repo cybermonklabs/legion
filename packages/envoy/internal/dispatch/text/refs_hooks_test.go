@@ -38,19 +38,39 @@ func TestExtractTrimsALongClosingRunInLinearTime(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			trimmed := cmp.Or(test.reference, test.body)
 			before := trimWork()
-			got := Extract(test.body, NewOrigins(server))
+			got := Refs(ExtractAt(test.body, NewOrigins(server)))
 			read := trimWork() - before
 			if read > 3*uint64(len(test.body)) {
-				t.Errorf("Extract() trimmed %d bytes of a %d-byte body; want one pass: two parenthesis counts and one walk back",
+				t.Errorf("ExtractAt() trimmed %d bytes of a %d-byte body; want one pass: two parenthesis counts and one walk back",
 					read, len(test.body))
 			}
 			if least := 3 * uint64(len(trimmed)) / 2; read < least {
-				t.Errorf("Extract() trimmed %d bytes of the %d-byte reference; want at least %d, its two parenthesis counts beside its walk back: a count the trim made is not counted",
+				t.Errorf("ExtractAt() trimmed %d bytes of the %d-byte reference; want at least %d, its two parenthesis counts beside its walk back: a count the trim made is not counted",
 					read, len(trimmed), least)
 			}
 			if !reflect.DeepEqual(got, issue) {
-				t.Errorf("Extract() = %#v; want %#v", got, issue)
+				t.Errorf("ExtractAt() = %#v; want %#v", got, issue)
 			}
 		})
+	}
+}
+
+func TestDocumentReferenceVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ref     string
+		version int
+		valid   bool
+	}{
+		{"dispatch://LEGION-1/artifact/design-md@v3", 3, true},
+		{"https://dispatch.example/issues/LEGION-1/artifacts/design-md?v=%34#b-a", 4, true},
+		{"https://dispatch.example/projects/LEGION/documents/design-md?version=5", 5, true},
+		{"https://dispatch.example/issues/LEGION-1/spec", 0, true},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=0", 0, false},
+		{"https://dispatch.example/issues/LEGION-1/spec?v=latest", 0, false},
+	} {
+		if version, valid := DocumentReferenceVersion(tc.ref); version != tc.version || valid != tc.valid {
+			t.Errorf("%s: version=%d, valid=%t; want %d, %t", tc.ref, version, valid, tc.version, tc.valid)
+		}
 	}
 }

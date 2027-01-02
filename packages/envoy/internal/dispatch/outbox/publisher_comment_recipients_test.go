@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -403,6 +404,9 @@ func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string
 	if _, err := database.Pool.Exec(context.Background(),
 		`drop trigger if exists artifact_versions_authors_shape on artifact_versions`); err != nil {
 		t.Fatalf("drop the shape guard of artifact_versions.authors: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `drop index if exists `+recipients.SessionListsIndex); err != nil {
+		t.Fatalf("drop the index of session lists, whose read takes any JSON: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(),
 		`update artifact_versions set authors = '"not a list"'::jsonb where artifact_id = $1`, artifactID); err != nil {

@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, IssueCheckResults, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -11,14 +11,13 @@ import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type { Artifact, IssueCheckResults, IssueDetails } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { conversationPage } from "../conversation-tree/tree-fixtures";
 import { DocumentRuntime } from "../doc/runtime";
 import { VERIFICATION_SLUG } from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssuePage } from "./IssuePage";
 
 const PAGE = `/issues/${issue.key}`;
@@ -87,12 +86,11 @@ beforeEach(() => {
       [issue.key]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
   undo = spies.map((spy) => () => spy.mockRestore());

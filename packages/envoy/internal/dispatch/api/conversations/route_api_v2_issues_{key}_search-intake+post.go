@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "search-intake", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: searchIntakeMessageInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{},
+			Status: http.StatusCreated, Response: core.IssueMessageResponse{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ErrorBody{}},
 				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
@@ -44,9 +44,8 @@ type searchIntakeMessageInput struct {
 	Session string `json:"session" required:"true"`
 }
 
-func (s *Server) postSearchIntakeMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
+func (s *Server) postSearchIntakeMessage(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.MessageRecovery]) {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
@@ -57,7 +56,7 @@ func (s *Server) postSearchIntakeMessage(w http.ResponseWriter, r *http.Request,
 		core.WriteError(w, r, apicode.PreconditionFailed, searchIntakeChanged)
 		return
 	}
-	s.postIssueMessage(w, r, actor, true, core.CreateMessageInput{
+	s.postIssueMessage(w, r, core.CreateMessageInput{
 		Body: input.Body, Target: new("session:" + input.Session), Delivery: new("aside"), SearchIntake: true,
-	}, recovery)
+	})
 }

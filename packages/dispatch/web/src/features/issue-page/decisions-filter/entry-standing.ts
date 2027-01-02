@@ -1,4 +1,4 @@
-import type { Actor } from "../../../api/types";
+import type { Actor } from "@legion/contracts";
 import { type NodeState, nodeStateWord } from "../page-words";
 import type { DecisionsEntry, NamedEntry } from "./decisions-parts";
 

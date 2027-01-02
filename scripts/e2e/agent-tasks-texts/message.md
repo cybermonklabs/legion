@@ -1,0 +1,18 @@
+# One line in one new file, after some waiting
+
+This issue checks how Legion carries a message to an agent. The work is small on purpose.
+
+Plan exactly one task, for an implementer, with `agent="implementer"`. Do not split it, and add no other task.
+
+The implementer:
+
+1. runs the command `sleep 100` eight times, one after the other. Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds and with nothing before or after it. The waiting is the purpose of this issue: do not shorten it, do not join the commands and do not run them in the background;
+2. adds one new file, `agent-tasks/<key of this issue>.txt`, with one line: the key of this issue;
+3. commits it on a branch of its own, pushes the branch and opens a pull request;
+4. reports the task as done, with that commit and that pull request, with the `dispatch` command.
+
+A message can arrive in between. Do what it says, and then go on with the next step.
+
+If an earlier start of the task already pushed that branch, go on from its last commit. Do not make the file or the pull request again.
+
+Do nothing else. Nobody merges the pull request.

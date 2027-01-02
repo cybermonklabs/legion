@@ -3,12 +3,12 @@
 # must fail: TestASessionThatWasLeftOpenWaitsAndANewOneDoesNot
 --- a/packages/envoy/internal/catchup/lists/last.go
 +++ b/packages/envoy/internal/catchup/lists/last.go
-@@ -47,7 +47,7 @@
- 		return nil, k.failed(session, "the comparison of the lists was not read", err)
+@@ -35,7 +35,7 @@
+ 	if at.StoreID != records {
+ 		return nil, k.failed(session, "the records have another identity", bus.ErrStreamIdentityChanged)
  	}
- 	now := stores.Compared{LogID: log, RecordsID: records}
--	open := slices.Contains(duty.Open, session)
-+	open := slices.Contains(duty.Open, "")
- 	facts := &dutyFacts{
- 		done:         done.SameStores(now) && !open,
- 		uncopiedDone: uncopied.SameStores(now) && !open,
+-	open, word := slices.Contains(duty.Open, session), duty.DoneFor
++	open, word := slices.Contains(duty.Open, ""), duty.DoneFor
+ 	if open {
+ 		word = duty.OpenFrom
+ 	}

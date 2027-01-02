@@ -4,39 +4,26 @@ package search_test
 
 import (
 	"crypto/sha256"
-	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func pastTheTriggers(t *testing.T, database *store.Store, statements ...string) {
-	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range append([]string{`set local session_replication_role = replica`}, statements...) {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return fmt.Errorf("%s: %w", statement, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("write past the triggers: %v", err)
-	}
-}
-
 func takeEveryVersionsWordsOut(t *testing.T, database *store.Store) {
 	t.Helper()
-	pastTheTriggers(t, database, `update artifact_versions set search = null`, `update document_search set search = null`)
+	storetest.PastTheTriggers(t, database, "write past the triggers", `update artifact_versions set search = null`, `update document_search set search = null`)
 }
 
 func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testing.T) {
@@ -88,11 +75,30 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		"a word of documents alone":    with(apitest.Keywords("marlinspike"), "kind", "document"),
 		"a word of a version replaced": apitest.Keywords("sextant"),
 	}
+	names := slices.Sorted(maps.Keys(searches))
+	targets := make([]string, len(names))
+	for index, name := range names {
+		targets[index] = testserver.WithAsOf(t, "/api/v1/search/results?"+searches[name].Encode(), cut)
+	}
+	// Two at a time stay within the connections of one test, as in
+	// TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders. Only one of these searches asks for meaning, so
+	// none finds the server's places for that taken.
+	const searchesAtOnce = 2
 	answers := func() map[string]any {
 		t.Helper()
+		responses := make([]*httptest.ResponseRecorder, len(names))
+		var searching sync.WaitGroup
+		for first := range searchesAtOnce {
+			searching.Go(func() {
+				for index := first; index < len(names); index += searchesAtOnce {
+					responses[index] = apitest.DispatchRequest(t, w.handler, http.MethodGet, targets[index], nil, "alice")
+				}
+			})
+		}
+		searching.Wait()
 		found := map[string]any{}
-		for name, query := range searches {
-			found[name] = w.searchAt(t, query, cut).raw["results"]
+		for index, name := range names {
+			found[name] = answerAtCut(t, targets[index], cut, responses[index]).raw["results"]
 		}
 		return found
 	}
@@ -156,7 +162,7 @@ func TestASearchAtACutMakesNoWordsOfATextItsReaderMayNotSee(t *testing.T) {
 		  end if;
 		  return public.search_vector('', public.search_document_text(p_text));
 		end $$`)
-	pastTheTriggers(t, f.Database, `update artifact_versions v set markdown = v.markdown || ' Of the vault.'
+	storetest.PastTheTriggers(t, f.Database, "write past the triggers", `update artifact_versions v set markdown = v.markdown || ' Of the vault.'
 		from artifacts a where a.id = v.artifact_id and a.project_key = 'VAULT'`)
 	for _, suffix := range []string{"", "&keywords_only=true", "&project=VAULT&keywords_only=true", "&project=OPEN&keywords_only=true"} {
 		target := testserver.WithAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(apitest.ProjectAccessWord)+suffix, f.Cut)

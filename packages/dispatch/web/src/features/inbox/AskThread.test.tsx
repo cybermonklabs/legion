@@ -1,4 +1,13 @@
 import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CommentDelivery,
+  CreateCommentInput,
+  IssueAskRow,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -39,15 +48,6 @@ import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type {
-  Ask,
-  AskRead,
-  Comment,
-  CommentDelivery,
-  CreateCommentInput,
-  IssueAskRow,
-  MyReplyRow,
-} from "../../api/types";
 import {
   deliveryEvent,
   GATE_REFUSAL,
@@ -60,7 +60,7 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
 import { askCommentRequest } from "./ask-comment";
 import { threadOwner } from "./list-row";
@@ -336,8 +336,13 @@ for (const framed of [false, true]) {
     });
     let served = mentioning([mentionAttempt(reply.id, { state: "pending" })]);
     answerRequests(
-      http.get("/api/v1/agents/known", () =>
-        Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+      http.get("/api/v2/known-sessions", () =>
+        Response.json({
+          items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+          limit: 100,
+          offset: 0,
+          total: 1,
+        })
       )
     );
     const getAsk = spyOn(api, "getAsk").mockImplementation(async () => served);
@@ -404,6 +409,62 @@ for (const framed of [false, true]) {
     }
   });
 }
+
+test("a reply to a question whose mention failed and whose agent answered it offers no Retry", async () => {
+  answerRequests(
+    http.get("/api/v2/known-sessions", () =>
+      Response.json({
+        items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+        limit: 100,
+        offset: 0,
+        total: 1,
+      })
+    )
+  );
+  const answered: AskRead = {
+    ...read,
+    replies: [
+      {
+        ...reply,
+        body: `Is this settled? ${MARLIN_MENTION}`,
+        deliveries: [refusedMention(reply.id)],
+      },
+      {
+        ...reply,
+        answers: reply.id,
+        author: { id: MARLIN.session, kind: "session" },
+        body: "It is settled.",
+        deliveries: [],
+        id: "reply-of-the-agent",
+      },
+    ],
+  };
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(answered);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  function Page(): ReactNode {
+    const thread = useQuery(askThreadQuery(answeredAsk.id));
+    return <AskThread ask={answeredAsk} order="oldest" showComposer={false} thread={thread} />;
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Page />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const failures = await view.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() =>
+      expect(failures).toHaveTextContent(`${MARLIN.title} · failed · ${GATE_REFUSAL}`)
+    );
+    expect(within(failures).queryByRole("button", { name: /Retry|instead|again/ })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    getAsk.mockRestore();
+  }
+});
 
 test("a resolved ask's thread takes a reply on that ask, whichever way it was resolved", async () => {
   const user = userEvent.setup();

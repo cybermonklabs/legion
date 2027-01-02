@@ -120,7 +120,9 @@ test.each([
 test("rule 12: the answer to an older try of a sign-in leaves the silence of the mail as it is, also where the service has called the newest one wrong", () => {
   const rig = beat(idle(), { ...known(), log_id: "l2" });
   const older = rig.last("list");
-  answerTo(rig.advance(5_000), rig.last("list"), { refusal: { code: "bad_request" } });
+  const newest = rig.advance(10_000).last("list");
+  expect(newest.call).toBeGreaterThan(older.call);
+  answerTo(rig, newest, { refusal: { code: "bad_request" } });
   const other = { ...list, log_id: "l3", list_seq: 7n };
   answerTo(rig.advance(95_000), older, {
     result: { status: "changed", context_id: "c", list: other },

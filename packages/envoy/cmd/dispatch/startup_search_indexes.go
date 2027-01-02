@@ -86,7 +86,7 @@ const searchIndexesReadFailedLine = "dispatch: reading whether the search indexe
 
 const searchIndexesGaveWayLine = "dispatch: the search index build gave way to a migration run; the search indexes are built in the background"
 
-const searchIndexesOnceReadyLine = "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"
+const searchIndexesOnceReadyLine = "dispatch: a search index or its statistics are missing; this process makes them in the background now that it is ready"
 
 func (startup *startupState) startSearchIndexBuild() {
 	if startup.boot.MigrateStep || !startup.runner.allows(jobSearchIndexBuild) {

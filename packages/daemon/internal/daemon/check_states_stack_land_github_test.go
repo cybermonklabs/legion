@@ -188,19 +188,44 @@ func (g *statesLandGitHub) answer(req *http.Request, body []byte) (int, any, boo
 			}
 		}
 		return 0, nil, false
+	case method == http.MethodGet && strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/status"):
+		// The merge bot reads a staged commit's combined status beside its check runs (ChecksAt).
+		// No commit of the proof has a commit status, so GitHub answers none, state pending.
+		sha := strings.TrimSuffix(strings.TrimPrefix(path, "/commits/"), "/status")
+		if _, err := g.git(repo, "rev-parse", "--verify", "--quiet", sha+"^{commit}"); err != nil {
+			return http.StatusNotFound, map[string]string{"message": "No commit found for SHA: " + sha}, true
+		}
+		return http.StatusOK, map[string]any{"state": "pending", "sha": sha, "total_count": 0, "statuses": []any{}}, true
 	case method == http.MethodGet && strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, "/commits/"), "/check-runs")
+		name := req.URL.Query().Get("check_name")
+		if err := g.noteRuns(repo); err != nil {
+			return http.StatusInternalServerError, map[string]string{"message": err.Error()}, true
+		}
 		g.mu.Lock()
 		checks := slices.Clone(g.checks[repo])
+		var jobs []statesLandRun
+		for _, run := range g.runs {
+			if run.repo == repo && run.head == head {
+				jobs = append(jobs, run)
+			}
+		}
 		g.mu.Unlock()
 		var runs []any
 		for _, check := range checks {
-			if check.Head == head && (req.URL.Query().Get("check_name") == "" || req.URL.Query().Get("check_name") == check.Name) {
+			if check.Head == head && (name == "" || name == check.Name) {
 				runs = append(runs, check)
 			}
 		}
+		// Each ci job of the bot's staging runs is a GitHub Actions check run at the run's head, as
+		// on GitHub. The landing proves each check of the rules there (passedAtStaging).
+		for _, run := range jobs {
+			if name == "" || name == statesWindowCIJob {
+				runs = append(runs, map[string]any{"id": run.id * 100, "name": statesWindowCIJob, "head_sha": head, "status": "completed", "conclusion": "success", "app": map[string]any{"id": statesActionsAppID}})
+			}
+		}
 		for _, run := range w.github.created(head) {
-			if name := req.URL.Query().Get("check_name"); name != "" && name != "merge-window" {
+			if name != "" && name != "merge-window" {
 				continue
 			}
 			runs = append(runs, map[string]any{"id": run.ID, "name": "merge-window", "head_sha": head, "status": "completed", "conclusion": run.Conclusion, "app": map[string]any{"id": 1}})
@@ -284,10 +309,12 @@ func (g *statesLandGitHub) graphQL(req *http.Request, body []byte) (int, any, bo
 	return recorder.Code, answer, true
 }
 
-func (g *statesLandGitHub) listRuns(repo string, req *http.Request) (int, any, bool) {
+// noteRuns records a push run of the bot's CI workflow for each staging branch head that it has not
+// seen, as GitHub starts one on each push.
+func (g *statesLandGitHub) noteRuns(repo string) error {
 	output, err := g.git(repo, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/automation/merge-bot/")
 	if err != nil {
-		return http.StatusInternalServerError, map[string]string{"message": err.Error()}, true
+		return err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -300,6 +327,15 @@ func (g *statesLandGitHub) listRuns(repo string, req *http.Request) (int, any, b
 		g.nextRun++
 		g.runs[g.nextRun] = statesLandRun{id: g.nextRun, repo: repo, branch: branch, head: sha, at: time.Now().UTC()}
 	}
+	return nil
+}
+
+func (g *statesLandGitHub) listRuns(repo string, req *http.Request) (int, any, bool) {
+	if err := g.noteRuns(repo); err != nil {
+		return http.StatusInternalServerError, map[string]string{"message": err.Error()}, true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	var runs []any
 	for _, run := range g.runs {
 		if run.repo != repo || req.URL.Query().Get("head_sha") != "" && req.URL.Query().Get("head_sha") != run.head {

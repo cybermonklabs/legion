@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,7 @@ func TestAParentWithOneUnfinishedChildClosesOnlyAfterItsReasonedCancellation(t *
 	apitest.SeedExec(t, rig.Database, "the default branch of "+apitest.CloseRepo,
 		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, apitest.CloseRepo)
-	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	complete := rig.Issue(t, nil, parent, "in_progress")
 	rig.MoveAsPerson(t, complete, "done")
 	unfinished := rig.Issue(t, nil, parent, "testing")
@@ -77,7 +78,7 @@ func TestAParentWithOneUnfinishedChildClosesOnlyAfterItsReasonedCancellation(t *
 	requireStatus("after the parent's refused close", parent, "testing")
 
 	testserver.WantCloseRefused(t, verifiedClose(unfinished), apicode.CloseDeliveryMissing, unfinished)
-	requireChildStatusRefusal(t, architect.Send(t, http.MethodPatch, "/api/v2/issues/"+unfinished, map[string]any{"status": "done"}),
+	issuestatetest.RequireChildStatusRefusal(t, architect.Send(t, http.MethodPatch, "/api/v2/issues/"+unfinished, map[string]any{"status": "done"}),
 		"STATUS_WRITE_NOT_PERMITTED", "")
 	blank := architect.Send(t, http.MethodPatch, "/api/v2/issues/"+unfinished, map[string]any{"status": "done", "folded_into": carrier,
 		"fold_reason": "   ", "expected_sequence": apitest.IssueLastSeq(t, rig.Database, unfinished)})

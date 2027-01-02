@@ -15,7 +15,6 @@ import (
 func TestAnEventPublishedInItsStateRowAloneIsNotOwed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	activateStateOnly(t, database)
 	seedIssue(t, database, "T-1", new("session:s1"))
 	written := messagesOn(t, database, "T-1", 3)
 	deps := withHeldRoles(Deps{Store: database})
@@ -23,10 +22,6 @@ func TestAnEventPublishedInItsStateRowAloneIsNotOwed(t *testing.T) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now() where id <= $1`, id); err != nil {
 			t.Fatal(err)
-		}
-		var unpublished int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where published_at is null`).Scan(&unpublished); err != nil || unpublished != len(written) {
-			t.Fatalf("control: events.published_at is null on %d rows, want all %d: %v", unpublished, len(written), err)
 		}
 	}
 	publishThrough(written[1].ID)
@@ -40,89 +35,51 @@ func TestAnEventPublishedInItsStateRowAloneIsNotOwed(t *testing.T) {
 	requireOldestOwed(t, deps, "with every event published", nil)
 }
 
-func TestAnEventWithoutAStateRowIsOwedByItsOwnColumns(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", new("session:s1"))
-	written := messagesOn(t, database, "T-1", 4)
-	published, pending, reached, seeded := written[0].ID, written[1].ID, written[2], written[3].ID
-	for _, change := range []struct {
-		sql  string
-		args []any
-	}{
-		{`update events set published_at = now() where id = $1`, []any{published}},
-		{`update events set payload = payload || '{"pending":true}' where id = $1`, []any{pending}},
-		{`update events set published_destinations = $2 where id = $1`, []any{reached.ID,
-			[]string{"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", "message.created")}}},
-	} {
-		if _, err := database.Pool.Exec(t.Context(), change.sql, change.args...); err != nil {
-			t.Fatalf("%s: %v", change.sql, err)
-		}
-	}
-	leaveDeliveryRowsUnseeded(t, database, []int64{published, pending, reached.ID})
-	var stored []int64
-	if err := database.Pool.QueryRow(t.Context(), `select array_agg(id order by id) from event_delivery_state`).Scan(&stored); err != nil || len(stored) != 1 || stored[0] != seeded {
-		t.Fatalf("control: the events with a state row are %v, want %d alone: %v", stored, seeded, err)
-	}
-	deps := withHeldRoles(Deps{Store: database})
-	requireUnsent(t, deps, "before the rollout reaches the first three events", map[string]int64{sendOwnerTopic: 1, sendSession: 2})
-	requireOldestOwed(t, deps, "before the rollout reaches the first three events", &Owed{
-		EventID: reached.ID, Owner: "T-1", Since: reached.CreatedAt,
-		Destinations: []OwedDestination{{Kind: sendSession, Key: contracts.LegacyAgentSubject("s1")}},
-	})
-}
-
 func TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows(t *testing.T) {
 	t.Parallel()
 	const queued = 40
-	eventWalk := eventRowsSQL(`(
+	historyWalk := eventRowsSQL(`(
 		select id, created_at, true as due, next_attempt_at, array[id] as candidates, 1 as window_size
-		from events where published_at is null and (payload ->> 'pending') is distinct from 'true'
+		from event_delivery where published_at is null and (payload ->> 'pending') is distinct from 'true'
 		order by created_at, id
 	)`, "$1", protectionUnread) + " order by r.created_at, r.id"
-	for _, mode := range deliveryWriteModes() {
-		for _, history := range []int{1000, 10000} {
-			t.Run(fmt.Sprintf("%s after %d published events", mode, history), func(t *testing.T) {
-				t.Parallel()
-				database := seedOwedAmongHistory(t, mode, history, queued)
-				for _, planMode := range explaintest.PlanCacheModes {
-					explain := func(query string) json.RawMessage {
-						return explaintest.ExplainBuffered(t, t.Context(), database.Pool,
-							explaintest.Statement{SQL: query, Args: []any{model.RecordEventTypes}}, planMode, "json")
-					}
-					requireOwedLookups(t, explain(owedEventsSQL), "the read of the oldest under "+planMode, queued)
-					requireOwedLookups(t, explain(owedCountSQL), "the count under "+planMode, queued)
-					if mode != "state-only" {
-						continue
-					}
-					read := 0.0
-					plan := explain(eventWalk)
-					for _, scan := range explaintest.ScanReads(t, plan) {
-						if scan.Relation == "events" {
-							read += scan.RowsRead
-						}
-					}
-					if read < float64(history) {
-						t.Errorf("control: under %s a read judged by events.published_at read %.0f events, want all %d of the history:\n%s", planMode, read, history, plan)
+	for _, history := range []int{1000, 10000} {
+		t.Run(fmt.Sprintf("after %d published events", history), func(t *testing.T) {
+			t.Parallel()
+			database := seedOwedAmongHistory(t, history, queued)
+			for _, planMode := range explaintest.PlanCacheModes {
+				explain := func(query string) json.RawMessage {
+					return explaintest.ExplainBuffered(t, t.Context(), database.Pool,
+						explaintest.Statement{SQL: query, Args: []any{model.RecordEventTypes}}, planMode, "json")
+				}
+				requireOwedLookups(t, explain(owedEventsSQL), "the read of the oldest under "+planMode, queued)
+				requireOwedLookups(t, explain(owedCountSQL), "the count under "+planMode, queued)
+				read := 0.0
+				plan := explain(historyWalk)
+				for _, scan := range explaintest.ScanReads(t, plan) {
+					if scan.Relation == "events" || scan.Relation == "event_delivery_state" {
+						read += scan.RowsRead
 					}
 				}
-			})
-		}
+				if read < float64(history) {
+					t.Errorf("control: under %s a read that leaves the queue out read %.0f rows of events and their state, want the %d events of the history:\n%s", planMode, read, history, plan)
+				}
+			}
+		})
 	}
 }
 
-func seedOwedAmongHistory(t *testing.T, mode string, history, queued int) *store.Store {
+func seedOwedAmongHistory(t *testing.T, history, queued int) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
-	deliveryWriteActivate(t, database, mode)
 	seedIssue(t, database, "T-1", nil)
 	for _, step := range []struct {
 		sql  string
 		args []any
 	}{
-		{`insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-			select 'T-1', n, 'workflow.task.changed', '{"kind":"system","id":"history"}', '{}', false, case when $2::boolean then now() end
-			from generate_series(1, $1::int) n`, []any{history, mode != "state-only"}},
+		{`insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'T-1', n, 'workflow.task.changed', '{"kind":"system","id":"history"}', '{}', false
+			from generate_series(1, $1::int) n`, []any{history}},
 		{`update event_delivery_state set published_at = now() where published_at is null`, nil},
 		{`insert into events (issue_key, seq, type, actor, payload, notify)
 			select 'T-1', $1::int + n, 'issue.updated', '{"kind":"system","id":"queued"}', '{}', false

@@ -48,6 +48,7 @@ export interface Inherited {
   readonly isGivenAgain: boolean;
   /** @internal Fan-out has passed each handover on the way, so nothing more comes into this mailbox. */
   readonly isPassed: boolean;
+  readonly takenAt: number;
   /** @internal Until then the reader's own mail waits for what is still to come here. */
   readonly awaitedUntil: number;
 }
@@ -103,6 +104,7 @@ export function inheritedBy(state: ServiceState, reader: string, now: number): I
         hasGaps: record.gaps.length > 0,
         isGivenAgain: isAnyGiven(record),
         isPassed,
+        takenAt,
         awaitedUntil: takenAt + INHERITED_WAIT_MS,
       },
     ];

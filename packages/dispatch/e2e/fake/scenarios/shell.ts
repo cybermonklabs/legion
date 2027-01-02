@@ -1,13 +1,10 @@
-/** The shell and the Inbox: a person with two projects and three agent questions they answered,
- *  two with replies they have not read. Times are minutes before the scenario starts, so the
- *  page reads them as recent. */
-
-import type { Actor } from "../../../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
+import { issueEndpoints } from "../endpoints/issues";
 import { searchResults } from "../endpoints/search";
 import { shellEndpoints } from "../endpoints/shell";
-import { threadEndpoints, threadReadMark } from "../endpoints/threads";
-import { agentSession, askThread, person, project, world } from "../world";
+import { askReply, threadEndpoints, threadReadMark } from "../endpoints/threads";
+import { agentSession, askThread, type Issue, person, project, world } from "../world";
 import type { Scenario } from "./scenario";
 
 const RELEASE = agentSession({
@@ -27,6 +24,36 @@ const REVIEW = agentSession({
   title: "Review bot",
 });
 
+const LEASE_HANDOVER: Issue = {
+  key: "CORE-12",
+  project: "CORE",
+  spec: {
+    id: "019a2c01-0000-7000-8000-00000000d012",
+    text: "# Lease handover\n\n- [x] Hand the lease over on restart\n- [ ] Ship it\n",
+  },
+  title: "Lease handover",
+};
+
+const MIRROR_RESTART: Issue = {
+  key: "INFRA-7",
+  project: "INFRA",
+  spec: {
+    id: "019a2c01-0000-7000-8000-00000000e007",
+    text: "# Mirror restart\n\n- [ ] Restart the mirror after it syncs\n",
+  },
+  title: "Mirror restart",
+};
+
+const SEARCH_TIMEOUT: Issue = {
+  key: "CORE-9",
+  project: "CORE",
+  spec: {
+    id: "019a2c01-0000-7000-8000-00000000d009",
+    text: "# Search timeout notice\n\n- [x] Say that the search timed out\n",
+  },
+  title: "Search timeout notice",
+};
+
 function from(session: typeof RELEASE): Actor {
   return { id: session.session_id, kind: "session" };
 }
@@ -44,6 +71,8 @@ export function shellScenario(): Scenario {
       ...shellEndpoints,
       ...threadEndpoints,
       threadReadMark,
+      askReply,
+      ...issueEndpoints,
       ...agentEndpoints,
       agentStates,
       searchResults,
@@ -52,6 +81,7 @@ export function shellScenario(): Scenario {
     world: world({
       agentSessions: [RELEASE, REVIEW],
       at: new Date(now).toISOString(),
+      issues: [LEASE_HANDOVER, MIRROR_RESTART, SEARCH_TIMEOUT],
       projects: [project({ key: "CORE", name: "Core" }), project({ key: "INFRA", name: "Infra" })],
       signedInAs: alice,
       threads: [
@@ -60,7 +90,7 @@ export function shellScenario(): Scenario {
           at: minutesAgo(now, 40),
           author: from(RELEASE),
           id: "019a2c01-0000-7000-8000-000000000101",
-          issue: { key: "CORE-12", project: "CORE", title: "Lease handover" },
+          issue: LEASE_HANDOVER,
           options: ["Ship", "Hold"],
           question: "The lease handover passed its checks. Ship it to the merge queue now?",
           readThrough: 0,
@@ -73,7 +103,7 @@ export function shellScenario(): Scenario {
           at: minutesAgo(now, 90),
           author: from(REVIEW),
           id: "019a2c01-0000-7000-8000-000000000102",
-          issue: { key: "INFRA-7", project: "INFRA", title: "Mirror restart" },
+          issue: MIRROR_RESTART,
           options: ["Wait", "Restart"],
           question: "Wait for the mirror restart, or restart it now?",
           readThrough: 1,
@@ -87,7 +117,7 @@ export function shellScenario(): Scenario {
           at: minutesAgo(now, 150),
           author: from(RELEASE),
           id: "019a2c01-0000-7000-8000-000000000103",
-          issue: { key: "CORE-9", project: "CORE", title: "Search timeout notice" },
+          issue: SEARCH_TIMEOUT,
           options: ["Say it timed out", "Say it is still counting"],
           question: "Which wording should the search timeout notice use?",
           readThrough: 0,

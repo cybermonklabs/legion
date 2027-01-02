@@ -990,6 +990,210 @@ esac
         self.assertEqual(row["evidence"], "UNVERIFIED")
         self.assertEqual((self.output / row["report"]).read_text(), skipped)
 
+    def service_graph(self, args, inner=LABEL + "_inner", *, timed=True, runner_src="//bazel/go:service-test-run.sh",
+                      wrapped=None, guest_tagged=True, runner_holds_inner=True, public_holds_inner=True, script=None):
+        service, runner, guest = "//example:service", "//example:runner", "//sim:guest"
+
+        def rule(name, kind, **attributes):
+            def attribute(key, value):
+                if isinstance(value, dict):
+                    return {"name": key, "stringDictValue": [{"key": k, "value": v} for k, v in value.items()]}
+                return {"name": key, ("stringValue" if isinstance(value, str) else "stringListValue"): value}
+
+            return json.dumps({"type": "RULE", "rule": {"name": name, "ruleClass": kind, "attribute": [
+                attribute(key, value) for key, value in attributes.items()
+            ]}})
+
+        runner_data = [guest, "//bazel/go:wrapper.sh"]
+        if runner_holds_inner:
+            runner_data.append(inner)
+        if runner_src == "//bazel/tools:with-tools.sh":
+            runner_data.append(script or "//packages/envoy/scripts:dispatch-build-test.sh")
+        public_data = [guest, inner] if public_holds_inner else [guest]
+        env = {"env": {"LEGION_WRAPPED_TEST": wrapped}} if wrapped is not None else {}
+        if timed:
+            services = [
+                rule(LABEL, "timed_service_test", service=service, args=args, data=[service, *public_data]),
+                rule(service, "service_test_binary", test=runner, data=[guest, inner], **env),
+            ]
+        else:
+            services = [rule(LABEL, "service_test", test=runner, args=args, data=public_data, **env)]
+        return "\n".join([
+            *services,
+            rule(runner, "sh_binary", srcs=[runner_src], data=runner_data),
+            rule(guest, "go_test_binary", tags=["ci-inner"] if guest_tagged else []),
+            rule(inner, "go_test_binary", tags=["ci-inner"]),
+        ])
+
+    def test_run_requests_service_and_runner_and_records_only_the_named_producer(self):
+        inner = LABEL + "_inner"
+        provider = json.dumps({"label": inner, "archives": [
+            {"label": inner, "name": "proof_test_inner", "importpath": "example.com/proof"},
+        ]})
+        path = self.fake_tool("bazel", r"""
+case "$1" in
+  query)
+    attrs=
+    for option do
+      case "$option" in
+        --output=label_kind) printf '%s rule //example:proof_test\n' "$KIND"; exit 0 ;;
+        --proto:output_rule_attrs=*) attrs=",${option#*=}," ;;
+      esac
+      expression=$option
+    done
+    for attribute in args service test srcs env data tags; do
+      case "$attrs" in *",$attribute,"*) ;; *) exit 2 ;; esac
+    done
+    for operator in 'labels(data,' 'labels(service,' 'labels(test, $services)'; do
+      case "$expression" in *"$operator"*) ;; *) exit 2 ;; esac
+    done
+    echo "$GRAPH" ;;
+  cquery)
+    for option do last=$option; done
+    [ "$last" = 'set(//example:proof_test_inner)' ] || exit 3
+    echo "$PROVIDER" ;;
+  info) printf 'bazel-testlogs: %s/testlogs\nexecution_root: %s\n' "$PWD" "$PWD" ;;
+  test) exit 7 ;;
+  *) exit 99 ;;
+esac
+""")
+        executable = "$(rootpath :proof_test_inner)"
+        for kind, args in (
+            ("service_test", [executable]),
+            ("timed_service_test", ["60", "$(rootpath :service)", executable]),
+        ):
+            with self.subTest(kind=kind):
+                self.output = self.root / kind
+                self.prepare(evidence="go-cases")
+                graph = self.service_graph(args, timed=kind == "timed_service_test")
+                with patch.dict(os.environ, PATH=path, KIND=kind, GRAPH=graph, PROVIDER=provider):
+                    result = self.command_line("run", "--tested-checkout", self.tested, "--output", self.output,
+                                               succeeds=False)
+                self.assertIn("bazel test exited 7", result.stderr)
+                saved = json.loads((self.output / "go-producers.json").read_text())
+                self.assertEqual(saved[LABEL], {"kind": kind, "native": inner, "importpath": "example.com/proof"})
+
+    def test_old_service_graph_without_runner_requires_fresh_evidence(self):
+        args = ["60", "$(rootpath :service)", "$(rootpath :proof_test_inner)"]
+        graph = self.service_graph(args, guest_tagged=False)
+        old_graph = "\n".join(line for line in graph.splitlines() if json.loads(line)["rule"]["ruleClass"] != "sh_binary")
+        (self.root / "go-producers-query.jsonl").write_text(old_graph)
+        with self.assertRaisesRegex(ValueError, "missing declared service runner.*rerun.*refresh"):
+            TEST_TARGET.go_graph(self.root, [LABEL])
+
+    def test_service_rejects_a_guest_launcher_or_missing_executable(self):
+        executable = "$(rootpath :proof_test_inner)"
+        for launcher, words, problem in (
+            ("guest", [executable], "invalid timed service launcher"),
+            ("service", [], "no unambiguous"),
+            ("service", ["--", executable], "no unambiguous"),
+        ):
+            args = ["60", f"$(rootpath :{launcher})", "--shard", "0", "2", *words]
+            graph = self.service_graph(args, runner_src="//bazel/go:wrapper.sh", guest_tagged=False)
+            (self.root / "go-producers-query.jsonl").write_text(graph)
+            with self.subTest(launcher=launcher, words=words), self.assertRaisesRegex(ValueError, problem):
+                TEST_TARGET.go_graph(self.root, [LABEL])
+
+    def test_service_producer_must_be_in_the_runners_direct_data(self):
+        args = ["60", "$(rootpath :service)", "$(rootpath :proof_test_inner)"]
+        graph = self.service_graph(args, runner_holds_inner=False)
+        (self.root / "go-producers-query.jsonl").write_text(graph)
+        with self.assertRaisesRegex(ValueError, "runner does not directly hold"):
+            TEST_TARGET.go_graph(self.root, [LABEL])
+
+    def test_service_producer_must_be_in_the_public_targets_direct_data(self):
+        args = ["60", "$(rootpath :service)", "$(rootpath :proof_test_inner)"]
+        graph = self.service_graph(args, guest_tagged=False, public_holds_inner=False)
+        (self.root / "go-producers-query.jsonl").write_text(graph)
+        with self.assertRaisesRegex(ValueError, "no unambiguous"):
+            TEST_TARGET.go_graph(self.root, [LABEL])
+
+    def test_legacy_service_rejects_an_invalid_tagged_executable_and_accepts_go_flags(self):
+        prefix = ["60", "$(rootpath :service)"]
+        graph = self.service_graph(
+            [*prefix, "--tagged", "$(rootpath //tools/tagged-tests)", "smoke", "example",
+             "not-a-label", "$(rootpath :proof_test_inner)"], runner_src="//example:legacy.sh", guest_tagged=False,
+        )
+        query = self.root / "go-producers-query.jsonl"
+        query.write_text(graph)
+        with self.assertRaisesRegex(ValueError, "no unambiguous"):
+            TEST_TARGET.go_graph(self.root, [LABEL])
+        query.write_text(self.service_graph([*prefix, "-test.run", "^TestA$$"], runner_src="//example:legacy.sh",
+                                            guest_tagged=False))
+        self.assertEqual(TEST_TARGET.go_graph(self.root, [LABEL])[LABEL]["native"], LABEL + "_inner")
+
+    def test_service_guest_is_not_the_go_producer(self):
+        for executable, expected in (
+            ("$(rootpath proof_test_inner)", LABEL + "_inner"),
+            ("$(rootpath :proof_test_inner)", LABEL + "_inner"),
+            ("'$(rlocationpath :proof_test_inner)'", LABEL + "_inner"),
+            ("$(rootpath //example)", "//example:example"),
+            ("./$(rootpath @//example:proof_test_inner)", LABEL + "_inner"),
+            ("--test TestA $(rootpath :proof_test_inner)", None),
+            ("missing", None),
+        ):
+            inner = expected or LABEL + "_inner"
+            args = ["60", "$(rootpath :service)", "--shard 0 2", executable, "-guest", "$(rootpath //sim:guest)"]
+            (self.root / "go-producers-query.jsonl").write_text(self.service_graph(args, inner))
+            with self.subTest(executable=executable):
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "no unambiguous"):
+                        TEST_TARGET.go_graph(self.root, [LABEL])
+                else:
+                    self.assertEqual(TEST_TARGET.go_graph(self.root, [LABEL])[LABEL]["native"], expected)
+
+    def test_dispatch_service_uses_its_own_option_grammar(self):
+        prefix = ["60", "$(rootpath :service)", "--wrapper", "$(rootpath //bazel/go:wrapper.sh)"]
+        executable = "$(rootpath :proof_test_inner)"
+        for words, expected in (
+            (["--test", "TestA", "--", executable], LABEL + "_inner"),
+            (["--shard", "0", "2", executable], None),
+        ):
+            args = [*prefix, *words]
+            graph = self.service_graph(args, runner_src="//packages/envoy/scripts:dispatch-build-test.sh")
+            (self.root / "go-producers-query.jsonl").write_text(graph)
+            with self.subTest(words=words):
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "no unambiguous"):
+                        TEST_TARGET.go_graph(self.root, [LABEL])
+                else:
+                    self.assertEqual(TEST_TARGET.go_graph(self.root, [LABEL])[LABEL]["native"], expected)
+
+    def test_dispatch_requires_the_go_wrapper_operand(self):
+        args = ["60", "$(rootpath :service)", "--wrapper", "$(rootpath //sim:guest)",
+                "$(rootpath :proof_test_inner)"]
+        graph = self.service_graph(args, runner_src="//packages/envoy/scripts:dispatch-build-test.sh")
+        (self.root / "go-producers-query.jsonl").write_text(graph)
+        with self.assertRaisesRegex(ValueError, "no unambiguous"):
+            TEST_TARGET.go_graph(self.root, [LABEL])
+
+    def test_tools_service_reads_the_exact_wrapped_script_from_the_service_environment(self):
+        args = ["60", "$(rootpath :service)", "--wrapper", "$(rootpath //bazel/go:wrapper.sh)",
+                "--test", "TestA", "--", "$(rootpath :proof_test_inner)"]
+        query = self.root / "go-producers-query.jsonl"
+        runner_src = "//bazel/tools:with-tools.sh"
+        query.write_text(self.service_graph(args, runner_src=runner_src,
+                                            wrapped="$(rlocationpath //packages/envoy/scripts:dispatch-build-test.sh)"))
+        self.assertEqual(TEST_TARGET.go_graph(self.root, [LABEL])[LABEL]["native"], LABEL + "_inner")
+        query.write_text(self.service_graph(args, runner_src=runner_src, guest_tagged=False,
+                                            wrapped="$(rlocationpath :dispatch-build-test.sh)"))
+        with self.assertRaisesRegex(ValueError, "no unambiguous"):
+            TEST_TARGET.go_graph(self.root, [LABEL])
+
+    def test_custom_service_script_has_one_go_producer(self):
+        query = self.root / "go-producers-query.jsonl"
+        args = ["60", "$(rootpath :service)", "TestIssueCreateClientsLive"]
+        for script in ("//example:issue-create.sh", "//example:step-models-chain-run.sh", "//bazel/sh:checkout.sh"):
+            for guest in (False, True):
+                graph = self.service_graph(args, runner_src="//bazel/tools:with-tools.sh", guest_tagged=guest,
+                                           wrapped=f"$(rlocationpath {script})", script=script)
+                query.write_text(graph)
+                if guest:
+                    with self.assertRaisesRegex(ValueError, "no unambiguous"):
+                        TEST_TARGET.go_graph(self.root, [LABEL])
+                else:
+                    self.assertEqual(TEST_TARGET.go_graph(self.root, [LABEL])[LABEL]["native"], LABEL + "_inner")
+
     def test_go_report_refusal_names_the_observed_problem(self):
         fixtures = self.root
         skips = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'

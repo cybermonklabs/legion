@@ -48,7 +48,7 @@ func (d ValidDocument) validateChanged(out *Node) error {
 	if d.schema != active.Load() {
 		return out.Validate()
 	}
-	first, end := changedBlocks(d.doc.Children, out.Children)
+	first, end := ChangedBlocks(d.doc.Children, out.Children)
 	for _, block := range out.Children[first:end] {
 		if err := validateNode(block, 1); err != nil {
 			return err
@@ -67,7 +67,9 @@ func (d ValidDocument) validateChangedTransform(out *Node) error {
 	return refuseUncreatable(out.Children, func() *Node { return d.doc })
 }
 
-func changedBlocks(before, after []*Node) (first, end int) {
+// ChangedBlocks is the stretch of after that before does not hold: what stands outside of it is the
+// same node in both, at the start or at the end.
+func ChangedBlocks(before, after []*Node) (first, end int) {
 	shared := min(len(before), len(after))
 	for first < shared && after[first] == before[first] {
 		first++

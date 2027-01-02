@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -81,12 +82,7 @@ func NewNearCopyCheckRow(id, project string, actor model.Actor, title, spec, par
 	}
 }
 
-const nearCopyCheckInsert = `
-	insert into near_copy_checks
-		(id, project_key, actor_kind, actor_id, outcome, reason, force, title, spec, spec_sha256,
-		 parent_key, issue_key, candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage)
-	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
-	on conflict (id) do update
+const nearCopyCheckInsert = issues.InsertNearCopyCheck + `update
 	   set outcome = excluded.outcome, reason = excluded.reason, spec = excluded.spec,
 	       issue_key = excluded.issue_key, candidates = excluded.candidates,
 	       read_ms = excluded.read_ms, read_stage = excluded.read_stage
@@ -111,10 +107,8 @@ func (s *Server) WriteNearCopyCheck(ctx context.Context, q core.Queryer, row Nea
 	}
 	var written string
 	err := q.QueryRow(ctx, nearCopyCheckInsert,
-		row.id, row.project, row.actor.Kind, row.actor.ID, check.Outcome, searchkit.NullableText(check.Reason),
-		check.Force, row.title, spec, row.specSHA256, searchkit.NullableText(row.parent),
-		searchkit.NullableText(row.Issue), row.candidates, duplicateRefuseScore, duplicateNudgeScore,
-		searchkit.NullableText(s.Deps.BuildCommit), check.ReadMS, searchkit.NullableText(check.ReadStage),
+		row.id, "issue", row.project, row.actor.Kind, row.actor.ID, check.Outcome, check.Reason, check.Force, row.title, spec, row.specSHA256,
+		row.parent, row.Issue, row.candidates, duplicateRefuseScore, duplicateNudgeScore, s.Deps.BuildCommit, check.ReadMS, check.ReadStage, "{}",
 	).Scan(&written)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err

@@ -106,7 +106,8 @@ async function executeWrite(
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
     if (
       check !== undefined &&
-      target.pathname === "/api/v1/projects/DSP/related" &&
+      `${target.pathname}${target.search}` ===
+        "/api/v2/projects/DSP/related-searches?include=other_projects" &&
       method === "POST"
     ) {
       check.asked.push(body);
@@ -116,7 +117,7 @@ async function executeWrite(
     if (text !== undefined) return text;
 
     const issueRead =
-      method === "GET" ? /^\/api\/v1\/issues\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
+      method === "GET" ? /^\/api\/v2\/issues\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
     const chained = issueRead === undefined ? undefined : chain[issueRead];
     if (chained === "refused") {
       return response({ code: "FORBIDDEN", message: "not this credential's project" }, 403);
@@ -247,6 +248,9 @@ async function executeWrite(
         )
       );
     }
+    if (target.searchParams.has("dry_run")) {
+      return response({ id: body.comparison, outcome: "passed" });
+    }
     if (target.pathname === "/api/v2/issues/DSP-42/asks" && method === "POST") {
       return response(
         withAdvice(
@@ -274,7 +278,7 @@ async function executeWrite(
         )
       );
     }
-    if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
+    if (target.pathname === "/api/v2/issues/DSP-42" && method === "GET") {
       return response({
         key: "DSP-42",
         title: "Original title",
@@ -296,7 +300,7 @@ async function executeWrite(
         ],
       });
     }
-    if (target.pathname === "/api/v1/artifacts/artifact-42/edits" && method === "POST") {
+    if (target.pathname === "/api/v2/artifacts/artifact-42/edits" && method === "POST") {
       return response(withAdvice({ applied: 1, version: null, token: "sha256:edited" }, advice));
     }
     if (target.pathname === "/api/v2/issues/DSP-42" && method === "PATCH") {
@@ -609,7 +613,7 @@ describe("Dispatch write advice", () => {
       legionChain
     );
 
-    expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
+    expect(requestPaths).not.toContain("/api/v2/issues/DSP-42");
   });
 
   test("takes Dispatch's legion_managed_status in place of reading the chain", async () => {
@@ -626,7 +630,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).not.toContain("no human response");
-    expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
+    expect(requestPaths).not.toContain("/api/v2/issues/DSP-42");
   });
 
   test("renders the triage pointer once per issue per process", async () => {
@@ -1535,7 +1539,7 @@ describe("a document write that superseded a person's approval", () => {
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
         const text = textRead(target, method);
         if (text !== undefined) return text;
-        if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
+        if (target.pathname === "/api/v2/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",
             title: "Original title",
@@ -1567,7 +1571,7 @@ describe("a document write that superseded a person's approval", () => {
         if (target.pathname === "/api/v2/issues/DSP-42/artifacts" && method === "POST") {
           return response(withAdvice({ artifact: plan, version: { number: 2 } }, staled));
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-43/edits" && method === "POST") {
+        if (target.pathname === "/api/v2/artifacts/artifact-43/edits" && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
@@ -1655,7 +1659,7 @@ describe("a document write that superseded a person's approval", () => {
         const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
         const text = textRead(target, method);
         if (text !== undefined) return text;
-        if (target.pathname === "/api/v1/issues/DSP-42" && method === "GET") {
+        if (target.pathname === "/api/v2/issues/DSP-42" && method === "GET") {
           return response({
             key: "DSP-42",
             title: "Original title",
@@ -1720,7 +1724,7 @@ describe("a document write that superseded a person's approval", () => {
         ) {
           return response(withAdvice({ artifact: document, version: { number: 2 } }, staled));
         }
-        if (target.pathname === `/api/v1/artifacts/${document.id}/edits` && method === "POST") {
+        if (target.pathname === `/api/v2/artifacts/${document.id}/edits` && method === "POST") {
           return response(
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
@@ -1997,7 +2001,7 @@ describe("dispatch_related", () => {
       const target = new URL(String(url));
       requests.push({
         method: init?.method ?? "GET",
-        path: target.pathname,
+        path: `${target.pathname}${target.search}`,
         body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
       });
       return response(answer);
@@ -2037,7 +2041,7 @@ describe("dispatch_related", () => {
     expect(requests).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects/DSP/related",
+        path: "/api/v2/projects/DSP/related-searches?include=other_projects",
         body: {
           title: "Retry failed webhook deliveries",
           text: "Back off exponentially.",

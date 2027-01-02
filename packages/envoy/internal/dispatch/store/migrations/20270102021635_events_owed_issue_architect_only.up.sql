@@ -8,6 +8,7 @@
 --
 -- Until the background job has built it (store/background-index-builds.md) the claim reads each event it weighs by events_pkey and
 -- checks owed_keys on the row. A concurrent build waits for no ordinary read or write.
-create index concurrently if not exists events_owed_issue_architect_only
-    on public.events (id)
-    where owed_keys = array['issue-architect'];
+--
+-- The delivery columns of events moved to event_delivery_state (20270101230812_events_delivery_columns_gone), so the index is
+-- on that table, whose id is the event's id.
+create index concurrently if not exists event_delivery_state_owed_issue_architect_only on public.event_delivery_state (id) where owed_keys = array['issue-architect'];

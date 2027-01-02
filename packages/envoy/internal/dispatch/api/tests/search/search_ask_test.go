@@ -65,7 +65,7 @@ func retractSearchAsk(t *testing.T, database *store.Store, id string) {
 		Kind: "retracted", Reason: "removed from the document in version 3",
 		Actor: model.Actor{Kind: "system", ID: "document-settlement"}, At: time.Now().UTC(),
 	}
-	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
+	retracted := asks.Change{State: asks.StateResolved, Resolution: &retraction}
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, id, retracted)
 }
@@ -415,7 +415,7 @@ func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 		w, hook := world(t)
 		edit := func(markdown string) {
 			t.Helper()
-			if edited := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+			if edited := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 			}, "alice"); edited.Code != http.StatusOK {
 				t.Fatalf("edit the document: status=%d body=%s", edited.Code, edited.Body.String())
@@ -438,12 +438,13 @@ func TestTheReadsAfterAPageSeeTheSnapshotOfTheirAccess(t *testing.T) {
 
 // A search at a past time reads its page in the snapshot that its reader's access was read in, and so
 // does its second connection. So a reader who loses a project right after that read is told nothing of
-// what is written there next. Bob's search at a time when VAULT held two comments, and a message that
-// only its meaning finds, has read that he may read VAULT when alice makes it private and then deletes
-// all but one comment: his page holds each one, the answer to a reader of VAULT as it stood. Alice's
+// what is written there next. Bob's search at a time when VAULT held two comments, and an ask that only
+// its meaning finds, has read that he may read VAULT when alice makes it private, deletes one comment
+// and rewords the ask: his page holds each one, the answer to a reader of VAULT as it stood. Alice's
 // search at the same time, after it, holds the comment that is left, the control: the page read a moment
-// later is another page. On two connections the first one waits until the second has compared every
-// vector and planned the page, so a snapshot of the second connection's own misses the message.
+// later is another page, since no vector of the ask's text then is kept. On two connections the first one
+// waits until the second has compared every vector and planned the page, so a snapshot of the second
+// connection's own misses the ask.
 func TestAPastTimeSearchReadsItsPageInTheSnapshotOfItsAccess(t *testing.T) {
 	t.Parallel()
 	for name, search := range map[string]struct {
@@ -471,8 +472,8 @@ func pastTimeSearchHoldsItsSnapshot(t *testing.T, query url.Values, beside bool)
 	testserver.SeedMember(t, w.database, (*api.ServerDepsForTest(w.served)), "bob", "full", "")
 	kept := apitest.SearchComment(t, w.handler, w.issue, "alice", "The bezel is brass.")
 	deleted := apitest.SearchComment(t, w.handler, w.issue, "alice", "The bezel is steel.")
-	near := w.Message(t, "The rim is gilt.")
-	w.embedPost(t, "message", near, apitest.AngledVector(0.9, 2))
+	near := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the rim gilt?")
+	apitest.EmbedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+near, apitest.AngledVector(0.9, 2))
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
@@ -512,7 +513,7 @@ func pastTimeSearchHoldsItsSnapshot(t *testing.T, query url.Values, beside bool)
 		hook.Act = func() {
 			testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(w.served)))
 			apitest.DeleteThreadComment(t, w.handler, deleted, "alice")
-			apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/messages/"+near, nil, "alice")
+			apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+near, map[string]any{"question": "Is the rim silvered?"}, "alice")
 			written = true
 		}
 		hook.Armed.Store(true)
@@ -536,7 +537,7 @@ func pastTimeSearchHoldsItsSnapshot(t *testing.T, query url.Values, beside bool)
 	}
 	after := w.searchAtAs(t, query, cut, "alice")
 	if ids := found(after); !slices.Equal(ids, []string{kept}) || after.Total != 1 {
-		t.Errorf("control: alice's page after the deletes holds %v and counts %d, want %s alone and 1", ids, after.Total, kept)
+		t.Errorf("control: alice's page after those writes holds %v and counts %d, want %s alone and 1", ids, after.Total, kept)
 	}
 	testserver.AwaitBackgroundWrites(t, w.served)
 	took := testserver.SearchRecordsWhere(t, w.database, "steps @> $1::jsonb", `[{"name":"second_connection","outcome":"ok"}]`)

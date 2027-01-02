@@ -122,7 +122,7 @@ test("a card that Codex's queue holds at a kill is not given to Codex again by t
 test("a side question that the relay has asked when the path moves is asked once and answered once", async () => {
   const run = open(THREAD, { signsIn: true })
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: { ...NATIVE, path: "legacy" } })
+  await run.start(journal, { native: { path: "legacy" } })
   const question = run.person(SEND, "which file?", { mode: "btw", issuedAt: Date.now() })
   const letAnswer = run.holdSideQuestions()
   run.send(question)

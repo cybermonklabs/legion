@@ -13,7 +13,7 @@ const lossWriter = "fanout_loss"
 // ReadSign reads the slice's note of a loss sign from the bucket leader and returns its revision.
 func (s *State) ReadSign(ctx context.Context, slice int) (native.FanoutSign, uint64, error) {
 	key, err := native.FanoutSignKey(slice)
-	return readKey(ctx, s, key, err, native.DecodeFanoutSign)
+	return readKey(ctx, s.entry, key, err, native.DecodeFanoutSign)
 }
 
 // WriteSign notes a loss sign under the slice's answered owner claim.
@@ -50,7 +50,7 @@ func (s *State) DeleteSign(ctx context.Context, slice int, revision uint64) (Ans
 // from the bucket leader and returns its revision.
 func (s *State) ReadLoss(ctx context.Context, store string) (native.FanoutLoss, uint64, error) {
 	key, err := native.FanoutLossKey(store)
-	return readKey(ctx, s, key, err, native.DecodeFanoutLoss)
+	return readKey(ctx, s.entry, key, err, native.DecodeFanoutLoss)
 }
 
 // WriteLoss replaces store's loss value on its read revision. Revision zero is the first write, which goes

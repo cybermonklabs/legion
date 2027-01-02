@@ -40,10 +40,9 @@ func TestAWriteOpenedInItsTurnCommitsUnderItsRequestsBlockSchema(t *testing.T) {
 		}},
 		{name: "after a load", loads: 2, open: func(ctx context.Context, server *core.Server, opening opening) (pgx.Tx, error) {
 			return server.BeginInTurnLoading(ctx, store.TurnLoad{
-				Owner:  owner,
-				Key:    "fenced opening",
-				Needed: func() bool { return true },
-				Load:   func(context.Context) error { loads++; return nil },
+				Owner: owner,
+				Key:   "fenced opening",
+				Load:  func(context.Context) error { loads++; return nil },
 			}, opening)
 		}},
 	} {

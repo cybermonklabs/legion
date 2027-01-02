@@ -74,6 +74,12 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 		{"agent named answer", "ask.answered", agent, false, answeredPayload(model.Ask{ID: followedAsk}, "role:"+feedRole), 1},
 		{"agent named role and session once", "ask.answered", agent, false, answeredPayload(model.Ask{ID: followedAsk}, "role:"+feedRole, "session:"+feedHolder), 1},
 		{"person thread reply", "comment.created", person, true, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &root}}, 1},
+		{"person reply that names another session than its thread", "comment.created", person, true, model.CommentEventPayload{
+			Comment: model.Comment{ReplyTo: &root}, ReplyTarget: agentTarget,
+		}, 0},
+		{"person reply that takes its thread's target", "comment.created", person, true, model.CommentEventPayload{
+			Comment: model.Comment{ReplyTo: &root}, ReplyTarget: agentTarget, ReplyThreadTarget: agentTarget, InheritedTarget: true,
+		}, 1},
 		{"agent thread reply", "comment.created", agent, false, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &root}}, 1},
 		{"answer to a specific comment", "comment.created", agent, false, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &unrelatedRoot, Answers: &answered}}, 1},
 		{"exact comment reply after unfollow", "comment.created", person, true, model.CommentEventPayload{Comment: model.Comment{ReplyTo: &leftRoot, Answers: &leftAnswer}}, 1},
@@ -114,6 +120,9 @@ func TestDispatchCopiesDistinguishAddressedControllerReplies(t *testing.T) {
 				event = appendEvent(t, rig.database, rig.broker, answer)
 			}
 			if reply, _ := tc.payload.(model.MessageEventPayload); reply.ID == deliveredReply || reply.ID == legacyDeliveredReply {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update messages set target = $2 where id = $1`, reply.ID, controllerTarget); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := rig.database.Pool.Exec(t.Context(), `
 					with receipt as (
 						insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
@@ -454,10 +463,83 @@ func TestAControllerReplyWaitsForTheLegacyWritersPendingAttempt(t *testing.T) {
 	}
 
 	exec(`update message_deliveries set state = 'sent', envelope_id = 'legacy-sent' where message_id = $1`, reply)
-	exec(`update events set next_attempt_at = now() - interval '1 second' where id = $1`, event.ID)
+	exec(`update event_delivery_state set next_attempt_at = now() - interval '1 second' where id = $1`, event.ID)
 	outbox.scan(ctx, unfenced{})
 	if got := recv.receivedNow(t, rig.client); len(got) != 0 || publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatalf("outbox forwarded %v after the legacy receipt, want no extra copy and the event settled", got)
+	}
+}
+
+// TestAMessageReplyReadsItsAttemptOnTheComment: every stored message is a comment with the same id,
+// and this build writes a message's attempts on that comment (#11493). A reply whose attempt at its
+// controller author this build settled on the comment sends no second copy, though the older
+// writer's record of the attempt still says pending. The control leaves the attempt pending past its
+// duplicate window, and the controller gets its copy.
+func TestAMessageReplyReadsItsAttemptOnTheComment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		settled bool
+		copies  int
+	}{
+		{name: "the comment's attempt is delivered", settled: true, copies: 0},
+		{name: "control: the attempt is left pending past its window", settled: false, copies: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			ctx := t.Context()
+			const issue, target = "T-1", "session:" + feedHolder
+			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+			recv := rig.receiver(t, feedHolder)
+			seedIssue(t, rig.database, issue, nil)
+			controller := model.Actor{Kind: "session", ID: feedHolder}
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			parent := seedMessage(t, rig.database, issue, controller, "Can you reply?", nil)
+			reply := seedMessage(t, rig.database, issue, alice, "Yes", &parent)
+			if _, err := rig.database.Pool.Exec(ctx, `update messages set target = $2 where id = $1`, reply, target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
+				values ($1, 1, 'aside', $2, 'pending', '{"kind":"user","id":"alice"}', now() - $3::interval)
+			`, reply, feedHolder, 2*contracts.DeliveryDuplicateWindow); err != nil {
+				t.Fatal(err)
+			}
+			if tc.settled {
+				tx, err := rig.database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(context.Background())
+				if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
+					t.Fatal(err)
+				}
+				settled, err := tx.Exec(ctx, `
+					update comment_deliveries set state = 'sent', envelope_id = 'comment-sent'
+					where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'
+				`, reply, target)
+				if err != nil || settled.RowsAffected() != 1 {
+					t.Fatalf("settle the comment's attempt: %v, %d rows; want the one attempt the older writer stored", err, settled.RowsAffected())
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var state string
+				if err := rig.database.Pool.QueryRow(ctx, `select state from message_deliveries where message_id = $1 and attempt = 1`, reply).Scan(&state); err != nil || state != "pending" {
+					t.Fatalf("the older writer's attempt is %q (%v), want it still pending", state, err)
+				}
+			}
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(issue), Type: "message.answered", Actor: alice,
+				Payload: model.MessageEventPayload{Message: model.Message{ID: reply, InReplyTo: &parent, Target: new(target)}, ThreadTarget: target},
+			})
+			holding(t, rig.deps()).scan(ctx, unfenced{})
+			if got := recv.receivedNow(t, rig.client); len(got) != tc.copies || publishedAt(t, rig.database, event.ID) == nil {
+				t.Fatalf("the controller got %d copies (%v) and the event is published %t, want %d copies and the event settled",
+					len(got), got, publishedAt(t, rig.database, event.ID) != nil, tc.copies)
+			}
+		})
 	}
 }
 
@@ -534,7 +616,7 @@ func TestControllerAnswerRetryKeepsTheOtherAddress(t *testing.T) {
 				Payload: answeredPayload(model.Ask{ID: ask}, "role:"+feedRole, "session:"+feedHolder),
 			})
 			if _, err := rig.database.Pool.Exec(t.Context(), `
-				update events set published_destinations = coalesce($2::text[], '{}'),
+				update event_delivery_state set published_destinations = coalesce($2::text[], '{}'),
 				refused_destinations = coalesce($3::jsonb, '{}'), attempt_count = 1 where id = $1
 			`, answer.ID, tc.delivered, tc.refused); err != nil {
 				t.Fatal(err)

@@ -25,6 +25,7 @@ var (
 	ErrLiveWritePausePoint    = errors.New("unknown live write pause point")
 	ErrLiveWritePauseArmed    = errors.New("a live write pause is already armed for this document and point")
 	ErrLiveWritePauseNotArmed = errors.New("no live write pause is armed for this document and point")
+	ErrCommitAnswerLost       = errors.New("a test hook lost the answer of this commit, which landed")
 )
 
 type LiveWritePausePoint string
@@ -71,6 +72,7 @@ type testHooks struct {
 	holds            map[string]persistenceHold
 	recoveryHolds    map[string]func()
 	pauses           map[livePauseKey]*livePause
+	lostAnswers      map[string]bool
 	socketPauses     map[socketPauseKey]*livePause
 	writePauses      map[writePauseKey]*livePause
 	compactionPauses map[compactionPauseKey]*livePause
@@ -163,6 +165,7 @@ func newTestHooks() *testHooks {
 		holds:            make(map[string]persistenceHold),
 		recoveryHolds:    make(map[string]func()),
 		pauses:           make(map[livePauseKey]*livePause),
+		lostAnswers:      make(map[string]bool),
 		socketPauses:     make(map[socketPauseKey]*livePause),
 		writePauses:      make(map[writePauseKey]*livePause),
 		compactionPauses: make(map[compactionPauseKey]*livePause),
@@ -220,6 +223,16 @@ func (s *Service) HoldRoomLimit(full bool) error {
 	}
 	s.roomSlots.chargeLocked(&s.hooks.roomLimitHeld, held)
 	s.closeOverLimitLocked()
+	return nil
+}
+
+// CloseUnusedAfter runs one pass of the closer of unused documents as of step from now. To that pass
+// every unused document looks as old as step, one used a moment ago too.
+func (s *Service) CloseUnusedAfter(step time.Duration) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.closeIdleRooms(s.roomIdleClock.Now().Add(step))
 	return nil
 }
 
@@ -350,6 +363,52 @@ func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePauseP
 		return false, ErrTestHooksOff
 	}
 	return releasePause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseNotArmed)
+}
+
+// HoldWriterForTest keeps artifactID's writer busy until release, as a write does that has not its
+// document's turn (store.Pool.BeginInTurn).
+func (s *Service) HoldWriterForTest(artifactID string) (release func(), err error) {
+	state := s.lockState(artifactID)
+	defer s.unlockState(artifactID, state)
+	if state.liveWriter != nil {
+		return nil, fmt.Errorf("document %s has a writer already", artifactID)
+	}
+	write := &liveWrite{artifactID: artifactID, state: state, published: make(chan struct{}), done: make(chan struct{})}
+	state.liveWriter = write
+	return sync.OnceFunc(func() { s.finishLiveWrite(write) }), nil
+}
+
+// LoseNextCommitAnswer lets the next commit of a write to artifactID land, and gives the write
+// ErrCommitAnswerLost, as a connection that breaks between the two does.
+func (s *Service) LoseNextCommitAnswer(artifactID string) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lostAnswers[artifactID] = true
+	return nil
+}
+
+func (h *testHooks) loseAnswer(rooms []string, commit func(context.Context) error) func(context.Context) error {
+	if h == nil {
+		return commit
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, room := range rooms {
+		if h.lostAnswers[room] {
+			delete(h.lostAnswers, room)
+			return func(ctx context.Context) error {
+				if err := commit(ctx); err != nil {
+					return err
+				}
+				return ErrCommitAnswerLost
+			}
+		}
+	}
+	return commit
 }
 
 func (h *testHooks) countRoomFailure(artifactID string) {

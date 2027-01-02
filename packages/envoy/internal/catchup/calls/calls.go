@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -60,8 +61,13 @@ type Settings struct {
 	Private *topics.Private
 	// MayFollow holds the patterns of what a program may follow.
 	MayFollow []string
-	Found     func(c lists.Case, session string)
-	Walker    *chains.Walker
+	// Renames are the former names of GitHub's repositories, under which references to CI events can still lie.
+	Renames ghrename.Renames
+	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
+	// stored.
+	SourceCheck bool
+	Found       func(c lists.Case, session string)
+	Walker      *chains.Walker
 	// Copies counts what became of n copies.
 	Copies func(what Fate, n int)
 	// Seen gives what the service's own record and the presence say of a session, and when it was last heard. That is
@@ -87,6 +93,9 @@ const (
 	ReadLater Fate = "read_later"
 )
 
+// ErrBusy means that the session has a call of the same kind under way.
+var ErrBusy = errors.New("calls: the session has a call of the same kind under way")
+
 type Calls struct {
 	settings Settings
 
@@ -94,10 +103,13 @@ type Calls struct {
 	taken  map[takenEntry]int64
 	hidden map[string]hiddenLate
 	asked  map[string]time.Time
+
+	searches, singles sync.Map
+	oneTurn           chan struct{}
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}}
+	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}, oneTurn: make(chan struct{}, 1)}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.
@@ -115,7 +127,8 @@ func (e *Refused) Error() string {
 }
 
 // Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
-// drawn at random between Min and Max, and is shorter for a sign-in that waited behind others.
+// drawn at random between Min and Max. It is shorter for a sign-in that waited behind others, and shortest where the
+// list is being written, since that is soon over.
 func Wait(err error) (after time.Duration, gapsFull bool) {
 	var again *lists.TryAgain
 	if !errors.As(err, &again) {
@@ -123,6 +136,9 @@ func Wait(err error) (after time.Duration, gapsFull bool) {
 	}
 	if again.Crowded {
 		return between(SignInRetryMin, SignInRetryMax), again.GapsFull
+	}
+	if errors.Is(err, lists.ErrBeingWritten) {
+		return between(shortRetryMin, shortRetryMax), again.GapsFull
 	}
 	return between(RetryMin, RetryMax), again.GapsFull
 }

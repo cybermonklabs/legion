@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "mark": {
+      "$ref": "#/components/schemas/CheckInMark"
+    },
+    "next_due_at": {
+      "description": "Null while the check-in is paused or its issue is closed.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "active",
+        "paused"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "state",
+    "next_due_at",
+    "mark"
+  ],
+  "type": "object"
+}

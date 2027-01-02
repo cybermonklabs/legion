@@ -109,7 +109,9 @@ func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
 // ExpiryCandidate is a message whose loss the session is told of. Shown is the delivery at which a relay was about to
 // show the session a message that can have been handed out before. Such a message stands for itself alone. Behind are
 // later messages of the same access facts that are owed too, in the stream's order. Noted says that the record names
-// each such message that the expiry walk has passed since. Where it is not set, more can wait behind the last.
+// each such message that the expiry walk has passed since. Where it is not set, more can wait behind the last. Through is
+// for a loss, and only within the write that finds it: the last message that it stands for, and 0 where it can stand for
+// one that the record does not name.
 type ExpiryCandidate struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
@@ -119,6 +121,7 @@ type ExpiryCandidate struct {
 	Shown       *ExpiryDelivery   `json:"shown,omitempty"`
 	Noted       bool              `json:"noted,omitempty"`
 	Behind      []ExpiryBehind    `json:"behind,omitempty"`
+	Through     uint64            `json:"-"`
 }
 
 // ExpiryBehind is a message that is owed behind another one of its access facts.
@@ -172,8 +175,10 @@ func StartKey(streamID string, made time.Time) *ExpiryKey {
 	if at <= 0 {
 		return nil
 	}
-	return &ExpiryKey{StreamID: frontKeyPrefix + "start:" + streamID, Sequence: uint64(at)}
+	return &ExpiryKey{StreamID: startKeyStream(streamID), Sequence: uint64(at)}
 }
+
+func startKeyStream(streamID string) string { return frontKeyPrefix + "start:" + streamID }
 
 // AfterKeyStream is the key stream of a possible loss, which no message names: what followed an open set's place can
 // have left the stream before it was handed out. Under the stream's own identity it could share a key with a message
@@ -287,6 +292,27 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
+func (k *KnownSession) takeStartsBack(before KnownSession, topics []string) {
+	if k.Expiry == nil || before.Expiry == nil || k.Expiry.StreamID != before.Expiry.StreamID || k.Returned.stay() != before.Returned.stay() {
+		return
+	}
+	next := *k.Expiry
+	next.Follows = slices.Clone(next.Follows)
+	for _, follow := range before.Expiry.Follows {
+		if slices.Contains(topics, follow.Topic) && !slices.ContainsFunc(next.Follows, func(held ExpiryFollow) bool { return held.Topic == follow.Topic }) {
+			next.Follows = append(next.Follows, follow)
+		}
+	}
+	k.Expiry = &next
+}
+
+func (r *KnownReturn) stay() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.Stay
+}
+
 func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
 	k.Expiry, k.Returned = held.Expiry, held.Returned
@@ -343,6 +369,7 @@ const knownExpiryWriteKey = "expiry_write"
 
 type knownExpiryWrite struct {
 	Origin   uint64 `json:"origin"`
+	Over     uint64 `json:"over,omitempty"`
 	Previous uint64 `json:"previous"`
 }
 
@@ -360,18 +387,20 @@ func sameKnownSource(before, after []byte) bool {
 	return maps.EqualFunc(read, written, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
-func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) uint64 {
+func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) (origin, over uint64) {
 	if revision != stored.Revision {
-		return 0
+		return 0, 0
+	}
+	previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
+	if err != nil {
+		return revision, 0
 	}
 	var written knownExpiryWrite
 	if json.Unmarshal(unknown[knownExpiryWriteKey], &written) == nil &&
-		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision {
-		if previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64); err == nil && previous == written.Previous {
-			return written.Origin
-		}
+		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision && previous == written.Previous {
+		return written.Origin, written.Over
 	}
-	return revision
+	return revision, previous
 }
 
 func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
@@ -383,29 +412,29 @@ func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID 
 	return held, err
 }
 
-// ReadExpiry is the expiry part of the record that the bucket's leader holds, read from all of its chunks, and nil
-// where the record has none. The listener's own copy can be behind the walk of another listener, and a consumer that
-// starts after a message which the copy does not name yet never sends it. The error is ErrKnownSessionsUnavailable where
-// the store is not open or the bucket is gone, and wraps kvchunk.ErrDamaged where the record cannot be read whole. Any
-// other error leaves it unknown what the record holds.
-func (s *KnownSessions) ReadExpiry(ctx context.Context, sessionID string) (*KnownExpiry, error) {
+// ReadWhole is the record that the bucket's leader holds, read from all of its chunks. Where the leader holds none, it is
+// one with the session's id alone. The listener's own copy can be behind what another listener has just written: the
+// expiry walk's facts, and a consumer that starts after a message which the copy does not name yet never sends it. The
+// error is ErrKnownSessionsUnavailable where the store is not open or the bucket is gone, and wraps kvchunk.ErrDamaged
+// where the record cannot be read whole. Any other error leaves it unknown what the record holds.
+func (s *KnownSessions) ReadWhole(ctx context.Context, sessionID string) (KnownSession, error) {
 	watcher := s.watch()
 	if watcher == nil {
-		return nil, ErrKnownSessionsUnavailable
+		return KnownSession{}, ErrKnownSessionsUnavailable
 	}
 	kv, _ := watcher.Handle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
-			return nil, ErrKnownSessionsUnavailable
+			return KnownSession{}, ErrKnownSessionsUnavailable
 		}
-		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
 	prior, err := s.priorOf(ctx, kv, sessionID, stored)
 	if err != nil {
-		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
-	return prior.record.Expiry, nil
+	return prior.record, nil
 }
 
 // UpdateExpiry runs change on the record the bucket's leader holds and writes what it changed over
@@ -460,7 +489,7 @@ func (s *KnownSessions) UpdateExpiry(ctx context.Context, sessionID string, chan
 			return nil
 		}
 		if sameKnownSource(before, value) {
-			marker, err := json.Marshal(knownExpiryWrite{Origin: prior.origin, Previous: prior.revision})
+			marker, err := json.Marshal(knownExpiryWrite{Origin: prior.origin, Over: prior.over, Previous: prior.revision})
 			if err != nil {
 				return err
 			}

@@ -47,11 +47,11 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 	tickIntent := requireCommittedIntents(t, rig.database, tick, 1)[0]
 	if adopted {
 		execOne(t, rig, "date the original message attempt before its intent", `
-			update message_deliveries set created_at = now() - interval '50 hours' where message_id = $1 and attempt = 1
+			update comment_deliveries set created_at = now() - interval '50 hours' where comment_id = $1 and attempt = 1
 		`, messages[0])
 	}
-	first := eventOfPost(t, rig.database, "message.created", messages[0])
-	second := eventOfPost(t, rig.database, "message.created", messages[1])
+	first := eventOfPost(t, rig.database, "comment.created", messages[0])
+	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, first); err != nil {
@@ -88,14 +88,14 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 	failedReceipts := 0
 	if adopted {
 		execOne(t, rig, "put the older message attempt outside its original duplicate window", `
-			update message_deliveries set created_at = now() - make_interval(secs => $2) where message_id = $1 and attempt = 1
+			update comment_deliveries set created_at = now() - make_interval(secs => $2) where comment_id = $1 and attempt = 1
 		`, messages[0], model.IntentSendWindow.Seconds())
 		outbox.signalIntents()
 		given := awaitIntentSettled(t, rig.database, intents[0].ID)
 		if given.State != model.IntentFailed || !strings.Contains(columnText(given.LastError), "its event was not published") {
 			t.Fatalf("the first intent past its bound reads %+v (last error %v), want failed, saying its event was not published", given, given.LastError)
 		}
-		if attempt := messageAttempt(t, rig.database, messages[0], 1); attempt.state != model.DeliveryStateFailed ||
+		if attempt := commentAttempt(t, rig.database, messages[0], "session:"+session, 1); attempt.state != model.DeliveryStateFailed ||
 			columnText(attempt.failure) != columnText(given.LastError) {
 			t.Fatalf("the first message's attempt reads %s with error %v, want failed with the intent's reason %q",
 				attempt.state, attempt.failure, columnText(given.LastError))
@@ -125,16 +125,8 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 			}
 		}
 	}
-	var receipts int
-	if err := rig.database.Pool.QueryRow(ctx, `
-		select count(*) from events
-		where type = 'message.delivery' and payload->>'message_id' = $1 and payload->>'attempt' = '1'
-		  and payload->>'state' = $2
-	`, messages[0], model.DeliveryStateFailed).Scan(&receipts); err != nil {
-		t.Fatalf("count the first message's failed receipts: %v", err)
-	}
-	if receipts != failedReceipts {
-		t.Fatalf("the log holds %d failed receipts for attempt 1, want %d", receipts, failedReceipts)
+	if receipts := commentReceiptsIn(t, rig.database, messages[0], "session:"+session, 1, model.DeliveryStateFailed); receipts != failedReceipts {
+		t.Fatalf("the log holds %d failed comment.delivery receipts of the first message's attempt, want %d", receipts, failedReceipts)
 	}
 	if publishedAt(t, rig.database, first) != nil {
 		t.Fatalf("the first message's event %d was published while the test held it back", first)
@@ -143,7 +135,7 @@ func checkUnpublishedIntentOrder(t *testing.T, adopted bool) {
 		return
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set next_attempt_at = now() where id = $1
+		update event_delivery_state set next_attempt_at = now() where id = $1
 	`, first); err != nil {
 		t.Fatalf("release the first message's event %d: %v", first, err)
 	}

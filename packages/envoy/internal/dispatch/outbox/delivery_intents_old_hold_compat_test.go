@@ -145,8 +145,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	if !oldSweepOwesMention(t, database.Pool, comment, target) {
 		t.Fatal("the old sweep did not find the new attempt owed after its claim and creation aged past a minute")
 	}
-	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
-	// This models those two steps, then the sender stops after the HTTP send and before settle.
 	tag, err = database.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1 and d.state = 'pending'

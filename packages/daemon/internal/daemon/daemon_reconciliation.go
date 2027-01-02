@@ -228,6 +228,10 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, map[c
 		}
 		listed[published.Token] = struct{}{}
 		unread[published.Token] = true
+		if pod, _ := m.AwaitsPod(); pod != nil {
+			claims = append(claims, m.View().Claim)
+			continue
+		}
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
 			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,

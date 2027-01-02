@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  For a role that runs Oh My Pi through the launcher, the limit of a tool call now follows the call, as it
+  does for Claude Code. A call that waits for a subagent or a job has `wait_call_limit_seconds`, and a
+  command with a longer time limit of its own may take that long. Before, each call of Oh My Pi had
+  `tool_call_limit_seconds`, and the message about a cancelled call said "a tool" in place of its name.
+
+  A call that has ended stays ended when its background job reports progress. Before, the progress of a
+  subagent opened the call again, and the launcher cancelled the turn of an agent that worked on beside it.
+time: 2027-01-02T03:02:54Z

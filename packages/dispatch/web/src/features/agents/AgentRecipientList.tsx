@@ -9,7 +9,6 @@ interface AgentRecipientListProps {
   readonly label: string;
   readonly onChange: (selected: string[]) => void;
   readonly selected: readonly string[];
-  readonly triggerClassName?: string;
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
@@ -18,7 +17,6 @@ export function AgentRecipientList({
   label,
   onChange,
   selected,
-  triggerClassName,
   triggerRef,
 }: AgentRecipientListProps): ReactNode {
   const { agents, isError, isPending, refetch } = useAgentRows();
@@ -56,8 +54,8 @@ export function AgentRecipientList({
       options={options}
       searchLabel="Search agents"
       selected={selected}
-      triggerClassName={triggerClassName}
       triggerRef={triggerRef}
+      triggerSizing="fill"
     />
   );
 }

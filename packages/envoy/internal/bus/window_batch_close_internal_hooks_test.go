@@ -119,7 +119,7 @@ func TestALostFastBatchIsEndedWithNoWriteOnItsSubject(t *testing.T) {
 			proxy := testnats.StartProxy(t, url)
 			var older atomic.Bool
 			var failed atomic.Int32
-			rp, err := DialReplyPath([]string{proxy.URL()}, liveInbox, nil, WithName(t.Name()), WithConnectInBackground(), WithReconnectWait(10*time.Millisecond),
+			rp, err := DialReplyPath([]string{proxy.URL()}, liveInbox, WithName(t.Name()), WithConnectInBackground(), WithReconnectWait(10*time.Millisecond),
 				WithReconnectErrClock(func() time.Time {
 					failed.Add(1)
 					return time.Now()

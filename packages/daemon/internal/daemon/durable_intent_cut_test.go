@@ -218,6 +218,10 @@ func oneLaunchOf(t *testing.T, client *dispatch.HTTPClient, issue, id string, ru
 	}
 }
 
+type durableCutRuntime struct{ *tasksPod }
+
+func (durableCutRuntime) TaskProcessMissProvesAbsence() bool { return true }
+
 // TestADaemonCutBeforeATaskProcessStartStartsItOnceUnderItsStoredLaunch: the daemon stored the
 // implementer's launch and bound it to the process generation it starts, then died before the
 // runtime started the process. The next daemon starts that process once, under the same attempt,
@@ -225,7 +229,13 @@ func oneLaunchOf(t *testing.T, client *dispatch.HTTPClient, issue, id string, ru
 func TestADaemonCutBeforeATaskProcessStartStartsItOnceUnderItsStoredLaunch(t *testing.T) {
 	t.Parallel()
 	cut := newIntentCut(t)
-	r, client := newCrashRig(t, nil)
+	r, client := newCrashRig(t, func(r *tasksRig) {
+		tune := r.tune
+		r.tune = func(o *overrides) {
+			tune(o)
+			o.runtime = fakeRuntime(durableCutRuntime{r.pod}, r.built).runtime
+		}
+	})
 	pool := r.st.Pool()
 	r.pod.holdEffects(func(ctx context.Context, method string, token claim.Token) error {
 		if method == "Stop" || !cut.armed.Load() {

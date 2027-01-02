@@ -1,8 +1,8 @@
 import { expect, jest, test } from "bun:test";
+import type { Artifact } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -18,9 +18,8 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, createArtifactReviewRequest, NetworkError } from "../../api/client";
-import type { Artifact } from "../../api/types";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalChip } from "./ApprovalChip";
 import { resetFormRefusals } from "./form-refusals";
 

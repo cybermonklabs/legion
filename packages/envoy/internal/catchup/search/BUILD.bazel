@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "search",
+    srcs = [
+        "first.go",
+        "reader.go",
+        "run.go",
+        "search.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/search",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "search_test",
+    size = "small",
+    srcs = [
+        "rules_test.go",
+        "search_live_test.go",
+        "world_test.go",
+    ],
+    embed = [":search"],
+    shards = 1,  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvpublish",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "search_natslive_test",
+    size = "small",
+    of = "search_test",
+    args = ["-test.parallel=4"],
+    deadline = 60,
+    tag = "natslive",
+)

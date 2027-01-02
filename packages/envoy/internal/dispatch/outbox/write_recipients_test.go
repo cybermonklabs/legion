@@ -177,7 +177,7 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 	var owed, reached []string
 	var published bool
 	if err := database.Pool.QueryRow(ctx,
-		`select owed_keys, published_destinations, published_at is not null from events where id = $1`,
+		`select owed_keys, published_destinations, published_at is not null from event_delivery where id = $1`,
 		fact.ID).Scan(&owed, &reached, &published); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 		exec(`update issue_role_session_holders set session = $1 where issue_key = 'TT-1' and role = 'architect'`, next)
 	}
 	expanded = true
-	exec(`update events set next_attempt_at = now() - interval '1 second' where id = $1`, fact.ID)
+	exec(`update event_delivery_state set next_attempt_at = now() - interval '1 second' where id = $1`, fact.ID)
 	outbox.scan(ctx, unfenced{})
 	want := append(ownerTopics, contracts.LegacyAgentSubject(next))
 	if got := topics(); !slices.Equal(got, want) || publishedAt(t, database, fact.ID) == nil {

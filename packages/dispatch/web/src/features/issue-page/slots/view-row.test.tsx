@@ -1,10 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
+import type {
+  ArtifactBlock,
+  MyRepliesResponse,
+  MyReplyRow,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -12,18 +17,12 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../../api/queries";
-import type {
-  ArtifactBlock,
-  MyRepliesResponse,
-  MyReplyRow,
-  ReferenceTarget,
-} from "../../../api/types";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
-import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
@@ -103,7 +102,6 @@ function answerReads() {
     comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
     replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
     results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),

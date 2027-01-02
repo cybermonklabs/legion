@@ -417,7 +417,7 @@ func owedKeys(t *testing.T, issue apitest.UnsubscribeIssue, eventID string) []st
 		t.Fatalf("%q names no Dispatch event", eventID)
 	}
 	var owed []string
-	if err := issue.Database.Pool.QueryRow(t.Context(), `select coalesce(owed_keys, '{}') from events where id = $1`, id).Scan(&owed); err != nil {
+	if err := issue.Database.Pool.QueryRow(t.Context(), `select coalesce(owed_keys, '{}') from event_delivery where id = $1`, id).Scan(&owed); err != nil {
 		t.Fatalf("read what %s owes: %v", eventID, err)
 	}
 	return owed

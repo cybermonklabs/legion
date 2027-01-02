@@ -21,20 +21,24 @@ func TestReplyEventsMarkOnlyInheritedTargets(t *testing.T) {
 		"body": "Can this ship?", "target": threadTarget, "delivery": "btw",
 	}, "alice")
 
-	checkEvent := func(t *testing.T, id, wantTarget, wantInherited string) {
+	// An issue message and its replies are comments (main's comment carrier): a reply's event is
+	// the comment's comment.created (or comment.answered for a session's answer), and it carries
+	// the reply's target, its thread's target and the inherited mark as reply_target,
+	// reply_thread_target and inherited_target (model.CommentEventPayload).
+	checkEvent := func(t *testing.T, id, wantTarget, wantThreadTarget, wantInherited string) {
 		t.Helper()
 		var target, recordedThreadTarget string
 		var inherited []byte
 		err := database.Pool.QueryRow(t.Context(), `
-			select payload->>'target', payload->>'thread_target', payload->'inherited_target'
+			select coalesce(payload->>'reply_target', ''), coalesce(payload->>'reply_thread_target', ''), payload->'inherited_target'
 			from events
-			where type = 'message.answered' and payload->>'id' = $1
+			where type in ('comment.created', 'comment.answered') and payload->>'id' = $1
 		`, id).Scan(&target, &recordedThreadTarget, &inherited)
 		if err != nil {
-			t.Fatalf("read stored message.answered event for %s: %v", id, err)
+			t.Fatalf("read the stored reply comment's event for %s: %v", id, err)
 		}
-		if target != wantTarget || recordedThreadTarget != threadTarget {
-			t.Fatalf("stored target = %q, thread_target = %q, want %q and %q", target, recordedThreadTarget, wantTarget, threadTarget)
+		if target != wantTarget || recordedThreadTarget != wantThreadTarget {
+			t.Fatalf("stored reply_target = %q, reply_thread_target = %q, want %q and %q", target, recordedThreadTarget, wantTarget, wantThreadTarget)
 		}
 		if got := string(inherited); got != wantInherited {
 			t.Fatalf("stored inherited_target = %q, want %q (empty means the key is absent)", got, wantInherited)
@@ -56,7 +60,7 @@ func TestReplyEventsMarkOnlyInheritedTargets(t *testing.T) {
 			tc.input["body"] = "Here is an update."
 			tc.input["in_reply_to"] = root.ID
 			reply := apitest.CreateIssueMessage(t, handler, issue.Key, tc.input, "alice")
-			checkEvent(t, reply.ID, tc.wantTarget, tc.wantInherited)
+			checkEvent(t, reply.ID, tc.wantTarget, threadTarget, tc.wantInherited)
 		})
 	}
 
@@ -68,6 +72,8 @@ func TestReplyEventsMarkOnlyInheritedTargets(t *testing.T) {
 			t.Fatalf("answer the root: status=%d body=%s", response.Code, response.Body.String())
 		}
 		reply := apitest.DecodeBody[model.Message](t, response)
-		checkEvent(t, reply.ID, threadTarget, "true")
+		// A session's answer names no target, so the outbox's rule treats it as a reply to the
+		// thread, as S21's inherited mark did.
+		checkEvent(t, reply.ID, "", "", "")
 	})
 }

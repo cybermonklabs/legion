@@ -44,10 +44,10 @@ func searchIntakePath(issue string) string {
 	return "/api/v2/issues/" + issue + "/search-intake"
 }
 
-func awaitSearchIntakeReader(t *testing.T, rig *intentRig) {
+func awaitSearchIntakeReader(t *testing.T, rig *testserver.IntentRig) {
 	t.Helper()
 	testwait.Until(t, "the updated reader to take the hold", func() (string, bool) {
-		token, _, err := duty.HoldToken(t.Context(), rig.database.Pool, "dispatch-outbox")
+		token, _, err := duty.HoldToken(t.Context(), rig.Database.Pool, "dispatch-outbox")
 		return token, err == nil && strings.HasPrefix(token, model.SearchIntakeRelayTokenPrefix)
 	})
 }
@@ -56,10 +56,10 @@ func TestSearchIntakeDoesNotSendToASessionThatJustBecameController(t *testing.T)
 	const session = "s-intake-controller"
 	const target = "session:" + session
 	var controller atomic.Bool
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		session: {title: "Intake session", capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		session: {Title: "Intake session", Capabilities: []string{"aside"}},
 	}, nil)
-	rig := newIntentRig(t, "INTAKE", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "INTAKE", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession: session,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) {
@@ -70,7 +70,7 @@ func TestSearchIntakeDoesNotSendToASessionThatJustBecameController(t *testing.T)
 			},
 		},
 	})
-	response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read search settings: %d %s", response.Code, response.Body.String())
 	}
@@ -78,41 +78,41 @@ func TestSearchIntakeDoesNotSendToASessionThatJustBecameController(t *testing.T)
 	if settings.Session != session {
 		t.Fatalf("ordinary intake setting = %q, want %q", settings.Session, session)
 	}
-	issue := "/api/v1/issues/" + rig.issue
-	if route := apitest.DispatchRequest(t, rig.handler, http.MethodPatch, issue, map[string]string{"route": target}, "alice"); route.Code != http.StatusOK {
+	issue := "/api/v1/issues/" + rig.Issue
+	if route := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, issue, map[string]string{"route": target}, "alice"); route.Code != http.StatusOK {
 		t.Fatalf("assign the intake route: %d %s", route.Code, route.Body.String())
 	}
-	testserver.RequireRelay(t, rig.served)
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RequireRelay(t, rig.Served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 	send := func(body, path string, fields map[string]string, reason, state string) {
 		t.Helper()
 		fields["body"] = body
-		response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, path, fields, "alice")
-		post := rig.createdMessage(t, body, response)
-		intents := testserver.AwaitIntentsSettled(t, rig.database, post)
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, fields, "alice")
+		post := rig.CreatedMessage(t, body, response)
+		intents := testserver.AwaitIntentsSettled(t, rig.Database, post)
 		if len(intents) != 1 || intents[0].Reason != reason || intents[0].State != state {
 			t.Errorf("intent for %q = %+v, want one %s intent in state %s", body, intents, reason, state)
 		}
 	}
 	const ordinary = "Search capture for an ordinary session"
-	send(ordinary, searchIntakePath(rig.issue), map[string]string{"session": settings.Session}, model.IntentReasonSearchIntake, model.IntentSent)
-	if sends := rig.listened.sendsOf(ordinary); len(sends) != 1 || sends[0].session != session {
+	send(ordinary, searchIntakePath(rig.Issue), map[string]string{"session": settings.Session}, model.IntentReasonSearchIntake, model.IntentSent)
+	if sends := rig.Listened.SendsOf(ordinary); len(sends) != 1 || sends[0].Session != session {
 		t.Fatalf("ordinary search message reached %v, want exactly one send to %s", sends, session)
 	}
 
-	*api.ServerBeforeDeliveryCommitForTest(rig.served) = func(context.Context, pgx.Tx, core.DeliveryWrite) error {
+	*api.ServerBeforeDeliveryCommitForTest(rig.Served) = func(context.Context, pgx.Tx, core.DeliveryWrite) error {
 		controller.Store(true)
 		return nil
 	}
 	const search = "Search capture after a role acquisition"
-	send(search, searchIntakePath(rig.issue), map[string]string{"session": settings.Session}, model.IntentReasonSearchIntake, model.IntentRefused)
-	if sends := rig.listened.sendsOf(search); len(sends) != 0 {
+	send(search, searchIntakePath(rig.Issue), map[string]string{"session": settings.Session}, model.IntentReasonSearchIntake, model.IntentRefused)
+	if sends := rig.Listened.SendsOf(search); len(sends) != 0 {
 		t.Errorf("automatic search message reached the listener after the target became a controller: %v", sends)
 	}
 	const direct = "A person addressed this issue message"
-	send(direct, issue+"/messages", map[string]string{"delivery": "aside", "target": target}, model.IntentReasonDirect, model.IntentSent)
-	if sends := rig.listened.sendsOf(direct); len(sends) != 1 || sends[0].session != session {
+	send(direct, issue+"/messages", map[string]string{"delivery": "aside", "target": target}, model.IntentReasonMention, model.IntentSent)
+	if sends := rig.Listened.SendsOf(direct); len(sends) != 1 || sends[0].Session != session {
 		t.Fatalf("addressed message reached %v, want exactly one send to %s", sends, session)
 	}
 	t.Logf("the deliberate message reached %s", session)
@@ -123,10 +123,10 @@ func TestSearchIntakeChecksClaimsAfterStampingItsFirstTry(t *testing.T) {
 	const body = "Search capture while its recipient takes controller"
 	var controller atomic.Bool
 	stamp := storetest.NewStatementGate()
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		session: {capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		session: {Capabilities: []string{"aside"}},
 	}, nil)
-	rig := newIntentRig(t, "LATE", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "LATE", listener, nil, testserver.TestServerOptions{
 		Tracer: stamp,
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession: session,
@@ -138,17 +138,17 @@ func TestSearchIntakeChecksClaimsAfterStampingItsFirstTry(t *testing.T) {
 			},
 		},
 	})
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 	stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) { controller.Store(true) })
-	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 		map[string]string{"session": session, "body": body}, "alice")
-	post := rig.createdMessage(t, body, response)
-	intents := testserver.AwaitIntentsSettled(t, rig.database, post)
+	post := rig.CreatedMessage(t, body, response)
+	intents := testserver.AwaitIntentsSettled(t, rig.Database, post)
 	if !controller.Load() {
 		t.Fatal("the outbox did not reach the first-try write that makes the session a controller")
 	}
-	if sends := rig.listened.sendsOf(body); len(sends) != 0 || len(intents) != 1 || intents[0].State != model.IntentRefused {
+	if sends := rig.Listened.SendsOf(body); len(sends) != 0 || len(intents) != 1 || intents[0].State != model.IntentRefused {
 		t.Fatalf("after the late claim, listener received %v and intents are %+v, want no send and one refusal", sends, intents)
 	}
 }
@@ -157,10 +157,10 @@ func TestSearchIntakeStaysPendingWithoutGuardedListener(t *testing.T) {
 	const recipient = "ses_search_floor_pending"
 	const body = "A Search offer awaiting a guarded listener"
 	ctx := testwait.Context(t)
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		recipient: {title: "Search compatibility recipient", capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		recipient: {Title: "Search compatibility recipient", Capabilities: []string{"aside"}},
 	}, nil)
-	upstream, err := url.Parse(listener.url)
+	upstream, err := url.Parse(listener.Url)
 	if err != nil {
 		t.Fatalf("parse the listener's address: %v", err)
 	}
@@ -180,32 +180,32 @@ func TestSearchIntakeStaysPendingWithoutGuardedListener(t *testing.T) {
 		forward.ServeHTTP(w, r)
 	}))
 	testcleanup.Add(t, before.Close)
-	listener.url = before.URL
-	rig := newIntentRig(t, "FLOOR", listener, nil, testserver.TestServerOptions{
+	listener.Url = before.URL
+	rig := testserver.NewIntentRig(t, "FLOOR", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   recipient,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
 		},
 	})
-	broker := newOfflineSearchPublisher(t, rig.database)
-	deps := api.ServerDepsForTest(rig.served)
+	broker := newOfflineSearchPublisher(t, rig.Database)
+	deps := api.ServerDepsForTest(rig.Served)
 	deps.ControllerDeliveryGate = true
 	deps.AgentPublisher = broker
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 
-	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 		map[string]string{"session": recipient, "body": body}, "alice")
-	post := rig.createdMessage(t, body, response)
+	post := rig.CreatedMessage(t, body, response)
 	testwait.Eventually(t, "the transient Search refusal to be recorded", func() bool {
 		var intentState, attemptState, failure, envelope string
 		var scheduled bool
-		if err := rig.database.Pool.QueryRow(ctx, `
+		if err := rig.Database.Pool.QueryRow(ctx, `
 			select i.state, d.state, coalesce(i.last_error, ''), coalesce(d.envelope_id, ''),
 			       i.next_attempt_at is not null and i.attempt_count > 0
 			from delivery_intents i
-			join message_deliveries d on d.message_id = i.post_id and d.attempt = i.attempt
-			where i.post_kind = 'message' and i.post_id = $1 and i.reason = $2`,
+			join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			where i.post_kind = 'comment' and i.post_id = $1 and i.reason = $2`,
 			post, model.IntentReasonSearchIntake).Scan(&intentState, &attemptState, &failure, &envelope, &scheduled); err != nil {
 			t.Fatalf("read the Search intent of %s: %v", post, err)
 		}
@@ -242,11 +242,11 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	var claimsUnavailable, failedRead atomic.Bool
 	var guardedReads atomic.Int32
 	publisher := conversations.NewAgentPublishRecorder()
-	sessionEntry := readAsBeforeSession{capabilities: []string{"aside"}}
+	sessionEntry := apitest.ReadAsBeforeSession{Capabilities: []string{"aside"}}
 	if offline {
 		sessionEntry.answer = readAsBeforeNoLiveSession
 	}
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 		session: sessionEntry,
 	}, nil)
 	options := testserver.TestServerOptions{
@@ -263,34 +263,34 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 		},
 	}
 	options.AgentPublisher = publisher
-	rig := newIntentRig(t, "RETRY", listener, nil, options)
+	rig := testserver.NewIntentRig(t, "RETRY", listener, nil, options)
 	published := publisher.Published
 	if offline {
-		broker := newOfflineSearchPublisher(t, rig.database)
-		deps := api.ServerDepsForTest(rig.served)
+		broker := newOfflineSearchPublisher(t, rig.Database)
+		deps := api.ServerDepsForTest(rig.Served)
 		deps.ControllerDeliveryGate = true
 		deps.AgentPublisher = broker
 		published = func() []contracts.Envelope { return storedOfflineSearchCopies(t, broker, session) }
 	}
-	settings := apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")
+	settings := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/settings/new-issue", nil, "alice")
 	if settings.Code != http.StatusOK {
 		t.Fatalf("read Search settings: %d %s", settings.Code, settings.Body)
 	}
 	if offered := apitest.DecodeBody[core.NewIssueSettings](t, settings).Session; offered != session {
 		t.Fatalf("Search offered %q, want %q", offered, session)
 	}
-	*api.ServerBeforeDeliveryCommitForTest(rig.served) = func(context.Context, pgx.Tx, core.DeliveryWrite) error {
+	*api.ServerBeforeDeliveryCommitForTest(rig.Served) = func(context.Context, pgx.Tx, core.DeliveryWrite) error {
 		claimsUnavailable.Store(true)
 		return nil
 	}
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 
-	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 		map[string]string{"session": session, "body": body}, "alice")
-	post := rig.createdMessage(t, body, response)
+	post := rig.CreatedMessage(t, body, response)
 	intent := testwait.Until(t, "the outbox to record the relay result while controller claims are unavailable", func() (model.DeliveryIntent, bool) {
-		intents := testserver.IntentsOf(t, rig.database, post)
+		intents := testserver.IntentsOf(t, rig.Database, post)
 		if len(intents) != 1 || intents[0].Reason != model.IntentReasonSearchIntake || intents[0].Target != target || intents[0].EventID == nil {
 			t.Fatalf("Search left %+v, want one Search intake intent for %s with an outbox event", intents, target)
 		}
@@ -299,7 +299,7 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 			return intent, true
 		}
 		var attempts int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select attempt_count from events where id = $1`, *intent.EventID).Scan(&attempts); err != nil {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select attempt_count from event_delivery where id = $1`, *intent.EventID).Scan(&attempts); err != nil {
 			t.Fatalf("read event %d: %v", *intent.EventID, err)
 		}
 		return intent, attempts > 0
@@ -307,7 +307,7 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	if !failedRead.Load() {
 		t.Fatal("the outbox recorded a relay result without reaching the failing controller claim read")
 	}
-	attempts := testserver.MessageAttempts(t, rig.database, post)
+	attempts := testserver.MessageAttempts(t, rig.Database, post)
 	if len(attempts) != 1 || attempts[0].Attempt != intent.Attempt {
 		t.Fatalf("Search left %+v, want only the delivery attempt named by intent %s", attempts, intent.ID)
 	}
@@ -319,20 +319,20 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	if offline {
 		wantSends, intentState, attemptState = 1, model.IntentQueued, model.DeliveryStateQueued
 	}
-	if sends, queued := rig.listened.sendsOf(body), published(); len(sends) != wantSends || len(queued) != 0 {
+	if sends, queued := rig.Listened.SendsOf(body), published(); len(sends) != wantSends || len(queued) != 0 {
 		t.Fatalf("while claims were unavailable, listener requests = %v, queued copies = %v, want %d requests and no queued copy", sends, queued, wantSends)
 	}
 
 	claimsUnavailable.Store(false)
-	settled := testserver.AwaitIntentsSettled(t, rig.database, post)
+	settled := testserver.AwaitIntentsSettled(t, rig.Database, post)
 	if len(settled) != 1 || settled[0].ID != intent.ID || settled[0].State != intentState {
 		t.Fatalf("after the role read recovered, intents = %+v, want original intent %s in state %s", settled, intent.ID, intentState)
 	}
-	attempts = testserver.MessageAttempts(t, rig.database, post)
+	attempts = testserver.MessageAttempts(t, rig.Database, post)
 	if len(attempts) != 1 || attempts[0].Attempt != intent.Attempt || attempts[0].State != attemptState || attempts[0].SessionID != session {
 		t.Fatalf("after the role read recovered, attempts = %+v, want original attempt in state %s for %s", attempts, attemptState, session)
 	}
-	if sends := rig.listened.sendsOf(body); len(sends) != wantSends+1 || sends[len(sends)-1].session != session {
+	if sends := rig.Listened.SendsOf(body); len(sends) != wantSends+1 || sends[len(sends)-1].Session != session {
 		t.Fatalf("after the role read recovered, listener requests = %v, want %d with the last to %s", sends, wantSends+1, session)
 	}
 	queued := published()
@@ -343,7 +343,7 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	}
 	if offline {
 		var committed int
-		if err := rig.database.Pool.QueryRow(t.Context(), `
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
 			select count(*) from controller_delivery_reservations where session_id = $1 and result = $2`,
 			session, envoybustest.DeliveryPermitCommitted).Scan(&committed); err != nil {
 			t.Fatal(err)
@@ -461,10 +461,10 @@ func storedOfflineSearchCopies(t *testing.T, client *envoybustest.Client, recipi
 
 func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 	const session = "s-intake-reader"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		session: {title: "Intake session", capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		session: {Title: "Intake session", Capabilities: []string{"aside"}},
 	}, nil)
-	rig := newIntentRig(t, "READ", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "READ", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   session,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
@@ -475,7 +475,7 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 	const legacy = "test/1"
 	take := func(name, token string) *duty.Hold {
 		t.Helper()
-		hold, err := duty.TryHold(t.Context(), rig.database.Pool, name, uuid.New(), duty.HoldOptions{
+		hold, err := duty.TryHold(t.Context(), rig.Database.Pool, name, uuid.New(), duty.HoldOptions{
 			TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second, Token: token,
 		})
 		if err != nil {
@@ -486,9 +486,9 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 		}
 		return hold
 	}
-	issue := "/api/v1/issues/" + rig.issue
+	issue := "/api/v1/issues/" + rig.Issue
 	search := func(body string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 			map[string]string{"session": session, "body": body}, "alice")
 	}
 	old := take(publisher, legacy)
@@ -501,29 +501,29 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 			t.Fatalf("a search intent went to a legacy reader: HTTP %d %s", response.Code, response.Body.String())
 		}
 		var stored int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from messages where body = $1`, rejected).Scan(&stored); err != nil || stored != 0 {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where body = $1`, rejected).Scan(&stored); err != nil || stored != 0 {
 			t.Fatalf("blocked search left %d messages, want zero: %v", stored, err)
 		}
 	}) {
 		return
 	}
 	const direct = "Addressed message while the earlier reader owns delivery"
-	directResponse := apitest.DispatchRequest(t, rig.handler, http.MethodPost, issue+"/messages",
+	directResponse := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, issue+"/messages",
 		map[string]string{"body": direct, "target": "session:" + session, "delivery": "aside"}, "alice")
-	directID := rig.createdMessage(t, direct, directResponse)
+	directID := rig.CreatedMessage(t, direct, directResponse)
 	if err := old.Release(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	startRelay := func(t *testing.T) func() {
 		t.Helper()
 		var stop func()
-		testserver.RunRelayBesideUntil(t, rig.served, &apitest.RecordingOutboxPublisher{}, func(f func()) { stop = sync.OnceFunc(f) })
+		testserver.RunRelayBesideUntil(t, rig.Served, &apitest.RecordingOutboxPublisher{}, func(f func()) { stop = sync.OnceFunc(f) })
 		testcleanup.Add(t, stop)
 		awaitSearchIntakeReader(t, rig)
 		return stop
 	}
 	if !t.Run("new reader sends ordinary traffic with no tagged intents", func(t *testing.T) {
-		tx, err := rig.database.Pool.Begin(t.Context())
+		tx, err := rig.Database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -537,14 +537,14 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 			t.Fatal("the search-intake gate blocked an unrelated lease")
 		}
 		const during = "A direct message written while the search-intake gate is held"
-		response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, issue+"/messages",
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, issue+"/messages",
 			map[string]string{"body": during, "target": "session:" + session, "delivery": "aside"}, "alice")
-		testserver.AwaitIntentsSettled(t, rig.database, rig.createdMessage(t, during, response))
-		if sends := rig.listened.sendsOf(during); len(sends) != 1 || sends[0].session != session {
+		testserver.AwaitIntentsSettled(t, rig.Database, rig.CreatedMessage(t, during, response))
+		if sends := rig.Listened.SendsOf(during); len(sends) != 1 || sends[0].Session != session {
 			t.Fatalf("the ordinary message reached %v while the gate was held, want one send to %s", sends, session)
 		}
-		testserver.AwaitIntentsSettled(t, rig.database, directID)
-		if sends := rig.listened.sendsOf(direct); len(sends) != 1 || sends[0].session != session {
+		testserver.AwaitIntentsSettled(t, rig.Database, directID)
+		if sends := rig.Listened.SendsOf(direct); len(sends) != 1 || sends[0].Session != session {
 			t.Fatalf("the ordinary message reached %v, want one send to %s", sends, session)
 		}
 	}) {
@@ -555,8 +555,8 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 		t.Fatal("the reason-capable reader did not take the publisher hold")
 	}
 	const auto = "Automatic search while the updated reader owns delivery"
-	autoID := rig.createdMessage(t, auto, search(auto))
-	intents := testserver.IntentsOf(t, rig.database, autoID)
+	autoID := rig.CreatedMessage(t, auto, search(auto))
+	intents := testserver.IntentsOf(t, rig.Database, autoID)
 	if len(intents) != 1 || intents[0].Reason != model.IntentReasonSearchIntake || intents[0].State != model.IntentPending {
 		t.Fatalf("search committed %+v, want one pending search intake intent", intents)
 	}
@@ -564,7 +564,7 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !t.Run("old reader cannot take over while a tagged intent is pending", func(t *testing.T) {
-		old, err := duty.TryHold(t.Context(), rig.database.Pool, publisher, uuid.New(), duty.HoldOptions{
+		old, err := duty.TryHold(t.Context(), rig.Database.Pool, publisher, uuid.New(), duty.HoldOptions{
 			TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second, Token: legacy,
 		})
 		if old != nil {
@@ -581,8 +581,8 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 	if !t.Run("new reader drains the tagged intent", func(t *testing.T) {
 		stop := startRelay(t)
 		defer stop()
-		testserver.AwaitIntentsSettled(t, rig.database, autoID)
-		if sends := rig.listened.sendsOf(auto); len(sends) != 1 || sends[0].session != session {
+		testserver.AwaitIntentsSettled(t, rig.Database, autoID)
+		if sends := rig.Listened.SendsOf(auto); len(sends) != 1 || sends[0].Session != session {
 			t.Fatalf("the automatic message reached %v, want one send to %s", sends, session)
 		}
 	}) {
@@ -609,11 +609,11 @@ func TestSearchIntakeCountsLeaseRefusalsAndReusesTheRequestKey(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	testcleanup.Add(t, listener.Close)
-	rig := newIntentRig(t, "GAP", &readAsBeforeListener{url: listener.URL}, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "GAP", &apitest.ReadAsBeforeListener{Url: listener.URL}, nil, testserver.TestServerOptions{
 		Metrics:           registry,
 		IssuesTestOptions: apitest.IssuesTestOptions{NewIssueSession: session},
 	})
-	pool := rig.database.Pool
+	pool := rig.Database.Pool
 	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `
 		insert into duty_holds (name, holder, token, expires_at)
@@ -650,18 +650,19 @@ func TestSearchIntakeCountsLeaseRefusalsAndReusesTheRequestKey(t *testing.T) {
 		t.Helper()
 		var messages, events, intents int
 		err := pool.QueryRow(ctx, `
-			select (select count(*) from messages where issue_key = $1),
-			       (select count(*) from events where issue_key = $1 and type = 'message.created'),
+			select (select count(*) from comments where issue_key = $1 and body = $2),
+			       (select count(*) from events e join comments c on c.id::text = e.payload->>'id'
+			         where e.issue_key = $1 and e.type = 'comment.created' and c.body = $2),
 			       (select count(*) from delivery_intents where reason = 'search-intake')`,
-			rig.issue).Scan(&messages, &events, &intents)
+			rig.Issue, body).Scan(&messages, &events, &intents)
 		if err != nil || messages != want || events != want || intents != want {
 			t.Fatalf("stored %d messages, %d creation events and %d search intents, want %d each: %v",
 				messages, events, intents, want, err)
 		}
 	}
-	path := searchIntakePath(rig.issue)
+	path := searchIntakePath(rig.Issue)
 	post := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, rig.handler, http.MethodPost, path,
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path,
 			map[string]string{"session": session, "body": body}, "alice", key)
 	}
 
@@ -679,7 +680,7 @@ func TestSearchIntakeCountsLeaseRefusalsAndReusesTheRequestKey(t *testing.T) {
 		t.Errorf("expired compatible hold: got %s %q, want the Search intake refusal", code, message)
 	}
 
-	refilling := apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/agents", nil, "alice")
+	refilling := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents", nil, "alice")
 	if code, _ := testserver.RefusalOf(t, refilling); refilling.Code != http.StatusServiceUnavailable ||
 		code != "ENVOY_REFILLING" || refilling.Header().Get("Retry-After") != "7" {
 		t.Fatalf("listener refill: HTTP %d %s, want 503 ENVOY_REFILLING with Retry-After: 7",
@@ -688,7 +689,7 @@ func TestSearchIntakeCountsLeaseRefusalsAndReusesTheRequestKey(t *testing.T) {
 	requireCount("after the listener's 503", scrape(), 1)
 
 	setExpiry(3600)
-	moved := apitest.DispatchRequest(t, rig.handler, http.MethodPost, path,
+	moved := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]string{"session": "s-replaced", "body": body}, "alice")
 	if moved.Code != http.StatusConflict {
 		t.Fatalf("replaced destination: HTTP %d %s, want 409", moved.Code, moved.Body)
@@ -697,12 +698,12 @@ func TestSearchIntakeCountsLeaseRefusalsAndReusesTheRequestKey(t *testing.T) {
 	requireCount("after the destination refusal", scrape(), 1)
 
 	created := post()
-	id := rig.createdMessage(t, body, created)
+	id := rig.CreatedMessage(t, body, created)
 	if apitest.Replayed(created) {
 		t.Fatal("the first successful write was marked as a replay")
 	}
 	repeat := post()
-	if again := rig.createdMessage(t, body, repeat); again != id || !apitest.Replayed(repeat) {
+	if again := rig.CreatedMessage(t, body, repeat); again != id || !apitest.Replayed(repeat) {
 		t.Fatalf("repeat returned %s, replay=%t, want %s and a replay", again, apitest.Replayed(repeat), id)
 	}
 	requireWrites(1)
@@ -712,44 +713,44 @@ func TestSearchIntakeCountsLeaseRefusalsAndReusesTheRequestKey(t *testing.T) {
 func TestSearchIntakeDoesNotActOnAnOfferForAReplacedSession(t *testing.T) {
 	const prior = "s-before-intake-change"
 	const current = "s-after-intake-change"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		prior:   {capabilities: []string{"aside"}},
-		current: {capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		prior:   {Capabilities: []string{"aside"}},
+		current: {Capabilities: []string{"aside"}},
 	}, nil)
-	rig := newIntentRig(t, "STALE", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "STALE", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   prior,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
 		},
 	})
 	const settings = "/api/v1/settings/new-issue"
-	old := apitest.DecodeBody[core.NewIssueSettings](t, apitest.DispatchRequest(t, rig.handler, http.MethodGet, settings, nil, "alice"))
+	old := apitest.DecodeBody[core.NewIssueSettings](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, settings, nil, "alice"))
 	if old.Session != prior {
 		t.Fatalf("search originally offered %q, want %q", old.Session, prior)
 	}
-	put := apitest.DispatchRequest(t, rig.handler, http.MethodPut, "/api/v2/settings/new-issue",
+	put := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 		map[string]string{"label": "", "session": current}, "alice")
 	if put.Code != http.StatusOK {
 		t.Fatalf("replace the intake setting: %d %s", put.Code, put.Body.String())
 	}
-	issue := "/api/v1/issues/" + rig.issue
-	testserver.RunRelayBeside(t, rig.served)
+	issue := "/api/v1/issues/" + rig.Issue
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 	const stale = "A search offer whose recipient changed"
-	refused := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 		map[string]string{"body": stale, "session": old.Session}, "alice")
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "PRECONDITION_FAILED" {
 		t.Fatalf("stale search offer: got %d %s, want 409 PRECONDITION_FAILED", refused.Code, refused.Body.String())
 	}
 	var stored int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from messages where body = $1`, stale).Scan(&stored); err != nil || stored != 0 {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where body = $1`, stale).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("stale search left %d messages, want zero: %v", stored, err)
 	}
 	const direct = "A person still chooses the previous recipient"
-	response := apitest.DispatchRequest(t, rig.handler, http.MethodPost, issue+"/messages",
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, issue+"/messages",
 		map[string]string{"body": direct, "target": "session:" + prior, "delivery": "aside"}, "alice")
-	testserver.AwaitIntentsSettled(t, rig.database, rig.createdMessage(t, direct, response))
-	if sends := rig.listened.sendsOf(direct); len(sends) != 1 || sends[0].session != prior {
+	testserver.AwaitIntentsSettled(t, rig.Database, rig.CreatedMessage(t, direct, response))
+	if sends := rig.Listened.SendsOf(direct); len(sends) != 1 || sends[0].Session != prior {
 		t.Fatalf("real addressed message reached %v, want one send to %s", sends, prior)
 	}
 }
@@ -757,25 +758,25 @@ func TestSearchIntakeDoesNotActOnAnOfferForAReplacedSession(t *testing.T) {
 func TestSearchIntakeChecksSettingsAfterWaitingToInsert(t *testing.T) {
 	const prior = "s-before-search-insert"
 	const current = "s-after-search-insert"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		prior:   {capabilities: []string{"aside"}},
-		current: {capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		prior:   {Capabilities: []string{"aside"}},
+		current: {Capabilities: []string{"aside"}},
 	}, nil)
-	rig := newIntentRig(t, "RACE", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "RACE", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   prior,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
 		},
 	})
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 	const settings = "/api/v2/settings/new-issue"
 	search := func(body, session string) *http.Request {
-		return apitest.NewDispatchRequest(t, http.MethodPost, searchIntakePath(rig.issue), map[string]string{"body": body, "session": session}, "alice")
+		return apitest.NewDispatchRequest(t, http.MethodPost, searchIntakePath(rig.Issue), map[string]string{"body": body, "session": session}, "alice")
 	}
 	const stale = "Search offer waits at the message insert"
 	request := search(stale, prior)
-	tx, err := rig.database.Pool.Begin(t.Context())
+	tx, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -791,12 +792,12 @@ func TestSearchIntakeChecksSettingsAfterWaitingToInsert(t *testing.T) {
 	go func() {
 		defer close(answered)
 		w := httptest.NewRecorder()
-		rig.handler.ServeHTTP(w, request)
+		rig.Handler.ServeHTTP(w, request)
 		answered <- w
 	}()
 	testwait.UntilBeforeAnswer(t, "the real message insert to wait on the share lock", "the intake response", answered, func() (error, bool) {
 		var blocked bool
-		err := rig.database.Pool.QueryRow(t.Context(), `
+		err := rig.Database.Pool.QueryRow(t.Context(), `
 			select exists (
 				select from pg_stat_activity
 				where datname = current_database() and $1::int = any(pg_blocking_pids(pid))
@@ -805,7 +806,7 @@ func TestSearchIntakeChecksSettingsAfterWaitingToInsert(t *testing.T) {
 		`, holder).Scan(&blocked)
 		return err, err == nil && blocked
 	})
-	if put := apitest.DispatchRequest(t, rig.handler, http.MethodPut, settings, map[string]string{"label": "", "session": current}, "alice"); put.Code != http.StatusOK {
+	if put := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, settings, map[string]string{"label": "", "session": current}, "alice"); put.Code != http.StatusOK {
 		t.Fatalf("replace the settings while the message insert waits: %d %s", put.Code, put.Body)
 	}
 	if err := tx.Rollback(t.Context()); err != nil {
@@ -814,33 +815,33 @@ func TestSearchIntakeChecksSettingsAfterWaitingToInsert(t *testing.T) {
 	refused := testwait.Receive(t, "the intake response", answered)
 	const fresh = "Search offer for the newly configured destination"
 	w := httptest.NewRecorder()
-	rig.handler.ServeHTTP(w, search(fresh, current))
-	intents := testserver.AwaitIntentsSettled(t, rig.database, rig.createdMessage(t, fresh, w))
+	rig.Handler.ServeHTTP(w, search(fresh, current))
+	intents := testserver.AwaitIntentsSettled(t, rig.Database, rig.CreatedMessage(t, fresh, w))
 	if len(intents) != 1 || intents[0].Reason != model.IntentReasonSearchIntake || intents[0].State != model.IntentSent {
 		t.Fatalf("fresh search wrote %+v; want one sent search intake intent", intents)
 	}
-	if sends := rig.listened.sendsOf(fresh); len(sends) != 1 || sends[0].session != current {
+	if sends := rig.Listened.SendsOf(fresh); len(sends) != 1 || sends[0].Session != current {
 		t.Fatalf("fresh search reached %v; want one send to %s", sends, current)
 	}
 	if refused.Code == http.StatusCreated {
-		testserver.AwaitIntentsSettled(t, rig.database, rig.createdMessage(t, stale, refused))
+		testserver.AwaitIntentsSettled(t, rig.Database, rig.CreatedMessage(t, stale, refused))
 	}
 	var stored int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from messages where body = $1`, stale).Scan(&stored); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where body = $1`, stale).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "PRECONDITION_FAILED" || stored != 0 || len(rig.listened.sendsOf(stale)) != 0 {
-		t.Fatalf("stale search: HTTP %d, stored messages = %d, listener sends = %v; want 409 PRECONDITION_FAILED, no row or send", refused.Code, stored, rig.listened.sendsOf(stale))
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "PRECONDITION_FAILED" || stored != 0 || len(rig.Listened.SendsOf(stale)) != 0 {
+		t.Fatalf("stale search: HTTP %d, stored messages = %d, listener sends = %v; want 409 PRECONDITION_FAILED, no row or send", refused.Code, stored, rig.Listened.SendsOf(stale))
 	}
 }
 
 func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 	const session = "s-intake-downgrade"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		session: {capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		session: {Capabilities: []string{"aside"}},
 	}, nil)
 	var controller atomic.Bool
-	rig := newIntentRig(t, "DOWN", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "DOWN", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession: session,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) {
@@ -857,7 +858,7 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return storetest.RunScript(t.Context(), rig.database.Pool, string(data))
+		return storetest.RunScript(t.Context(), rig.Database.Pool, string(data))
 	}
 	for _, direction := range []string{"down", "up"} {
 		if err := migrate(direction); err != nil {
@@ -866,15 +867,15 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 	}
 	publisher := &apitest.RecordingOutboxPublisher{}
 	var stop func()
-	testserver.RunRelayBesideUntil(t, rig.served, publisher, func(f func()) { stop = sync.OnceFunc(f) })
+	testserver.RunRelayBesideUntil(t, rig.Served, publisher, func(f func()) { stop = sync.OnceFunc(f) })
 	defer stop()
 	awaitSearchIntakeReader(t, rig)
 	send := func(body, state string) string {
 		t.Helper()
-		w := apitest.DispatchRequest(t, rig.handler, http.MethodPost, searchIntakePath(rig.issue),
+		w := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, searchIntakePath(rig.Issue),
 			map[string]string{"session": session, "body": body}, "alice")
-		id := rig.createdMessage(t, body, w)
-		intents := testserver.AwaitIntentsSettled(t, rig.database, id)
+		id := rig.CreatedMessage(t, body, w)
+		intents := testserver.AwaitIntentsSettled(t, rig.Database, id)
 		if len(intents) != 1 || intents[0].Reason != model.IntentReasonSearchIntake || intents[0].State != state {
 			t.Fatalf("%s wrote %+v, want one tagged intent settled %s", body, intents, state)
 		}
@@ -887,7 +888,7 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 	history := func() string {
 		t.Helper()
 		var rows string
-		if err := rig.database.Pool.QueryRow(t.Context(), `
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
 			select jsonb_agg(to_jsonb(i) order by i.id)::text
 			from delivery_intents i where i.post_id in ($1, $2)
 		`, sent, refused).Scan(&rows); err != nil {
@@ -897,7 +898,7 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 	}
 	before := history()
 	insert := func(reason string) error {
-		_, err := rig.database.Pool.Exec(t.Context(), `
+		_, err := rig.Database.Pool.Exec(t.Context(), `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
 			values ('message', gen_random_uuid(), 'session:ordinary', 1, 'ordinary', $1, 'aside', 'rollback-control')
 		`, reason)
@@ -924,16 +925,16 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 
 func TestSearchIntakeUsesTheVersionTwoRoute(t *testing.T) {
 	const session = "s-intake-v2"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		session: {capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		session: {Capabilities: []string{"aside"}},
 	}, nil)
-	rig := newIntentRig(t, "V2IN", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "V2IN", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   session,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
 		},
 	})
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
 	for _, tc := range []struct {
 		version string
@@ -943,18 +944,18 @@ func TestSearchIntakeUsesTheVersionTwoRoute(t *testing.T) {
 		{"v1", http.StatusNotFound},
 	} {
 		input := map[string]string{"session": session, "body": "Search intake on " + tc.version}
-		path := "/api/" + tc.version + "/issues/" + rig.issue + "/search-intake"
-		w := apitest.DispatchRequest(t, rig.handler, http.MethodPost, path, input, "alice")
+		path := "/api/" + tc.version + "/issues/" + rig.Issue + "/search-intake"
+		w := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, input, "alice")
 		if w.Code != tc.want {
 			t.Errorf("%s answered %d, want %d", path, w.Code, tc.want)
 		}
 		if w.Code == http.StatusCreated {
-			post := rig.createdMessage(t, input["body"], w)
-			intents := testserver.AwaitIntentsSettled(t, rig.database, post)
+			post := rig.CreatedMessage(t, input["body"], w)
+			intents := testserver.AwaitIntentsSettled(t, rig.Database, post)
 			if len(intents) != 1 || intents[0].Reason != model.IntentReasonSearchIntake || intents[0].State != model.IntentSent {
 				t.Fatalf("%s wrote %+v, want one sent search-intake intent", path, intents)
 			}
-			if sends := rig.listened.sendsOf(input["body"]); len(sends) != 1 || sends[0].session != session {
+			if sends := rig.Listened.SendsOf(input["body"]); len(sends) != 1 || sends[0].Session != session {
 				t.Fatalf("%s sent %v, want one listener send to %s", path, sends, session)
 			}
 		}
@@ -963,30 +964,30 @@ func TestSearchIntakeUsesTheVersionTwoRoute(t *testing.T) {
 
 func TestSearchIntakeRecoversItsCommittedMessageUnderTheSameKey(t *testing.T) {
 	const session = "s-intake-replay"
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		session: {capabilities: []string{"aside"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		session: {Capabilities: []string{"aside"}},
 	}, nil)
-	rig := newIntentRig(t, "RECV", listener, nil, testserver.TestServerOptions{
+	rig := testserver.NewIntentRig(t, "RECV", listener, nil, testserver.TestServerOptions{
 		IssuesTestOptions: apitest.IssuesTestOptions{
 			NewIssueSession:   session,
 			ControllerHolders: func(context.Context) (map[string]struct{}, error) { return nil, nil },
 		},
 	})
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	awaitSearchIntakeReader(t, rig)
-	path := searchIntakePath(rig.issue)
+	path := searchIntakePath(rig.Issue)
 	const body, key = "Search write whose HTTP answer was lost", "search-answer-lost"
 	input := map[string]string{"session": session, "body": body}
 	post := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, rig.handler, http.MethodPost, path, input, "alice", key)
+		return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path, input, "alice", key)
 	}
-	id := rig.createdMessage(t, body, post())
-	intents := testserver.AwaitIntentsSettled(t, rig.database, id)
+	id := rig.CreatedMessage(t, body, post())
+	intents := testserver.AwaitIntentsSettled(t, rig.Database, id)
 	if len(intents) != 1 || intents[0].Reason != model.IntentReasonSearchIntake || intents[0].State != model.IntentSent {
 		t.Fatalf("initial write left %+v, want one sent search-intake intent", intents)
 	}
-	apitest.LoseAnswer(t, rig.database, key)
-	put := apitest.DispatchRequest(t, rig.handler, http.MethodPut, "/api/v2/settings/new-issue",
+	apitest.LoseAnswer(t, rig.Database, key)
+	put := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 		map[string]string{"label": "", "session": "s-different-after-commit"}, "alice")
 	if put.Code != http.StatusOK {
 		t.Fatalf("replace settings after commit: %d %s", put.Code, put.Body)
@@ -1000,10 +1001,10 @@ func TestSearchIntakeRecoversItsCommittedMessageUnderTheSameKey(t *testing.T) {
 		t.Fatalf("replay answered %+v, want message %s with one sent delivery", message, id)
 	}
 	var count int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from messages where body = $1`, body).Scan(&count); err != nil {
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where body = $1`, body).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if sends := rig.listened.sendsOf(body); count != 1 || len(sends) != 1 || sends[0].session != session {
+	if sends := rig.Listened.SendsOf(body); count != 1 || len(sends) != 1 || sends[0].Session != session {
 		t.Fatalf("replay left %d messages and listener sends %v, want one message sent once to %s", count, sends, session)
 	}
 }

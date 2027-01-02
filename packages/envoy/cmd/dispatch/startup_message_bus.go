@@ -1,16 +1,21 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -98,16 +103,24 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			source, closeConnections, err := state.openAgentStream(natsClient)
+			source, closeConnections, setsUp, err := state.openAgentStream(natsClient)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
 			clients = append(clients, natsExitClient{"agent-stream", closeConnections})
+			views, closeViews, err := agentViews(boot, state.envoyConfig.Envoy.NatsURLs, setsUp, state.env, cmp.Or(state.natsLog, slog.Default()))
+			if err != nil {
+				slog.Error("dispatch: connect the views of agents", "error", err)
+				state.exitBoot()
+			}
+			clients = append(clients, natsExitClient{"agent-views", closeViews})
 			agentStream = source
+			state.agentRelay = views
 		}
 	}
 
+	clk, logger := clock.Real(), slog.Default()
 	if boot.RoleDelivery == roleDeliveryService && runner.allows(jobOutboxPublisher) {
 		client, err := connectRoleService(boot.RoleCaller, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential)
 		if err != nil {
@@ -115,12 +128,29 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 			state.exitBoot()
 		}
 		clients = append(clients, natsExitClient{"role-service", client.Close})
-		clk, logger := clock.Real(), slog.Default()
-		access := natsAccesses{{name: roleServiceReplies, right: client}}
+		state.natsAccess = append(state.natsAccess, natsAccess{name: roleServiceReplies, right: client})
+		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
+	}
+	if boot.SessionDelivery == sessionDeliveryEnvoy && runner.allows(jobNATSAccess) {
+		sessions, sends, err := connectSessions(boot.MachineID, state.envoyConfig.Envoy.NatsURLs, state.env.lookup, boot.NATSCredential, state.natsLogger())
+		if err != nil {
+			slog.Error("dispatch: connect Envoy's endpoints for sessions", "error", err)
+			state.exitBoot()
+		}
+		clients = append(clients, natsExitClient{"sessions", sessions.Close}, natsExitClient{"session-sends", sends.Close})
+		state.natsAccess = append(state.natsAccess,
+			natsAccess{name: sessionEndpointReplies, right: sessions},
+			natsAccess{name: sessionPresence, right: presenceRight{sessions}, check: sessions.CheckPresence})
+		state.envoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+			return dispatchenvoy.NewDirect(client, sessions, sends)
+		}
+		state.privateCopyRefusal = func(ctx context.Context, session, project string) (string, error) {
+			return dispatchenvoy.PrivateCopyRefusal(ctx, sessions, session, project)
+		}
+	}
+	if access := state.natsAccess; len(access) > 0 {
 		access.awaitStart(state.ctx, clk)
 		runner.startJob(jobNATSAccess, func() { access.follow(state.ctx, clk, logger) })
-		state.natsAccess = access
-		state.roleSender = dispatchenvoy.NewRoleSender(boot.RoleCaller, client, clk, logger)
 	}
 
 	var agentPublisher core.AgentPublisher
@@ -141,26 +171,27 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	return closeNATS
 }
 
-func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), err error) {
+func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), up []func() bool, err error) {
 	conn, err := dialAgentStream("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(publisher))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	first := agentstream.NewNATS(conn)
 	if len(state.boot.NativeNATSURLs) == 0 {
-		return first, conn.Close, nil
+		return first, conn.Close, nil, nil
 	}
 	native, err := dialAgentStream("dispatch-agent-stream-native", state.boot.NativeNATSURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.First())
 	if err != nil {
 		conn.Close()
-		return nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
+		return nil, nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
 	}
-	return agentstream.NewPair(clock.Real(), first, agentstream.NewNATS(native)), func() {
+	pair := agentstream.NewPair(clock.Real(), first, agentstream.NewNATS(native))
+	return pair, func() {
 		var closing sync.WaitGroup
 		closing.Go(conn.Close)
 		closing.Go(native.Close)
 		closing.Wait()
-	}, nil
+	}, []func() bool{func() bool { return pair.Up(0) }, func() bool { return pair.Up(1) }}, nil
 }
 
 type outboxDial struct {
@@ -193,7 +224,7 @@ func dialOutbox(urls []string, lookup func(string) (string, bool), credential na
 	if err != nil {
 		return nil, err
 	}
-	path, err := bus.DialReplyPath(urls, inbox, nil, options...)
+	path, err := bus.DialReplyPath(urls, inbox, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -217,8 +248,57 @@ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) 
 	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
 }
 
-// natsLogger is the logger of each bus client the start opens: natsLog, which a test sets to a
-// logger it owns, or with none the process's default logger.
+func agentViews(boot bootConfig, urls []string, up []func() bool, env settingValues, log *slog.Logger) (dial acpview.Dial, closeViews func(), err error) {
+	first, err := dispatchViews("dispatch-views", boot, urls, env, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(boot.NativeNATSURLs) == 0 {
+		return first.Dial, first.Close, nil
+	}
+	if len(up) != 2 {
+		first.Close()
+		return nil, nil, fmt.Errorf("the plugins' stream tells of %d sets of NATS servers, want 2", len(up))
+	}
+	native, err := dispatchViews("dispatch-views-native", boot, boot.NativeNATSURLs, env, log)
+	if err != nil {
+		first.Close()
+		return nil, nil, fmt.Errorf("%s: %w", config.NativeNATSURLsVariable, err)
+	}
+	return acpview.OnEachSet(acpview.WhileUp(up[0], first.Dial), acpview.WhileUp(up[1], native.Dial)), func() {
+		var closing sync.WaitGroup
+		closing.Go(first.Close)
+		closing.Go(native.Close)
+		closing.Wait()
+	}, nil
+}
+
+func dispatchViews(name string, boot bootConfig, urls []string, env settingValues, log *slog.Logger) (*acprelay.Dialer, error) {
+	credential, err := bus.WithProcessCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	var refused sync.Once
+	return &acprelay.Dialer{Connect: func() (*natsgo.Conn, error) {
+		conn, err := bus.Dial(name, urls, env.lookup, credential, bus.WithLogger(log), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(5*time.Second))
+		if err != nil {
+			return nil, err
+		}
+		others := conn.ErrorHandler()
+		conn.SetErrorHandler(func(conn *natsgo.Conn, in *natsgo.Subscription, err error) {
+			if !errors.Is(err, natsgo.ErrPermissionViolation) {
+				others(conn, in, err)
+				return
+			}
+			refused.Do(func() {
+				log.Warn("dispatch: its NATS login may not reach agents over ACP, so their pages say that they do not answer", "error", err)
+			})
+			conn.Close()
+		})
+		return conn, nil
+	}}, nil
+}
+
 func (state *startupState) natsLogger() bus.DialOption {
 	return bus.WithLogger(state.natsLog)
 }

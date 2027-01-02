@@ -11,7 +11,7 @@ import {
   putProjectAccessPerson,
   putProjectDefaultRepository,
 } from "./api";
-import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
+import { filterPicker, listOf, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { watchLiveGap } from "./inbox-pane-scroll";
 import { pendingWrites } from "./keyed-writes";
@@ -32,6 +32,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { navigateInApp } from "./sends";
+import { pickIssueFlag } from "./table-controls";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -129,9 +130,7 @@ test("project table filters narrow issues; documents stay scoped to the project"
     await expect(page.getByText("Backlog work", { exact: true })).toBeVisible();
     await expect(page.getByText("Child work", { exact: true })).toHaveCount(0);
     await search.clear();
-    const flags = await openFilterPanel(page);
-    await flags.getByRole("button", { name: "Needs you", exact: true }).click();
-    await page.keyboard.press("Escape");
+    await pickIssueFlag(page, "Needs you");
     await expect(page.getByText("Needs attention", { exact: true })).toBeVisible();
     await expect(page.getByText("Backlog work", { exact: true })).toHaveCount(0);
 

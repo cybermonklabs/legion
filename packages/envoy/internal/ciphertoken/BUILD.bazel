@@ -57,6 +57,7 @@ go_test(
         "deploystoken_test.go",
         "dpopproof_origin_test.go",
         "export_test.go",
+        "first_side_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
         "heldtoken_test.go",
@@ -97,6 +98,7 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 

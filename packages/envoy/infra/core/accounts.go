@@ -60,7 +60,9 @@ func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
 
 func judgedLayout(a Authorization, l natslayout.Layout, judge func(verify.Input) []verify.Refusal) (string, error) {
 	in := verify.InputFor(l, staticGrants(a))
-	in.StaticKinds = staticKinds(a)
+	if a.Callout != nil {
+		in.AuthServiceUser = a.Callout.ServiceUser
+	}
 	if refusals := judge(in); len(refusals) > 0 {
 		errs := make([]error, len(refusals))
 		for i, r := range refusals {
@@ -88,21 +90,6 @@ func staticGrants(a Authorization) verify.Grants {
 		}
 	}
 	return grants
-}
-
-var verifiedKinds = map[UserKind]string{KindDispatch: natsgrant.KindDispatch}
-
-func staticKinds(a Authorization) map[string]string {
-	kinds := map[string]string{}
-	for _, u := range a.Users {
-		if kind, ok := verifiedKinds[u.Kind]; ok && u.NKey != "" {
-			kinds[u.Name] = kind
-		}
-	}
-	if a.Callout != nil {
-		kinds[a.Callout.ServiceUser] = verify.StaticAuthService
-	}
-	return kinds
 }
 
 func (a Authorization) layoutText(l natslayout.Layout) string {
@@ -373,7 +360,7 @@ func (c *deliveryCheck) serviceMappings(a textAccount) {
 func (c *deliveryCheck) deliveries(a textAccount) {
 	for k, x := range a.services {
 		for _, y := range a.services[:k] {
-			if natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
+			if natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !verify.SharedByCallers(x.Subject, y.Subject, x.From, y.From) {
 				c.fault(clauseServicePair, verify.RuleDoubleDelivery, a.name, x.Subject, "a subject reaches both it and the service import %s", y.Subject)
 			}
 		}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -174,6 +176,19 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&BuildAnnounce, 1, 0)
 		}},
+		{"an exclusive take after a shared try of its key is a new grant", func(r timerTest) {
+			tx := r.tx()
+			granted, err := TryPullRequestLinkReadShared("example/shared", 7).Try(r.ctx, tx)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("uncontended shared try did not grant")
+			}
+			r.counts(&PullRequestLinkRead, 1, 0)
+			r.take(tx, LockPullRequestLinkRead("example/shared", 7))
+			r.counts(&PullRequestLinkRead, 2, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&PullRequestLinkRead, 2, 2)
+		}},
 		{"commit ends the hold", func(r timerTest) {
 			tx := r.tx()
 			r.take(tx, LockIssueRank("ACME"))
@@ -277,6 +292,30 @@ func TestTheHoldTable(t *testing.T) {
 			}
 			r.counts(&DocumentRoom, 1, 1)
 		}},
+		{"a shared session hold ends at its unlock", func(r timerTest) {
+			conn := r.conn()
+			lock := LockMeaningGraphBuilds()
+			r.take(conn, lock)
+			r.counts(&MeaningGraphBuilds, 1, 0)
+			freed, err := lock.Unlock().Try(r.ctx, conn)
+			must(r.t, err)
+			if !freed {
+				r.t.Fatal("the shared unlock answered false")
+			}
+			r.counts(&MeaningGraphBuilds, 1, 1)
+		}},
+		{"a session hold ends at its unlock sent in exec mode", func(r timerTest) {
+			conn := r.conn()
+			lock := LockDocumentRoom("the-room", Exclusive, Session)
+			r.take(conn, lock)
+			r.counts(&DocumentRoom, 1, 0)
+			freed, err := lock.Unlock().TryInExecMode(r.ctx, conn.Conn())
+			must(r.t, err)
+			if !freed {
+				r.t.Fatal("the unlock sent in exec mode answered false")
+			}
+			r.counts(&DocumentRoom, 1, 1)
+		}},
 		{"failed unlock leaves hold until close", func(r timerTest) {
 			conn := r.conn().Hijack()
 			defer func() { _ = conn.Close(context.Background()) }()
@@ -342,7 +381,7 @@ func TestTheHoldTable(t *testing.T) {
 			tx := r.tx()
 			var batch pgx.Batch
 			var locks Batch
-			locks.Queue(&batch, LockDeliveryChangeLog())
+			locks.Queue(&batch, TakeOf(&DeliveryChangeLog, Exclusive, Transaction))
 			batch.Queue(`insert into delivery_session_groups (name,created_by,updated_by) values ('go take', '{}', '{}')`)
 			must(r.t, locks.Send(r.ctx, tx, &batch).Close())
 			r.counts(&DeliveryChangeLog, 1, 0)

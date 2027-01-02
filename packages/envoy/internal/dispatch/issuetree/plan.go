@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,7 +19,7 @@ var planIssues = `with recursive held(key,title,status,parent,path,visible,close
 	from issues i where i.key=$1
 	union all
 	select i.key,i.title,i.status,case when h.visible then h.key else h.parent end,
-	       h.path||i.key,` + refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3") + `,
+	       h.path||i.key,` + VisibleIssue("i", "$2", "$3") + `,
 	       h.closed or i.closed_at is not null or i.status='done',(h.rank||i.rank||chr(1)||i.key||chr(1)) collate "C"
 	from held h join issues i on i.parent_key=h.key where not i.key=any(h.path)
 )
@@ -66,7 +65,7 @@ left join artifacts a on a.id=target.artifact_id
 left join issues i on i.key=a.issue_key
 where (link.kind='needs' and link.to_id=any($1)) or
 	(link.kind='serves' and target.type='requirement' and ` + refs.VisibleKind("block", "target.node_id", "$4") + ` and ` +
-	visibleDocumentWith("a", "$4", "$5") + ` and ` + refs.VisibleKind("issue", "i.key", "$4") + ` and ` + access.ProjectClause("i.project_key", "$5") + `)
+	visibleDocumentWith("a", "$4", "$5") + ` and ` + VisibleIssue("i", "$4", "$5") + `)
 order by source.id,link.kind,link.to_id`
 
 // planNeedRows reads the stored qualified plan needs of the Plan's issues ($1) into other issues
@@ -76,7 +75,7 @@ order by source.id,link.kind,link.to_id`
 var planNeedRows = `select e.waiter,e.task,e.target,e.reference
 from (` + workflowstore.QualifiedNeedsOfStatement + `) e
 join issues i on i.key=e.target
-where ` + refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3") + `
+where ` + VisibleIssue("i", "$2", "$3") + `
 order by e.waiter collate "C",e.target collate "C",e.task collate "C",e.reference collate "C"`
 
 // PlanNeedsKind is the kind of the tuple from a waiting task, or its issue where the Plan holds
@@ -453,8 +452,7 @@ var planIndexOwed = `with behind as materialized (
 	join block_refs r on r.artifact_id=task.artifact_id and r.block_id=task.block_id and r.kind='serves' and r.to_kind='block'
 	join artifacts a on a.ref_key=split_part(r.to_id,'#',1) and a.kind='doc'
 	join issues i on i.key=a.issue_key
-	where task.node_id=any($1) and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.VisibleKind("issue", "i.key", "$2") + `
-	and ` + access.ProjectClause("i.project_key", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+	where task.node_id=any($1) and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + VisibleIssue("i", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
 )
 select ` + refs.IndexOwed("behind")
 

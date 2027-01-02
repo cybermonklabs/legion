@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +26,9 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 		w.logCapabilities()
 	}
 	w.queueBasisSeedsOfOtherProjects(ctx)
+	if w.taskIssues != nil {
+		w.taskIssues.requestRoster()
+	}
 }
 
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
@@ -166,11 +171,35 @@ func (w *workflowRuntime) readSingly(ctx context.Context, observed []intake.Issu
 	return observed
 }
 
+func (w *workflowRuntime) forgetUnreadableWaits(ctx context.Context) {
+	reads, err := w.waitedOn(ctx)
+	if err != nil {
+		w.log.Warn("could not read which issues of other projects this project waits on, so the next controller tick reads them", "error", err)
+		return
+	}
+	w.readSingly(ctx, nil, slices.DeleteFunc(reads.IssueKeys, func(key string) bool { return blockers.OwnKey(w.dispatchProject, key) }))
+}
+
+func (w *workflowRuntime) forgetWaitOn(ctx context.Context, key string) {
+	if blockers.OwnKey(w.dispatchProject, key) {
+		return
+	}
+	if err := store.TransactKept(ctx, w.pool, "take an issue that Dispatch does not show out of the project's waits", func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.ForgetDispatchIssue(ctx, tx, w.dispatchProject, key)
+	}); err != nil {
+		w.log.Warn("could not take an issue that Dispatch does not show out of the project's waits, so the next controller tick tries again", "issue", key, "error", err)
+	}
+}
+
 func (w *workflowRuntime) readBlocker(ctx context.Context, key string) (intake.IssueStatus, bool) {
 	issue, err := w.dispatch.IssueRow(ctx, key)
 	if err != nil {
 		if dispatch.Missing(err) {
-			w.log.Info("the controller tick re-read a blocker Dispatch no longer serves", "issue", key)
+			w.log.Info("Dispatch does not show an issue that this project waits on", "issue", key)
+			var refusal *dispatch.Error
+			if errors.As(err, &refusal) && refusal.Code == dispatch.IssueNotFound {
+				w.forgetWaitOn(ctx, key)
+			}
 			return intake.IssueStatus{}, false
 		}
 		w.log.Warn("the controller tick's re-read of a blocker failed", "issue", key, "error", err)

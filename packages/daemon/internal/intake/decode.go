@@ -147,6 +147,16 @@ const (
 )
 
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
+	var named struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal([]byte(payload), &named) == nil && named.Kind == ListenerWakeReady {
+		ready, err := listenerwire.DecodeDeliveryReady(payload)
+		if err != nil {
+			return nil, fmt.Errorf("decode the listener's wake report: %w", err)
+		}
+		return ListenerWake{Kind: ListenerWakeReady, Session: ready.Session, At: wakeReportTime(ready.At), Report: eventID}, nil
+	}
 	var report struct {
 		Kind    string          `json:"kind"`
 		Role    string          `json:"role"`
@@ -175,11 +185,15 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if report.At <= 0 {
 		return nil, nil
 	}
-	at := time.UnixMilli(report.At).UTC()
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: wakeReportTime(report.At), Kept: report.Kept, Report: eventID}, nil
+}
+
+func wakeReportTime(millis int64) time.Time {
+	at := time.UnixMilli(millis).UTC()
 	if now := time.Now().UTC(); at.After(now) {
-		at = now
+		return now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
+	return at
 }
 
 const maxWakeReportTopicBytes = 255
@@ -303,6 +317,7 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 	}
 	var project struct {
 		RankRevision *int64          `json:"rank_revision"`
+		Changed      []string        `json:"changed"`
 		RankOrder    json.RawMessage `json:"rank_order"`
 	}
 	if err := json.Unmarshal(event.Payload, &project); err != nil {
@@ -322,7 +337,8 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 		return dispatchDecoded{fact: RankOrder{Project: event.Project, Seq: event.Seq, Revision: order.Revision,
 			Keys: order.Keys}, id: event.ID, seq: event.Seq}, nil
 	}
-	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
+	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision,
+		AsksReread: slices.Contains(project.Changed, "rank_order")}, id: event.ID, seq: event.Seq}, nil
 }
 
 func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
@@ -550,7 +566,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			labelSetter = issue.StatusRole
 		}
 		// Dispatch names the controller as the status writer only where it granted the controller's
-		// status right on an actual status move (issue_patch.go), so that move carries the controller's
+		// status right on an actual status move (issuekit's queueChange), so that move carries the controller's
 		// authority as the daemon's own write for the controller does.
 		controllerMove := actorSession != "" && moved && issue.StatusRole == string(claim.RoleController)
 		// Dispatch names the managing parent only on the park it verified for that parent's proven

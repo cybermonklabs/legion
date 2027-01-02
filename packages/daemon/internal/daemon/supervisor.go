@@ -100,6 +100,19 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
+// KeyHolders are the claims whose present process holds the key with this thumbprint.
+func (s *supervisor) KeyHolders(thumbprint string) []claim.Token {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var holders []claim.Token
+	for token := range s.everyMember {
+		if m, ok := s.supervisedMachine(token); ok && thumbprint != "" && m.ProcessKey() == thumbprint {
+			holders = append(holders, token)
+		}
+	}
+	return holders
+}
+
 func (s *supervisor) sendHeldTasks() {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

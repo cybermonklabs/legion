@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { loadPanelParts, usePanelParts } from "../../components/panel-parts-store";
-import { usePackageDialog } from "./useDialog";
+import { usePackageDialog } from "../../hooks/useDialog";
 
 export interface AppDialogProps
   extends Pick<
@@ -18,9 +18,11 @@ export interface AppDialogProps
     | "children"
     | "className"
     | "onChangeCapture"
+    | "onClick"
     | "onClickCapture"
     | "onFocus"
     | "onKeyDownCapture"
+    | "padded"
     | "placement"
     | "render"
     | "width"

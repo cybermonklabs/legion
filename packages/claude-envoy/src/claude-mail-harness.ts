@@ -15,8 +15,9 @@ import type {
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import type { ChannelNotifier } from "./envoy-channel-server"
-import { ModRequestGoneError } from "./mod-link"
+import { ModRequestUnansweredError } from "./mod-link"
 import type { ModSession } from "./mod-session"
+import { createOpenCards, type OpenCards, type SaveCard } from "./open-cards"
 import {
   createMailHarness,
   isCommand,
@@ -53,13 +54,15 @@ function endOf(shown: Shown) {
 
 export function claudeMailHarness(mod: ClaudeMod): MailHarness {
   const openCards = new Set<HandledIdentity>()
-  return (host) => createClaudeMailHarness(host, mod, openCards)
+  const unread = createOpenCards((line) => process.stderr.write(line))
+  return (host) => createClaudeMailHarness(host, mod, openCards, unread)
 }
 
 function createClaudeMailHarness(
   host: MailHarnessHost,
   mod: ClaudeMod,
   openCards: Set<HandledIdentity>,
+  unread: OpenCards,
 ): SessionMailHarness {
   const { notifier, runtime } = host
   const openCard = (identity: HandledIdentity): HandledIdentity | undefined =>
@@ -101,6 +104,7 @@ function createClaudeMailHarness(
     identity: HandledIdentity,
     begin: () => Promise<void>,
     write: () => Promise<Shown>,
+    owe: SaveCard | undefined,
   ): Promise<DurableEffect | undefined> => {
     const check = (): void => work.signal.throwIfAborted()
     const isHeld = await runtime.isHeld(identity)
@@ -111,7 +115,9 @@ function createClaudeMailHarness(
       const end = endOf(await write())
       if (end === undefined) runtime.carried(identity)
       else {
-        const word = await runtime.carriedEnd(identity, end, check, work.signal)
+        const word = await unread.whileOpen(owe, () =>
+          runtime.carriedEnd(identity, end, check, work.signal),
+        )
         if (word === "withdrawn") return undefined
         if (word === "let go") throw new Error("Claude Code let this message go")
       }
@@ -124,6 +130,7 @@ function createClaudeMailHarness(
     prepare: () => Promise<string>,
     write: (text: string, mayWrite: MayWrite) => Promise<Shown>,
     message?: HostMessage,
+    owe?: SaveCard,
   ): Placed<DurableEffect> =>
     place<DurableEffect>(
       async (work) => {
@@ -139,8 +146,9 @@ function createClaudeMailHarness(
             if (message !== undefined) await beginCard(message)
           },
           () => write(given.text, mayWrite),
+          owe,
         ).catch((error: unknown) => {
-          if (error instanceof ModRequestGoneError) {
+          if (error instanceof ModRequestUnansweredError) {
             runtime.mayHaveShown(given.identity)
             forgetCard(given.identity)
           }
@@ -153,7 +161,7 @@ function createClaudeMailHarness(
       (forStop) => takeOut(given, forStop),
     )
 
-  const card: MailHarnessWays["card"] = (message, text) => {
+  const card: MailHarnessWays["card"] = (message, text, owe) => {
     const { identity, rendered } = message
     const { delivery, payloadShownAsText } = rendered
     const { eventId } = identity
@@ -172,7 +180,7 @@ function createClaudeMailHarness(
         ? notifier.notification(notification)
         : notifier.card(notification)
     }
-    return line({ identity, eventId, messageId, text: "" }, text, write, message)
+    return line({ identity, eventId, messageId, text: "" }, text, write, message, owe)
   }
 
   return createMailHarness(host, {
@@ -208,6 +216,7 @@ function createClaudeMailHarness(
       )
     },
     knowsHandOver: (identity) => openCard(identity) !== undefined,
+    isUnread: (line) => runtime.isUnread(line),
     async mayHaveSeen(identity) {
       if (runtime.mayBeRepeat(identity)) return true
       const take = openTake(await runtime.read(), identity, runtime.now())

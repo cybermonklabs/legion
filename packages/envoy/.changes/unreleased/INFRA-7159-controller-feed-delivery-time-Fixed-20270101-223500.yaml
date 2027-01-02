@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  **Dispatch**: The delivery of a `controller.feed` event to Envoy's bus is timed in `envoy_dispatch_live_delivery_seconds{path="bus"}` from the commit of the write that caused it. Before, each one counted in `envoy_dispatch_live_delivery_unstamped_total` and above every bucket, however fast it was.
+time: 2027-01-01T22:35:00Z
+custom:
+  Issue: INFRA-7159

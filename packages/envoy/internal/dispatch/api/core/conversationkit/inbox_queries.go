@@ -49,11 +49,14 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 }
 
 func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *asking.Replies, completing asking.Completing) (asking.Routes, error) {
-	if completing.Viewer != nil {
+	viewer := completing.Viewer
+	if viewer != nil {
 		var err error
-		if ctx, _, err = core.WithSnapshotViewer(ctx, *completing.Viewer); err != nil {
+		if ctx, _, err = core.WithSnapshotViewer(ctx, *viewer); err != nil {
 			return nil, err
 		}
+	} else if shown, held := core.ViewerFrom(ctx); held {
+		viewer = &shown
 	}
 	var sides pgx.Batch
 	var applySides func()
@@ -66,8 +69,12 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 		}
 		applyCut = QueueCommentsAtTheCut(ctx, &sides, replies.All, completing.At, completing.Trees)
 	}
-	routes := &askRoutes{server: s.Server, viewer: completing.Viewer}
-	if completing.Routed {
+	routes := &askRoutes{server: s.Server, viewer: viewer}
+	if len(completing.Routed) != 0 {
+		routes.shown = make([]core.RouteAndClaim, len(completing.Routed))
+		for index := range completing.Routed {
+			routes.shown[index].Route = &completing.Routed[index]
+		}
 		routes.queued = s.QueueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {
@@ -97,6 +104,7 @@ type askRoutes struct {
 	server *core.Server
 	viewer *model.Viewer
 	queued *core.QueuedRouteRoster
+	shown  []core.RouteAndClaim
 	known  *core.RouteRoster
 }
 
@@ -120,5 +128,9 @@ func (routes *askRoutes) roster(ctx context.Context) (core.RouteRoster, error) {
 			return core.RouteRoster{}, err
 		}
 	}
-	return routes.queued.Finish(ctx, routes.server, false)
+	roster, err := routes.queued.Finish(ctx, routes.server, false)
+	if err != nil {
+		return core.RouteRoster{}, err
+	}
+	return routes.server.SeeAgentsOf(ctx, roster, routes.shown)
 }

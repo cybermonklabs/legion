@@ -210,6 +210,7 @@ export interface PiHost {
   readonly followed: () => Promise<readonly string[]>;
   readonly session: () => string;
   readonly visit: (sessionID: string, reason: "new" | "resume" | "fork") => Promise<unknown>;
+  readonly fork: (sessionID: string) => Promise<unknown>;
   readonly shutdown: () => Promise<unknown>;
 }
 
@@ -218,6 +219,7 @@ interface PiBoot {
   readonly entries: unknown[];
   readonly controller?: boolean;
   readonly sessionFile?: string;
+  readonly live?: boolean;
 }
 
 export interface SimProcesses {
@@ -290,13 +292,14 @@ export function useSimProcesses(
 
   rowShutdown(() => {
     scheduler.uninstall();
+    const current: Stores = new Map(ROUTED_STORES.map((key) => [key, globals[key]]));
     for (const key of ROUTED_STORES) delete globals[key];
     for (const { stores } of simulated.values()) {
       for (const key of ROUTED_STORES) globals[key] = stores.get(key);
       resetEnvoySessionsForTests();
     }
     for (const key of ROUTED_STORES) {
-      const value = outside.get(key);
+      const value = current.get(key);
       if (value === undefined) delete globals[key];
       else globals[key] = value;
     }
@@ -317,7 +320,7 @@ export function useSimProcesses(
 
   const boot: SimProcesses["boot"] = async (
     process,
-    { sessionID, entries, controller, sessionFile }
+    { sessionID, entries, controller, sessionFile, live = false }
   ) => {
     const fixture = createPi();
     const transcripts = new Map<string, unknown[]>([[sessionID, [...entries]]]);
@@ -343,7 +346,13 @@ export function useSimProcesses(
         }),
       appendEntry: (customType, data) => write({ type: "custom", customType, data }),
     };
-    const contextOf = (session: string): SessionContext => {
+    const journalOf = (session: string): unknown[] => {
+      const own = transcripts.get(session) ?? [];
+      transcripts.set(session, own);
+      return own;
+    };
+    const contextOf = (named: string): SessionContext => {
+      const session = live ? sessionID : named;
       const known = contexts.get(session);
       if (known !== undefined) return known;
       const own = transcripts.get(session) ?? [];
@@ -353,9 +362,11 @@ export function useSimProcesses(
         ...base,
         sessionManager: {
           ...base.sessionManager,
-          getSessionFile: () => (session === sessionID ? sessionFile : undefined),
-          getBranch: () => own,
-          getEntries: () => own,
+          getSessionId: () => (live ? current : session),
+          getSessionFile: () =>
+            (live ? current : session) === sessionID ? sessionFile : undefined,
+          getBranch: () => (live ? journalOf(current) : own),
+          getEntries: () => (live ? journalOf(current) : own),
         },
         setTimeout: (callback, delayMs) => {
           process.timer(
@@ -402,6 +413,12 @@ export function useSimProcesses(
         await handle("session_before_switch", { reason });
         current = session;
         return await handle("session_switch", { reason });
+      },
+      fork: async (session) => {
+        await handle("session_before_switch", { reason: "fork" });
+        transcripts.set(session, [...journalOf(current)]);
+        current = session;
+        return await handle("session_switch", { reason: "fork" });
       },
       shutdown: () => (process.alive() ? handle("session_shutdown") : Promise.resolve()),
     };

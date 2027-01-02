@@ -77,7 +77,7 @@ func TestAKillInARoleServiceSendKeepsTheVacancyBound(t *testing.T) {
 			"body": "Read this once you hold the role.", "target": "role:" + role, "delivery": "steer",
 		}))
 	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
-	execOne(t, rig, "publish the message's event", `update events set published_at = now() where id = $1`, *intent.EventID)
+	execOne(t, rig, "publish the message's event", `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID)
 	execOne(t, rig, "record the vacancy an earlier try met", `
 		update delivery_intents set attempt_count = 1, first_tried_at = now(), last_error = $2 where id = $1
 	`, intent.ID, model.RoleVacancyRetryPrefix+"no holder for role "+role)

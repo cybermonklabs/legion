@@ -439,11 +439,6 @@ func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	}
 }
 
-// The same spelling on a route the prefix layer does not wrap. canonicalizeUUIDPath runs only
-// for the 48 routes whose ID names a kind to resolve, so a handoff's, a broadcast's and a Delivery
-// session group's id still reaches Postgres as written and answers 500 where the canonical
-// spelling answers that route's own refusal. Each pair below is measured over live HTTP: the
-// canonical id's answer first, which is what the URN spelling must give too.
 func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -451,17 +446,9 @@ func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/handoffs/urn:uuid:"+unknown, nil); response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "handoff "+unknown+" not found") {
 		t.Errorf("handoff by urn:uuid: status=%d body=%s, want 404 naming handoff %s, as the canonical id answers", response.Code, response.Body.String(), unknown)
 	}
-	for _, test := range []struct {
-		method string
-		target string
-		body   any
-	}{
-		{method: http.MethodGet, target: "/api/v1/broadcasts/urn:uuid:" + unknown},
-	} {
-		response := apitest.DispatchRequest(t, handler, test.method, test.target, test.body, "alice")
-		if response.Code != http.StatusNotFound {
-			t.Errorf("%s %s: status=%d body=%s, want 404 as the canonical id answers", test.method, test.target, response.Code, response.Body.String())
-		}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/urn:uuid:"+unknown, nil, "alice")
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"BROADCAST_NOT_FOUND"`) {
+		t.Errorf("broadcast by urn:uuid: status=%d body=%s, want 404 BROADCAST_NOT_FOUND as the canonical id answers", response.Code, response.Body.String())
 	}
 }
 

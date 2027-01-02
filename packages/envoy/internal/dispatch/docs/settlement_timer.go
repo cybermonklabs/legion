@@ -1,0 +1,181 @@
+package docs
+
+import (
+	"time"
+	"weak"
+
+	"github.com/sjawhar/envoy/clock"
+)
+
+func (s *Service) scheduleSettle(room string) {
+	s.scheduleSettleAfter(room, func(*roomState) {})
+}
+
+func (s *Service) scheduleSettleLocked(room string, state *roomState) {
+	s.scheduleSettleAfterLocked(room, state, s.settlePauseLocked(room, state))
+}
+
+func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay time.Duration) {
+	if s.stopping.Load() || s.quiesce.active() || s.shuttingDown(room) || state.failed != nil {
+		return
+	}
+	if state.liveWriter != nil {
+		state.settleDeferred = true
+		return
+	}
+	admitted := s.admit(&s.settles)
+	if !admitted {
+		return
+	}
+	state.raiseByEditLocked(s.nextRoomGeneration())
+	generation := state.roomGeneration
+	s.stopSettleTimer(state.settle)
+	timerID := s.nextSettleTimer.Add(1)
+	s.registerSettleTimer(timerID)
+	owner, record := weak.Make(s), weak.Make(state)
+	delay = max(delay, state.settleNext.Sub(s.clock.Now()))
+	state.settleDue.arm(s.clock, delay)
+	timer := s.clock.AfterFunc(delay, func() {
+		s := owner.Value()
+		if s == nil {
+			return
+		}
+		defer s.settles.Done()
+		defer func() {
+			s.unregisterSettleTimer(timerID)
+			s.releaseIfUnused(room)
+			s.retireSettlementRoom(room)
+		}()
+		if s.stopping.Load() {
+			return
+		}
+		leave, err := s.takeSettleLine(room)
+		if err != nil {
+			if s.serving.Err() == nil {
+				s.log().Warn("dispatch: arm a document's settlement again, because its issue was not read", "room", room, "error", LoggedError(err))
+				s.scheduleSettleAfter(room, s.pauseOwedTryLocked)
+			}
+			return
+		}
+		defer leave()
+		state := record.Value()
+		if current, _ := s.rooms.Load(room); state == nil || current != state {
+			s.scheduleSettle(room)
+			return
+		}
+		s.settleRoom(room, generation)
+	})
+	state.settle = timer
+	s.attachSettleTimer(timerID, timer)
+}
+
+func (s *Service) registerSettleTimer(timerID uint64) {
+	s.timerMu.Lock()
+	s.timers[timerID] = nil
+	s.timerMu.Unlock()
+}
+
+func (s *Service) attachSettleTimer(timerID uint64, timer clock.Timer) {
+	s.timerMu.Lock()
+	if _, found := s.timers[timerID]; found {
+		s.timers[timerID] = timer
+	}
+	s.timerMu.Unlock()
+}
+
+func (s *Service) unregisterSettleTimer(timerID uint64) {
+	s.timerMu.Lock()
+	delete(s.timers, timerID)
+	s.timerMu.Unlock()
+}
+
+func (s *Service) stopSettleTimer(timer clock.Timer) bool {
+	if !s.takeSettleTimer(timer) {
+		return false
+	}
+	s.settles.Done()
+	return true
+}
+
+func (s *Service) takeOverSettlementLocked(state *roomState) bool {
+	stopped := s.stopSettleTimer(state.settle)
+	return stopped || s.isSettleTimerArmed(state.settle) || state.settling > 0
+}
+
+func (s *Service) takeSettleTimer(timer clock.Timer) bool {
+	if timer == nil {
+		return false
+	}
+	s.timerMu.Lock()
+	defer s.timerMu.Unlock()
+	for timerID, armed := range s.timers {
+		if armed != timer {
+			continue
+		}
+		if !timer.Stop() {
+			return false
+		}
+		delete(s.timers, timerID)
+		return true
+	}
+	return false
+}
+
+func (s *Service) stopAllSettleTimers() {
+	s.timerMu.Lock()
+	timers := make([]clock.Timer, 0, len(s.timers))
+	for _, timer := range s.timers {
+		if timer != nil {
+			timers = append(timers, timer)
+		}
+	}
+	s.timerMu.Unlock()
+	for _, timer := range timers {
+		s.stopSettleTimer(timer)
+	}
+}
+
+func (s *Service) isSettleTimerArmed(timer clock.Timer) bool {
+	if timer == nil {
+		return false
+	}
+	s.timerMu.Lock()
+	defer s.timerMu.Unlock()
+	for _, armed := range s.timers {
+		if armed == timer {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) scheduleSettleAfterAppend(room string) {
+	if s.stopping.Load() || s.shuttingDown(room) {
+		return
+	}
+	state := s.lockState(room)
+	defer s.unlockState(room, state)
+	if s.isSettleTimerArmed(state.settle) {
+		return
+	}
+	s.scheduleSettleLocked(room, state)
+}
+
+func (s *Service) rearmSettle(room string) {
+	if s.stopping.Load() || s.shuttingDown(room) {
+		return
+	}
+	state := s.lockExistingState(room)
+	if state == nil {
+		return
+	}
+	defer s.unlockState(room, state)
+	if !s.isSettleTimerArmed(state.settle) && state.settling == 0 {
+		return
+	}
+	s.scheduleSettleLocked(room, state)
+}
+
+func (s *Service) ScheduleSettlement(artifactID string) {
+	s.scheduleSettle(artifactID)
+}

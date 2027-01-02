@@ -35,7 +35,7 @@ func TestTheStoredWordsOfARowAreUnpackedOnceForEveryWordOfASearch(t *testing.T) 
 	explain := func(exact, scored string, asked []string) (nodes []explaintest.Node, outline string) {
 		t.Helper()
 		var raw []byte
-		if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json) with `+searchkit.SearchBM25ProbeForTest()+`, `+searchkit.SearchKeywordListLengthStepsForTest()+`, `+searchkit.SearchKeywordListOwnProbesForTest(own)+`
+		if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json) with `+searchkit.SearchBM25ProbeForTest()+`, `+searchkit.SearchKeywordListLengthSteps()+`, `+searchkit.SearchKeywordListOwnProbesForTest(own)+`
 			select c.id, `+exact+`
 			  from (select s.kind, s.id, s.ctid as item from search_items s where s.search @@ to_tsquery('english', $2)) c`,
 			strings.Join(asked, " "), scored).Scan(&raw); err != nil {

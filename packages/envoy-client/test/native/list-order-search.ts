@@ -13,7 +13,7 @@ const OF_LIST = new Set<Event>(["the list is answered", "the newest try is answe
 const OF_BEAT = new Set<Event>(["the heartbeat is answered", "the newest heartbeat is answered"]);
 const TIME: readonly Event[] = [
   "one second passes",
-  "five seconds pass",
+  "ten seconds pass",
   "thirty seconds pass",
   "one minute passes",
 ];

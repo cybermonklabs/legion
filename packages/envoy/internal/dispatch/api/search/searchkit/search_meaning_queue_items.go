@@ -16,7 +16,6 @@ import (
 
 const (
 	meaningWalkCost         = 10.0
-	meaningMessageWalkCost  = 25.0
 	meaningExactCostPer1000 = 3.0
 )
 
@@ -36,11 +35,9 @@ func (q *meaningQueue) readReach(ctx context.Context, tx pgx.Tx, role core.Meani
 	if err == nil {
 		err = reading.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations())).Close()
 	}
-	if err == nil && role == meaningFirstHelper && q.s.AfterMeaningQueueLocks != nil {
-		q.s.AfterMeaningQueueLocks(ctx)
-	}
 	var read []meaningSlice
 	if err == nil {
+		q.afterLocks(ctx, role)
 		read, err = Of(q.s).readMeaningSlices(ctx, reading, q.arms, q.readProjects)
 	}
 	if role == meaningConn0 {
@@ -124,7 +121,7 @@ func (q *meaningQueue) queueWhole(slice meaningSlice) {
 		}
 		item.kind = meaningExactItem
 	default:
-		if !slice.arm.exactWhenUnwalkable || q.s.MeaningMissingLeftOut {
+		if q.aroundMissing(!slice.arm.exactWhenUnwalkable) {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 			return
 		}
@@ -170,8 +167,6 @@ func (q *meaningQueue) cost(item *meaningItem) float64 {
 	switch {
 	case item.kind == meaningCandidatesItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
 		return math.MaxFloat64
-	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
-		return meaningMessageWalkCost
 	case item.kind == meaningWalkItem:
 		return meaningWalkCost
 	}

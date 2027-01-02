@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { keepRow, keptRowOf } from "../../components/list-pane/kept-rows";
 import { traversalsSoFar, useHistoryEntry } from "../../lib/page-address";
-import { moveTheBox, whatScrolls } from "../doc/readers-place";
-import { watchPageMainLandings } from "../shell/roving";
+import { moveTheBox, whatScrolls } from "../../lib/readers-place";
+import { watchPageMainLandings } from "../../lib/roving";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 
 const SELECTED_ROW = '[data-inbox-selected="true"]';
@@ -68,6 +68,7 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
   useEffect(() => () => landing.current?.abort(), []);
   const wasShown = useRef(false);
   const returningFor = useRef<number | undefined>(undefined);
+  const focusAtBack = useRef<Element | null>(null);
   useLayoutEffect(() => {
     const before = wasShown.current;
     wasShown.current = shown;
@@ -77,15 +78,24 @@ export function useBackToTheRow(list: () => HTMLElement | null, shown: boolean):
       placedAfter = traversals;
       return;
     }
+    if (returningFor.current !== traversals) focusAtBack.current = document.activeElement;
     returningFor.current = traversals;
     if (list() === null) return;
     placedAfter = traversals;
     const kept = keptRowOf(entry.key);
     if (kept === undefined) return;
     landing.current?.abort();
+    let held = document.activeElement;
+    if (
+      held !== null &&
+      held !== focusAtBack.current &&
+      held !== document.body &&
+      !held.matches("main")
+    ) {
+      return;
+    }
     const holding = new AbortController();
     landing.current = holding;
-    let held = document.activeElement;
     const land = () => {
       const focused = document.activeElement;
       if (focused !== null && focused !== document.body && focused !== held) {

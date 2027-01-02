@@ -99,6 +99,42 @@ test("an answer the contract does not hold reaches the page and joins the off-co
   expect(running.unanswered).toEqual([]);
 });
 
+test("the fake report identifies a response it could not serialize", async () => {
+  const body: Record<string, unknown> = {};
+  body.self = body;
+  const running = fake([
+    getEndpoint("/api/v1/projects", () => []),
+    {
+      answer: () => ({ body, status: 200 }),
+      method: "GET",
+      path: "/api/v1/issues/{key}/comments",
+      queries: ["artifact"],
+    },
+  ]);
+  const reportUrl = `${running.url}/__fake/report`;
+  const path = "/api/v1/issues/CORE-12/comments?artifact=019a2c01-0000-7000-8000-00000000d012";
+
+  const good = await fetch(`${running.url}/api/v1/projects`);
+  expect(good.status).toBe(200);
+  expect(await good.json()).toEqual([]);
+  expect(await (await fetch(reportUrl)).json()).toEqual({
+    checked: 1,
+    hidden: [],
+    offContract: [],
+    unanswered: [],
+  });
+
+  const failed = await fetch(`${running.url}${path}`);
+  expect(failed.status).toBe(500);
+  expect(await failed.json()).toMatchObject({ code: "FAKE_FAILED" });
+  expect(await (await fetch(reportUrl)).json()).toEqual({
+    checked: 1,
+    hidden: [],
+    offContract: [`GET ${path}: could not serialize the answer`],
+    unanswered: [],
+  });
+});
+
 test("the unanswered list keeps each request once", async () => {
   const running = fake();
 

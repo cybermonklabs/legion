@@ -292,7 +292,7 @@ func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
 	}
 	var dueID int64
 	if err := database.Pool.QueryRow(ctx, `
-		update events set next_attempt_at = now() - interval '1 second'
+		update event_delivery_state set next_attempt_at = now() - interval '1 second'
 		where id = $1 and published_at is null and next_attempt_at is not null returning id
 	`, fact.ID).Scan(&dueID); err != nil {
 		t.Fatalf("make the recorded architect retry due: %v", err)
@@ -307,7 +307,7 @@ func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
 	ordinary := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{},
 	})
-	exec(`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, ordinary.ID)
+	exec(`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, ordinary.ID)
 	if wait, ok := outbox.nextRetry(ctx, false); !ok || wait < 50*time.Minute {
 		t.Errorf("ordinary retry with a vacant architect: (%v, %v), want the retry about an hour away", wait, ok)
 	}

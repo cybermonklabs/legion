@@ -206,6 +206,18 @@ func TestARealMicroVMRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	}
 }
 
+func TestARealMicroVMRunOverACPIsAdmittedAndItsChildIsRefused(t *testing.T) {
+	if !inMicroVMStage(t) {
+		return
+	}
+	g := startPeerGenerationBy(t, true, true)
+	defer g.release()
+	_, agent := g.requireAgentAdmittedAndChildRefused()
+	if dumpableAsTheCheckReads(t, agent.PID) {
+		t.Errorf("the agent, pid %d, of a microVM pod's run over ACP is dumpable; want its preload's stand-in to have made it not dumpable", agent.PID)
+	}
+}
+
 func TestAMicroVMGenerationsAgentIsPreloadedNotDumpable(t *testing.T) {
 	// Not parallel: it sets the environment variable BUN_OPTIONS of the whole process (t.Setenv),
 	for _, tc := range []struct {

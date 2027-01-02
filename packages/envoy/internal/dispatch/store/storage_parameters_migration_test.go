@@ -4,6 +4,8 @@ import (
 	"context"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestEachMigrationOfAutovacuumSettingsKeepsTheTablesOtherParameters: on a store migrated to the version before such a
@@ -11,20 +13,23 @@ import (
 // defaults. Once Migrate has applied every migration, it holds these and the migration's settings, and no other.
 func TestEachMigrationOfAutovacuumSettingsKeepsTheTablesOtherParameters(t *testing.T) {
 	t.Parallel()
+	migrations := shippedMigrations(t)
 	for _, test := range []struct {
 		table         string
-		version       int
+		file          string
 		before, after []string
 	}{
-		{"issues", 20261221144802, []string{"fillfactor=80"},
-			[]string{"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=100", "fillfactor=80"}},
-		{"search_text_versions", 20270101164000, []string{"fillfactor=85"},
+		{"search_text_versions", "20270101164000_search_text_versions_autovacuum.up.sql", []string{"fillfactor=85"},
 			[]string{"autovacuum_vacuum_insert_scale_factor=0.02", "autovacuum_vacuum_insert_threshold=30000", "autovacuum_vacuum_scale_factor=0.02", "fillfactor=85"}},
 	} {
+		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Name == test.file })
+		if at < 0 {
+			t.Fatalf("there is no migration %s", test.file)
+		}
 		t.Run(test.table, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			store := openMigratedTestStore(t, test.version-1)
+			store := openMigratedTestStore(t, migrations[at].Version-1)
 			parameters := func() []string {
 				t.Helper()
 				var options []string

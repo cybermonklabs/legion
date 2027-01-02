@@ -101,7 +101,7 @@ func TestASessionIntentKeepsAControllersWaitOnlyWhereItsSessionHeldTheRoleAtTheW
 				if path == "intent pass" {
 					for _, published := range []string{post, freshPost} {
 						execOne(t, rig, "publish the post's event for the intent pass", `
-							update events set published_at = now() where id = $1
+							update event_delivery_state set published_at = now() where id = $1
 						`, eventOfPost(t, rig.database, "comment.created", published))
 					}
 				}

@@ -1,4 +1,4 @@
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree } from "@legion/contracts";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { WHOLE_TEXT } from "../refs/task-comments";

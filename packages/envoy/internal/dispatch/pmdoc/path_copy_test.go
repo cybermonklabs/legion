@@ -16,7 +16,7 @@ const pathCopyFixture = "# Title\n\n" +
 
 func quoteRange(t *testing.T, doc *Node, quote string) Range {
 	t.Helper()
-	r, err := FindQuote(doc, quote, nil, nil)
+	r, err := FindQuote(doc, quote, nil)
 	if err != nil {
 		t.Fatalf("find %q: %v", quote, err)
 	}

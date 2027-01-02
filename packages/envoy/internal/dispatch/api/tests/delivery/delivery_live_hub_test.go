@@ -123,7 +123,7 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 		observe := (*core.DeliveryHubObserveForTest(hub))
 		(*core.DeliveryHubObserveForTest(hub)) = func(note core.DeliveryHubNoteForTest) {
 			observe(note)
-			if core.DeliveryHubNoteWhatForTest(&note) == "recompute read" && strings.HasPrefix(core.DeliveryHubNoteViewForTest(&note), core.LegionBoardViewForTest+"|HUB|") && held.CompareAndSwap(false, true) {
+			if core.DeliveryHubNoteWhatForTest(&note) == "recompute read" && strings.HasPrefix(core.DeliveryHubNoteViewForTest(&note), core.LegionBoardViewForTest+"|HUB|HUB,OTHER") && held.CompareAndSwap(false, true) {
 				close(reading)
 				<-release
 			}

@@ -258,8 +258,7 @@ func handoffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, 
 	}
 }
 
-func storedHandoffRecipient(ctx context.Context, r *http.Request, d *listenerDeps, item contracts.Envelope, handed *legionHandedOff) (recipient string, answers bool) {
-	scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+func storedHandoffRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, item contracts.Envelope, handed *legionHandedOff) (recipient string, answers bool) {
 	if handed.TargetSession != agentSubjectSession(item.Topic) {
 		return shownHandoffRecipient(ctx, d, scope, hold, handed), true
 	}
@@ -306,15 +305,19 @@ func answerHandedOff(ctx context.Context, reader copyReader, sender requestSende
 		*item = sender.authorization.envelope(handed.Envelope)
 		return nil, nil
 	}
+	return handed.repeat(ctx, reader, keyed)
+}
+
+func (h *legionHandedOff) repeat(ctx context.Context, reader copyReader, keyed bool) (*keyedRepeat, error) {
 	var repeat *keyedRepeat
 	var err error
 	if keyed {
-		repeat, err = readKeyedCopy(ctx, reader, handed.Envelope, handed.ack.Sequence)
+		repeat, err = readKeyedCopy(ctx, reader, h.Envelope, h.ack.Sequence)
 	} else {
-		repeat, err = readRetainedHandoff(ctx, reader, handed.subject, handed.Envelope, handed.ack.Sequence)
+		repeat, err = readRetainedHandoff(ctx, reader, h.subject, h.Envelope, h.ack.Sequence)
 	}
 	if err != nil {
-		if handed.ack.Resent {
+		if h.ack.Resent {
 			err = mayBeOwnUnread{err}
 		}
 		return nil, err
@@ -325,7 +328,10 @@ func answerHandedOff(ctx context.Context, reader copyReader, sender requestSende
 func readRetainedHandoff(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
 	stored, err := storedMessageOn(ctx, reader, subject, seq)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		if !errors.Is(err, errStoredCopyRefused) {
+			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		}
+		return nil, err
 	}
 	handoff, err := readStoredHandoff(stored, seq, item.DedupeKey)
 	if err != nil {

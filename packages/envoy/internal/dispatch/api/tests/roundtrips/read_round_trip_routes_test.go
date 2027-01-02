@@ -419,7 +419,7 @@ func TestTheAskListsCallTheListenerWithNoTransactionOpen(t *testing.T) {
 		if !strings.Contains(body, liveRouteMember) || lists.listings.Load() != before+1 {
 			t.Errorf("%s with a stale stored answer listed the sessions %d times, want once and a live route: %s", target, lists.listings.Load()-before, body)
 		}
-		testwait.Returns(t, "the storage of the listener's answer to end", lists.server.ReadWorkers.Wait)
+		testwait.Returns(t, "the storage of the listener's answer to end", lists.server.Hooks.ReadWorkers.Wait)
 	}
 	if open := lists.inSession.Load(); open != 0 {
 		t.Errorf("the listener was called with %d transactions open", open)

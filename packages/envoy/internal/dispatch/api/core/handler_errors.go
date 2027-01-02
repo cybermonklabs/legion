@@ -1,21 +1,17 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
-	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -31,55 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type editPreconditionCurrent struct {
-	Blocks   []model.EditBlockPrecondition `json:"blocks"`
-	Document string                        `json:"document"`
-	Version  *int                          `json:"version,omitempty"`
-}
-
-type EditPreconditionError struct {
-	Code            string                           `json:"code"`
-	Current         editPreconditionCurrent          `json:"current"`
-	Error           string                           `json:"error"`
-	Mismatches      []model.EditPreconditionMismatch `json:"mismatches"`
-	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
-}
-
-func EditPreconditionBody(failed *docs.ErrPreconditionFailed) EditPreconditionError {
-	body := preconditionBody(failed.CurrentDocument, failed.Mismatches, failed.Error())
-	body.UnguardedBlocks = failed.Unguarded
-	return body
-}
-
-func preconditionBody(currentDocument string, mismatches []model.EditPreconditionMismatch, message string) EditPreconditionError {
-	currentBlocks := make([]model.EditBlockPrecondition, 0)
-	for _, mismatch := range mismatches {
-		if mismatch.Scope == "block" && mismatch.Current != nil {
-			currentBlocks = append(currentBlocks, model.EditBlockPrecondition{
-				ID: mismatch.BlockID, Token: *mismatch.Current,
-			})
-		}
-	}
-	return EditPreconditionError{
-		Current:    editPreconditionCurrent{Blocks: currentBlocks, Document: currentDocument},
-		Error:      message,
-		Mismatches: mismatches,
-	}
-}
-
 func WriteEditPrecondition(w http.ResponseWriter, r *http.Request, body EditPreconditionError) {
 	WriteBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
 		body.Code = name
 		return body
 	})
-}
-
-type EditLostError struct {
-	Code         string        `json:"code"`
-	Error        string        `json:"error"`
-	LostOps      *[]int        `json:"lost_ops,omitempty"`
-	Participants []model.Actor `json:"participants"`
-	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
 func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *docs.ErrEditLost {
@@ -147,77 +99,54 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
-func DeletedPostError(kind refs.ItemKind) *apicode.Refused {
-	return Errorf(apicode.PostDeleted, "this %s is deleted", kind)
+func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	busy := refused.Owner
+	if r == nil || busy.Kind == store.OwnerProject && ProjectSeen(r.Context())(busy.Key) ||
+		busy.Kind == store.OwnerIssue && IssueKeySeen(r.Context())(busy.Key) || busy.Kind == store.OwnerArtifact {
+		return refused
+	}
+	shown := *refused
+	shown.Owner = store.Owner{}
+	return &shown
 }
 
-// indexedBytes is how many bytes of a value each index holds however little they compress. An index
-// row takes 2,704 bytes of a value once it has compressed it, so only the write of a longer value
-// finds out whether its index holds it.
 const indexedBytes = 2500
 
-// recipientBytes is indexedBytes for the session id of a direct message. Its index holds the
-// author's login in the same row, an email address of at most 254 bytes.
 const recipientBytes = 2000
 
-func tooLongToIndex(err error) bool {
-	state := store.ReadSQLState(err)
-	return state.Is(pgerrcode.ProgramLimitExceeded) && strings.HasPrefix(state.PgError().Message, "index row ")
-}
-
-type longValue struct {
-	Name string       `json:"-" dispatch:"private"`
-	Code apicode.Code `json:"-" dispatch:"private"`
-}
-
-// longValueOf names the value of the request that an index may refuse, since PostgreSQL names the
-// index only for a row of less than 8,192 bytes. human says the caller is a person, whose write
-// stores no actor of the body.
 func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
-		return &longValue{"actor.id", apicode.ActorKind}
+		return &longValue{Name: "actor.id", Code: apicode.ActorKind}
 	}
 	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > recipientBytes {
-		return &longValue{"the session id", apicode.MessageInput}
+		return &longValue{Name: "the session id", Code: apicode.MessageInput}
 	}
 	if message, ok := body.(CreateMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
-		return &longValue{"target", apicode.MessageInput}
+		return &longValue{Name: "target", Code: apicode.MessageInput}
 	}
 	if longInLowerCase(bodyField[string](body, "External")) {
-		return &longValue{"external", apicode.InvalidIssueRef}
+		return &longValue{Name: "external", Code: apicode.InvalidIssueRef}
 	}
 	links := bodyField[*[]model.ExternalLink](body, "ExternalLinks")
 	if links != nil && slices.ContainsFunc(*links, func(link model.ExternalLink) bool { return longInLowerCase(link.URL) }) {
-		return &longValue{"a link of external_links", apicode.InvalidURL}
+		return &longValue{Name: "a link of external_links", Code: apicode.InvalidURL}
 	}
 	if comment, ok := body.(CommentInput); ok {
 		for _, mention := range comment.Mentions {
 			if len(mention.Target) > indexedBytes {
-				return &longValue{"a target of mentions", apicode.MentionInput}
+				return &longValue{Name: "a target of mentions", Code: apicode.MentionInput}
 			}
 		}
 	}
 	return nil
 }
 
-// longInLowerCase says that value may take more than indexedBytes in an index of lower(value).
-// PostgreSQL's lower() makes three bytes of a few letters of two, and five under Lithuanian rules.
-// Which letters depends on the database's collation, so strings.ToLower does not give the length.
 func longInLowerCase(value string) bool {
 	size := len(value)
 	if strings.ContainsFunc(value, func(letter rune) bool { return letter > unicode.MaxASCII }) {
 		size += size * 3 / 2
 	}
 	return size > indexedBytes
-}
-
-func bodyField[T any](body any, name string) (value T) {
-	if held := reflect.Indirect(reflect.ValueOf(body)); held.Kind() == reflect.Struct {
-		if field := held.FieldByName(name); field.IsValid() {
-			value, _ = field.Interface().(T)
-		}
-	}
-	return value
 }
 
 func refusedLongValue(r *http.Request, err error) *longValue {
@@ -230,21 +159,6 @@ func refusedLongValue(r *http.Request, err error) *longValue {
 	}
 	_, human, _ := AdmittedCallerOf(r)
 	return longValueOf(r.Pattern, r, decoded.Body, human)
-}
-
-// DependencyRefusal returns refusal, the answer to a request that err kept a dependency from serving, once warn has logged
-// the failure. warn is nil at a site that logs none. Where err is the request's own client leaving (store.EndedByClient),
-// nothing is logged and refusal carries err as its Cause: the client is sent the same answer, and the request's line says
-// 499 (accesslog.ClosedByClient).
-func DependencyRefusal(ctx context.Context, err error, refusal *apicode.Refused, warn func()) *apicode.Refused {
-	if store.EndedByClient(ctx, err) {
-		refusal.Cause = err
-		return refusal
-	}
-	if warn != nil {
-		warn()
-	}
-	return refusal
 }
 
 func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err error) {
@@ -340,7 +254,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")
 		WriteBody(w, r, apicode.ArtifactDeleted, 0, func(name string) any {
-			return deleted.body(name)
+			return deleted.Body(name)
 		})
 		return
 	}
@@ -425,7 +339,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, turn)
+		refuseFullQueue(w, r, shownTurnRefusal(r, turn))
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
@@ -562,9 +476,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
 		return
 	}
-	var notRead *docs.DeleteCountNotReadError
+	if errors.Is(err, docs.ErrEarlierPageCountNotRead) {
+		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageCountNotReadMessage)
+		return
+	}
+	var notRead docs.DeleteCountNotReadError
 	if errors.As(err, &notRead) {
-		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Message())
+		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
@@ -594,10 +512,25 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
+type errorSiteKey struct{}
+
+// WithErrorSite is ctx with site as the place that the server's error line names, for an error that
+// the server writes once no frame of its handler is left on the stack.
+func WithErrorSite(ctx context.Context, site string) context.Context {
+	return context.WithValue(ctx, errorSiteKey{}, site)
+}
+
 func (s *Server) LogHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
-	if frame, ok := apirefusal.CallerFrame(); ok {
-		args = append(args, "site", handlerSite(frame))
+	site := ""
+	if r != nil {
+		site, _ = r.Context().Value(errorSiteKey{}).(string)
+	}
+	if frame, ok := apirefusal.CallerFrame(); site == "" && ok {
+		site = handlerSite(frame)
+	}
+	if site != "" {
+		args = append(args, "site", site)
 	}
 	if r != nil {
 		if route := accesslog.RouteOf(r.Context()); route != "" {
@@ -615,7 +548,6 @@ func init() {
 		writeSignInUnavailable,
 		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
-		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
 		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
@@ -624,55 +556,15 @@ func init() {
 		writeErrorAt,
 		WriteBody,
 		writeNodeRefusal,
+		UnreadableBody,
+		ReadBounded,
+		ReadJSONBodyAllowingNUL,
+		ReadJSONBody,
+		DecodeJSONWithin,
+		DecodeJSONBody,
+		DecodeJSON,
+		(*Server).DecodeOptionalJSON,
 	)
-}
-
-func handlerSite(frame runtime.Frame) string {
-	return frame.Function[strings.LastIndexByte(frame.Function, '/')+1:] + ":" + strconv.Itoa(frame.Line)
-}
-
-func refusalWords[T error](err, sentinel error) (string, bool) {
-	if !errors.Is(err, sentinel) {
-		return "", false
-	}
-	var refusal T
-	if errors.As(err, &refusal) {
-		return refusal.Error(), true
-	}
-	return sentinel.Error(), true
-}
-
-type ErrorAnswer struct {
-	Outer        http.ResponseWriter `json:"-" dispatch:"private"`
-	HeaderForAPI http.Header         `json:"-" dispatch:"private"`
-	Status       int                 `json:"-" dispatch:"private"`
-	Body         bytes.Buffer        `json:"-" dispatch:"private"`
-	Code         apicode.Code        `json:"-" dispatch:"private"`
-	CallStatus   int                 `json:"-" dispatch:"private"`
-	CallerLogs   bool                `json:"-" dispatch:"private"`
-}
-
-func callerLogsFailure(w http.ResponseWriter) bool {
-	answer, ok := w.(*ErrorAnswer)
-	return ok && answer.CallerLogs
-}
-
-func (a *ErrorAnswer) Header() http.Header { return a.HeaderForAPI }
-
-func (a *ErrorAnswer) Write(p []byte) (int, error) { return a.Body.Write(p) }
-
-func (a *ErrorAnswer) WriteHeader(status int) { a.Status = status }
-
-func (a *ErrorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
-	a.Code, a.CallStatus = code, callStatus
-}
-
-func (a *ErrorAnswer) Unwrap() http.ResponseWriter { return a.Outer }
-
-type AmbiguousTargetError struct {
-	Candidates []pmdoc.Candidate `json:"candidates"`
-	Code       string            `json:"code"`
-	Error      string            `json:"error"`
 }
 
 func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string, candidates []pmdoc.Candidate) {
@@ -683,44 +575,4 @@ func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string
 			Error:      message,
 		}
 	})
-}
-
-type ambiguousIDError struct {
-	Candidates []refs.Candidate `json:"candidates"`
-	Code       string           `json:"code"`
-	Error      string           `json:"error"`
-}
-
-func missingPreconditionText(missing *docs.ErrPreconditionMissing) string {
-	text := missing.Error() + " Read the document with dispatch doc-read or GET /api/v2/artifacts/{id}?include=text, check what the " +
-		"operation removes, and send the edit again with the document token of that read in precondition.document."
-	switch {
-	case !missing.Tokenless:
-		return text + " Or send in precondition.blocks the token of each block that the edit names, removes, rewrites or quotes text in, " +
-			"once you have looked at that block's present text. GET /api/v2/artifacts/{id}?include=text,blocks gives the text and " +
-			"these tokens in one read. dispatch doc-read --blocks gives the tokens with only the opening words of each block, so run " +
-			"it first and dispatch doc-read, which gives the text, after it."
-	case missing.Item != "":
-		return text + " A list item has no token of its own."
-	}
-	return text + fmt.Sprintf(" Block %q has no token of its own.", missing.Block)
-}
-
-func UnreadableDocumentWords(err error) string {
-	var newer *docs.NewerContentError
-	var outside *docs.OutsideSchemaError
-	switch code, _ := docs.RefusalCode(err); {
-	case code == apicode.DocNewerContent && errors.As(err, &newer):
-		return newer.Error()
-	case code == apicode.DocSchema && errors.As(err, &outside):
-		return outside.Error()
-	}
-	for _, own := range []error{
-		docs.ErrServiceUnavailable, docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema,
-	} {
-		if errors.Is(err, own) {
-			return own.Error()
-		}
-	}
-	return ""
 }

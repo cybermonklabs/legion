@@ -1,6 +1,7 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 load(":test-inputs.bzl", "envoy_bun_test", "envoy_bun_test_parts", "envoy_bun_test_shares")
 
 # gazelle:exclude test/fixtures
@@ -95,7 +96,9 @@ _LONG = [
 ]
 
 _NATS_LIVE = [
+    "src/__tests__/gap-purge-nats.test.ts",
     "src/__tests__/nats-auth.test.ts",
+    "src/__tests__/nats-outage.test.ts",
     "src/__tests__/session-reply-grant.test.ts",
 ]
 
@@ -106,6 +109,10 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/standalone-nkey.test.ts",
     "test/dispatch-stack-ready.test.ts",
 ]
+
+_RELEASE_ONE_STACK_LANES = glob(["src/__tests__/release-one-stack/*.live.test.ts"])
+
+_BASE_RELEASE_TEST = "src/__tests__/base-release-decodes-release-one-frames.test.ts"
 
 _DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]
 
@@ -159,6 +166,7 @@ _DELIVERY_TESTS = [
     "src/__tests__/consumer-delivery-admission.test.ts",
     "src/__tests__/consumer-delivery-follows.test.ts",
     "src/__tests__/consumer-delivery-gap.test.ts",
+    "src/__tests__/consumer-delivery-retell.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
     "src/__tests__/delivery.test.ts",
 ]
@@ -278,7 +286,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS + _RELEASE_ONE_STACK_LANES + [_BASE_RELEASE_TEST],
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -370,7 +378,7 @@ envoy_bun_test_shares(
     reads = _RUNTIME_READS,
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
-    shares = 400,
+    shares = 600,
     tests = [
         ":bun_test_native_session",
         ":bun_test_native_session_long",
@@ -548,6 +556,7 @@ bun_script_test(
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
+        "//packages/pi-shared:test_support",
     ],
     tools = ["node"],
 )
@@ -757,6 +766,222 @@ envoy_bun_test(
     ]
 ]
 
+envoy_bun_test(
+    name = "bun_test_base_release",
+    size = "small",
+    timeout = "short",
+    srcs = [_BASE_RELEASE_TEST],
+    bun_args = [
+        "--timeout",
+        "45000",
+        "./" + _BASE_RELEASE_TEST,
+    ],
+    candidates = _TEST_SUPPORT,
+    data = _SETTINGS + [
+        "//packages/contracts:srcs",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
+        "//packages/test-fixtures:srcs",
+        "@legion_release_one_base_42f3fd73//:root_package_json",
+        "@legion_release_one_base_42f3fd73//:srcs",
+    ],
+    deadline = 60,
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_42f3fd73//:root_package_json)",
+    },
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+_RELEASE_ONE_BASE = "//packages/envoy/scripts:dispatch_release_one_base_release"
+
+_RELEASE_ONE_OLDER_PI_ENVOY = "@pi_envoy_33_5_5//"
+
+_RELEASE_ONE_OLDER_CLAUDE = "@claude_envoy_18_2_13//"
+
+cc_binary(
+    name = "release_one_chromium_netlink.so",
+    srcs = ["//packages/dispatch:e2e/chromium-netlink.c"],
+    copts = ["-O2"],
+    linkshared = True,
+)
+
+bun_output(
+    name = "release_one_claude_plugin",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+        "//:bazel_pins",
+        "//packages/cipher-client:tree",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:files_all",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//scripts:codex-skill-transform.ts",
+        "//scripts:plugin-skills.ts",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
+    command = [
+        "bash",
+        "-c",
+        "bun packages/claude-envoy/scripts/build.ts --out \"$1\"",
+        "release-one-claude-plugin",
+    ],
+)
+
+bun_output(
+    name = "release_one_codex_plugin",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+        "//:bazel_pins",
+        "//packages/cipher-client:tree",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:files_all",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//scripts:codex-skill-transform.ts",
+        "//scripts:plugin-skills.ts",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
+    command = [
+        "bash",
+        "-c",
+        "bun packages/claude-envoy/scripts/build.ts --codex-out \"$TMPDIR/codex-envoy\" && (cd \"$TMPDIR/codex-envoy\" && bun pm pack --destination \"$TMPDIR/pack\") && tar -xzf \"$TMPDIR\"/pack/*.tgz -C \"$1\"",
+        "release-one-codex-plugin",
+    ],
+)
+
+bun_output(
+    name = "release_one_pi_envoy_plugin",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+        "//packages/cipher-client:tree",
+        "//packages/contracts:files_all",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-shared:tree",
+        "//scripts:bundled-dependencies.ts",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:plugin-skills.ts",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
+    command = [
+        "bash",
+        "-c",
+        "cd packages/pi-envoy && jq '.omp.extensions = [\"dist/envoy.js\"]' package.json > \"$TMPDIR/package.json\" && mv \"$TMPDIR/package.json\" package.json && bun pm pack --destination \"$TMPDIR/pack\" && tar -xzf \"$TMPDIR\"/pack/*.tgz -C \"$1\"",
+        "release-one-pi-envoy-plugin",
+    ],
+    tools = ["//bazel/tools:jq"],
+)
+
+_RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
+    "scripts/release-one-stack-run.sh",
+    "bin/dispatch.ts",
+    _RELEASE_ONE_BASE,
+    "//packages/dispatch:web_dist",
+    "//packages/envoy/scripts:dispatch-build-pins.txt",
+    ":release_one_pi_envoy_plugin",
+    "//packages/pi-envoy:wss_test_support",
+    "//packages/pi-shared:test_support",
+    "//skills:tree",
+]
+
+_RELEASE_ONE_STACK_ENV = _STALL_ENV | {
+    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE": "$(rlocationpath %s)" % _RELEASE_ONE_BASE,
+    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN": "$(rlocationpath :release_one_pi_envoy_plugin)",
+    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
+}
+
+_RELEASE_ONE_CLAUDE_LANES = [
+    "src/__tests__/release-one-stack/" + lane + ".live.test.ts"
+    for lane in [
+        "answer-not-stored-claude",
+        "base-first",
+        "claude",
+        "direct",
+    ]
+]
+
+_RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live.test.ts"])
+
+[
+    bun_script_test(
+        name = "bun_test_release_one_stack_" + lane.removeprefix("src/__tests__/release-one-stack/").removesuffix(".live.test.ts").replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        command = [
+            "scripts/release-one-stack-run.sh",
+            lane,
+        ],
+        data = _RELEASE_ONE_STACK_DATA + [lane] + (
+            [
+                ":release_one_claude_plugin",
+                "//packages/claude-envoy:channel_server",
+            ] if lane in _RELEASE_ONE_CLAUDE_LANES else []
+        ) + ([":release_one_codex_plugin"] if lane in _RELEASE_ONE_CODEX_LANES else []) + ([
+            "//packages/contracts:dist",
+            "//packages/dispatch:e2e/agents-direct-post.e2e.ts",
+            "//packages/dispatch:e2e_harness_data",
+            ":release_one_chromium_netlink.so",
+        ] if lane.endswith("/browser.live.test.ts") else []) + ([
+            _RELEASE_ONE_OLDER_CLAUDE + ":package.json",
+            _RELEASE_ONE_OLDER_CLAUDE + ":plugin",
+            _RELEASE_ONE_OLDER_PI_ENVOY + ":package.json",
+            _RELEASE_ONE_OLDER_PI_ENVOY + ":plugin",
+        ] if lane.endswith("/older-plugins.live.test.ts") else []),
+        deadline = 60,
+        directory = "packages/envoy-client",
+        env = _RELEASE_ONE_STACK_ENV | ({
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CLAUDE_PLUGIN": "$(rlocationpath :release_one_claude_plugin)",
+        } if lane in _RELEASE_ONE_CLAUDE_LANES else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN": "$(rlocationpath :release_one_codex_plugin)",
+        } if lane in _RELEASE_ONE_CODEX_LANES else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CHROMIUM_NETLINK": "$(rlocationpath :release_one_chromium_netlink.so)",
+        } if lane.endswith("/browser.live.test.ts") else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_CLAUDE,
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_PI_ENVOY,
+        } if lane.endswith("/older-plugins.live.test.ts") else {}),
+        overlay = API_GENERATED,
+        services = _DISPATCH_SERVICES,
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ],
+        tools = [
+            "bun",
+            "claude",
+            "envoy_stack",
+            "omp",
+            "tmux",
+        ] + (["codex"] if lane in _RELEASE_ONE_CODEX_LANES else []) + ([
+            "node",
+            "playwright_chromium",
+        ] if lane.endswith("/browser.live.test.ts") else []),
+    )
+    for lane in _RELEASE_ONE_STACK_LANES
+]
+
+test_suite(
+    name = "bun_test_release_one_stack",
+    tests = [
+        ":bun_test_release_one_stack_" + lane.removeprefix("src/__tests__/release-one-stack/").removesuffix(".live.test.ts").replace("-", "_")
+        for lane in _RELEASE_ONE_STACK_LANES
+    ],
+)
+
+harness_test(
+    name = "release_one_stack_run_test",
+    size = "small",
+    timeout = "short",
+    src = "scripts/release-one-stack-run.test.sh",
+    data = ["scripts/release-one-stack-run.sh"],
+    deadline = 60,
+)
+
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -778,6 +1003,7 @@ filegroup(
 filegroup(
     name = "docs_reference_inputs",
     srcs = [
+        "src/dispatch-architect-command-list.ts",
         "src/dispatch-command.ts",
         "src/dispatch-command-help.ts",
         "src/dispatch-envoy-credential-command.ts",
@@ -827,6 +1053,11 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    ["test/base-release-reader.ts"],
+    visibility = ["//packages/envoy/internal/dispatch/releaseonepin:__pkg__"],
 )
 
 # keep

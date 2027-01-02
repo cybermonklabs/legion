@@ -44,7 +44,7 @@ func TestAWriteKeepsTheDeliveryStateOfAnEventItsWriterDoesNotSee(t *testing.T) {
 		controlRefused                  bool
 	}{
 		{
-			function: "event_delivery_from_legacy",
+			function: "event_delivery_inserted",
 			seed:     hideDeliveriesOfHiddenEvents,
 			statement: `insert into events (id, issue_key, seq, type, actor, payload, notify)
 				values (103, 'HIDDEN-1', 2, 'issue.updated', '{"kind":"system","id":"test"}', '{}', false)`,
@@ -129,8 +129,9 @@ func TestTheDeliveryTriggerOwnersMigrationTakesTheThreeLooks(t *testing.T) {
 		}
 		return named.ReplaceAllString(block, "")
 	}
-	if looks(deliveryTriggerOwnersUp) != looks(checkScopeOwnersUp) {
-		t.Errorf("%s takes other looks than %s, whose looks the tests of that file hold", deliveryTriggerOwnersUp, checkScopeOwnersUp)
+	const searchUpkeepOwnersUp = "20261230112931_search_upkeep_function_owners.up.sql"
+	if looks(deliveryTriggerOwnersUp) != looks(searchUpkeepOwnersUp) {
+		t.Errorf("%s takes other looks than %s", deliveryTriggerOwnersUp, searchUpkeepOwnersUp)
 	}
 
 	text := readMigrationText(t, deliveryTriggerOwnersUp)

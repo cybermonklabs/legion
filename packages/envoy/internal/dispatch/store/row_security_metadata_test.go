@@ -138,7 +138,6 @@ func TestARowOfAPersonsOwnTokenIsThatPersons(t *testing.T) {
 func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	changeRow(t, database, `alter table graph_tuples alter column who drop not null`)
 	var event int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (seq, type, actor, payload, notify)
 		values (0, 'test.tuple', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
@@ -169,6 +168,7 @@ func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -196,7 +196,7 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 
 func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	t.Parallel()
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
