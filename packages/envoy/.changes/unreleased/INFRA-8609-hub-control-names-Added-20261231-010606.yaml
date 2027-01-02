@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The package `legionacp` has the names for a shell command at an agent of Legion's launcher.
+time: 2026-12-31T01:06:06Z
+custom:
+    Issue: INFRA-8609

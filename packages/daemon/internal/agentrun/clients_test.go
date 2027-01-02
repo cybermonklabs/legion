@@ -149,6 +149,10 @@ func told(t *testing.T, params json.RawMessage) string {
 			State   json.RawMessage `json:"state"`
 			Status  string          `json:"status"`
 			Since   string          `json:"since"`
+			Command string          `json:"command"`
+			Output  string          `json:"output"`
+			Exit    *int            `json:"exitCode"`
+			Ended   string          `json:"ended"`
 			Content json.RawMessage `json:"content"`
 			Meta    struct {
 				Turn  string `json:"dev.theorem.legion/turn"`
@@ -187,6 +191,10 @@ func told(t *testing.T, params json.RawMessage) string {
 		return "compaction " + update.Status
 	case "usage_update", legionacp.UpdateMessageState:
 		return ""
+	case legionacp.UpdateShellStarted:
+		return fmt.Sprintf("%s runs %q by %s", update.Message, update.Command, update.Meta.Actor)
+	case legionacp.UpdateShellEnded:
+		return fmt.Sprintf("%s ran %q by %s: %s", update.Message, update.Command, update.Meta.Actor, shellText(update.Output, update.Exit, update.Ended))
 	default:
 		return update.Kind
 	}
