@@ -1331,7 +1331,7 @@ export function ProofDocument({
                 onBatch: () => () => {
                   if (mounted && document === connection) returnTheCursor();
                 },
-                tableFrames: openTableFrames(),
+                tableFrames: { ...openTableFrames(), menus: insertions === "menus" && page },
                 undo,
                 ydoc: connection.doc,
               })
@@ -1379,6 +1379,7 @@ export function ProofDocument({
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    insertions,
     leaveTheCursor,
     liveAccess,
     loadTransport,

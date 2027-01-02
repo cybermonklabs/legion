@@ -189,7 +189,12 @@ test("at open each mermaid block asks once and shows its source; a late answer d
       const observer = new Observer((records) => {
         for (const record of records) {
           for (const node of [...record.addedNodes, ...record.removedNodes]) {
-            if (node === first.pre || node === first.code || node === details || node === first.reserved) {
+            if (
+              node === first.pre ||
+              node === first.code ||
+              node === details ||
+              node === first.reserved
+            ) {
               moved.push(node);
             }
           }
@@ -206,9 +211,11 @@ test("at open each mermaid block asks once and shows its source; a late answer d
       expect(first.status?.hidden).toBe(true);
       expect(first.reserved?.dataset.state).toBe("drawn");
       expect(second.reserved?.dataset.state).toBe("drawing");
-      expect(first.preview?.shadowRoot?.querySelector("svg")?.style.getPropertyValue("--proof-mermaid-width")).toBe(
-        "10px"
-      );
+      expect(
+        first.preview?.shadowRoot
+          ?.querySelector("svg")
+          ?.style.getPropertyValue("--proof-mermaid-width")
+      ).toBe("10px");
       expect(after?.pre).toBe(first.pre);
       expect(after?.code).toBe(first.code);
       expect(first.pre.parentElement).toBe(details);
@@ -228,9 +235,11 @@ test("at open each mermaid block asks once and shows its source; a late answer d
       expect(shownDiagram(block)).toBe("cached");
       expect(block.preview?.hidden).toBe(false);
       expect(block.reserved?.dataset.state).toBe("drawn");
-      expect(block.preview?.shadowRoot?.querySelector("svg")?.style.getPropertyValue("--proof-mermaid-width")).toBe(
-        "138px"
-      );
+      expect(
+        block.preview?.shadowRoot
+          ?.querySelector("svg")
+          ?.style.getPropertyValue("--proof-mermaid-width")
+      ).toBe("138px");
       expect(block.pre.parentElement?.matches("details.proof-mermaid-source[open]")).toBe(true);
     },
     { drawMermaid: atOnce.drawMermaid }

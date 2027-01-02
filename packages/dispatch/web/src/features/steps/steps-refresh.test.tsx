@@ -49,7 +49,7 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
   const tab = (active: boolean) => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/issues/CORE-1/steps"]}>
-        <PlanTab active={active} artifact={undefined} issueKey="CORE-1" />
+        <PlanTab active={active} artifact={undefined} documentSettled={false} issueKey="CORE-1" />
       </MemoryRouter>
     </QueryClientProvider>
   );

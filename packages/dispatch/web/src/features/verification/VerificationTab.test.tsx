@@ -127,7 +127,7 @@ function renderTab(
   const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <VerificationTab active={active} artifact={artifact} issueKey="CORE-1" />
+        <VerificationTab active={active} artifact={artifact} documentSettled issueKey="CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );

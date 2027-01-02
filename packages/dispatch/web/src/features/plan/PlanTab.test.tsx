@@ -113,7 +113,7 @@ function renderTab(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         {navigation ? <TestNavigation /> : null}
-        <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
+        <PlanTab artifact={artifact} documentHasWords documentSettled issueKey="CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );

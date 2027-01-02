@@ -324,8 +324,7 @@ function SpecDocument({
       : (coverage.data.requirements ?? []);
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   const [settledOn, setSettledOn] = useState<string>();
-  const notesBelow =
-    documentProps.version === undefined && settledOn === documentProps.artifact.id;
+  const notesBelow = documentProps.version === undefined && settledOn === documentProps.artifact.id;
   return (
     <div className="space-y-4">
       <ArtifactDocument

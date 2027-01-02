@@ -36,7 +36,8 @@ const LAYOUT_SHIFT_LIMIT = 0.1;
 
 const FEWEST_BLOCKS = 10;
 
-const EDITOR_ROOT = '[role="tabpanel"]:not([hidden]) [role="textbox"][aria-label="Document editor"]';
+const EDITOR_ROOT =
+  '[role="tabpanel"]:not([hidden]) [role="textbox"][aria-label="Document editor"]';
 
 const DOCUMENT = [
   "# Garden plan",
@@ -89,6 +90,7 @@ type Part = "editor" | "empty state" | "below";
 interface Watched {
   readonly at: number;
   readonly box: Box;
+  readonly editorBottom: number | null;
   readonly part: Part;
   farthest: number;
   farthestAt: number;
@@ -109,6 +111,7 @@ interface FirstPaintWatch {
   readonly watched: Record<string, Watched>;
   drawnAt: number | null;
   frames: number;
+  largest: { at: number; element: string } | null;
   lastFrameAt: number;
 }
 
@@ -119,101 +122,128 @@ declare global {
 }
 
 async function watchFromLoad(page: Page, emptyState: string): Promise<void> {
-  await page.addInitScript(({ editorRoot, emptyStateLabel }) => {
-    const watch: FirstPaintWatch = {
-      drawnAt: null,
-      frames: 0,
-      lastFrameAt: 0,
-      layoutShift: PerformanceObserver.supportedEntryTypes?.includes("layout-shift") ?? false,
-      shifts: [],
-      watched: {},
-    };
-    window.firstPaintWatch = watch;
-    const named = (node: Node | null | undefined): string => {
-      if (!(node instanceof Element)) return String(node?.nodeName ?? "null");
-      const where = node.closest(editorRoot) === null ? "page" : "editor";
-      const classes = String(node.getAttribute("class") ?? "")
-        .split(/\s+/)
-        .slice(0, 3)
-        .join(".");
-      return `${where}:${node.tagName.toLowerCase()}.${classes}:${(node.textContent ?? "").slice(0, 30)}`;
-    };
-    if (watch.layoutShift) {
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries() as (PerformanceEntry & {
-          hadRecentInput: boolean;
-          sources?: { node?: Node | null }[];
-          value: number;
-        })[]) {
-          watch.shifts.push({
-            at: entry.startTime,
-            hadRecentInput: entry.hadRecentInput,
-            sources: (entry.sources ?? []).map((source) => named(source.node)),
-            value: entry.value,
-          });
-        }
-      }).observe({ buffered: true, type: "layout-shift" });
-    }
-    const emptyStateSelector = `[role="tabpanel"]:not([hidden]) section[aria-label="${emptyStateLabel}"]`;
-    const frame = () => {
-      const now = performance.now();
-      watch.frames += 1;
-      watch.lastFrameAt = now;
-      const root = document.querySelector(editorRoot);
-      const parts = new Map<Element, Part>();
-      for (const block of Array.from(root?.children ?? [])) parts.set(block, "editor");
-      for (const section of Array.from(document.querySelectorAll(emptyStateSelector))) {
-        parts.set(section, "empty state");
+  await page.addInitScript(
+    ({ editorRoot, emptyStateLabel }) => {
+      const watch: FirstPaintWatch = {
+        drawnAt: null,
+        frames: 0,
+        largest: null,
+        lastFrameAt: 0,
+        layoutShift: PerformanceObserver.supportedEntryTypes?.includes("layout-shift") ?? false,
+        shifts: [],
+        watched: {},
+      };
+      window.firstPaintWatch = watch;
+      const named = (node: Node | null | undefined): string => {
+        if (!(node instanceof Element)) return String(node?.nodeName ?? "null");
+        const where = node.closest(editorRoot) === null ? "page" : "editor";
+        const classes = String(node.getAttribute("class") ?? "")
+          .split(/\s+/)
+          .slice(0, 3)
+          .join(".");
+        return `${where}:${node.tagName.toLowerCase()}.${classes}:${(node.textContent ?? "").slice(0, 30)}`;
+      };
+      if (watch.layoutShift) {
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as (PerformanceEntry & {
+            hadRecentInput: boolean;
+            sources?: { node?: Node | null }[];
+            value: number;
+          })[]) {
+            watch.shifts.push({
+              at: entry.startTime,
+              hadRecentInput: entry.hadRecentInput,
+              sources: (entry.sources ?? []).map((source) => named(source.node)),
+              value: entry.value,
+            });
+          }
+        }).observe({ buffered: true, type: "layout-shift" });
       }
-      const panel = root?.closest('[role="tabpanel"]');
-      for (let branch = root ?? null; branch !== null && branch !== panel; branch = branch.parentElement) {
-        for (let next = branch.nextElementSibling; next !== null; next = next.nextElementSibling) {
-          if (!parts.has(next)) parts.set(next, "below");
-        }
+      if (PerformanceObserver.supportedEntryTypes?.includes("largest-contentful-paint")) {
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as (PerformanceEntry & {
+            element?: Element | null;
+            renderTime?: number;
+          })[]) {
+            watch.largest = {
+              at: entry.renderTime || entry.startTime,
+              element: named(entry.element),
+            };
+          }
+        }).observe({ buffered: true, type: "largest-contentful-paint" });
       }
-      const seen: Record<string, number> = {};
-      for (const [element, part] of parts) {
-        const base = `${part}|${element.tagName.toLowerCase()}|${(element.textContent ?? "").replace(/\s+/g, " ").slice(0, 40)}`;
-        seen[base] = (seen[base] ?? 0) + 1;
-        const key = `${base}|${seen[base]}`;
-        const { height, width, x, y } = element.getBoundingClientRect();
-        const box = { height, width, x, y };
-        const first = watch.watched[key];
-        if (first === undefined) {
-          watch.watched[key] = {
-            at: now,
-            box,
-            farthest: 0,
-            farthestAt: now,
-            farthestBox: box,
-            lastSeenAt: now,
-            part,
-          };
-          continue;
+      const emptyStateSelector = `[role="tabpanel"]:not([hidden]) section[aria-label="${emptyStateLabel}"]`;
+      const frame = () => {
+        const now = performance.now();
+        watch.frames += 1;
+        watch.lastFrameAt = now;
+        const root = document.querySelector(editorRoot);
+        const parts = new Map<Element, Part>();
+        for (const block of Array.from(root?.children ?? [])) parts.set(block, "editor");
+        for (const section of Array.from(document.querySelectorAll(emptyStateSelector))) {
+          parts.set(section, "empty state");
         }
-        first.lastSeenAt = now;
-        const off = Math.max(
-          Math.abs(box.x - first.box.x),
-          Math.abs(box.y - first.box.y),
-          Math.abs(box.width - first.box.width),
-          Math.abs(box.height - first.box.height)
-        );
-        if (off > first.farthest) {
-          first.farthest = off;
-          first.farthestAt = now;
-          first.farthestBox = box;
+        const panel = root?.closest('[role="tabpanel"]');
+        for (
+          let branch = root ?? null;
+          branch !== null && branch !== panel;
+          branch = branch.parentElement
+        ) {
+          for (
+            let next = branch.nextElementSibling;
+            next !== null;
+            next = next.nextElementSibling
+          ) {
+            if (!parts.has(next)) parts.set(next, "below");
+          }
         }
-      }
-      if (watch.drawnAt === null) {
-        const preview = root?.querySelector(".proof-mermaid-preview");
-        if (preview?.shadowRoot?.querySelector("svg") && !(preview as HTMLElement).hidden) {
-          watch.drawnAt = now;
+        const editorBottom = root?.getBoundingClientRect().bottom ?? null;
+        const seen: Record<string, number> = {};
+        for (const [element, part] of parts) {
+          const base = `${part}|${element.tagName.toLowerCase()}|${(element.textContent ?? "").replace(/\s+/g, " ").slice(0, 40)}`;
+          seen[base] = (seen[base] ?? 0) + 1;
+          const key = `${base}|${seen[base]}`;
+          const { height, width, x, y } = element.getBoundingClientRect();
+          const box = { height, width, x, y };
+          const first = watch.watched[key];
+          if (first === undefined) {
+            watch.watched[key] = {
+              at: now,
+              box,
+              editorBottom,
+              farthest: 0,
+              farthestAt: now,
+              farthestBox: box,
+              lastSeenAt: now,
+              part,
+            };
+            continue;
+          }
+          first.lastSeenAt = now;
+          const off = Math.max(
+            Math.abs(box.x - first.box.x),
+            Math.abs(box.y - first.box.y),
+            Math.abs(box.width - first.box.width),
+            Math.abs(box.height - first.box.height)
+          );
+          if (off > first.farthest) {
+            first.farthest = off;
+            first.farthestAt = now;
+            first.farthestBox = box;
+          }
         }
-      }
+        if (watch.drawnAt === null) {
+          const preview = root?.querySelector(".proof-mermaid-preview");
+          if (preview?.shadowRoot?.querySelector("svg") && !(preview as HTMLElement).hidden) {
+            watch.drawnAt = now;
+          }
+        }
+        requestAnimationFrame(frame);
+      };
       requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
-  }, { editorRoot: EDITOR_ROOT, emptyStateLabel: emptyState });
+    },
+    { editorRoot: EDITOR_ROOT, emptyStateLabel: emptyState }
+  );
 }
 
 function reading(page: Page): Promise<FirstPaintWatch> {
@@ -283,21 +313,37 @@ for (const view of VIEWS) {
             `${key}: first ${rounded(watched.box)} at ${watched.at.toFixed(0)} ms, then ${rounded(watched.farthestBox)} at ${watched.farthestAt.toFixed(0)} ms`
         );
       const gone = entries
-        .filter(([, watched]) => watched.part !== "below" && watched.lastSeenAt < settled.lastFrameAt)
+        .filter(
+          ([, watched]) => watched.part !== "below" && watched.lastSeenAt < settled.lastFrameAt
+        )
         .map(([key, watched]) => `${key}: last drawn at ${watched.lastSeenAt.toFixed(0)} ms`);
       const counted = settled.shifts.filter((shift) => !shift.hadRecentInput);
       const layoutShift = counted.reduce((sum, shift) => sum + shift.value, 0);
+      const firstLoads = await page.evaluate(() =>
+        performance.getEntriesByName("dispatch.first-load").map((mark) => {
+          const detail = (mark as PerformanceMark).detail as Record<string, unknown>;
+          return { first_screen_ms: detail.first_screen_ms, lcp_ms: detail.lcp_ms, tab: detail.tab };
+        })
+      );
       const record = {
         drawnAtMs: settled.drawnAt,
         firstBlockAtMs: firstBlockAt,
+        firstLoads,
         firstFrames: entries.map(
           ([key, watched]) => `${key}: ${rounded(watched.box)} at ${watched.at.toFixed(0)} ms`
         ),
         frames: settled.frames,
         gone,
+        largest: settled.largest,
         lastFirstFrameMs: lastFirstFrame,
         layoutShift: settled.layoutShift ? layoutShift : "not supported by this engine",
         moved,
+        outsideEditor: entries
+          .filter(([, watched]) => watched.part !== "editor")
+          .map(
+            ([key, watched]) =>
+              `${key}: first drawn ${(watched.at - lastFirstFrame).toFixed(0)} ms after the last block's first frame, ${watched.editorBottom === null ? "with no editor" : `${(watched.box.y - watched.editorBottom).toFixed(1)} px below the editor's bottom`}`
+          ),
         project: testInfo.project.name,
         readAtMs: settled.lastFrameAt,
         shifts: settled.shifts,
