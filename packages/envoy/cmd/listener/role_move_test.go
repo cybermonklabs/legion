@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -88,9 +90,14 @@ func (r *sidesRig) carriesTheHolder(t *testing.T, session string) {
 	}
 	lease, err := rolelease.EncodeLease(rolelease.Lease{
 		Role: role, Epoch: r.claimAtListener(t, sidesRole).BoundEpoch + 1,
-		Holder: &rolelease.Holder{Session: session, Process: "epoch-1", ClaimedAt: time.Now()},
+		Holder: &rolelease.Holder{
+			Session: session, Process: "epoch-1", Sees: rolelease.Visibility{Known: true, Projects: []string{role.Project}}, ClaimedAt: time.Now(),
+		},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := presence.Write(testwait.Context(t), r.admin, session, native.Presence{SessionID: session, ClientInstanceID: "epoch-1"}); err != nil {
 		t.Fatal(err)
 	}
 	rolestoretest.Put(t, r.admin, bus.RoleLeasesBucket, role.Key(), lease)
