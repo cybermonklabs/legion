@@ -5,13 +5,17 @@ export interface UnseenPostOptions {
   readonly relay: Relay;
   readonly session: string;
   readonly follow: (topic: string) => Promise<void>;
+  /** Waits until the conversation holds the words in exactly one row. */
   readonly shown: (words: string) => Promise<unknown>;
+  /** Ends the base release and removes what it recorded, but not the conversation. */
   readonly leave: () => Promise<void>;
+  /** Starts the session on the head. */
   readonly upgrade: () => Promise<void>;
 }
 
 const LONGER_THAN_THE_CLOCK_ALLOWANCE_MS = 10_000;
 
+/** Takes a session from the base release to the head without its older record, while a post waits for it. */
 export async function unseenPost(options: UnseenPostOptions): Promise<void> {
   const { relay, session, follow, shown, leave, upgrade } = options;
   const topic = `notifications.team.host-records-unseen-${randomUUID()}`;
