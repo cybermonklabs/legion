@@ -126,7 +126,7 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	refused := resumes[len(resumes)-1].Spec.Generation
 
 	// The end of the round makes the waiting launch at once, so its answer stands before the round opens.
-	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: awaitedLocator(token, podUpdateReplacementPod, refused+1)})
 	rig.workers[claim.RoleImplementer] = fake.NewConn()
 	rig.conns.Register(token, rig.workers[claim.RoleImplementer])
 
