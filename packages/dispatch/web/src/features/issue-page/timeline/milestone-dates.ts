@@ -74,7 +74,8 @@ export function datePieces(item: MilestoneItem, frame: MilestoneFrame): readonly
     estimate === undefined &&
     item.members.length === 0 &&
     item.membersMore === 0 &&
-    item.waitsFor.length === 0 &&
+    item.waitsForIssues.length === 0 &&
+    item.waitsForMilestones.length === 0 &&
     item.waitsMore === 0 &&
     standing.due === undefined
   ) {

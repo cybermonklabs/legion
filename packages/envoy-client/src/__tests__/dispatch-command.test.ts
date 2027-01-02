@@ -140,6 +140,8 @@ describe("the dispatch command surface", () => {
       "ACME-14",
       "--wait-for-milestone",
       "prototype",
+      "--wait-for-milestone",
+      "OPEN-9/review",
       "--wait-for-issue",
       "OPEN-8",
       "--wait-for-ask",
@@ -158,7 +160,7 @@ describe("the dispatch command surface", () => {
         issue: "ACME-12",
         id: "first-eval",
         issues: ["OPEN-9", "ACME-14"],
-        wait_for_milestones: ["prototype"],
+        wait_for_milestones: ["prototype", "OPEN-9/review"],
         wait_for_issues: ["OPEN-8"],
         wait_for_asks: [
           "86529d41-f4dd-4981-8498-758675c04298",
@@ -173,6 +175,52 @@ describe("the dispatch command surface", () => {
       kind: "call",
       args: { issues: [], clear_waits: true, clear_expected: true },
     });
+  });
+
+  test("milestone list reports fulfilled, missing and omitted milestone waits", async () => {
+    const base = {
+      id: "publish",
+      name: "Publish the evaluation",
+      order: 0,
+      tasks: [],
+      missing_tasks: [],
+      done_at: null,
+      due_date: null,
+    };
+    const previous = run("dispatch_milestone", { action: "list", issue: "ACME-12" }, () =>
+      Response.json({ milestones: [{ ...base, waits_for: { milestones: ["draft"], issues: [] } }] })
+    );
+    expect((await previous.result).text).toContain("waits for milestones draft");
+    const modern = run("dispatch_milestone", { action: "list", issue: "ACME-12" }, () =>
+      Response.json({
+        milestones: [
+          {
+            ...base,
+            expected_at: "2030-04-04T12:00:00Z",
+            waits_until: "2030-04-05T12:00:00Z",
+            waits_for: {
+              milestones: ["draft", "SHIP-1/review", "SHIP-2/test", "SHIP-3/approve"],
+              milestone_details: [
+                { ref: "draft", name: "Write the draft" },
+                { ref: "SHIP-1/review", name: "Review", done_at: "2030-04-03T12:00:00Z" },
+                { ref: "SHIP-2/test", missing: true },
+                { ref: "SHIP-3/approve", name: "Approve", issue_closed_at: "2030-04-03T12:00:00Z" },
+              ],
+              omitted_milestones: 1,
+              issues: [],
+            },
+          },
+        ],
+      })
+    );
+    const { text } = await modern.result;
+    expect(text).toContain("waits for milestones draft (Write the draft)");
+    expect(text).toContain("SHIP-1/review (Review, done)");
+    expect(text).toContain("SHIP-2/test (removed)");
+    expect(text).toContain("SHIP-3/approve (Approve, issue closed)");
+    expect(text).toContain("1 waiting milestone omitted");
+    expect(text).toContain("expected delivery 2030-04-04T12:00:00Z");
+    expect(text).toContain("waits until 2030-04-05T12:00:00Z");
   });
 
   test("milestone status takes a blocked reason and an explicit clear flag", async () => {

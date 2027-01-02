@@ -139,7 +139,7 @@ function lineOf(
     name: milestone.name,
     order: milestone.order,
     sign,
-    waits: done ? 0 : item.waitsFor.length + item.waitsMore,
+    waits: done ? 0 : item.waitsForMilestones.length + item.waitsForIssues.length + item.waitsMore,
     waitsIssues: done ? [] : waitIssues,
     waitsMilestones: done
       ? []

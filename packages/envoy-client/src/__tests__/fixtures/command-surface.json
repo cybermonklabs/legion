@@ -2416,7 +2416,10 @@
         "expected_at": "<time>",
         "id": "first-eval",
         "issue": "DSP-1",
-        "name": "First evaluation available"
+        "name": "First evaluation available",
+        "wait_for_milestones": [
+          "DSP-2/review"
+        ]
       },
       "requests": [
         {
@@ -2443,7 +2446,14 @@
             "milestones": {
               "first-eval": {
                 "expected_at": "<time>",
-                "name": "First evaluation available"
+                "name": "First evaluation available",
+                "waits_for": {
+                  "asks": [],
+                  "issues": [],
+                  "milestones": [
+                    "DSP-2/review"
+                  ]
+                }
               }
             }
           }

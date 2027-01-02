@@ -349,11 +349,17 @@ func TestMilestoneIssueKeysAreRecheckedWhenAWriteIsReplayed(t *testing.T) {
 	if !slices.Equal(first.Issues, []string{hidden.Key}) || !slices.Equal(first.WaitsFor.Issues, []string{hidden.Key}) {
 		t.Fatalf("the issue must be visible in the saved write first: %+v", first)
 	}
+	apitest.SeedExec(t, tour.Database, "keep the reply without the new wait details",
+		`update request_keys set response = convert_to(replace(convert_from(response, 'UTF8'), ',"milestone_details":[]', ''), 'UTF8')
+		where idempotency_key = $1`, "write-member-before-privacy-change")
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, hiddenProject)
 	response := send()
 	answer := milestoneAnswer(t, "replay after the member became hidden", response)
 	if !apitest.Replayed(response) || strings.Contains(response.Body.String(), hidden.Key) || len(answer.Milestones) != 1 {
 		t.Fatalf("the replay exposed a hidden issue or failed to replay: %s", response.Body)
+	}
+	if count := strings.Count(response.Body.String(), `"milestone_details":[]`); count != 2 {
+		t.Errorf("expected empty wait detail arrays in both replayed rows: %s", response.Body)
 	}
 	for _, got := range []readMilestone{answer.Milestones[0], answer.Change[firstMilestone]} {
 		if got.OmittedIssues != 1 || got.WaitsFor.OmittedIssues != 1 || len(got.Issues) != 0 || len(got.IssueDetails) != 0 || len(got.WaitsFor.Issues) != 0 {

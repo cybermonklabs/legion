@@ -149,6 +149,13 @@
     },
     "waits_for": {
       "$ref": "#/components/schemas/MilestoneWaitsRead"
+    },
+    "waits_until": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
     }
   },
   "required": [
@@ -175,7 +182,8 @@
     "issue_details",
     "ask_details",
     "omitted_issues",
-    "waits_for"
+    "waits_for",
+    "waits_until"
   ],
   "type": "object"
 }

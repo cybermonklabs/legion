@@ -44,7 +44,16 @@ function milestone(id: string, extra: Partial<MilestoneRead> = {}): MilestoneRea
     tasks: [],
     updated_at: "2027-01-01T00:00:00Z",
     updated_by: ACTOR,
-    waits_for: { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+    waits_for: {
+      asks: [],
+      issues: [],
+      milestone_details: [],
+      milestones: [],
+      omitted_asks: 0,
+      omitted_issues: 0,
+      omitted_milestones: 0,
+    },
+    waits_until: null,
     ...extra,
   };
 }
@@ -53,9 +62,11 @@ const at = (iso: string) => Date.parse(iso);
 const WAITS_ONE: MilestoneRead["waits_for"] = {
   asks: [],
   issues: ["CORE-1"],
+  milestone_details: [],
   milestones: [],
   omitted_asks: 0,
   omitted_issues: 0,
+  omitted_milestones: 0,
 };
 
 test("a day with no time is late only once that day has ended where the reader is, and Tokyo ends it before the Pacific", () => {
@@ -96,9 +107,11 @@ test("before its day a milestone that waits for open issues says so without red,
         waits_for: {
           asks: [],
           issues: ["CORE-1", "CORE-2", "CORE-3"],
+          milestone_details: [],
           milestones: [],
           omitted_asks: 0,
           omitted_issues: 0,
+          omitted_milestones: 0,
         },
       }),
     ],
@@ -144,9 +157,11 @@ test("a question waits for the reader only while it is open and asked of them", 
         waits_for: {
           asks: ["a1", "a2", "a3"],
           issues: [],
+          milestone_details: [],
           milestones: [],
           omitted_asks: 0,
           omitted_issues: 0,
+          omitted_milestones: 0,
         },
       }),
     ],
@@ -323,7 +338,14 @@ test("a milestone names what it needs: issues outside it by key, open milestones
       milestone("m1"),
       milestone("m2", {
         issue_details: [
-          { closed_at: null, due_date: null, key: "CORE-121", status: "todo", title: "Own work" },
+          {
+            closed_at: null,
+            due_date: null,
+            key: "CORE-121",
+            started_at: null,
+            status: "todo",
+            title: "Own work",
+          },
         ],
         issues: ["CORE-121"],
         waits_for: {

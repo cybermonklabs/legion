@@ -209,8 +209,9 @@ func TestMilestoneStatusFieldsAreNullWhenReplayingAnOlderWrite(t *testing.T) {
 		}
 		kept = strings.ReplaceAll(kept, field, "")
 	}
-	apitest.SeedExec(t, tour.Database, "keep the reply as the earlier build wrote it",
-		`update request_keys set response = $2 where idempotency_key = $1`, key, []byte(kept))
+	apitest.SeedExec(t, tour.Database, "keep the reply as the earlier build wrote it", `
+		update request_keys set response = $2, request_digest = split_part(request_digest, ':', 2)
+		where idempotency_key = $1`, key, []byte(kept))
 
 	repeated := apitest.WantStatus(t, "replay the earlier answer", send(), http.StatusOK)
 	if !apitest.Replayed(repeated) {
