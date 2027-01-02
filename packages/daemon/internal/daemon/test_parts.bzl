@@ -191,6 +191,11 @@ _RETURNS_TOGETHER_CASES = {
     "daemon_returns_together_case4_test": "case4",
 }
 
+_GROUPED_RETURNS = {
+    "daemon_grouped_return_outage_test": "TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage",
+    "daemon_grouped_return_stale_test": "TestAStaleGroupedReturnKeepsItsSavedRefusalThroughTheDaemon",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -221,6 +226,7 @@ PART_TESTS = (
     + sorted(_MSGID_CLOSURE.values())
     + [_CLOSE_READ]
     + [_RETURNS_TOGETHER]
+    + sorted(_GROUPED_RETURNS.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -768,6 +774,32 @@ def daemon_test_parts(daemon_test_env):
             args = [
                 "-test.run",
                 anchored([_RETURNS_TOGETHER]) + "/" + "/".join(["^" + part + "$$" for part in case.split("/")]),
+                "-testwait.margin=5s",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
+
+    for name, test in _GROUPED_RETURNS.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-testwait.margin=5s",
             ],
             deadline = 60,
             images = [],
