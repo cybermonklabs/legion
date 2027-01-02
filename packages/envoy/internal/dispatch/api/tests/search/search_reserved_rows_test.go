@@ -136,7 +136,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 		{"by meaning, before the graphs", byMeaning, false, false, []string{"document", "comment"}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = read.oneList, read.arms
+			w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = read.oneList, allVectorArms(read.arms)
 			for _, login := range []string{"alice", "bob"} {
 				answer := search(t, login, read.query)
 				for _, row := range shared {
@@ -152,7 +152,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 			}
 		})
 	}
-	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, true
+	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, core.MeaningVectorArmsAll
 
 	t.Run("by its key", func(t *testing.T) {
 		key, absent := issuesAlone(reserved[0].id), issuesAlone(project+"-999")
@@ -182,7 +182,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	})
 	t.Run("the check for related items", func(t *testing.T) {
 		for _, arms := range []bool{true, false} {
-			w.served.Deps.MeaningVectorArms = arms
+			w.served.Deps.MeaningVectorArms = allVectorArms(arms)
 			for _, check := range []struct {
 				project string
 				body    map[string]any
