@@ -129,6 +129,11 @@ export function ArtifactHeader({
   version: number | undefined;
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
+  const [highlightShown, setHighlightShown] = useState(highlight);
+  if (highlight !== highlightShown) {
+    setHighlightShown(highlight);
+    setHighlighted(highlight);
+  }
   const navigate = useAddressNavigate();
   const seed = useMemo(
     () => toolbar?.versions ?? versionsNewestFirst(artifact.versions),
@@ -176,11 +181,7 @@ export function ArtifactHeader({
   }, [artifact.id]);
 
   useEffect(() => {
-    if (!highlight) {
-      setHighlighted(false);
-      return;
-    }
-    setHighlighted(true);
+    if (!highlight) return;
     const timeout = window.setTimeout(() => setHighlighted(false), 2000);
     return () => window.clearTimeout(timeout);
   }, [highlight]);
