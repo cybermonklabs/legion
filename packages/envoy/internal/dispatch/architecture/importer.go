@@ -35,7 +35,7 @@ var ErrNoSource = errors.New("no architecture source configured")
 
 var SystemActor = model.Actor{Kind: "system", ID: "architecture-importer"}
 
-const SourceColumns = `project_key, id, repo, branch, enabled, installation_id, created_by, created_at, last_sync_at, last_commit, last_error, last_tree_sha,
+const SourceColumns = `project_key, id, repo, branch, installation_id, created_by, created_at, last_sync_at, last_commit, last_error, last_tree_sha,
 	(select count(*) from components where components.project_key = architecture_sources.project_key and components.source_id = architecture_sources.id)`
 
 const syncTimeout = 2 * time.Minute
@@ -726,7 +726,7 @@ func scanSource(row pgx.Row, extra ...any) (model.ArchitectureSource, error) {
 	var source model.ArchitectureSource
 	var createdBy []byte
 	if err := row.Scan(append([]any{
-		&source.Project, &source.ID, &source.Repo, &source.Branch, &source.Enabled, &source.InstallationID,
+		&source.Project, &source.ID, &source.Repo, &source.Branch, &source.InstallationID,
 		&createdBy, &source.CreatedAt, &source.LastSyncAt, &source.LastCommit, &source.LastError,
 		&source.LastTreeSha, &source.Components,
 	}, extra...)...); err != nil {

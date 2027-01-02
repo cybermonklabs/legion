@@ -9,7 +9,7 @@
 ["TestAPushAfterCloseLeavesItsSourceOwedToTheNextProcess"]	300
 ["TestAPushAfterCloseStartsNothing"]	300
 ["TestAPushDuringAWorkersLastLookIsNotLost"]	300
-["TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch"]	300
+["TestAPushImportsEverySourceOfItsRepositoryAndBranch"]	300
 ["TestAPushToAComponentSourceStartsItsImport"]	300
 ["TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo"]	300
 ["TestAPushWhoseReadFailsOnTheDatabaseKeepsItsMarkAndLeavesItsClaimToItsLease"]	300
@@ -27,7 +27,7 @@
 ["TestArchitectureWriteRecipientsObserveCommittedFailures"]	300
 ["TestArchitectureWriteRecipientsReachEachAcceptingWaiter"]	300
 ["TestCallersThatRefusedOneFlightShareTheNextOneHoweverLateTheyLook"]	300
-["TestClaimsTakeTheEnabledOwedSourcesOldestMarkFirst"]	300
+["TestClaimsTakeTheOwedSourcesOldestMarkFirst"]	300
 ["TestCloseWaitsForTheSyncItLeftRunning"]	300
 ["TestComponentFactsRecordWhenAComponentWasMadeAndChanged"]	300
 ["TestEachReadLogsItsGitHubRequests"]	300

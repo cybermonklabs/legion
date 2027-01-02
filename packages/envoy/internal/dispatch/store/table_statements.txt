@@ -119,7 +119,7 @@ comments text | the comments: what was written, where it stands and what it answ
 commit_holds observation | whether a merge contains a commit
 commit_pull_reads duty | when GitHub may next be asked which pull requests hold a commit
 component_depends link | which component of the architecture uses which other one
-component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change | until components holds its values, then INFRA-10507 deletes it | into components
+component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change | until no running build uses it, then INFRA-10507 deletes it | into components
 components node | the components of the architecture, with their text, their paths and the component above them
 core_outage_effects event | each report of the Legion daemon that a piece of undelivered work joined an outage, or that the outage ended
 core_outage_items node | each outage that the Legion daemon of a project reported, with the issue that was opened for it

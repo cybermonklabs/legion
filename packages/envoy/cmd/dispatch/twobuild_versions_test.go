@@ -592,7 +592,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	add(w.handbook.name, "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", project+"/artifacts/"+w.handbook.slug+"/blocks", false)
 	add(w.chain.name+" version 2", "GET /api/v1/artifacts/{id}/spec-form", "/api/v1/artifacts/"+w.chain.id+"/spec-form?version=2", false)
 	add(w.spec.name+" version 1", "GET /api/v1/artifacts/{id}/spec-form", "/api/v1/artifacts/"+w.spec.id+"/spec-form?version=1", false)
-	add("the project's spec sources", "GET /api/v1/projects/{key}/spec-sources", project+"/spec-sources", false)
 	add("the issue's decisions", "GET /api/v1/issues/{key}/decisions", issue+"/decisions", false)
 	add("the issue's decisions", "GET /api/v2/issues/{key}/decisions", "/api/v2/issues/"+w.issue+"/decisions", false)
 	add("the project's issues", "GET /api/v1/issues", "/api/v1/issues?"+url.Values{"project": {w.project}}.Encode(), false)

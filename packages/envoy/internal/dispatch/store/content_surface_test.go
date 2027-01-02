@@ -92,6 +92,9 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 			identities = contentCatalogIdentities(t, database, tables, owner)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
+			if slices.Contains(tables, "component_facts") {
+				written = map[string]string{"components": `{"digest":"writer update"}`}
+			}
 			for _, table := range tables {
 				if RowSecurityClasses[table].PartitionOf != "" {
 					continue
@@ -310,6 +313,9 @@ func contentCatalogIdentities(t *testing.T, database *Store, tables []string, ow
 		}
 		if column, _, found := strings.Cut(assignment, " = "); found && table != "asks" {
 			columns = append(columns, column)
+		}
+		if table == "components" {
+			columns = append(columns, "digest")
 		}
 		key := pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize()
 		placement, want := "t."+key+" = $2", "SEEDA"

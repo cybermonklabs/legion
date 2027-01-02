@@ -396,11 +396,10 @@ func TestEachReadLogsItsGitHubRequests(t *testing.T) {
 	importer.PassLog = slog.New(slog.NewJSONHandler(logged, nil))
 	if _, err := database.Pool.Exec(ctx, `
 		insert into architecture_sources
-			(project_key, repo, branch, installation_id, created_by, last_sync_at, succeeded_at, answered_at, enabled)
-		values ('CORE', 'acme/covered', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), now(), true),
-		       ('CORE', 'acme/disabled', 'main', 11, '{"kind":"user","id":"alice"}', null, null, null, false)
+			(project_key, repo, branch, installation_id, created_by, last_sync_at, succeeded_at, answered_at)
+		values ('CORE', 'acme/covered', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), now())
 	`); err != nil {
-		t.Fatalf("seed read and disabled sources: %v", err)
+		t.Fatalf("seed a source already read: %v", err)
 	}
 	startReads(t, importer)
 
@@ -483,16 +482,16 @@ func TestEachReadRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 		t.Fatal("the read GitHub answered imported no component")
 	}
 
-	if _, err := database.Pool.Exec(ctx, `update architecture_sources set enabled = false, answered_at = null`); err != nil {
-		t.Fatalf("disable the source: %v", err)
+	if _, err := database.Pool.Exec(ctx, `delete from architecture_sources`); err != nil {
+		t.Fatalf("remove the source: %v", err)
 	}
 	installations, heads := fake.lookups()
 	startReads(t, importer)
 	if got := reads.take(); len(got) != 0 {
-		t.Fatalf("a mark with no enabled source recorded %+v, want nothing", got)
+		t.Fatalf("a mark with no source recorded %+v, want nothing", got)
 	}
 	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
-		t.Fatalf("the mark with no enabled source looked up %d installations and %d heads, want none",
+		t.Fatalf("the mark with no source looked up %d installations and %d heads, want none",
 			moreInstallations-installations, moreHeads-heads)
 	}
 }

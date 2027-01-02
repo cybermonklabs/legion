@@ -137,6 +137,8 @@ var writtenAgainBy = map[string]string{
 	"20270102050000_marked_writes_share_the_priority_members_key.up.sql": "the releases before run with the first forms, which compute the same rows one commit at a time",
 	"20270101185000_event_delivery_state_only.up.sql":                    "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 	"20270102065900_user_threads_muted.up.sql":                           "the first forms know no mute, and a row that the release before writes by them keeps muted false, the column's default, which is what that release means",
+
+	"20270102031000_architecture_sources_read_without_enabled.up.sql": "the later forms only no longer read enabled, which is true on every row, so both write the same row",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

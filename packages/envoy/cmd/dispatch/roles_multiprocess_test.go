@@ -230,10 +230,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		pushDevice: push.Subscribe(t),
 	}
 	listener := startFakeListener(t, resumeSession)
-	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
+	architecture := githubtest.ServeArchitecture(t, takeoverArchitecture, map[string]map[string]string{
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
-	github, webhook := takeoverGitHub(t, architecture.server.URL)
+	github, webhook := takeoverGitHub(t, architecture.URL)
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, SettleDelay: time.Hour}
 	a := startTaggedRole(t, database, "takeover-a", "api,rooms", options)
 	a.waitHealthy(t)
@@ -683,13 +683,13 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener := startFakeListener(t, resumeSession)
-	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
+	architecture := githubtest.ServeArchitecture(t, takeoverArchitecture, map[string]map[string]string{
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
-	architecture.holdBlobs(takeoverArchitecture)
+	architecture.HoldBlobs(takeoverArchitecture)
 	pulls := newMergedPullRequestFake()
 	rate := &serverRateGitHub{graphQLReset: time.Now().Add(time.Hour).Unix(), coreResetReady: make(chan struct{})}
-	env, webhook := workerGitHub(t, architecture.server.URL, pulls, rate)
+	env, webhook := workerGitHub(t, architecture.URL, pulls, rate)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
 	defer cancel()
 	r := workerAloneRig{
@@ -730,7 +730,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	t.Run(jobs[jobGitHubReadsCopy].name, func(t *testing.T) {
 		r := r.forRow(t, 0)
 		defer r.cancel()
-		defer architecture.releaseHeld()
+		defer architecture.ReleaseBlobs()
 		r.checkGitHubReads()
 	})
 	for _, row := range workerAloneWork {

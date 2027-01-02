@@ -879,7 +879,7 @@ again and no repository a project defaults to.
 The architecture import reads a source only when the source's row says a read is owed. A push
 of the source's branch or a Settings save that needs a new import marks it owed in the transaction
 that records the event. A **Refresh** (`dispatch architecture-sync`) marks it owed before trying
-to claim the read. A save can keep a successful import of an enabled source when its access check
+to claim the read. A save can keep a successful import of a source when its access check
 confirms the same installation and commit on the default branch, the CI checks map is at that commit,
 all projected dependencies have types, and the source has no active read, owed read or pending grant.
 A push makes the source due at once, also during the wait after a read GitHub did not answer.
@@ -907,8 +907,6 @@ release before reads such a source then only on a push, a save in Settings or a 
 this release reads it on the same events. With no live hold (no NATS client, or an intake that
 stopped) no push reaches the server, and the mark reads such a source once its last answer is 24
 hours old, where the release before reads it at each pass.
-A **Refresh** marks and reads a source turned off in Settings too; no other mark reaches such a
-source, and no server's claims below take it.
 A **Refresh** on a server that runs a read of the source waits for that read, and answers with it
 when that read looked the branch head up after the Refresh began. On any server, a **Refresh**
 never takes the source from a read that may still ask GitHub: it writes its mark and waits until
@@ -950,7 +948,7 @@ server read it since, one retry asks first for the part that failed and looks up
 only after that part answers. Each retry after it starts from the branch head, so a part GitHub
 keeps refusing, such as a blob that is gone, cannot hide a branch that moved.
 When GitHub does not answer the repository metadata request, the import can store the notes and leave the existing CI checks map in place.
-After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
+After the notes import succeeds, the source stays owed for a map retry in one hour.
 A read that a database error stopped records no failure and no retry time on the source's row,
 and does not give its claim back; it keeps the listings and blobs it got as a read GitHub did not
 answer does, under its claim, so the next read asks GitHub for none of them again. The source stays
