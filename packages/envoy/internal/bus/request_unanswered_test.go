@@ -237,43 +237,79 @@ func TestARefusalThatNoRepeatCanPlaceIsAWordOfTheHub(t *testing.T) {
 
 func TestAReadOnAConnectionNoClientOwnsIsSentAgainForItsDefiniteRefusal(t *testing.T) {
 	t.Parallel()
+	const bucket = "refused"
+	confirmed := func(t *testing.T, ctx context.Context, conn *nats.Conn) (string, error) {
+		_, err := RequestConfirmedOnConn(ctx, conn, "$JS.API.STREAM.MSG.GET.KV_refused", []byte(`{"last_by_subj":"$KV.refused.key"}`))
+		return "$JS.API.STREAM.MSG.GET.KV_refused", err
+	}
+	bucketGrant := []string{accountInfoSubject(), openSubject(bucket), createSubject(bucket), "$KV." + bucket + ".>"}
 	for _, row := range []struct {
-		name, subject string
-		read          func(ctx context.Context, conn *nats.Conn) error
+		name   string
+		dialed bool
+		allow  []string
+		read   func(t *testing.T, ctx context.Context, conn *nats.Conn) (refused string, err error)
 	}{
-		{"a confirmed request", "$JS.API.STREAM.MSG.GET.KV_refused", func(ctx context.Context, conn *nats.Conn) error {
-			_, err := RequestConfirmedOnConn(ctx, conn, "$JS.API.STREAM.MSG.GET.KV_refused", []byte(`{"last_by_subj":"$KV.refused.key"}`))
-			return err
-		}},
-		{"the served config of a stream", "$JS.API.STREAM.INFO.KV_refused", func(ctx context.Context, conn *nats.Conn) error {
+		{"a confirmed request on a connection the caller dialed", false, nil, confirmed},
+		{"a confirmed request on a connection the bus dialed", true, nil, confirmed},
+		{"the served config of a stream", true, nil, func(t *testing.T, ctx context.Context, conn *nats.Conn) (string, error) {
 			_, err := ServedStreamConfig(ctx, conn, "KV_refused")
-			return err
+			return "$JS.API.STREAM.INFO.KV_refused", err
 		}},
-		{"the epoch of a stream", "$JS.API.STREAM.INFO.REFUSED", func(ctx context.Context, conn *nats.Conn) error {
+		{"the epoch of a stream", true, nil, func(t *testing.T, ctx context.Context, conn *nats.Conn) (string, error) {
 			_, _, err := StreamEpochFromLeader(ctx, conn, "REFUSED")
-			return err
+			return "$JS.API.STREAM.INFO.REFUSED", err
 		}},
-		{"a page of consumer names", StreamConsumerNamesSubject, func(ctx context.Context, conn *nats.Conn) error {
+		{"a page of consumer names", true, nil, func(t *testing.T, ctx context.Context, conn *nats.Conn) (string, error) {
 			_, err := consumerNamesOn(nil, conn)(ctx, 0)
-			return err
+			return StreamConsumerNamesSubject, err
+		}},
+		{"the open of a bucket's handle", true, nil, func(t *testing.T, ctx context.Context, conn *nats.Conn) (string, error) {
+			_, err := WrapKeyValue(conn, namedBucket{name: bucket})
+			return openSubject(bucket), err
+		}},
+		{"a read of a key", true, bucketGrant, func(t *testing.T, ctx context.Context, conn *nats.Conn) (string, error) {
+			kv := bucketOn(t, ctx, conn, bucket)
+			_, err := kv.Get("key")
+			return kv.getSubjects("key")()[0], err
+		}},
+		{"a read of a key from its stream's leader", true, bucketGrant, func(t *testing.T, ctx context.Context, conn *nats.Conn) (string, error) {
+			_, err := bucketOn(t, ctx, conn, bucket).GetFromLeader(ctx, "key")
+			return jsAPI("STREAM.MSG.GET", "KV_"+bucket), err
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			seed, public := testnats.User(t)
-			grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")
-			conn, err := testnats.ConnectSeed(t, grant.URL, seed)
+			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
+			dial := func() (*nats.Conn, error) { return testnats.ConnectSeed(t, grant.URL, seed) }
+			if row.dialed {
+				dial = func() (*nats.Conn, error) { return Dial("refused-read", []string{grant.URL}, testnats.SeedOnly(seed)) }
+			}
+			conn, err := dial()
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(conn.Close)
-			err = row.read(testwait.Context(t), conn)
+			refused, err := row.read(t, testwait.Context(t), conn)
 			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
 				t.Fatalf("%s whose subject the grant refuses says %v, want ErrPublishDenied from its repeat on a connection with the login of its own, and not ErrPublishUncertain", row.name, err)
 			}
-			if want := `Permissions Violation for Publish to "` + row.subject + `"`; !strings.Contains(err.Error(), want) {
+			if want := `Permissions Violation for Publish to "` + refused + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused read of %s says %v, want it to name %q", row.name, err, want)
 			}
 		})
 	}
+}
+
+func bucketOn(t *testing.T, ctx context.Context, conn *nats.Conn, bucket string) KeyValue {
+	t.Helper()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("the JetStream context of the connection: %v", err)
+	}
+	kv, err := EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	return kv
 }
