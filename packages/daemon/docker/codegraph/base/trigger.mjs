@@ -792,9 +792,10 @@ export function createIndexReader({ backend, readJson }) {
 }
 
 // Whether a stored index has the shape the trigger reads: an object whose entries are objects that name a generation
-// and a commit, and whose withdrawn list, when it has one, lists generations.
+// (a generation UUID) and a commit (40 lowercase hex), with a Boolean withdrawn field when they have one, and whose
+// withdrawn list, when it has one, lists generation UUIDs.
 function isIndex(value) {
-  const text = (field) => typeof field === "string";
+  const generation = (field) => typeof field === "string" && validGeneration(field);
   return (
     value !== null &&
     typeof value === "object" &&
@@ -802,10 +803,15 @@ function isIndex(value) {
     Array.isArray(value.entries) &&
     value.entries.every(
       (entry) =>
-        entry !== null && typeof entry === "object" && text(entry.generation) && text(entry.commit)
+        entry !== null &&
+        typeof entry === "object" &&
+        generation(entry.generation) &&
+        typeof entry.commit === "string" &&
+        COMMIT.test(entry.commit) &&
+        (entry.withdrawn === undefined || typeof entry.withdrawn === "boolean")
     ) &&
     (value.withdrawn === undefined ||
-      (Array.isArray(value.withdrawn) && value.withdrawn.every(text)))
+      (Array.isArray(value.withdrawn) && value.withdrawn.every(generation)))
   );
 }
 

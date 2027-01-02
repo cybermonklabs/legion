@@ -1470,6 +1470,84 @@ describe("the withdrawn reader", () => {
     }
     assert.deepEqual(read, [], "each shape that is not an index is a read error");
   });
+
+  test("a pass reads an index entry as usable or withdrawn only when its fields have their forms; any other entry is a read error", async () => {
+    const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
+    // Both buckets hold G1's withdrawal record; west holds the case's index, central none.
+    const withdrawn = { ...createWithdrawnReader({ backend }), generation: async () => true };
+    const entry = (extra = {}) => ({ commit: A, generation: G1, withdrawn: false, ...extra });
+    const cases = {
+      "CONTROL: withdrawn false": [{ entries: [entry()] }, { created: 1, errors: 0 }],
+      "CONTROL: no withdrawn field": [
+        { entries: [{ commit: A, generation: G1 }] },
+        { created: 1, errors: 0 },
+      ],
+      "CONTROL: withdrawn true": [
+        { entries: [entry({ withdrawn: true })] },
+        { created: 0, errors: 0 },
+      ],
+      "CONTROL: G1 in the withdrawn list": [
+        { entries: [entry()], withdrawn: [G1] },
+        { created: 0, errors: 0 },
+      ],
+      'withdrawn "false"': [
+        { entries: [entry({ withdrawn: "false" })] },
+        { created: 1, errors: 1 },
+      ],
+      "withdrawn 1": [{ entries: [entry({ withdrawn: 1 })] }, { created: 1, errors: 1 }],
+      "withdrawn null": [{ entries: [entry({ withdrawn: null })] }, { created: 1, errors: 1 }],
+      "a generation that is not a UUID": [
+        { entries: [entry({ generation: "invalid" })] },
+        { created: 1, errors: 1 },
+      ],
+      "an upper-case generation": [
+        { entries: [entry({ generation: G1.toUpperCase() })] },
+        { created: 1, errors: 1 },
+      ],
+      "a commit that is not 40 hex": [
+        { entries: [entry({ commit: "HEAD" })] },
+        { created: 1, errors: 1 },
+      ],
+      "an upper-case commit": [
+        { entries: [entry({ commit: A.toUpperCase() })] },
+        { created: 1, errors: 1 },
+      ],
+      "a withdrawn list item that is not a UUID": [
+        { entries: [entry()], withdrawn: ["x"] },
+        { created: 1, errors: 1 },
+      ],
+      "an upper-case withdrawn list item": [
+        { entries: [], withdrawn: [G1.toUpperCase()] },
+        { created: 1, errors: 1 },
+      ],
+    };
+    const name = indexName(LEGION.repo, LEGION.repositoryId, E1.hash);
+    const got = {};
+    const want = {};
+    for (const [i, [label, [index, expected]]] of Object.entries(cases).entries()) {
+      const pair = { west: `w${i}`, central: `c${i}` };
+      await backend.upload(
+        pair.west,
+        name,
+        { data: Buffer.from(JSON.stringify(index)) },
+        { ifGenerationMatch: 0 }
+      );
+      got[label] = await createTrigger({
+        sources: [LEGION],
+        engines: [],
+        productionBuckets: pair,
+        withdrawn,
+        withdrawals: [genItem()],
+        withdrawImage: WITHDRAW_IMAGE,
+        readTip: async () => ({ branch: "main", commit: A }),
+        newestUsable: async () => null,
+        kube: fakeKube(),
+        log: () => {},
+      }).tick();
+      want[label] = expected;
+    }
+    assert.deepEqual(got, want);
+  });
 });
 
 describe("usable entries", () => {
