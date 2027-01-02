@@ -352,14 +352,6 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	if err != nil {
 		return nil, err
 	}
-	if query.list.checked {
-		rows, err := q.Query(ctx, statement+edgeRowsOrder, plannedWithValues(args)...)
-		if err != nil {
-			return nil, fmt.Errorf("read graph edges: %w", err)
-		}
-		defer rows.Close()
-		return scanEdgeRows(rows)
-	}
 	keepPlan := query.Direction == "in" && query.Kind == "issue" || query.Direction == "out" && query.Kind == "artifact"
 	var edges []edgeRow
 	err = sendEdgeRead(ctx, q, statement+edgeRowsOrder, args, keepPlan, func(rows pgx.Rows) error {

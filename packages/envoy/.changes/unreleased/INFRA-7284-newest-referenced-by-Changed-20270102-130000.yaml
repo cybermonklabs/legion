@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A page of "Referenced by" reads the links of the newest texts that link to the issue, not every
+  link of it, and its count holds each of those texts to the reader's rules once. So both answer in
+  less time for an issue with thousands of links. The rows, their order and the count stay the same.
+time: 2027-01-02T13:00:00Z
+custom:
+    Issue: INFRA-7284

@@ -161,7 +161,9 @@ func (query ReferencedByQuery) reading(who model.Actor) model.Actor {
 // for who. A surface that is neither ReferencedByHeader nor ReferencedByDetails, a query that
 // names no issue, a negative offset and a limit below one are refused. The issue is read first
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
-// having read none of its links. A row is the reader's where the whole read answers it for
+// having read none of its links. It looks for its rows among the newest texts that link to the issue
+// (newestSources), and reads every link only where those hold too few rows for the reader. A row is
+// the reader's where the whole read answers it for
 // query.Viewer: its statement holds each source to the access rule of its kind (sourceReadable),
 // and each loader holds the node it reads to it too. Every node it reads is read with query.Viewer
 // as who's viewer.
@@ -179,15 +181,11 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 		return page, err
 	}
 	page.Node = node
-	walk, err := newReferencedByWalk(ctx, q, who, query)
-	if err != nil {
-		return ReferencedByPage{}, err
-	}
 	end, need := math.MaxInt, math.MaxInt
 	if offset < math.MaxInt-limit {
 		end, need = offset+limit, offset+limit+1
 	}
-	sources, err := walk.place(need)
+	sources, err := query.newestSources(ctx, q, who, need)
 	if err != nil {
 		return ReferencedByPage{}, err
 	}
@@ -213,8 +211,8 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 // its pages hold joined, for an issue ReferencedByIssue finds. It neither reads nor tests the issue
 // itself, so a caller tests it first (ReferencedByIssueReadable); for an issue it does not find,
 // the count is of rows no page holds. It is one statement, which reads no node
-// (referencedByCountStatement): the candidates that a page's walk starts from
-// (referencedByCandidateArms), each kept where the whole read lists it (referencedByArm) and held
+// (referencedByCountStatement): the mentions, a text at a time (countedRows.mentions), and the other
+// candidates that a page's walk starts from (referencedByArmsOver), each kept where the whole read lists it (referencedByArm) and held
 // to the access rule of its source's kind for query.Viewer (sourceReadable), and decided from the
 // row's kind and its source's kind and id where a page decides it from the node the row resolves to
 // (resolveEdges, ReferencedByQuery.lists, nodeKind.countTest).
@@ -268,14 +266,69 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	}
 	args := []any{query.Issue, VisibilityArg(who)}
 	bind := binder(&args)
-	statement := `select count(*) from (` + strings.Join(referencedByCandidateArms(func(arm referencedByArm) (string, bool) { return arm.row, true }), `
+	var viewer func() string
+	arms := referencedByArmsOver(`text_links l`, LinkedTo("l", `'issue'`, nodeIDParam)+` and l.kind <> 'mentions'`, func(arm referencedByArm) (string, bool) { return arm.row, true })
+	statement := `select (select count(*) from (` + strings.Join(arms, `
 		union all
 		`) + `) as e (kind, other_kind, other_id, created_at, ref_key, item)
 		where ` + gatedEnd("e.other_kind", "e.other_id", false, "$2")
 	if argument != nil {
-		statement += ` and ` + sourceReadable("e.other_kind", "e.other_id", false, boundOnce(bind, argument))
+		viewer = boundOnce(bind, argument)
+		statement += ` and ` + sourceReadable("e.other_kind", "e.other_id", false, viewer)
 	}
-	return statement + ` and ` + query.counted().condition(bind), args, nil
+	counted := query.counted()
+	return statement + ` and ` + counted.condition(bind) + `) + ` + counted.mentions(bind, viewer), args, nil
+}
+
+// mentions counts the links of kind mentions, which are nearly all of an issue's, and holds each text to the
+// rules once, whatever number of its blocks mention the issue.
+func (c *countedRows) mentions(bind func(any) string, viewer func() string) string {
+	if !c.edgeKinds.held["mentions"] {
+		return `0`
+	}
+	drawn := func(kind, count string) string {
+		if !slices.Contains(c.sourceKinds, kind) {
+			return `0`
+		}
+		return count
+	}
+	counts := `case t.from_kind`
+	for _, kind := range itemKinds {
+		counts += `
+				when '` + string(kind) + `' then ` + drawn(string(kind), `t.whole`) + ` + ` + drawn(kind.BlockKind(), `cardinality(t.blocks)`)
+	}
+	return `(
+		select coalesce(sum(` + counts + `
+				else ` + drawn("artifact", `t.whole`) + ` + ` + drawn(BlockNodeKind, `(
+					select count(*) from artifacts d
+					cross join unnest(t.blocks) block (id)
+					cross join lateral (select 1 from `+store.RowByKey(`document_blocks`, `x`, `node_id`, `d.ref_key || '#' || block.id`)+` offset 0) x
+					where d.id = t.from_id and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
+				)`) + ` end), 0)::bigint
+		from (
+			select l.from_kind, l.from_id, count(*) filter (where l.block_id = '') as whole,
+			       coalesce(array_agg(l.block_id) filter (where l.block_id <> ''), '{}') as blocks
+			from text_links l where ` + LinkedTo("l", `'issue'`, nodeIDParam) + ` and l.kind = 'mentions'
+			group by l.from_kind, l.from_id offset 0
+		) t
+		where ` + c.textTest("t", bind, viewer) + `)`
+}
+
+// textTest is the condition that the text of a link, alias's from_kind and from_id, is there for the reader and
+// that the list can hold it. A block of a text follows its text in both.
+func (c *countedRows) textTest(alias string, bind func(any) string, viewer func() string) string {
+	test := `case ` + alias + `.from_kind`
+	own := ``
+	if c.ownIssue != "" {
+		own = ` and x.issue_key is distinct from ` + bind(c.ownIssue)
+	}
+	for _, kind := range itemKinds {
+		tables, _ := kind.tables()
+		test += `
+			when '` + string(kind) + `' then exists (select 1 from ` + tables.items + ` x where x.id = ` + alias + `.from_id` + kind.andOwned("x") + own + itemAccess(kind, "x", viewer) + ` offset 0)`
+	}
+	return test + `
+			else exists (select 1 from artifacts x where x.id = ` + alias + `.from_id` + documentAccess("x", viewer) + ` offset 0) end`
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
@@ -329,6 +382,9 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 const (
 	referencedByFirstChecks = 32
 	referencedByMostChecks  = 1000
+
+	referencedByTextsGrowth = 8
+	referencedByMostTexts   = 4000
 )
 
 var candidatesStatement = sync.OnceValue(func() string {
@@ -338,7 +394,7 @@ var candidatesStatement = sync.OnceValue(func() string {
 var footnoteCandidatesStatement = sync.OnceValue(func() string { return referencedByCandidatesStatement(footnoteCandidate) })
 
 func footnoteCandidate(arm referencedByArm) (string, bool) {
-	block := `exists (select 1 from document_blocks d where d.node_id = ` + arm.fromID + ` and strpos(d.excerpt, '[^') > 0)`
+	block := `exists (select 1 from ` + store.RowByKey(`document_blocks`, `d`, `node_id`, arm.fromID) + ` where strpos(d.excerpt, '[^') > 0)`
 	switch arm.literalKind {
 	case BlockNodeKind:
 		return block, true
@@ -360,6 +416,11 @@ func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) 
 }
 
 func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []string {
+	return referencedByArmsOver(`text_links l`, LinkedTo("l", `'issue'`, nodeIDParam), test)
+}
+
+// links and linked are the rows of text_links that lead to the issue: what to read, and its condition.
+func referencedByArmsOver(links, linked string, test func(referencedByArm) (string, bool)) []string {
 	var arms []string
 	add := func(arm referencedByArm, at, refKey, from, where string) {
 		condition, read := test(arm)
@@ -387,11 +448,73 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 			structural.alias+`.created_at`, refKey, structural.from, where)
 	}
 	add(referencedByArm{kind: `l.kind`, fromKind: linkSourceKind, fromID: linkSourceID, row: linkListed, item: `l.from_id`},
-		`l.created_at`, `case when l.block_id = '' then coalesce(doc.ref_key, '') else '' end`, `text_links l `+linkSources, LinkedTo("l", `'issue'`, nodeIDParam))
+		`l.created_at`, `case when l.block_id = '' then coalesce(doc.ref_key, '') else '' end`, links+` `+linkSources, linked)
 	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r"), row: sourceLives("r")},
 		`r.at`, `''`, `(`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
 			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+storeTie("t"))+`) r`, `r.asserted and `+releaseOneEdge("r"))
 	return arms
+}
+
+// newestCandidatesStatement answers the candidates of the newest texts that the reader may read, and of every
+// source that one of them can share, in the order of candidatesStatement. The last column says that a candidate
+// is newer than every text left out, so no source that the statement does not know stands before it.
+func newestCandidatesStatement(who model.Actor, query ReferencedByQuery, texts int) (string, []any, error) {
+	args := []any{query.Issue}
+	bind := binder(&args)
+	viewer, err := readerArgument(bind, who)
+	if err != nil {
+		return "", nil, err
+	}
+	rest := referencedByArmsOver(``, ``, func(arm referencedByArm) (string, bool) { return ``, arm.kind != `l.kind` })
+	taken := referencedByArmsOver(`(select link.* from taken t cross join lateral (
+				select * from text_links l where l.from_kind = t.from_kind and l.from_id = t.from_id and `+LinkedTo("l", `'issue'`, nodeIDParam)+` offset 0
+			) link) l`, `true`, func(arm referencedByArm) (string, bool) { return ``, arm.kind == `l.kind` })
+	columns := ` (kind, from_kind, from_id, created_at, ref_key, item)`
+	most := bind(texts)
+	return `with rest` + columns + ` as materialized (
+			` + strings.Join(rest, `
+			union all
+			`) + `
+		),
+		texts as materialized (
+			select l.from_kind, l.from_id, max(l.created_at) as at, bool_or(l.kind = 'shaped') as shapes
+			from text_links l where ` + LinkedTo("l", `'issue'`, nodeIDParam) + ` group by l.from_kind, l.from_id
+		),
+		newest as materialized (
+			select t.from_kind, t.from_id, t.at from (select * from texts t order by t.at desc offset 0) t
+			where ` + query.counted().textTest("t", bind, viewer) + ` limit ` + most + `
+		),
+		taken (from_kind, from_id) as (
+			select n.from_kind, n.from_id from newest n
+			union select t.from_kind, t.from_id from texts t where t.shapes or t.from_kind = '` + string(ItemAsk) + `'
+			union select 'artifact', ` + store.CastableUUID(`r.from_id`) + ` from rest r where r.from_kind = 'artifact'
+		)
+		select kind, from_kind, from_id, ref_key, coalesce(item::text, ''),
+		       created_at > coalesce((select min(n.at) from newest n having count(*) = ` + most + `), '-infinity')
+		from (select * from rest union all ` + strings.Join(taken, ``) + `) as c` + columns + `
+		order by created_at desc, kind, from_kind, from_id`, args, nil
+}
+
+func readNewestCandidates(ctx context.Context, q BatchQueryer, statement string, args []any) (candidates []referencedByCandidate, placeable int, err error) {
+	seen := map[inEdgeKey]bool{}
+	var key inEdgeKey
+	var refKey, text string
+	var newer bool
+	err = sendEdgeRead(ctx, q, statement, args, true, func(rows pgx.Rows) error {
+		_, err := pgx.ForEachRow(rows, []any{&key.kind, &key.fromKind, &key.fromID, &refKey, &text, &newer}, func() error {
+			if seen[key] {
+				return nil
+			}
+			seen[key] = true
+			candidates = append(candidates, referencedByCandidate{key: key, source: referencedByCandidateKey(key.fromKind, key.fromID, refKey), text: text})
+			if newer {
+				placeable = len(candidates)
+			}
+			return nil
+		})
+		return err
+	})
+	return candidates, placeable, err
 }
 
 type referencedByCandidate struct {
@@ -542,23 +665,23 @@ func referencedByIssueTest(func() string) string {
 }
 
 func referencedByArtifactTest(func() string) string {
-	return `exists (select 1 from artifacts x where x.id::text = e.other_id)`
+	return `exists (select 1 from ` + store.RowByKey(`artifacts`, `x`, `id`, store.CanonicalUUID(`e.other_id`)) + `)`
 }
 
 func referencedByBlockTest(func() string) string {
-	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
-			where x.node_id = e.other_id and ` + loaderAdmits("x", "source_document", "e.other_id") + `)`
+	return `exists (select 1 from ` + store.RowByKey(`document_blocks`, `x`, `node_id`, `e.other_id`) + `
+			where ` + documentKept("x") + `
+			and (select source_document.ref_key from artifacts source_document where source_document.id = x.artifact_id) = split_part(e.other_id, '#', 1))`
 }
 
-func loaderAdmits(block, document, address string) string {
-	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
-			and ` + document + `.ref_key = split_part(` + address + `, '#', 1)`
+func documentKept(block string) string {
+	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)`
 }
 
 func referencedByItemTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string) string {
-		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id` + kind.andOwned("x")
+		test := `exists (select 1 from ` + store.RowByKey(tables.items, `x`, `id`, store.CanonicalUUID(`e.other_id`)) + ` where true` + kind.andOwned("x")
 		if issue := own(); issue != "" {
 			test += ` and x.issue_key is distinct from ` + issue
 		}
@@ -573,8 +696,8 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 		if issue := own(); issue != "" {
 			where = ` and t.issue_key is distinct from ` + issue
 		}
-		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
-			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` + kind.andOwned("t") + where + ` offset 0)`
+		return `exists (select 1 from ` + store.RowByKey(tables.items, `t`, `id`, `coalesce(e.item, (select b.`+tables.item+` from `+tables.blocks+` b
+			where b.node_id = e.other_id and `+itemBlockCurrent+`))`) + ` where true` + kind.andOwned("t") + where + ` offset 0)`
 	}
 }
 
@@ -591,6 +714,7 @@ type referencedByWalk struct {
 	who            model.Actor
 	query          ReferencedByQuery
 	candidates     []referencedByCandidate
+	placeable      int
 	ofCandidateKey map[string][]int
 	checked        []bool
 	rows           [][]referencedByRow
@@ -618,13 +742,36 @@ func (query ReferencedByQuery) valid() error {
 	return nil
 }
 
-func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery) (*referencedByWalk, error) {
+// newestSources places sources until they hold need rows. It reads the links of the newest texts alone, and
+// of more of them where too few rows are the reader's.
+func (query ReferencedByQuery) newestSources(ctx context.Context, q BatchQueryer, who model.Actor, need int) ([]placedSource, error) {
+	if need <= referencedByMostChecks {
+		for texts := need + referencedByFirstChecks; texts <= referencedByMostTexts; texts *= referencedByTextsGrowth {
+			statement, args, err := newestCandidatesStatement(who, query, texts)
+			if err != nil {
+				return nil, err
+			}
+			candidates, placeable, err := readNewestCandidates(ctx, q, statement, args)
+			if err != nil {
+				return nil, fmt.Errorf("read the newest candidate links of %s: %w", query.Issue, err)
+			}
+			placed, rows, err := newReferencedByWalk(ctx, q, who, query, candidates, placeable).place(need)
+			if err != nil || rows >= need || placeable == len(candidates) {
+				return placed, err
+			}
+		}
+	}
 	candidates, err := readReferencedByCandidates(ctx, q, candidatesStatement(), query.Issue)
 	if err != nil {
 		return nil, err
 	}
+	placed, _, err := newReferencedByWalk(ctx, q, who, query, candidates, len(candidates)).place(need)
+	return placed, err
+}
+
+func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, candidates []referencedByCandidate, placeable int) *referencedByWalk {
 	walk := &referencedByWalk{
-		ctx: ctx, q: q, who: who, query: query, candidates: candidates,
+		ctx: ctx, q: q, who: who, query: query, candidates: candidates, placeable: placeable,
 		ofCandidateKey: map[string][]int{},
 		checked:        make([]bool, len(candidates)),
 		rows:           make([][]referencedByRow, len(candidates)),
@@ -641,21 +788,21 @@ func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, q
 		}
 		walk.ofCandidateKey[candidate.source] = append(walk.ofCandidateKey[candidate.source], at)
 	}
-	return walk, nil
+	return walk
 }
 
-func (w *referencedByWalk) place(need int) ([]placedSource, error) {
-	placed := []placedSource{}
+func (w *referencedByWalk) place(need int) (placed []placedSource, total int, err error) {
+	placed = []placedSource{}
 	seen := map[string]bool{}
-	total, next := 0, 0
-	batch := min(need, len(w.candidates))
-	for total < need && next < len(w.candidates) {
+	next := 0
+	batch := min(need, w.placeable)
+	for total < need && next < w.placeable {
 		if err := w.checkFrom(next, batch); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		batch = min(max(2*batch, referencedByFirstChecks), referencedByMostChecks)
 		var order []string
-		for ; next < len(w.candidates) && w.checked[next]; next++ {
+		for ; next < w.placeable && w.checked[next]; next++ {
 			for _, row := range w.rows[next] {
 				if !seen[row.source] {
 					seen[row.source] = true
@@ -672,7 +819,7 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 			group := order[:count]
 			order = order[count:]
 			if err := w.complete(group); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			for _, key := range group {
 				source := w.source(key)
@@ -681,13 +828,13 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 			}
 		}
 	}
-	return placed, nil
+	return placed, total, nil
 }
 
 func (w *referencedByWalk) checkFrom(start, count int) error {
 	var batch []int
 	taken := map[string]bool{}
-	for at := start; at < len(w.candidates) && len(batch) < count; at++ {
+	for at := start; at < w.placeable && len(batch) < count; at++ {
 		if key := w.candidates[at].source; !w.checked[at] && !taken[key] {
 			taken[key] = true
 			batch = append(batch, w.unchecked(key)...)
