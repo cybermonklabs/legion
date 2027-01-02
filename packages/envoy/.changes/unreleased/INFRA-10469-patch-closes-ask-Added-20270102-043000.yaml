@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `PATCH /api/v2/asks/{id}` closes an ask without an answer: `state` is `resolved` or `retracted`, and
+  `reason` says why. It does what `PUT /api/v2/asks/{id}/state` does for these two states, for the same
+  callers and with the same refusals. A body that closes an ask and also rewords it or hands it on is
+  refused with `400 INVALID_ASK`.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10469
