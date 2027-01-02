@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -492,7 +491,7 @@ const viewer = `(select arg from request_visibility)`
 // read.go), which the other half answers as null.
 const (
 	askPartColumns    = 11
-	threadPartColumns = 6
+	threadPartColumns = 5
 )
 
 // nulls is n columns that read no record.
@@ -586,19 +585,17 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 
 // buildThreadParts writes the thread half's threadPartColumns columns, in read.go's order: the
 // page's thread rows as readMyReplies reads them, the answers of the asks whose newest write by
-// somebody else is that answer, each row's priority rank, and the agent rows with their sessions'
-// names, which an owner's narrowing leaves out.
+// somebody else is that answer, each row's priority rank, and the agent rows, which an owner's
+// narrowing leaves out.
 func buildThreadParts(sh shape, login, visibility string) []string {
 	answered := `array(select u.thread_id from user_threads u
 				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `)
 				  and u.kind = 'ask' and u.last_reply_id = u.thread_id)`
-	agents, titles := `null::record[]`, `null::record[]`
+	agents := `null::record[]`
 	if !sh.narrowed && !sh.checkIns {
 		agents = `array(select row(a.*) from agent_rows a
 				where a.root_id = any(` + pageRoots + `)
 				order by array_position(` + pageRoots + `, a.root_id))`
-		titles = `array(select row(titled.*) from (` + bindFragment(delivery.ResolveSessionTitlesQuery,
-			`array(select distinct a.session_id from agent_rows a where a.root_id = any(`+pageRoots+`))`) + `) titled)`
 	}
 	return []string{
 		`array(select row(listed.*) from (
@@ -614,7 +611,6 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 		`array(select row(u.thread_id::text, rank.id, rank.title, rank.rank) from ` + pageRowsJoined(sh, login, "u", rankJoin(false, `u.issue_key`)) +
 			`u.thread_id = any(` + pageThreads + `))`,
 		agents,
-		titles,
 		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads) + `) checked)`,
 	}
 }

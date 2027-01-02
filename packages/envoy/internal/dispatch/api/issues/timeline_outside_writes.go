@@ -39,8 +39,8 @@ type timelineFoldedOutsideWrites struct {
 }
 
 type timelineOutsideWrite struct {
-	issue, session, title string
-	at                    time.Time
+	issue, session string
+	at             time.Time
 }
 
 // The read starts from each pair of an issue and a session that wrote on it (issue_sessions), so
@@ -53,14 +53,13 @@ type timelineOutsideWrite struct {
 // issue the reader does not see stays in the issue's feed with its actor, and stays a write here.
 var timelineOutsideWritesSQL = `/* timeline outside writes */
 	with pairs as materialized (
-		select s.issue_key, s.session_id, i.project_key, coalesce(t.title, '') as title
+		select s.issue_key, s.session_id, i.project_key
 		from issue_sessions s
 		join issues i on i.key = s.issue_key
-		left join session_titles t on t.session_id = s.session_id
 		where s.issue_key = any($1::text[]) and s.session_id <> '' and not starts_with(s.session_id, $4)
 		  and s.session_id <> all($3::text[])
 		  and not exists (select from issue_role_session_holders h where h.issue_key = any($1::text[]) and h.session = s.session_id))
-	select p.issue_key, p.session_id, e.created_at, p.title, e.type, p.project_key,
+	select p.issue_key, p.session_id, e.created_at, e.type, p.project_key,
 	       case when e.actor ?| array['project', 'act'] then e.actor end
 	from pairs p
 	cross join lateral (
@@ -82,7 +81,7 @@ func readTimelineOutsideWrites(ctx context.Context, q store.Queryer, keys, runSe
 	var write timelineOutsideWrite
 	var kind, source string
 	var actor []byte
-	if _, err := pgx.ForEachRow(rows, []any{&write.issue, &write.session, &write.at, &write.title, &kind, &source, &actor}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&write.issue, &write.session, &write.at, &kind, &source, &actor}, func() error {
 		if hides && actor != nil {
 			var named model.Actor
 			if err := json.Unmarshal(actor, &named); err != nil {
@@ -111,7 +110,7 @@ func (answer *issueTimeline) readOutsideWrites(ctx context.Context, tx pgx.Tx, d
 		keys = append(keys, child.Key)
 	}
 	var writes []timelineOutsideWrite
-	var seen map[string]bool
+	var titles map[string]string
 	complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 		var err error
 		if writes, err = readTimelineOutsideWrites(ctx, q, keys, answer.runSessions(runs), viewer); err != nil {
@@ -122,7 +121,12 @@ func (answer *issueTimeline) readOutsideWrites(ctx context.Context, tx pgx.Tx, d
 			sessions = append(sessions, write.session)
 		}
 		slices.Sort(sessions)
-		seen, err = s.ProjectVisibleSessions(ctx, q, slices.Compact(sessions), viewer)
+		sessions = slices.Compact(sessions)
+		seen, err := s.ProjectVisibleSessions(ctx, q, sessions, viewer)
+		if err != nil {
+			return err
+		}
+		titles, err = core.JudgedSessionTitles(ctx, q, slices.DeleteFunc(sessions, func(session string) bool { return !seen[session] }))
 		return err
 	})
 	if err != nil || !complete {
@@ -131,10 +135,10 @@ func (answer *issueTimeline) readOutsideWrites(ctx context.Context, tx pgx.Tx, d
 	// A title shows a session as Legion's only to a reader who sees the session: another reader's
 	// event feed is the same whatever the title, and so is the timeline.
 	writes = slices.DeleteFunc(writes, func(write timelineOutsideWrite) bool {
-		_, legions := legion.ParseSessionTitle(write.title)
-		return legions && seen[write.session]
+		_, legions := legion.ParseSessionTitle(titles[write.session])
+		return legions
 	})
-	answer.setOutsideWrites(writes, seen)
+	answer.setOutsideWrites(writes, titles)
 	return nil
 }
 
@@ -158,12 +162,13 @@ func (answer *issueTimeline) runSessions(runs map[string]FirstStepRecords) []str
 }
 
 // setOutsideWrites joins writes, which come in the order of issue, session and time, into spans.
-func (answer *issueTimeline) setOutsideWrites(writes []timelineOutsideWrite, seen map[string]bool) {
+// titles holds none of a session that the reader does not see.
+func (answer *issueTimeline) setOutsideWrites(writes []timelineOutsideWrite, titles map[string]string) {
 	spans := map[string][]timelineOutsideWrites{}
 	for start := 0; start < len(writes); {
 		span := timelineOutsideWrites{SessionID: writes[start].session, From: writes[start].at, To: writes[start].at, Writes: 1}
-		if seen[span.SessionID] && writes[start].title != "" {
-			span.Title = &writes[start].title
+		if title := titles[span.SessionID]; title != "" {
+			span.Title = &title
 		}
 		end := start + 1
 		for ; end < len(writes) && writes[end].issue == writes[start].issue && writes[end].session == span.SessionID &&

@@ -238,10 +238,6 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			documentkit.RegisterApprovalGateTrees(reader, gate)
 		}
 	})
-	titles, err := decodeInboxTitles(page.Titles)
-	if err != nil {
-		return MeInbox{}, err
-	}
 	labels, err := decodeInboxLabels(page.Labels)
 	if err != nil {
 		return MeInbox{}, err
@@ -287,6 +283,10 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 				return err
 			}
 		}
+		titles, err := s.SeenSessionTitles(groupCtx, s.Deps.Store.Pool, agentsOf(shaped))
+		if err != nil {
+			return fmt.Errorf("read the names of the Inbox's agents: %w", err)
+		}
 		shapeMyReplyRows(shaped, nil, titles, request.Trees)
 		agents = shaped
 		return nil
@@ -298,7 +298,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			if err != nil {
 				return err
 			}
-			shapeMyReplyRows(decoded, threadGates, titles, request.Trees)
+			shapeMyReplyRows(decoded, threadGates, nil, request.Trees)
 			copy(threads[start:end], decoded)
 			copy(threadRanks[start:end], ranks)
 			return nil
@@ -558,18 +558,6 @@ func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGa
 	gates := make(map[string][]displaymodel.ApprovalGateLine, len(inputs))
 	documentkit.FillGates(gates, inputs)
 	return gates, nil
-}
-
-func decodeInboxTitles(records []inbox.Record) (map[string]string, error) {
-	titles := make(map[string]string, len(records))
-	for _, record := range records {
-		var session, title string
-		if err := record.Scan(&session, &title); err != nil {
-			return nil, fmt.Errorf("read a session's name: %w", err)
-		}
-		titles[session] = title
-	}
-	return titles, nil
 }
 
 func decodeInboxLabels(records []inbox.Record) (map[string][]string, error) {

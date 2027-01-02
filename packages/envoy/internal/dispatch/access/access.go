@@ -469,19 +469,35 @@ func SignedInSessions(ctx context.Context, q store.Queryer, ids []string, viewer
 	return sessionsAsOwner(ctx, q, signedInSessionsSQL, ids, viewer.Person)
 }
 
-func sessionsAsOwner(ctx context.Context, q store.Queryer, statement string, arguments ...any) (map[string]bool, error) {
-	sessions := map[string]bool{}
-	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+func sessionsAsOwner(ctx context.Context, q store.Queryer, statement string, arguments ...any) (sessions map[string]bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, statement, arguments...)
 		if err != nil {
 			return err
 		}
-		var id string
-		_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
-			sessions[id] = true
-			return nil
-		})
+		sessions, err = sessionSet(rows)
 		return err
+	})
+	return sessions, err
+}
+
+// QueueSeenSessions asks in b what SeenSessions answers, and gives answer to told when b runs. b runs as the tables' owner here.
+func QueueSeenSessions(b *pgx.Batch, ids []string, viewer model.Viewer, told func(seen map[string]bool)) {
+	b.Queue(RosterSessionsSQL, ids, VisibilityArgument(viewer)).Query(func(rows pgx.Rows) error {
+		seen, err := sessionSet(rows)
+		if err == nil {
+			told(seen)
+		}
+		return err
+	})
+}
+
+func sessionSet(rows pgx.Rows) (map[string]bool, error) {
+	sessions := map[string]bool{}
+	var id string
+	_, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		sessions[id] = true
+		return nil
 	})
 	return sessions, err
 }

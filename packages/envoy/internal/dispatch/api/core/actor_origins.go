@@ -2,9 +2,13 @@ package core
 
 import (
 	"context"
+	"maps"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,10 +39,24 @@ func (s *Server) SeenSessionTitles(ctx context.Context, q Queryer, ids []string)
 
 // JudgedSessionTitles reads the titles of agents that the server has already found the reader to see. It reads as the tables'
 // owner, because the policy of session_titles would look for every agent that is hidden from the reader once more.
-func JudgedSessionTitles(ctx context.Context, q Queryer, seen []string) (titles map[string]string, err error) {
+func JudgedSessionTitles(ctx context.Context, q store.Queryer, seen []string) (titles map[string]string, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		titles, err = delivery.ResolveSessionTitles(ctx, q, seen)
 		return err
+	})
+	return titles, err
+}
+
+// QueueSeenSessionTitles reads in b, which its caller sends on tx, what SeenSessionTitles answers. The map is filled when b runs.
+func (s *Server) QueueSeenSessionTitles(ctx context.Context, tx pgx.Tx, b *pgx.Batch, ids []string) (titles map[string]string, err error) {
+	viewer, held := ViewerFrom(ctx)
+	err = store.QueueReadAsOwner(ctx, tx, b, store.OwnerReadsAccess, func(b *pgx.Batch) {
+		titles = delivery.QueueSessionTitles(b, ids)
+		if held && !access.SeesEveryRow(viewer) && len(ids) != 0 {
+			access.QueueSeenSessions(b, ids, viewer, func(seen map[string]bool) {
+				maps.DeleteFunc(titles, func(id, _ string) bool { return !seen[id] && id != viewer.Session })
+			})
+		}
 	})
 	return titles, err
 }

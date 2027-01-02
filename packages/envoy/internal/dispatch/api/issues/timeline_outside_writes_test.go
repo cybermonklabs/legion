@@ -70,14 +70,14 @@ func TestOutsideWritesGoToTheirIssueWithTheirLimitsAndATitleOnlyForASessionTheRe
 	}}
 	var writes []timelineOutsideWrite
 	for i := range timelineOutsideWriteLimit + 1 {
-		writes = append(writes, timelineOutsideWrite{issue: "R-1", session: "seen", title: "Seen", at: at(i)})
+		writes = append(writes, timelineOutsideWrite{issue: "R-1", session: "seen", at: at(i)})
 	}
 	writes = append(writes,
-		timelineOutsideWrite{issue: "R-1", session: "unseen", title: "Unseen", at: at(500)},
+		timelineOutsideWrite{issue: "R-1", session: "unseen", at: at(500)},
 		timelineOutsideWrite{issue: "R-2", session: "untitled", at: at(1)},
 		timelineOutsideWrite{issue: "R-3", session: "seen", at: at(2)},
 		timelineOutsideWrite{issue: "R-5", session: "seen", at: at(1)})
-	answer.setOutsideWrites(writes, map[string]bool{"seen": true, "untitled": true})
+	answer.setOutsideWrites(writes, map[string]string{"seen": "Seen", "untitled": ""})
 	if got, oldest := len(answer.OutsideWrites), answer.OutsideWrites[0]; got != timelineOutsideWriteLimit ||
 		omittedWords(answer.OmittedOutsideWrites) != "2" || !oldest.From.Equal(at(2)) {
 		t.Errorf("the issue keeps %d spans from %s with %s omitted, want %d from %s with the 2 oldest omitted",
