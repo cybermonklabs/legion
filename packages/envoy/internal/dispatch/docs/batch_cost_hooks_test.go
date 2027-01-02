@@ -5,6 +5,7 @@ package docs
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -62,27 +63,105 @@ func TestAnotherOperationOfABatchReadsLittleOfALargeDocument(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			read := func(count int) int {
-				ops := make([]model.EditOp, count)
-				for index := range ops {
-					ops[index] = test.op(5 + index*(sections/(more+3)))
-				}
-				var read atomic.Int64
-				stop := pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })
-				defer stop()
-				batch, err := applyBatch(newBatchTree(tree), ops, nil, notInTransaction)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(batch.unchanged) != 0 {
-					t.Fatalf("operations %v changed nothing", batch.unchanged)
-				}
-				return int(read.Load())
-			}
-			each := (read(2+more) - read(2)) / more
+			each := nodesReadByAFurtherOperation(t, tree, more, func(at int) model.EditOp { return test.op(5 + at*(sections/(more+3))) })
 			t.Logf("each further operation reads %d nodes, and the document holds %d", each, nodes)
 			if each*10 > nodes {
 				t.Fatalf("each further operation reads %d nodes of a document of %d, want no more than a tenth", each, nodes)
+			}
+		})
+	}
+}
+
+func nodesReadByAFurtherOperation(t *testing.T, tree *pmdoc.Node, more int, op func(at int) model.EditOp) int {
+	t.Helper()
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := renderingThatReadsBack(t, valid)
+	read := func(count int) int {
+		ops := make([]model.EditOp, count)
+		for index := range ops {
+			ops[index] = op(index)
+		}
+		var read atomic.Int64
+		stop := pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })
+		defer stop()
+		start, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.rendered = rendered
+		batch, err := applyBatch(start, ops, nil, notInTransaction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(batch.unchanged) != 0 {
+			t.Fatalf("operations %v changed nothing", batch.unchanged)
+		}
+		return int(read.Load())
+	}
+	return (read(3+more) - read(3)) / more
+}
+
+//nolint:paralleltest // The count is of the whole process's work.
+func TestAnotherOperationOfABatchReadsLittleOfALargeBlock(t *testing.T) {
+	const parts, more = 900, 40
+	var table, container strings.Builder
+	table.WriteString("| Key | What it says | Why |\n| --- | --- | --- |\n")
+	container.WriteString(":::plan_task{#big}\n")
+	for part := range parts {
+		fmt.Fprintf(&table, "| key %[1]d | Part %[1]d says **what** it says, in `code`. | Since %[1]d. |\n", part)
+		fmt.Fprintf(&container, "Part %[1]d says **what** it says, in `code` and in *other* words.\n\n", part)
+	}
+	container.WriteString(":::\n")
+	says := func(at int) string { return fmt.Sprintf("Part %d says", at) }
+	replace := func(_ []string, at int) model.EditOp {
+		return model.EditOp{Op: "replace", Find: says(at), With: "The *passage* says"}
+	}
+	for _, test := range []struct {
+		name, markdown, kind string
+		op                   func(ids []string, at int) model.EditOp
+	}{
+		{"replace in a row", table.String(), "table", replace},
+		{"insert of a row", table.String(), "table", func(_ []string, at int) model.EditOp {
+			return model.EditOp{Op: "insert", After: says(at), Markdown: "| new | The passage says | it |"}
+		}},
+		{"delete_row", table.String(), "table", func(ids []string, at int) model.EditOp {
+			return model.EditOp{Op: "delete_row", Block: ids[0], Index: json.RawMessage(strconv.Itoa(at))}
+		}},
+		{"replace in a child", container.String(), "paragraph", replace},
+		{"insert of a child", container.String(), "paragraph", func(_ []string, at int) model.EditOp {
+			return model.EditOp{Op: "insert", After: says(at), Markdown: "The passage says."}
+		}},
+		{"delete of a child", container.String(), "paragraph", func(ids []string, at int) model.EditOp {
+			return model.EditOp{Op: "delete", Block: ids[at]}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := pmdoc.Parse("Before.\n\n" + test.markdown + "\nAfter.\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			nodes := 0
+			var ids []string
+			pmdoc.Walk(tree.Children[1], func(node *pmdoc.Node) bool {
+				nodes++
+				if node.Type == test.kind {
+					ids = append(ids, node.ID())
+				}
+				if node.Type == "text" && strings.HasPrefix(node.Text, says(1)+" ") {
+					attrs := pmdoc.RecordMarkAttrs{ID: pmdoc.Some("m1"), By: pmdoc.Some("user:alice")}
+					node.Marks = append(node.Marks, pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: attrs}})
+				}
+				return true
+			})
+			each := nodesReadByAFurtherOperation(t, tree, more, func(at int) model.EditOp {
+				return test.op(ids, 5+at*(parts/(more+3)))
+			})
+			t.Logf("each further operation reads %d nodes, and the block holds %d", each, nodes)
+			if each*10 > nodes {
+				t.Fatalf("each further operation reads %d nodes of a block of %d, want no more than a tenth", each, nodes)
 			}
 		})
 	}

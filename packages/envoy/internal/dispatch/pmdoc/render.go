@@ -432,8 +432,10 @@ func holdsOnlyAnEmptyParagraph(n *Node) bool {
 }
 
 func typedFence(n *Node, column int) int {
-	return max(3, closingColons(n, column)+1)
+	return fenceAbove(closingColons(n, column))
 }
+
+func fenceAbove(colons int) int { return max(3, colons+1) }
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)

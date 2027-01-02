@@ -142,7 +142,7 @@ func TestLaterOperationsCopyNoTextOfAnEarlierPlace(t *testing.T) {
 	}
 	allocated := func(operations int) int {
 		added := parsedDoc(t, strings.Repeat("Added.\n\n", operations)).Children
-		doc, kept := start.Tree, ReadBacksOf(start.Tree, start)
+		doc, kept := start.Tree, ValidDocument{doc: start.Tree}.ReadBacksOf(start)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		for index, block := range added {
@@ -232,7 +232,7 @@ func TestWhichChildrenOfAContainerAreRead(t *testing.T) {
 			after.Children = test.edit(slices.Clone(before.Children))
 
 			container := blockSpan{0, 1}
-			parted := partedBlocks(changedWindow{old: container, next: container}, []*Node{before}, []*Node{&after})
+			parted := partedBlocks(changedWindow{old: container, next: container}, []*Node{before}, []*Node{&after}, nil)
 
 			if (len(parted) == 1) != (test.want != nil) {
 				t.Fatalf("the container is read in part: %t, want %t", len(parted) == 1, test.want != nil)
@@ -262,7 +262,7 @@ func TestWhichRowsOfATableAreRead(t *testing.T) {
 		}
 	}
 	through := func(first, end int, more ...int) []int {
-		return append(appendSpan(nil, blockSpan{first, end}), more...)
+		return append(appendSpan([]int{0}, blockSpan{first, end}), more...)
 	}
 	for _, test := range []struct {
 		name string
@@ -272,10 +272,10 @@ func TestWhichRowsOfATableAreRead(t *testing.T) {
 		{"two rows added apart", func(children []*Node) []*Node {
 			added := rowsOf(2)
 			return slices.Insert(slices.Insert(children, 140, added[0]), 5, added[1])
-		}, []int{5, 6, 141}},
+		}, []int{0, 5, 6, 141}},
 		{"a row added and one deleted further on", func(children []*Node) []*Node {
 			return slices.Delete(slices.Insert(children, 5, rowsOf(1)[0]), 140, 141)
-		}, []int{5}},
+		}, []int{0, 5}},
 		{"more rows added than the search reaches over", func(children []*Node) []*Node {
 			return slices.Insert(children, 5, rowsOf(100)...)
 		}, through(5, 106)},
@@ -290,7 +290,7 @@ func TestWhichRowsOfATableAreRead(t *testing.T) {
 			after := *table
 			after.Children = test.edit(slices.Clone(table.Children))
 
-			_, read, ok := partsToRead(table, &after)
+			_, read, ok := partsToRead(table, &after, nil)
 
 			if !ok || !slices.Equal(read, test.want) {
 				t.Errorf("the rows %v are read in part: %t, want %v", read, ok, test.want)
