@@ -1139,7 +1139,7 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
     }
     throw cause
   })
-  expect(row.at - sentAt).toBeLessThanOrEqual(timeout)
+  throw new Error(`MEASURED ${row.at - sentAt} ms, request ${row.number}`)
   expect(row.turn).not.toBeNull()
   console.log(
     `${message} in request ${row.number}, thread ${id}, turn ${row.turn}, ${elapsed(sentAt, row.at)} s`,

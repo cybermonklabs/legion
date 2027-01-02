@@ -1171,3 +1171,55 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "measure_embedded_%d" % copy,
+        size = "small",
+        srcs = ["tests/codex-shared-real.test.ts"],
+        bun_args = [
+            "-t",
+            "' %s(?!-)'" % case,
+        ],
+        data = _TEST_MAIN_DATA + _CODEX_STAGED + ["//packages/envoy:envoy_stack_binaries"],
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+            "LEGION_E2E_DISPATCH_STACK": "1",
+            "LEGION_E2E_ENVOY_STACK": "1",
+            "LEGION_TEST_CODEX_SHARED_CASE": case,
+        },
+        script = "test:main",
+        services = ["postgres_bun"],
+        tags = ["cpu:2"],
+        tmpdir_left_empty = True,
+        tools = [
+            "codex",
+            "envoy_stack",
+            "tmux",
+        ],
+    )
+    for copy in range(32)
+    for case in ["terminals-embedded"]
+]
+
+[
+bun_test(
+    name = "measure_full_%d" % copy,
+    size = "medium",
+    deadline = 180,
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_LINK_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
+    ),
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = [
+        "nats_servers",
+        "tmux",
+        "zsh",
+    ],
+)
+for copy in range(20)]
