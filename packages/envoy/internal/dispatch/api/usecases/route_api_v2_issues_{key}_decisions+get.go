@@ -7,11 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI, Ended: routing.EndedV2,
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistoryNoted(core.DocsCompactionNote),
 		Description: "The issue's decisions, read from the store: " +

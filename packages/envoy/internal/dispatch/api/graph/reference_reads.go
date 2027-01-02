@@ -33,7 +33,6 @@ var ReferenceReadRoutes = []string{
 	"GET /api/v1/issues/{key}/summary",
 	"GET /api/v1/projects/{key}/architecture",
 	"GET /api/v1/projects/{key}/artifacts/{slug}/summary",
-	"GET /api/v1/reference-targets",
 	"GET /api/v1/references",
 	"GET /api/v1/references/questions",
 }
@@ -81,7 +80,6 @@ var ReferenceReadRoutesV2 = []SingleRead{
 	{Route: "GET /api/v2/messages/{id}"},
 	{Route: "GET /api/v2/projects/{key}/architecture"},
 	{Route: "GET /api/v2/projects/{key}/artifacts", Query: "issue=none&slug={slug}"},
-	{Route: "GET /api/v2/reference-targets"},
 	{Route: "GET /api/v2/references"},
 }
 

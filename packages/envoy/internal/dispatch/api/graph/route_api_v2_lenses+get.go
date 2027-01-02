@@ -10,7 +10,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Method: http.MethodGet, Pattern: "/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Ended: routing.EndedV2,
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/lenses"),
 		Description: "The lenses on one node, on=<address>, with their findings, risks and triggered chains, " +

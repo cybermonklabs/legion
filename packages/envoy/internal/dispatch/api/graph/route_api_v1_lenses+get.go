@@ -17,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listLenses(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/lenses"),
+	Successor: core.SuccessorIs(http.MethodGet, "/nodes?on={on}"),
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: nodeLenses{}, Params: lensesQuery{}},
 })
